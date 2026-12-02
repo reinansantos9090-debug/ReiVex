@@ -22,7 +22,9 @@
     <provider
         android:name="com.reivex.browser.downloads.DownloadProvider"
         android:authorities="${applicationId}.downloads"
-        android:exported="false" />
+        android:exported="false">
+      <grant-uri-permission android:pathPrefix="/completed/" />
+    </provider>
     <service
         android:name="com.reivex.browser.downloads.DownloadTransferJob"
         android:exported="true"
@@ -34,6 +36,16 @@
     <receiver
         android:name="com.reivex.browser.downloads.DownloadPauseReceiver"
         android:exported="false" />
+
+    <activity
+        android:name="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:exported="true"
+        android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
 
     <activity
         android:name="com.reivex.browser.downloads.DownloadBrowserActivity"
@@ -60,10 +72,6 @@
         android:exported="true"
         android:label="ReiVex"
         android:launchMode="singleTop">
-      <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
         <category android:name="android.intent.category.DEFAULT" />

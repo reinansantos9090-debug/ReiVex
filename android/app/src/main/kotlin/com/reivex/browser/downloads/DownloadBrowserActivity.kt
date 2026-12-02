@@ -75,6 +75,10 @@ private fun mediaRequestKey(url:String):String = runCatching {
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
     private val tabs=mutableStateListOf<BrowserTab>()
+    private val recentlyClosed = RecentlyClosedBrowserPages()
+    private var canReopenTab by mutableStateOf(false)
+    private val searchPreferences by lazy { getSharedPreferences("reivex.browser_navigation", MODE_PRIVATE) }
+    private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var activeTabId by mutableStateOf("")
     private var incomingGeneration by mutableIntStateOf(0)
     private var requested by mutableStateOf("")
@@ -85,6 +89,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); accept(intent)
+        searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
         val restored=savedInstanceState?.getStringArrayList("browser.urls").orEmpty()
         if(restored.isNotEmpty())restored.forEach {tabs.add(BrowserTab(it))}
         if(tabs.isEmpty())tabs.add(BrowserTab(requested,sourceHeaders))
@@ -119,28 +124,51 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
-        fun newTab(url:String="") {
-            val tab=BrowserTab(url,if(url==requested)sourceHeaders else emptyMap())
+        fun newTab(url:String="", headers:Map<String,String> = emptyMap()) {
+            val tab=BrowserTab(url,headers)
             tabs.add(tab);activeTabId=tab.id;overview=false
         }
         LaunchedEffect(incomingGeneration) {
             overview=false
-            if(requested.isNotBlank() && tabs.none {it.initialUrl==requested})newTab(requested)
+            if(requested.isNotBlank() && tabs.none {it.initialUrl==requested})newTab(requested, sourceHeaders)
+        }
+        fun rememberClosed(tab: BrowserTab) {
+            if (!tab.home) recentlyClosed.record(tab.url)
+            canReopenTab = recentlyClosed.isNotEmpty
+        }
+        fun reopenLatest() {
+            val page = recentlyClosed.takeLatest()
+            canReopenTab = recentlyClosed.isNotEmpty
+            if (page != null) newTab(page)
         }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
             onSelect={activeTabId=it.id;overview=false},
             onClose={tab ->
-                val index=tabs.indexOf(tab);tabs.remove(tab)
-                if(tabs.isEmpty())newTab()
-                else if(activeTabId==tab.id)activeTabId=tabs[(index-1).coerceAtLeast(0).coerceAtMost(tabs.lastIndex)].id
-            },onNew={newTab()},onBack={overview=false})
+                val index=tabs.indexOf(tab)
+                if (index >= 0) {
+                    rememberClosed(tab)
+                    tabs.removeAt(index)
+                    if(tabs.isEmpty())newTab()
+                    else if(activeTabId==tab.id)activeTabId=tabs[(index-1).coerceAtLeast(0).coerceAtMost(tabs.lastIndex)].id
+                }
+            }, onNew={newTab()}, onBack={overview=false},
+            onCloseAll={
+                tabs.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+                tabs.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+                tabs.clear()
+                newTab()
+            },
+            onReopen=::reopenLatest, canReopen=canReopenTab,
+        )
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
-            key(tab.id) {Browser(tab,onTabs={overview=true},onNewTab={newTab()})}
+            key(tab.id) {Browser(tab,onTabs={overview=true},onNewTab={newTab()},onReopenTab=::reopenLatest)}
         }
     }
-    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit) {
+    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,onReopenTab:()->Unit) {
         val requested=tab.initialUrl
         var menu by remember {mutableStateOf(false)}
+        var chooseSearchEngine by remember { mutableStateOf(false) }
+        var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
         var protectionReady by remember {mutableStateOf(false)}
         var protectionError by remember {mutableStateOf("")}
@@ -155,6 +183,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         var restoreScroll by remember {mutableStateOf(!tab.saved.isEmpty)}
         var title by remember { mutableStateOf("") }
         var progress by remember { mutableIntStateOf(0) }
+        var manuallyStopped by remember { mutableStateOf(false) }
+        var pageLoading by remember { mutableStateOf(false) }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
         var preparingSiteDownload by remember {mutableStateOf(false)}
@@ -355,10 +385,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         discoveryGeneration++;discoveryRequested=false
                         hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
+                        manuallyStopped=false
+                        pageLoading=true
                         progress=1
-                        if(!tab.home)address=url;tab.url=url;observed.clear();sourceOptions.clear();mediaRequests.clear();error=""
+                        if(!tab.home)address=url
+                        if (BrowserAdBlock.host(tab.url) != BrowserAdBlock.host(url)) tab.favicon = null
+                        tab.url=url;observed.clear();sourceOptions.clear();mediaRequests.clear();error=""
                     }
                     override fun onPageFinished(view: WebView,url: String) {
+                        if (manuallyStopped || url != view.url) return
+                        pageLoading=false
                         if(!tab.home)address=url
                         progress=100
                         tab.url=url;title=view.title.orEmpty();tab.title=title.ifBlank {BrowserAdBlock.host(url)}
@@ -370,7 +406,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(restoreScroll) {restoreScroll=false;view.post {view.scrollTo(tab.scrollX,tab.scrollY)}}
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
-                        if(request.isForMainFrame) {progress=100;error="Não foi possível carregar a página: "+failure.description}
+                        if(request.isForMainFrame && !manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
                     }
 
                 }
@@ -378,6 +414,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
                         if (!tab.home && icon != null) {
                             val pageUrl = view.url.orEmpty()
+                            if (pageUrl != tab.url) return
+                            tab.favicon = Bitmap.createScaledBitmap(icon, 24, 24, true)
                             scope.launch(Dispatchers.IO) {
                                 startPageStore.saveFavicon(pageUrl, icon)
                             }
@@ -385,7 +423,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onShowCustomView(view:android.view.View,callback:CustomViewCallback) {fullscreen.show(view,callback)}
                     override fun onHideCustomView() {fullscreen.hide()}
-                    override fun onProgressChanged(view: WebView,n: Int) { progress=n }
+                    override fun onProgressChanged(view: WebView,n: Int) { if (!manuallyStopped) progress=n }
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         if(!isUserGesture) return false
@@ -437,7 +475,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun submitHomeSearch() {
             val query=homeSearch.trim()
             if(query.isBlank())return
-            val destination=BrowserAddress.resolve(query)
+            val destination=BrowserAddress.resolve(query, searchEngine)
             if(destination==null)error="Endereço inválido"
             else {
                 error=""
@@ -473,7 +511,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 protectionReady=true
                 if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
                     if(tab.url.isNotBlank()) {
-                        val destination=BrowserAddress.resolve(tab.url)
+                        val destination=validatedBrowserPage(tab.url)
                         if(destination!=null) {tab.home=false;browser.loadUrl(destination)}
                         else error="Endereço inválido"
                     }
@@ -532,6 +570,62 @@ class DownloadBrowserActivity: ComponentActivity() {
             DownloadSettingsScreen {showSettings=false}
             return
         }
+        val library = browsingLibrary
+        if (library != null) {
+            BrowserLibraryScreen(
+                section = library,
+                entries = if (library == BrowserLibrarySection.HISTORY) recents else favorites,
+                onBack = { browsingLibrary = null },
+                onOpen = { url ->
+                    validatedBrowserPage(url)?.let { destination ->
+                        browsingLibrary = null
+                        error = ""
+                        address = destination
+                        tab.home = false
+                        browser.onResume()
+                        browser.loadUrl(destination)
+                    }
+                },
+                onRemove = { link ->
+                    if (library == BrowserLibrarySection.HISTORY) {
+                        startPageStore.removeRecent(link.url)
+                        recents = startPageStore.recents()
+                    } else {
+                        startPageStore.toggleFavorite(link)
+                        favorites = startPageStore.favorites()
+                    }
+                },
+                onEdit = { old, url, title ->
+                    startPageStore.updateFavorite(old.url, url, title).also { updated ->
+                        if (updated) favorites = startPageStore.favorites()
+                    }
+                },
+                onClearHistory = { earliest ->
+                    if (earliest == null) startPageStore.clearRecents() else startPageStore.clearRecentsSince(earliest)
+                    recents = startPageStore.recents()
+                },
+            )
+            return
+        }
+        if (chooseSearchEngine) AlertDialog(
+            onDismissRequest = { chooseSearchEngine = false },
+            title = { Text("Mecanismo de pesquisa") },
+            text = {
+                Column {
+                    BrowserSearchEngine.entries.forEach { engine ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = engine == searchEngine, onClick = {
+                                searchEngine = engine
+                                searchPreferences.edit().putString("search_engine", engine.id).apply()
+                                chooseSearchEngine = false
+                            })
+                            Text(engine.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooseSearchEngine = false }) { Text("Fechar") } },
+        )
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Surface(
@@ -562,7 +656,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             cursorBrush = SolidColor(Color.White),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = {
-                                val destination = BrowserAddress.resolve(address)
+                                val destination = BrowserAddress.resolve(address, searchEngine)
                                 if (destination == null) error = "Endereço inválido"
                                 else {
                                     error = ""
@@ -640,7 +734,41 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 }
                                 DropdownMenuItem(text={Text("Downloads")},onClick={menu=false;startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))})
                                 DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
-                                if (!tab.home) DropdownMenuItem(text={Text("Recarregar")},onClick={menu=false;error="";browser.reload()})
+                                DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
+                                DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                                DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir última guia")},onClick={menu=false;captureTab();onReopenTab()})
+                                if (!tab.home) {
+                                    DropdownMenuItem(
+                                        text={Text(if (pageLoading) "Parar carregamento" else "Recarregar")},
+                                        onClick={
+                                            menu=false
+                                            if (pageLoading) {
+                                                manuallyStopped=true
+                                                browser.stopLoading()
+                                                pageLoading=false
+                                                progress=0
+                                            } else {
+                                                error=""
+                                                browser.reload()
+                                            }
+                                        },
+                                    )
+                                    validatedBrowserPage(tab.url)?.let { url ->
+                                        DropdownMenuItem(text={Text("Copiar endereço")},onClick={
+                                            menu=false
+                                            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Endereço da web", url))
+                                        })
+                                        DropdownMenuItem(text={Text("Compartilhar página")},onClick={
+                                            menu=false
+                                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, url)
+                                            }, null))
+                                        })
+                                    }
+                                }
                             }
                         }
                     }
@@ -657,7 +785,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     recents = recents,
                     favorites = favorites,
                     onOpen = { url ->
-                        val destination = BrowserAddress.resolve(url)
+                        val destination = validatedBrowserPage(url)
                         if (destination != null) {
                             error = ""
                             homeSearch = ""

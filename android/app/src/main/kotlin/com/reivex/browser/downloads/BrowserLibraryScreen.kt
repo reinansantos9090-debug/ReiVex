@@ -1,0 +1,132 @@
+package com.reivex.browser.downloads
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
+
+internal enum class BrowserLibrarySection { HISTORY, FAVORITES }
+
+@Composable
+internal fun BrowserLibraryScreen(
+    section: BrowserLibrarySection,
+    entries: List<BrowserStartLink>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onRemove: (BrowserStartLink) -> Unit,
+    onEdit: (BrowserStartLink, String, String) -> Boolean,
+    onClearHistory: (earliest: Long?) -> Unit,
+) {
+    val history = section == BrowserLibrarySection.HISTORY
+    var query by rememberSaveable(section) { mutableStateOf("") }
+    var clear by remember { mutableStateOf(false) }
+    var lastDayOnly by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf<BrowserStartLink?>(null) }
+    val displayed = remember(entries, query) {
+        val term = query.trim()
+        if (term.isEmpty()) entries else entries.filter { it.title.contains(term, true) || it.url.contains(term, true) }
+    }
+    val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    BackHandler(onBack = onBack)
+    Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar ao navegador") }
+                Text(if (history) "Histórico" else "Favoritos", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                if (history && entries.isNotEmpty()) TextButton(onClick = { lastDayOnly = false; clear = true }) {
+                    Text("Limpar")
+                }
+            }
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text(if (history) "Pesquisar no histórico" else "Pesquisar favoritos") },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (displayed.isEmpty()) {
+                Text(
+                    if (query.isNotBlank()) "Nenhum resultado" else if (history) "Nenhuma página no histórico" else "Nenhum favorito salvo",
+                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else LazyColumn {
+                items(displayed, key = { it.url }) { link ->
+                    var options by remember { mutableStateOf(false) }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f).clickable { onOpen(link.url) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Text(link.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            if (history) Text(
+                                link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
+                            DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                                if (!history) DropdownMenuItem(text = { Text("Editar") }, onClick = { options = false; edit = link })
+                                DropdownMenuItem(text = { Text("Remover") }, onClick = { options = false; onRemove(link) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (clear) AlertDialog(
+        onDismissRequest = { clear = false },
+        title = { Text("Limpar histórico?") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = !lastDayOnly, onClick = { lastDayOnly = false })
+                    Text("Todo o histórico")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = lastDayOnly, onClick = { lastDayOnly = true })
+                    Text("Últimas 24 horas")
+                }
+                if (lastDayOnly) Text("Registros sem data são mantidos.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clear = false
+                onClearHistory(if (lastDayOnly) System.currentTimeMillis() - 86_400_000L else null)
+            }) { Text("Limpar") }
+        },
+        dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancelar") } },
+    )
+    val item = edit
+    if (item != null) {
+        var title by remember(item) { mutableStateOf(item.title) }
+        var url by remember(item) { mutableStateOf(item.url) }
+        var error by remember(item) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text("Editar favorito") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(title, { title = it }, label = { Text("Nome") }, singleLine = true)
+                    OutlinedTextField(url, { url = it; error = false }, label = { Text("Endereço HTTP ou HTTPS") }, singleLine = true, isError = error)
+                    if (error) Text("Endereço inválido ou já salvo.", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { if (onEdit(item, url, title)) edit = null else error = true }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancelar") } },
+        )
+    }
+}

@@ -11,12 +11,12 @@ function page(responseUrl=playlist){
   const messages=[],timers=[],listeners={};
   const rect=()=>({left:0,right:400,top:0,bottom:500,width:400,height:500});
   const node={nodeType:1,id:'',className:'',parentElement:null,getBoundingClientRect:rect,getAttribute:()=>null};
-  const declared={...node,src:playlist,getAttribute:k=>k==='type'?'application/vnd.apple.mpegurl':null};
+  const declared={...node,matches:s=>s.includes('source'),src:playlist,getAttribute:k=>k==='type'?'application/vnd.apple.mpegurl':null};
   const player={...node,querySelectorAll:()=>[],querySelector:()=>video};
   const video={...node,currentSrc:'blob:https://site.example/player',src:'',readyState:0,duration:NaN,autoplay:false,muted:false,loop:false,
     closest:()=>player,querySelectorAll:()=>[declared],querySelector:()=>declared};
   const control={...node,textContent:'720p',closest:s=>s==='button'?control:s.includes('app-player-download')?{...node,closest:()=>player}:null};
-  const doc={querySelectorAll:s=>s==='video'?[video]:s.includes('source')?[declared]:[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
+  const doc={scripts:[],querySelectorAll:s=>s==='video'?[video]:s.includes('source')?[declared]:[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
   const response={url:responseUrl,status:200,headers:{get:k=>k==='content-type'?'image/jpeg':String(body.length)},clone:()=>({body:{getReader:()=>{
     let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(body)}),releaseLock(){}};
   }}})};

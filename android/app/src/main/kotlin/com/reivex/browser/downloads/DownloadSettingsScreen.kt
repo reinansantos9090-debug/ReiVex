@@ -1,5 +1,8 @@
 package com.reivex.browser.downloads
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,12 +39,32 @@ fun DownloadSettingsScreen(onBack: ()->Unit) {
     var referer by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(true) }
+    var defaultFolder by remember { mutableStateOf("") }
+    var defaultFolderName by remember { mutableStateOf("") }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
+                prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, uri.toString())
+                defaultFolder = uri.toString()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Não foi possível salvar esta pasta. Escolha uma pasta gravável."
+            } finally { busy = false }
+        }
+    }
+    LaunchedEffect(defaultFolder) {
+        defaultFolderName = withContext(Dispatchers.IO) { downloadTreeName(context, defaultFolder) }.orEmpty()
+    }
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) {
             store.ready(); adMode=prefs.getPreference("browser.ad_mode","balanced") ?: "balanced"; parallel=prefs.getPreference("downloads.parallel","2")?.toIntOrNull() ?: 2
             buffer=prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256
             connections=prefs.getPreference("downloads.connections","4")?.toIntOrNull() ?: 4
             wifi=prefs.getPreference("downloads.wifi_only","false")=="true"
+            defaultFolder=prefs.getPreference(DOWNLOAD_DEFAULT_DESTINATION,"").orEmpty()
         } } catch(_: Exception) { message="Não foi possível carregar as configurações" } finally { busy=false }
     }
     fun save(key: String,value: String) { scope.launch { try { withContext(Dispatchers.IO) { prefs.setPreference(key,value); if(key=="downloads.wifi_only")DownloadScheduling.reconfigure(context) } } catch(_: Exception) { message="Não foi possível salvar" } } }
@@ -98,6 +121,28 @@ fun DownloadSettingsScreen(onBack: ()->Unit) {
                 Text("Bloquear anúncios",Modifier.weight(1f))
                 Text(when(adMode) {"off"->"Desativado";"advanced"->"Avançado";else->"Equilibrado"})
             }
+            DownloadSection("Armazenamento")
+            Text("Pasta padrão: " + if (defaultFolder.isBlank()) "Downloads/ReiVex"
+                else defaultFolderName.ifBlank { "Pasta selecionada" })
+            Text("A pasta vale para novos downloads. Você pode escolher outra antes de iniciar.",
+                style=MaterialTheme.typography.bodySmall)
+            TextButton(enabled = !busy, onClick = {
+                try { folderPicker.launch(selectedDownloadTree(context, defaultFolder)) }
+                catch (_: ActivityNotFoundException) { message = "O seletor de pastas do Android não está disponível." }
+            }) { Text("Escolher pasta padrão") }
+            if (defaultFolder.isNotBlank()) TextButton(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, "")
+                        defaultFolder = ""
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        message = "Não foi possível restaurar a pasta padrão."
+                    } finally { busy = false }
+                }
+            }) { Text("Usar Downloads/ReiVex") }
             DownloadSection("Fila e rede")
             DownloadOption("Downloads simultâneos",Icons.Filled.Queue)
             Row(Modifier.padding(start=38.dp)) { (1..4).forEach { n -> FilterChip(selected=parallel==n,onClick={ parallel=n; save("downloads.parallel",n.toString()) },label={ Text("$n") },enabled=!busy) } }

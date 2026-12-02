@@ -13,8 +13,18 @@ import java.io.FileNotFoundException
 class DownloadProvider : ContentProvider() {
     override fun onCreate() = true
 
-    private fun item(uri: Uri): DownloadItem? = uri.pathSegments.firstOrNull()
-        ?.let { DownloadStore(requireNotNull(context)).get(it) }
+    private fun completedRoute(uri: Uri): Boolean = uri.pathSegments.firstOrNull() == "completed"
+
+    private fun item(uri: Uri): DownloadItem? {
+        val parts = uri.pathSegments
+        val completed = completedRoute(uri)
+        val id = if (completed) {
+            if (parts.size != 2) return null
+            parts[1]
+        } else parts.firstOrNull() ?: return null
+        val item = DownloadStore(requireNotNull(context)).get(id) ?: return null
+        return item.takeUnless { completed && completedLegacyFile(requireNotNull(context), it) == null }
+    }
 
     override fun getType(uri: Uri): String? = item(uri)?.mime
 
@@ -41,6 +51,10 @@ class DownloadProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("Somente leitura")
         val item = item(uri) ?: throw FileNotFoundException()
+        if (completedRoute(uri)) {
+            val file = completedLegacyFile(requireNotNull(context), item) ?: throw FileNotFoundException()
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         if (item.state in setOf("CANCELLED", "CORRUPT")) throw FileNotFoundException("Download indisponível")
         if (item.state == "COMPLETE" && item.output.isNotBlank()) {
             return context!!.contentResolver.openFileDescriptor(Uri.parse(item.output), "r")

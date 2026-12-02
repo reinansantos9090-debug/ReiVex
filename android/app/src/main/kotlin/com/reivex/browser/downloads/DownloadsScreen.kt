@@ -43,6 +43,24 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 
+data class DownloadSummary(val active: Int, val queued: Int, val completed: Int, val bytesPerSecond: Long)
+
+fun summarizeDownloads(rows: List<DownloadItem>): DownloadSummary {
+    var active = 0
+    var queued = 0
+    var completed = 0
+    var speed = 0L
+    rows.forEach { item ->
+        when (item.state) {
+            "COMPLETE" -> completed++
+            "QUEUED", "WAITING" -> queued++
+            "DOWNLOADING", "VERIFYING", "SAVING" -> active++
+        }
+        if (item.state == "DOWNLOADING") speed += item.json.optLong("speed").coerceAtLeast(0L)
+    }
+    return DownloadSummary(active, queued, completed, speed)
+}
+
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
     fun refresh(context: Context) { runCatching { items.value=DownloadStore(context).all() } }
@@ -152,6 +170,7 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
         mutableStateOf(initialCandidates.size>1)
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
+    var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var parallel by remember { mutableIntStateOf(2) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -173,6 +192,37 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
             } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
+    val summary = remember(items) { summarizeDownloads(items) }
+    if (removeRecord != null) AlertDialog(
+        onDismissRequest = { removeRecord = null },
+        title = { Text("Remover do histórico?") },
+        text = { Text("O arquivo concluído não será apagado.") },
+        confirmButton = { TextButton(onClick = {
+            removeRecord?.let { action(it, "forget") }
+            removeRecord = null
+        }) { Text("Remover") } },
+        dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
+    )
+    fun useCompletedFile(item: DownloadItem, share: Boolean) {
+        scope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) { completedFileUri(context, item) }
+                    ?: throw IllegalStateException("Arquivo indisponível")
+                val mime = item.mime.substringBefore(';').ifBlank { "application/octet-stream" }
+                val target = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
+                    if (share) { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
+                    else setDataAndType(uri, mime)
+                    clipData = ClipData.newRawUri(item.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(target, if (share) "Compartilhar arquivo" else "Abrir arquivo"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Arquivo indisponível ou sem permissão. Confira se ainda está na pasta escolhida."
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("ReiVex",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
@@ -189,6 +239,11 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                 }
             }
         }
+        if (summary.bytesPerSecond > 0) Text(
+            "Velocidade total: ${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
+            modifier = Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.bodySmall,
+        )
         val allDownloads=items.filter {it.state!="CANCELLED"}
         val activeDownloads=allDownloads.filter {it.state!="COMPLETE"}
         val completedDownloads=allDownloads.filter {it.state=="COMPLETE"}
@@ -238,7 +293,15 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                             item.state=="WAITING" && item.bytes==0L -> "0 B • $total"
                             else -> "$received / $total$parts"
                         }
-                        Text(subtitle,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        val rate = item.json.optLong("speed").takeIf { item.state == "DOWNLOADING" && it > 0 }
+                        val eta = rate?.takeIf { item.total > item.bytes }?.let { speed ->
+                            val seconds = (item.total - item.bytes) / speed
+                            android.text.format.DateUtils.formatElapsedTime(seconds)
+                        }
+                        val progressLabel = if (rate == null) subtitle else "$subtitle • ${Formatter.formatFileSize(context, rate)}/s"
+                        Text(progressLabel,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if(item.state in setOf("ERROR","CORRUPT","PAUSED","WAITING")) Text(item.json.optString("message").ifBlank {DownloadState.labels[item.state].orEmpty()},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
                     }
                     Box(Modifier.padding(start=16.dp)) {
@@ -267,7 +330,12 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                             if(item.state in DownloadState.pending && item.state!="SAVING") DropdownMenuItem(text={Text("Pausar")},leadingIcon={Icon(Icons.Filled.Pause,null)},onClick={menu=false;action(item,"pause")})
                             if(item.state in setOf("PAUSED","ERROR")) DropdownMenuItem(text={Text("Retomar")},leadingIcon={Icon(Icons.Filled.PlayArrow,null)},onClick={menu=false;action(item,"resume")})
                             if(item.state=="CORRUPT") DropdownMenuItem(text={Text("Baixar novamente")},onClick={menu=false;action(item,"restart")})
-                            if(item.state!="SAVING") DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
+                            if(item.state !in setOf("SAVING", "COMPLETE")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
+                            if (item.state == "COMPLETE") {
+                                DropdownMenuItem(text = { Text("Abrir arquivo") }, onClick = { menu = false; useCompletedFile(item, false) })
+                                DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
+                            }
                             if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
                                 text={Text("Copiar diagnóstico")},
                                 leadingIcon={Icon(Icons.Filled.ContentCopy,null)},
@@ -356,8 +424,8 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                     val profile=store.profile(url)
                     val combined=downloadProfileHeaders(profile).toMutableMap()
                     headers.forEach { (key,value) -> combined.keys.filter {it.equals(key,true)}.toList().forEach(combined::remove); combined[key]=value }
-                    val expected=""
-                    val algorithm="SHA-256"
+                    val expected=hash
+                    val algorithm=type
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
                         playerCapture?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=hlsHint && url==initialUrl,
@@ -393,6 +461,44 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
+    val pickerScope = rememberCoroutineScope()
+    var destinationChecking by remember { mutableStateOf(editing == null) }
+    var destinationError by remember { mutableStateOf("") }
+    var destinationName by remember { mutableStateOf("") }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) pickerScope.launch {
+            destinationChecking = true
+            try {
+                withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
+                destination = uri.toString()
+                destinationError = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                destinationError = "Não foi possível usar esta pasta. Escolha uma pasta gravável no armazenamento local."
+            } finally {
+                destinationChecking = false
+            }
+        }
+    }
+    LaunchedEffect(editing?.id) {
+        if (editing == null) {
+            try {
+                destination = ReiVexPreferences(context).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                destinationError = "Não foi possível carregar a pasta padrão."
+            } finally {
+                destinationChecking = false
+            }
+        }
+    }
+    LaunchedEffect(destination) {
+        val selected = destination
+        val label = withContext(Dispatchers.IO) { downloadTreeName(context, selected) }
+        destinationName = label.orEmpty()
+    }
     var hash by remember { mutableStateOf(editing?.json?.optString("expectedHash").orEmpty()) }
     var hashType by remember { mutableStateOf(editing?.json?.optString("hashType","SHA-256") ?: "SHA-256") }
     var cookie by remember { mutableStateOf(initialHeaders.entries.firstOrNull { it.key.equals("cookie",true) }?.value.orEmpty()) }
@@ -520,7 +626,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSession by remember { mutableStateOf(false) }
-    val canEdit=!busy && !sourceLoading
+    val canEdit=!busy && !sourceLoading && !destinationChecking
     val ink=Color.White
     val lines=TextFieldDefaults.colors(
         focusedContainerColor=Color.Transparent,
@@ -546,6 +652,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 headers["Authorization"]="Basic "+android.util.Base64.encodeToString(
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
+            }
+            require(destination.isBlank() || selectedDownloadTree(context, destination) != null) {
+                "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
             onSubmit(url.trim(),name.trim(),destination,hash.trim(),hashType,headers,!nameTouched,measured)
@@ -702,10 +811,36 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         textStyle=MaterialTheme.typography.bodyMedium,
                         colors=lines,
                     )
+                    Text(
+                        if (destination.isBlank()) "Destino: Downloads/ReiVex"
+                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}",
+                        style = MaterialTheme.typography.bodySmall, color = Color.LightGray,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(enabled = canEdit, onClick = {
+                            try { folderPicker.launch(selectedDownloadTree(context, destination)) }
+                            catch (_: ActivityNotFoundException) { destinationError = "O seletor de pastas do Android não está disponível." }
+                        }) { Text("Escolher pasta") }
+                        if (destination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
+                            destination = ""; destinationError = ""
+                        }) { Text("Usar padrão") }
+                    }
+                    if (editing != null && destination != editing.json.optString("destination")) Text(
+                        "Ao mudar de pasta, esta transferência começa do zero.",
+                        color = Color.LightGray, style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (destinationError.isNotBlank()) Text(destinationError, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
                     if(showSession) {
-                        Text(if(destination.isBlank())"Destino: Downloads/ReiVex"
-                            else "Destino: $destination",
-                            style=MaterialTheme.typography.bodySmall,color=Color.LightGray)
+                        OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = canEdit)
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("SHA-256", "SHA-1", "MD5").forEach { algorithm ->
+                                TextButton(enabled = canEdit, onClick = { hashType = algorithm }) {
+                                    Text(if (hashType == algorithm) "✓ $algorithm" else algorithm)
+                                }
+                            }
+                        }
                         TextField(referer,{referer=it},label={Text("Referer")},
                             modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
                         TextField(cookie,{cookie=it},label={Text("Cookie")},

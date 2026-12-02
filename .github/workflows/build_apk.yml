@@ -118,7 +118,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: echo "REIVEX_ALLOW_DEBUG_RELEASE_FOR_PR=true" >> "$GITHUB_ENV"
 
-      - name: Test non-video downloads and existing anime/video filenames
+      - name: Test browser capture with the controlled DOM fixture
+        if: github.event_name == 'pull_request'
+        run: node --test android/app/src/test/js/browser-media-capture.test.cjs
+
+      - name: Test download compatibility and platform foundations
         if: github.event_name == 'pull_request'
         run: >-
           gradle -p android --no-daemon :app:testDebugUnitTest
@@ -126,6 +130,12 @@ jobs:
           --tests com.reivex.browser.downloads.DownloadIdentitySharedNameTest
           --tests com.reivex.browser.downloads.DownloadResourceIdentityTest
           --tests com.reivex.browser.downloads.DownloadContainerDetectorTest
+          --tests com.reivex.browser.downloads.DownloadDestinationsTest
+          --tests com.reivex.browser.downloads.BrowserAddressTest
+          --tests com.reivex.browser.downloads.BrowserP0LibraryTest
+          --tests com.reivex.browser.downloads.BrowserP0NavigationTest
+          --tests com.reivex.browser.dashboard.DashboardLayoutTest
+          --tests 'com.reivex.browser.projects.*'
 
       - name: Build ReiVex release APK
         if: steps.signing_mode.outputs.mode != 'debug_preview'
@@ -176,7 +186,8 @@ jobs:
           echo "$badging" | grep -Fq "application-label:'ReiVex'"
           grep -Fq 'android:name="com.reivex.browser.downloads.DownloadBrowserActivity"' android/app/src/main/AndroidManifest.xml
           grep -Fq 'android:label="@string/app_name"' android/app/src/main/AndroidManifest.xml
-          grep -Fq 'android.intent.category.LAUNCHER' android/app/src/main/AndroidManifest.xml
+          bash scripts/verify_reivex_identity.sh
+          grep -Fq "launchable-activity: name='com.reivex.browser.dashboard.ReiVexHomeActivity'" <<< "$badging"
           if [[ "$REIVEX_APK_MODE" == "release" ]]; then
             signer="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
             actual="$(printf '%s\n' "$signer" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]')"

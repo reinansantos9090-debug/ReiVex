@@ -36,12 +36,23 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var url by mutableStateOf(initialUrl)
     var home by mutableStateOf(initialUrl.isBlank())
     var preview by mutableStateOf<Bitmap?>(null)
+    var favicon by mutableStateOf<Bitmap?>(null)
     var saved=Bundle()
     var scrollX=0;var scrollY=0
 }
 
 @Composable internal fun BrowserTabOverview(tabs:List<BrowserTab>,selected:String,onSelect:(BrowserTab)->Unit,
-    onClose:(BrowserTab)->Unit,onNew:()->Unit,onBack:()->Unit) {
+    onClose:(BrowserTab)->Unit,onNew:()->Unit,onBack:()->Unit,
+    onCloseAll:()->Unit, onReopen:()->Unit, canReopen:Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    var confirmCloseAll by remember { mutableStateOf(false) }
+    if (confirmCloseAll) AlertDialog(
+        onDismissRequest = { confirmCloseAll = false },
+        title = { Text("Fechar todas as guias?") },
+        text = { Text("O conteúdo e os formulários das páginas abertas serão descartados.") },
+        confirmButton = { TextButton(onClick = { confirmCloseAll = false; onCloseAll() }) { Text("Fechar todas") } },
+        dismissButton = { TextButton(onClick = { confirmCloseAll = false }) { Text("Cancelar") } },
+    )
     androidx.activity.compose.BackHandler(onBack=onBack)
     val dismissThreshold=with(LocalDensity.current) { 52.dp.toPx() }
     Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -49,6 +60,15 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=onBack){Icon(Icons.Filled.ArrowBack,"Voltar")}
                 Text("Guias (${tabs.size})",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                Box {
+                    IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
+                            onClick={menu=false;onReopen()})
+                        DropdownMenuItem(text={Text("Fechar todas as guias")},
+                            onClick={menu=false;confirmCloseAll=true})
+                    }
+                }
                 IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
                     Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
@@ -96,7 +116,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 Modifier.fillMaxWidth().height(28.dp),
                                 verticalAlignment=Alignment.CenterVertically,
                             ) {
-                                Icon(
+                                val favicon = tab.favicon
+                                if (favicon != null && !tab.home) Image(favicon.asImageBitmap(), null, Modifier.size(16.dp))
+                                else Icon(
                                     if(tab.home)Icons.Outlined.Home else Icons.Outlined.Language,
                                     contentDescription=null,
                                     modifier=Modifier.size(16.dp),

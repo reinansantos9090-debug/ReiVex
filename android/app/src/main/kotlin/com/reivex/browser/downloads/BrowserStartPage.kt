@@ -44,7 +44,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Local-only navigation list; there are no built-in/advertised shortcut sites. */
-internal data class BrowserStartLink(val url: String, val title: String)
+internal data class BrowserStartLink(
+    val url: String, val title: String, val visitedAtMillis: Long? = null,
+)
 
 internal class BrowserStartPageStore(context: Context) {
     private val prefs = context.getSharedPreferences("reivex.start_page", Context.MODE_PRIVATE)
@@ -80,10 +82,10 @@ internal class BrowserStartPageStore(context: Context) {
     fun recents(): List<BrowserStartLink> = read("recents")
     fun favorites(): List<BrowserStartLink> = read("favorites")
 
-    fun recordVisit(url: String, title: String) {
+    fun recordVisit(url: String, title: String, visitedAtMillis: Long = System.currentTimeMillis()) {
         if (!isWebUrl(url)) return
         val cleanTitle = title.trim().ifEmpty { Uri.parse(url).host.orEmpty() }.take(160)
-        val entries = listOf(BrowserStartLink(url, cleanTitle)) +
+        val entries = listOf(BrowserStartLink(url, cleanTitle, visitedAtMillis)) +
             recents().filterNot { it.url == url }
         write("recents", entries.take(40))
     }
@@ -100,13 +102,22 @@ internal class BrowserStartPageStore(context: Context) {
         write("favorites", result.take(40))
     }
 
+    fun updateFavorite(oldUrl: String, newUrl: String, title: String): Boolean {
+        val target = validatedBrowserPage(newUrl.trim()) ?: return false
+        val entries = favorites()
+        if (entries.none { it.url == oldUrl } || entries.any { it.url != oldUrl && it.url == target }) return false
+        val name = title.trim().ifBlank { Uri.parse(target).host.orEmpty() }.take(160)
+        write("favorites", entries.map { if (it.url == oldUrl) BrowserStartLink(target, name) else it })
+        return true
+    }
+
+    fun clearRecentsSince(earliest: Long) =
+        write("recents", recents().filter { it.visitedAtMillis == null || it.visitedAtMillis < earliest })
+
     fun removeRecent(url: String) = write("recents", recents().filterNot { it.url == url })
     fun clearRecents() = prefs.edit().remove("recents").apply()
 
-    private fun isWebUrl(url: String): Boolean = runCatching {
-        val uri = Uri.parse(url)
-        uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()
-    }.getOrDefault(false)
+    private fun isWebUrl(url: String): Boolean = validatedBrowserPage(url) != null
 
     private fun read(key: String): List<BrowserStartLink> = runCatching {
         val array = JSONArray(prefs.getString(key, "[]"))
@@ -115,7 +126,8 @@ internal class BrowserStartPageStore(context: Context) {
             val url = item.optString("url")
             if (!isWebUrl(url)) null else BrowserStartLink(
                 url = url,
-                title = item.optString("title").ifBlank { Uri.parse(url).host.orEmpty() }
+                title = item.optString("title").ifBlank { Uri.parse(url).host.orEmpty() },
+                visitedAtMillis = item.optLong("visitedAt", -1).takeIf { it >= 0 },
             )
         }
     }.getOrDefault(emptyList())
@@ -123,7 +135,9 @@ internal class BrowserStartPageStore(context: Context) {
     private fun write(key: String, entries: List<BrowserStartLink>) {
         val json = JSONArray()
         entries.forEach { link ->
-            json.put(JSONObject().put("url", link.url).put("title", link.title))
+            val item = JSONObject().put("url", link.url).put("title", link.title)
+            link.visitedAtMillis?.let { item.put("visitedAt", it) }
+            json.put(item)
         }
         prefs.edit().putString(key, json.toString()).apply()
     }

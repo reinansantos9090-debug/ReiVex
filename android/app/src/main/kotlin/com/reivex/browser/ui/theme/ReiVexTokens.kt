@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.sp
 object ReiVexTokens {
     object Colors {
         // ReiVex visual language: true AMOLED black canvas, minimal near-black surfaces,
-        // and one controlled electric-blue interaction accent. Keep semantic aliases here
+        // and one controlled violet interaction accent. Keep semantic aliases here
         // so Compose screens never need ad-hoc hex/RGB values.
         val background = Color(0xFF000000)
         val backgroundSecondary = Color(0xFF030303)
@@ -33,13 +33,13 @@ object ReiVexTokens {
         val playerControl = Color(0xFFFFFFFF)
         val playerScrim = Color(0xFF000000)
 
-        val primary = Color(0xFF2579FF)
+        val primary = Color(0xFF7043D8)
         val primaryContainer = surfaceRaised
         val onPrimary = Color(0xFFFFFFFF)
         val onPrimaryContainer = Color(0xFFFFFFFF)
         val active = primary
-        val focus = Color(0xFF6AA3FF)
-        val pressed = Color(0xFF1E61C7)
+        val focus = Color(0xFFBAA2FF)
+        val pressed = Color(0xFF5831B2)
 
         val secondary = Color(0xFFB3B3B3)
         val secondaryContainer = surfaceVariant
@@ -96,8 +96,8 @@ object ReiVexTokens {
 
         val inverseSurface = Color(0xFFECECEC)
         val inverseOnSurface = Color(0xFF1A1A1A)
-        val inversePrimary = Color(0xFF2579FF)
-        val lightPrimary = Color(0xFF2563C7)
+        val inversePrimary = Color(0xFF7043D8)
+        val lightPrimary = Color(0xFF5C35BA)
         val lightOnPrimary = Color(0xFFFFFFFF)
         val lightPrimaryContainer = Color(0xFFE8E8EA)
         val lightOnPrimaryContainer = Color(0xFF17191C)
