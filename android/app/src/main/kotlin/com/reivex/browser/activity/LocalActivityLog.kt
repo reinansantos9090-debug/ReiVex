@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /** Best-effort timeline entries must not change the outcome of a domain operation. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 internal object LocalActivityLog {
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 

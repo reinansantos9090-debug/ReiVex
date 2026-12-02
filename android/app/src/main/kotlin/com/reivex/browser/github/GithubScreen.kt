@@ -1,5 +1,7 @@
 package com.reivex.browser.github
 
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
@@ -94,6 +96,7 @@ private data class GithubEdit(
 fun GithubScreen(
     onBack: () -> Unit,
     clientId: String = stringResource(R.string.reivex_github_app_client_id),
+    projectRepository: String? = null,
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -104,10 +107,20 @@ fun GithubScreen(
     var account by remember(session) { mutableStateOf<GithubAccount?>(null) }
     var stack by remember(session) { mutableStateOf(emptyList<GithubView>()) }
     var deviceCode by remember(session) { mutableStateOf<GithubDeviceCode?>(null) }
+    val repoPrefs = remember(context) { context.applicationContext.getSharedPreferences("reivex_github_public", 0) }
+    var publicLinks by remember(repoPrefs) {
+        mutableStateOf(repoPrefs.getStringSet("repositories", emptySet()).orEmpty()
+            .mapNotNull { GithubRepo.parse(it) }.sortedBy { it.fullName.lowercase() }.take(50))
+    }
     var linked by remember(session) { mutableStateOf(emptyList<GithubRepo>()) }
+    fun updatePublic(repo: GithubRepo, add: Boolean) {
+        val previous = publicLinks.filterNot { it.fullName.equals(repo.fullName, ignoreCase = true) }
+        publicLinks = (if (add) listOf(repo) + previous else previous).take(50)
+        repoPrefs.edit().putStringSet("repositories", publicLinks.mapTo(mutableSetOf(), GithubRepo::fullName)).apply()
+    }
     var busy by remember(session) { mutableStateOf<Job?>(null) }
     var error by remember(session) { mutableStateOf<String?>(null) }
-    var manual by remember { mutableStateOf("") }
+    var manual by remember(projectRepository) { mutableStateOf(projectRepository.orEmpty()) }
     var compare by remember { mutableStateOf<GithubRepo?>(null) }
     var compareBase by remember { mutableStateOf("") }
     var compareHead by remember { mutableStateOf("") }
@@ -438,9 +451,17 @@ fun GithubScreen(
                 compareHead = ""
                 compare = repo
             },
-            GithubItem(if (repo in linked) "Desvincular da sessão" else "Vincular nesta sessão") {
-                val add = repo !in linked
-                linked = if (add) linked + repo else linked - repo
+            GithubItem(when {
+                value.optBoolean("private", true) -> if (repo in linked) "Desvincular da sessão" else "Vincular nesta sessão"
+                publicLinks.any { it.fullName.equals(repo.fullName, ignoreCase = true) } -> "Remover vínculo público"
+                else -> "Salvar vínculo público"
+            }) {
+                if (value.optBoolean("private", true)) {
+                    val add = repo !in linked
+                    linked = if (add) linked + repo else linked - repo
+                } else {
+                    updatePublic(repo, publicLinks.none { it.fullName.equals(repo.fullName, ignoreCase = true) })
+                }
                 error = null
                 stack = emptyList()
             },
@@ -530,6 +551,14 @@ fun GithubScreen(
                             GithubRepo.parse(manual)?.let { selected -> run { openRepo(selected) } }
                         }) { Text("Abrir repositório") }
                     }
+                    if (publicLinks.isNotEmpty()) item { Text("Repositórios públicos salvos") }
+                    items(publicLinks) { repo ->
+                        Row {
+                            TextButton(enabled = !isBusy, onClick = { run { openRepo(repo) } },
+                                modifier = Modifier.weight(1f)) { Text(repo.fullName) }
+                            TextButton(enabled = !isBusy, onClick = { updatePublic(repo, false) }) { Text("Remover") }
+                        }
+                    }
                     if (linked.isNotEmpty()) item { Text("Vinculados nesta sessão") }
                     items(linked) { repo ->
                         GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }), isBusy, ::launchWeb)
@@ -615,6 +644,7 @@ fun GithubScreen(
                     edit = null
                     run {
                         api.change(change.target, session.token(), change.method, validated)
+                        LocalActivityLog.record(context, ActivityKind.GITHUB, "GitHub confirmou: " + change.title)
                         stack = emptyList()
                         push(GithubView("Alteração enviada", listOf(GithubItem(change.title, change.repo.fullName))))
                     }
@@ -626,7 +656,7 @@ fun GithubScreen(
     if (disconnect) AlertDialog(
         onDismissRequest = { disconnect = false },
         title = { Text("Desconectar neste aparelho?") },
-        text = { Text("Isso remove a sessão e os vínculos locais. Para revogar a autorização, use as configurações da conta no GitHub.") },
+        text = { Text("Isso encerra a sessão e remove os vínculos privados temporários. Os vínculos públicos salvos permanecem. Para revogar a autorização, use as configurações da conta no GitHub.") },
         confirmButton = {
             TextButton(onClick = {
                 disconnect = false

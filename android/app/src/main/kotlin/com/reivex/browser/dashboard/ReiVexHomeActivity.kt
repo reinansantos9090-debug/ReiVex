@@ -97,6 +97,7 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
     var more by rememberSaveable { mutableStateOf(false) }
     var projectTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var entryTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var githubTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val backup = remember(context) { ProjectsPortableBackupSource(ProjectsStore.get(context)) }
     fun route(next: Destination) {
@@ -106,12 +107,20 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
             Destination.BROWSER -> openBrowser()
             else -> {
                 if (next == Destination.PROJECTS) { projectTarget = null; entryTarget = null }
+                if (next == Destination.GITHUB) githubTarget = null
                 destination = next
             }
         }
     }
     BackHandler(enabled = destination != Destination.HOME || more) {
-        if (more) more = false else destination = Destination.HOME
+        when {
+            more -> more = false
+            destination == Destination.GITHUB && githubTarget != null -> {
+                githubTarget = null
+                destination = Destination.PROJECTS
+            }
+            else -> destination = Destination.HOME
+        }
     }
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF080B12)) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -123,8 +132,19 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                         Destination.HOME -> Dashboard(
                             showInspector = hasInspector, go = ::route,
                         )
-                        Destination.PROJECTS -> ProjectsScreen(onBack = { route(Destination.HOME) }, initialProjectId = projectTarget, initialEntryId = entryTarget)
-                        Destination.GITHUB -> GithubScreen(onBack = { route(Destination.HOME) })
+                        Destination.PROJECTS -> ProjectsScreen(
+                            onBack = { route(Destination.HOME) }, initialProjectId = projectTarget, initialEntryId = entryTarget,
+                            onGitHub = { projectId, repository ->
+                                projectTarget = projectId; entryTarget = null
+                                githubTarget = repository; destination = Destination.GITHUB
+                            },
+                        )
+                        Destination.GITHUB -> GithubScreen(
+                            onBack = {
+                                if (githubTarget != null) { githubTarget = null; destination = Destination.PROJECTS }
+                                else route(Destination.HOME)
+                            }, projectRepository = githubTarget,
+                        )
                         Destination.ACTIVITY -> ActivityScreen(onBack = { route(Destination.HOME) })
                         Destination.UPDATES -> UpdatesScreen(onBack = { route(Destination.HOME) })
                         Destination.SEARCH -> ReiVexGlobalSearch(

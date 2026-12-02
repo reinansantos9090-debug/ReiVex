@@ -27,7 +27,12 @@ import kotlinx.coroutines.launch
 fun ProjectsScreen(onBack: () -> Unit) = ProjectsScreen(onBack, null, null)
 
 @Composable
-fun ProjectsScreen(onBack: () -> Unit, initialProjectId: String?, initialEntryId: String? = null) {
+fun ProjectsScreen(
+    onBack: () -> Unit,
+    initialProjectId: String?,
+    initialEntryId: String? = null,
+    onGitHub: ((String, String) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val store = remember(context.applicationContext) { ProjectsStore.get(context) }
     val projects by store.loadedProjects.collectAsState()
@@ -181,6 +186,10 @@ fun ProjectsScreen(onBack: () -> Unit, initialProjectId: String?, initialEntryId
                     FlowRow {
                         if (current.website.isNotBlank()) TextButton(onClick = { open(current.website) }) { Text("Site oficial") }
                         if (current.repository.isNotBlank()) TextButton(onClick = { open(current.repository) }) { Text("Repositório") }
+                        val github = com.reivex.browser.github.GithubRepo.projectLink(current.repository)
+                        if (github != null && onGitHub != null) TextButton(onClick = { onGitHub(current.id, github.fullName) }) {
+                            Text("Consultar no GitHub")
+                        }
                         TextButton(onClick = { perform({ store.save(current.copy(favorite = !current.favorite)) }) }) {
                             Text(if (current.favorite) "Remover favorito" else "Favoritar")
                         }

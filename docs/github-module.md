@@ -20,8 +20,7 @@ do Android Keystore em armazenamento privado excluído do backup. Quando a
 GitHub App emite tokens expirantes, a sessão usa refresh do Device Flow sem
 segredo. Desconectar apaga a chave e o arquivo local; para revogação remota,
 acesse Settings → Applications → Authorized GitHub Apps no próprio GitHub.
-Não há cache offline de dados privados; vínculos são mantidos somente enquanto
-a tela está aberta. Não conceda a terceiros o código de autorização.
+Não há cache offline do conteúdo de repositórios. Somente vínculos públicos escolhidos pelo usuário são persistidos, sem tokens; vínculos privados são temporários. O projeto pode encaminhar sua URL GitHub para consulta no próprio módulo. Não conceda a terceiros o código de autorização.
 
 As listas paginadas mostram próximas páginas quando apresentadas pelo GitHub.
 Compare aceita branches, tags e hashes e exibe o diff unificado quando disponível;

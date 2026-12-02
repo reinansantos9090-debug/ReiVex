@@ -25,6 +25,15 @@ internal data class GithubRepo(val owner: String, val name: String) {
     val fullName get() = "$owner/$name"
 
     companion object {
+        fun projectLink(value: String): GithubRepo? {
+            val url = value.trim().toHttpUrlOrNull() ?: return null
+            if (!url.isHttps || url.host != "github.com" || url.port != 443 ||
+                url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                url.query != null || url.fragment != null) return null
+            val parts = url.pathSegments.dropLastWhile(String::isEmpty)
+            if (parts.size != 2 || parts.any { '/' in it }) return null
+            return parse(parts[0] + "/" + parts[1].removeSuffix(".git"))
+        }
         fun parse(value: String): GithubRepo? {
             val parts = value.trim().split('/')
             if (parts.size != 2) return null

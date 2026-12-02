@@ -83,7 +83,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var privateOpen by mutableStateOf(false)
     private var popupSites by mutableStateOf<Set<String>>(emptySet())
 
-    private fun setPopupSites(sites: Set<String>) {
+    private fun savePopupSitePreferences(sites: Set<String>) {
         popupSites = sites
         searchPreferences.edit().putStringSet("popup_sites", sites).apply()
     }
@@ -759,7 +759,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     tab.permissionRevision++
                 },
                 onChange = { origin, allow ->
-                    setPopupSites(if (allow) (popupSites + origin).take(100).toSet() else popupSites - origin)
+                    savePopupSitePreferences(if (allow) (popupSites + origin).take(100).toSet() else popupSites - origin)
                 },
             )
         }

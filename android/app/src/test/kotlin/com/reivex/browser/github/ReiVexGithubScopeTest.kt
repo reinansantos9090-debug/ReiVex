@@ -14,6 +14,15 @@ class ReiVexGithubScopeTest {
             "me%2Fother/proj", "me/", "/proj").forEach { assertNull(it, GithubRepo.parse(it)) }
     }
 
+    @Test fun projectLinksOnlyAcceptFirstPartyRepositoryRoot() {
+        assertEquals("owner/project", GithubRepo.projectLink("https://github.com/owner/project.git")?.fullName)
+        assertEquals("owner/project", GithubRepo.projectLink("https://github.com/owner/project/")?.fullName)
+        listOf("http://github.com/owner/project", "https://github.com.evil.org/owner/project",
+            "https://github.com/owner/project/issues", "https://alice@github.com/owner/project",
+            "https://github.com/owner/project?token=secret", "https://github.com/owner/a%2Fb",
+            "https://github.com:8443/owner/project").forEach { assertNull(it, GithubRepo.projectLink(it)) }
+    }
+
     @Test fun refSegmentsDoNotCreateNewPaths() {
         val url = GithubUrls.api("repos", "me", "proj", "compare", "feat/foo...dev/bar")
         assertEquals(listOf("repos", "me", "proj", "compare", "feat/foo...dev/bar"), url.pathSegments)
