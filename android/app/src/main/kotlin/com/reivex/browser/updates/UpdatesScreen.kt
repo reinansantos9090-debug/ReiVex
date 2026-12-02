@@ -35,6 +35,7 @@ fun UpdatesScreen(onBack: () -> Unit) {
     var removing by rememberSaveable { mutableStateOf<String?>(null) }
     var detailSource by rememberSaveable { mutableStateOf<String?>(null) }
     var detailRelease by rememberSaveable { mutableStateOf<Long?>(null) }
+    var comparing by rememberSaveable { mutableStateOf(false) }
     var alerts by remember(context) { mutableStateOf(ReleaseNotifications.isEnabled(context)) }
     val scope = rememberCoroutineScope()
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -139,7 +140,9 @@ fun UpdatesScreen(onBack: () -> Unit) {
     }
     val visibleSource = statuses.firstOrNull { it.source.id == detailSource }
     val visibleRelease = visibleSource?.releases?.firstOrNull { it.id == detailRelease }
-    if (visibleSource != null && visibleRelease != null) {
+    if (visibleSource != null && visibleRelease != null && comparing) {
+        ReleaseComparisonDialog(visibleSource, visibleRelease) { comparing = false }
+    } else if (visibleSource != null && visibleRelease != null) {
         val source = visibleSource.source
         val release = visibleRelease
         var confirmInstallation by remember(release.id) { mutableStateOf(false) }
@@ -153,6 +156,8 @@ fun UpdatesScreen(onBack: () -> Unit) {
                     val comparison = compareReleaseTag(release.tag, source.knownTag)
                     if (comparison == TagRelation.UNCOMPARABLE) Text("Não foi possível comparar esta tag com a versão conhecida.")
                     Text(release.notes.ifBlank { "Sem notas de release." })
+                    if (visibleSource.releases.any { it.tag != release.tag })
+                        TextButton(onClick = { comparing = true }) { Text("Comparar com outra versão") }
                     if (release.assets.isNotEmpty()) Text("Arquivos publicados")
                     release.assets.forEach { Text("${it.name} · ${android.text.format.Formatter.formatFileSize(context, it.size)}") }
                     TextButton({ confirmInstallation = true }, enabled = !release.installationConfirmed && !busy) {

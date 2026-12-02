@@ -13,6 +13,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Real Android org.json is needed for payload construction, not the mockable SDK stubs.
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class ReiVexGithubWritesTest {
     @Test fun testsDispatchPreflightRejectsNestedAndCommentedTriggers() {
         assertTrue(GithubWriteFields.isManualWorkflow("name: build\non:\n  push:\n  workflow_dispatch:\n    inputs:\n      test:\n"))
