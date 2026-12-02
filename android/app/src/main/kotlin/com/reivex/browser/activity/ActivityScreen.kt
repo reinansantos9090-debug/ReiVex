@@ -26,6 +26,10 @@ fun ActivityScreen(onBack: () -> Unit) {
     var onlyUnread by rememberSaveable { mutableStateOf(false) }
     var newestFirst by rememberSaveable { mutableStateOf(true) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var showRecording by rememberSaveable { mutableStateOf(false) }
+    var pendingKinds by remember { mutableStateOf<Set<ActivityKind>?>(null) }
+    var error by remember { mutableStateOf(false) }
+    val enabledKinds by repository.enabledKinds.collectAsStateWithLifecycle()
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var filterOpen by remember { mutableStateOf(false) }
     val formatter = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
@@ -40,7 +44,10 @@ fun ActivityScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onBack) { Text("Voltar") }
-            TextButton({ confirmClear = true }, enabled = events.isNotEmpty()) { Text("Limpar") }
+            Row {
+                TextButton({ pendingKinds = enabledKinds; showRecording = true; error = false }) { Text("Registro") }
+                TextButton({ confirmClear = true }, enabled = events.isNotEmpty()) { Text("Limpar") }
+            }
         }
         Text("Atividades", style = MaterialTheme.typography.headlineMedium)
         OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Buscar atividade") }, singleLine = true)
@@ -80,6 +87,33 @@ fun ActivityScreen(onBack: () -> Unit) {
         }
     }
 
+    if (showRecording) AlertDialog(
+        onDismissRequest = { showRecording = false; pendingKinds = null },
+        title = { Text("O que registrar") },
+        text = {
+            Column {
+                Text("Estas opções afetam novos eventos. O histórico existente não será apagado.")
+                ActivityKind.entries.forEach { kind ->
+                    val chosen = pendingKinds ?: enabledKinds
+                    Row {
+                        Checkbox(kind in chosen, onCheckedChange = { enabled ->
+                            pendingKinds = if (enabled) chosen + kind else chosen - kind
+                        })
+                        Text(kind.label, modifier = Modifier.padding(top = 12.dp))
+                    }
+                }
+                if (error) Text("Não foi possível salvar a preferência.", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { TextButton({
+            val chosen = pendingKinds ?: enabledKinds
+            scope.launch {
+                if (repository.setRecording(chosen)) { showRecording = false; pendingKinds = null }
+                else error = true
+            }
+        }) { Text("Salvar") } },
+        dismissButton = { TextButton({ showRecording = false; pendingKinds = null }) { Text("Cancelar") } },
+    )
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false }, title = { Text("Limpar atividades?") },
         text = { Text("O histórico local será apagado. Seus downloads e projetos não serão alterados.") },

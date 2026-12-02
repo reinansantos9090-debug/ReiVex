@@ -24,5 +24,14 @@ class ActivityRepositoryTest {
         assertTrue(repository.observe().first().single().isRead)
         repository.clear()
         assertTrue(repository.observe().first().isEmpty())
+        assertTrue(repository.setRecording(setOf(ActivityKind.PROJECT)))
+        try {
+            assertFalse(repository.record(event))
+            assertTrue(repository.record(ActivityEvent("project:2:new", ActivityKind.PROJECT, "Projeto criado")))
+            assertEquals(ActivityKind.PROJECT, repository.observe().first().single().kind)
+        } finally {
+            repository.setRecording(ActivityKind.entries.toSet())
+            repository.clear()
+        }
     }
 }

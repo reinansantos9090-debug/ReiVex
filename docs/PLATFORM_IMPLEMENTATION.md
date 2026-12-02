@@ -33,3 +33,5 @@ As verificações no A15, assinatura estável e GitHub App real devem constar se
 - Os testes de Robolectric novos foram fixados numa versão de Android suportada pelo runner. O alvo do APK continua Android 36. Nenhum teste novo substitui a verificação de instalação, performance, navegação e privacidade no Galaxy A15.
 
 - O GitHub salva e remove vínculos públicos no dispositivo e recebe, a partir de Projetos, a URL de repositório já vinculada. Vínculos privados continuam só na sessão.
+
+Para validação em dispositivo, veja o [roteiro Galaxy A15](A15_TEST_PLAN.md). O registro de atividades oferece opt-out por categoria, sem apagar os eventos já existentes.

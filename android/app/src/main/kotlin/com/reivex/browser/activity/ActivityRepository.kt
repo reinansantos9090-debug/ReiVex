@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -36,6 +38,25 @@ class ActivityRepository private constructor(context: Context) {
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
     }
     private val version = MutableStateFlow(0L)
+    private val prefs = context.getSharedPreferences("reivex_activity_recording", Context.MODE_PRIVATE)
+    private val recording = MutableStateFlow(readRecording())
+    val enabledKinds = recording.asStateFlow()
+    private val writeLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun readRecording(): Set<ActivityKind> {
+        if (!prefs.contains("enabled")) return ActivityKind.entries.toSet()
+        val stored = prefs.getStringSet("enabled", emptySet()).orEmpty()
+        return ActivityKind.entries.filterTo(mutableSetOf()) { it.name in stored }
+    }
+
+    suspend fun setRecording(kinds: Set<ActivityKind>): Boolean = withContext(Dispatchers.IO) {
+        writeLock.withLock {
+            val copy = kinds.toSet()
+            val saved = prefs.edit().putStringSet("enabled", copy.mapTo(mutableSetOf()) { it.name }).commit()
+            if (saved) recording.value = copy
+            saved
+        }
+    }
 
     fun observe(): Flow<List<ActivityEvent>> = version.map {
         db.readableDatabase.query("events", null, null, null, null, null, "occurred DESC, event_key DESC", "1000").use { cursor ->
@@ -59,8 +80,17 @@ class ActivityRepository private constructor(context: Context) {
             put("occurred", event.occurredAt)
             put("is_read", if (event.isRead) 1 else 0)
         }
-        (db.writableDatabase.insertWithOnConflict("events", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L)
-            .also { if (it) version.update { value -> value + 1 } }
+        writeLock.withLock {
+            if (event.kind !in recording.value) return@withLock false
+            val database = db.writableDatabase
+            val row = database.insertWithOnConflict("events", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            if (row == -1L) return@withLock false
+            if (row % 64L == 0L) database.execSQL(
+                "DELETE FROM events WHERE event_key IN (SELECT event_key FROM events ORDER BY occurred DESC, event_key DESC LIMIT -1 OFFSET 1024)"
+            )
+            version.update { it + 1 }
+            true
+        }
     }
 
     suspend fun markRead(key: String) = withContext(Dispatchers.IO) {
