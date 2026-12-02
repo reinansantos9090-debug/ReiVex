@@ -20,6 +20,7 @@ import java.security.MessageDigest
 /** Single transfer runner shared by UIDT and WorkManager; never two writers for a partial. */
 class DownloadEngine(private val context: Context) {
     private val store=DownloadStore(context)
+    private val limiter=DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() }
     suspend fun run(onProgress: (String)->Unit, budgetMs: Long = Long.MAX_VALUE): Boolean = withContext(Dispatchers.IO) {
         runner.lock()
         try {
@@ -30,20 +31,22 @@ class DownloadEngine(private val context: Context) {
             val started=android.os.SystemClock.elapsedRealtime()
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
+                val preferences=ReiVexPreferences(context)
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
                     val jobs=store.all()
-                    val wifiOnly=ReiVexPreferences(context).getPreference("downloads.wifi_only","false")=="true"
+                    limiter.setLimit(readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0")))
+                    val wifiOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val network=context.getSystemService(android.net.ConnectivityManager::class.java)
                     val allowed=!wifiOnly || network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true
                     if(!allowed) {
                         active.values.forEach {it.cancel()};active.values.joinAll();active.clear()
-                        if(jobs.none {it.state in DownloadState.pending})break
+                        if(jobs.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
                         onProgress("Aguardando Wi-Fi");delay(1000);continue
                     }
                     val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
-                    jobs.filter { it.id !in active && it.state in DownloadState.pending && it.json.optLong("nextAttempt")<=System.currentTimeMillis() }
-                        .sortedBy { it.json.optLong("created") }.take((limit-active.size).coerceAtLeast(0)).forEach { item ->
+                    jobs.filter { it.id !in active && it.state in DownloadState.pending && downloadEligible(it.json.optLong("earliestStart"), it.json.optLong("nextAttempt"), System.currentTimeMillis()) }
+                        .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
                             active[item.id]=launch { transfer(item.id) }
                         }
                     if(active.isEmpty() && jobs.none { it.state in DownloadState.pending }) break
@@ -52,7 +55,7 @@ class DownloadEngine(private val context: Context) {
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
                     if(active.isEmpty() && jobs.none {
                         it.state in DownloadState.pending &&
-                            it.json.optLong("nextAttempt")<=System.currentTimeMillis()
+                            downloadEligible(it.json.optLong("earliestStart"), it.json.optLong("nextAttempt"), System.currentTimeMillis())
                     }) break
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
                     delay(1000)
@@ -60,15 +63,15 @@ class DownloadEngine(private val context: Context) {
                 active.values.forEach { it.cancel() }
                 active.values.joinAll()
             }
-            store.all().any { it.state in DownloadState.pending }
+            store.all().any { it.state in DownloadState.pending &&
+                it.json.optLong("earliestStart") <= System.currentTimeMillis() }
         } finally { try {DownloadSnapshots.refresh(context);runCatching {DownloadScheduling.publish(context)}} finally {runner.unlock()} }
     }
     private suspend fun transfer(id: String) {
         var connection: HttpURLConnection?=null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         try {
-            var item=store.get(id) ?: return
-            if(item.state !in DownloadState.pending) return
+            var item=store.claimPending(id, System.currentTimeMillis()) ?: return
             val target=DownloadTransferFile(context,store,id)
             target.prepare()
             val file=store.partial(id) // Only used for previously started legacy transfers.
@@ -94,7 +97,6 @@ class DownloadEngine(private val context: Context) {
             val hls=item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true)
             val dash=item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true)
             if(resume>0 && validator==null && !hls && !dash) { restart(id,target); resume=0 }
-            store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","DOWNLOADING").put("message","") }
             if(!isDownloading(id)) return
             if(hls) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
@@ -224,7 +226,7 @@ class DownloadEngine(private val context: Context) {
                 newValidator?.startsWith("\"")==true && connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {
                 connection.disconnect(); connection=null
                 try {
-                    if(DownloadRanges.receive(context,store,id,secret.getString("url"),requestHeaders,target,resume,total,newValidator,connections)) verifyAndSave(id,target)
+                    if(DownloadRanges.receive(context,store,id,secret.getString("url"),requestHeaders,target,resume,total,newValidator,connections,limiter)) verifyAndSave(id,target)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) {throw rejected}
                 catch(_: DownloadRanges.Paused) { return }
@@ -244,8 +246,9 @@ class DownloadEngine(private val context: Context) {
                             checkedAt=controlNow
                             if(!isDownloading(id)) { output.sync(); store.mutate(id) { it.put("bytes",count) }; return }
                         }
-                        val read=input.read(buffer)
+                        val read=input.read(buffer, 0, limiter.readSize(buffer.size))
                         if(read<0) break
+                        limiter.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
@@ -328,7 +331,9 @@ class DownloadEngine(private val context: Context) {
             // invalid destinations and rejected captured media are terminal.
             val retryable=error is IOException && error !is PermanentFailure &&
                 error !is DownloadCaptureGuard.Rejected
-            val permanent=error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
+            val retryLimit = readDownloadRetryLimit(ReiVexPreferences(context).getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
+            val exhausted = retryable && retryLimit > 0 && attempts > retryLimit
+            val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
                 error is SecurityException || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
             store.mutate(id) {
@@ -343,14 +348,15 @@ class DownloadEngine(private val context: Context) {
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message
                         is SecurityException -> "Permissão de destino indisponível. Escolha novamente a pasta."
-                        else -> if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
+                        else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
+                        else if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
                         else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                     })
             }
         } finally { connection?.disconnect() }
     }
     private suspend fun receiveHls(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile): Boolean = try {
-        DownloadHls(context,store).receive(id,url,headers,target)
+        DownloadHls(context,store).receive(id,url,headers,target,limiter)
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"

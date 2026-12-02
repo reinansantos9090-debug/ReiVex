@@ -97,7 +97,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             return Playlist(segments,init,duration,initSpan)
         }
     }
-    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile): Boolean {
+    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, limiter: DownloadGlobalLimiter): Boolean {
         suspend fun fetch(link: String,max: Int,span:ByteSpan?=null): ByteArray =
             withContext(Dispatchers.IO) {
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
@@ -117,7 +117,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 c.inputStream.use { input ->
                     val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(64*1024)
                     while(true) { currentCoroutineContext().ensureActive(); if(store.get(id)?.state !in DownloadState.pending) throw Paused()
-                        val n=input.read(buffer); if(n<0)break; require(out.size().toLong()+n<=max) {"Parte da playlist excede o limite seguro"}; out.write(buffer,0,n) }
+                        val n=input.read(buffer,0,limiter.readSize(buffer.size)); if(n<0)break; limiter.consume(n); require(out.size().toLong()+n<=max) {"Parte da playlist excede o limite seguro"}; out.write(buffer,0,n) }
                     val result=out.toByteArray()
                     require(span==null || result.size.toLong()==span.length) {
                         "Faixa HLS incompleta"
@@ -260,8 +260,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 while(true) {
                                     currentCoroutineContext().ensureActive()
                                     if(store.get(id)?.state!="DOWNLOADING") throw Paused()
-                                    val n=input.read(buffer)
+                                    val n=input.read(buffer,0,limiter.readSize(buffer.size))
                                     if(n<0)break
+                                    limiter.consume(n)
                                     require(received<=1024L*1024*1024) {"Segmento excede o limite seguro"}
                                     tsIntegrity?.accept(buffer,0,n)
                                     out.write(buffer,0,n)

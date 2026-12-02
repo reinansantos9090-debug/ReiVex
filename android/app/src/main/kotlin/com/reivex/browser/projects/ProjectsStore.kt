@@ -1,5 +1,7 @@
 package com.reivex.browser.projects
 
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -9,6 +11,7 @@ import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +41,9 @@ data class Project(
     val favorite: Boolean = false,
     val archived: Boolean = false,
     val created: Long = System.currentTimeMillis(),
+    val tags: List<String> = emptyList(),
+    val priority: Priority = Priority.NORMAL,
+    val sortOrder: Int = 0,
 )
 
 enum class EntryKind(val label: String) { TASK("Tarefa"), NOTE("Anotação"), DOC("Documento"), LINK("Link") }
@@ -57,9 +63,42 @@ data class ProjectEntry(
     val status: TaskStatus = TaskStatus.TODO,
     val deadline: String = "",
     val created: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null,
 )
 
 data class ProjectSummary(val total: Int, val active: Int, val archived: Int, val pendingTasks: Int)
+
+enum class ProjectSort(val label: String) { RECENT("Recentes"), NAME("Nome"), PRIORITY("Prioridade"), CUSTOM("Personalizada") }
+
+data class SavedProjectFilter(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val query: String = "",
+    val view: String = "Ativos",
+    val category: String = "",
+    val tag: String = "",
+    val order: ProjectSort = ProjectSort.RECENT,
+)
+data class ProjectsBackup(
+    val projects: List<Project>,
+    val entries: List<ProjectEntry>,
+    val filters: List<SavedProjectFilter>,
+)
+data class ProjectSearchHit(val projectId: String, val entryId: String?, val title: String, val description: String, val kind: EntryKind?)
+internal val projectViews = listOf("Ativos", "Arquivados", "Favoritos", "Todos")
+
+private fun validateProject(p: Project) {
+    require(p.id.isNotBlank() && p.name.isNotBlank() && validProjectUrl(p.website) && validProjectUrl(p.repository))
+    require(p.tags.size <= 32 && p.tags.all { it.isNotBlank() && it.length <= 50 } && p.sortOrder in 0..999999)
+}
+private fun validateEntry(e: ProjectEntry) {
+    require(e.id.isNotBlank() && e.title.isNotBlank() && validProjectUrl(e.url) && validDeadline(e.deadline))
+    require(e.kind != EntryKind.LINK || e.url.isNotBlank())
+    require(e.completedAt == null || (e.kind == EntryKind.TASK && e.status == TaskStatus.DONE && e.completedAt >= e.created))
+}
+private fun validateFilter(f: SavedProjectFilter) {
+    require(f.id.isNotBlank() && f.name.isNotBlank() && f.name.length <= 80 && f.view in projectViews)
+}
 
 fun validProjectUrl(value: String): Boolean = value.isBlank() || runCatching {
     val uri = URI(value.trim())
@@ -70,40 +109,43 @@ fun validDeadline(value: String): Boolean = value.isBlank() || runCatching {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(value) != null
 }.getOrDefault(false)
 
-internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, 1) {
+internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("""CREATE TABLE project (
-            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL,
-            language TEXT NOT NULL, technology TEXT NOT NULL, repository TEXT NOT NULL, website TEXT NOT NULL,
-            version TEXT NOT NULL, status TEXT NOT NULL, icon TEXT NOT NULL,
-            favorite INTEGER NOT NULL, archived INTEGER NOT NULL, created INTEGER NOT NULL
-        )""")
-        db.execSQL("""CREATE TABLE project_entry (
-            id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-            kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, url TEXT NOT NULL, priority TEXT NOT NULL,
-            status TEXT NOT NULL, deadline TEXT NOT NULL, created INTEGER NOT NULL
-        )""")
-        db.execSQL("CREATE INDEX project_entry_parent ON project_entry(project_id, created)")
+        createVersionOne(db)
+        migrateToVersionTwo(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Missing Projects database migration $oldVersion → $newVersion")
+        check(oldVersion == 1 && newVersion == 2) { "Missing Projects migration $oldVersion → $newVersion" }
+        migrateToVersionTwo(db)
+    }
+
+    private fun migrateToVersionTwo(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE project ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+        db.execSQL("ALTER TABLE project ADD COLUMN priority TEXT NOT NULL DEFAULT 'NORMAL'")
+        db.execSQL("ALTER TABLE project ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE project_entry ADD COLUMN completed_at INTEGER")
+        db.execSQL("""CREATE TABLE project_filter (
+            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, view TEXT NOT NULL,
+            category TEXT NOT NULL, tag TEXT NOT NULL, sort_order TEXT NOT NULL
+        )""")
     }
 
     fun projects(): List<Project> = readableDatabase.rawQuery(
         "SELECT * FROM project ORDER BY created DESC, id", null
     ).use { c -> buildList { while (c.moveToNext()) add(c.toProject()) } }
 
-    fun entries(projectId: String): List<ProjectEntry> = readableDatabase.rawQuery(
-        "SELECT * FROM project_entry WHERE project_id = ? ORDER BY created DESC, id", arrayOf(projectId)
+    fun entries(projectId: String? = null): List<ProjectEntry> = readableDatabase.query(
+        "project_entry", null, projectId?.let { "project_id = ?" }, projectId?.let { arrayOf(it) },
+        null, null, "created DESC, id"
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(ProjectEntry(
                 c.string("id"), c.string("project_id"), EntryKind.valueOf(c.string("kind")),
                 c.string("title"), c.string("body"), c.string("url"), Priority.valueOf(c.string("priority")),
-                TaskStatus.valueOf(c.string("status")), c.string("deadline"), c.number("created")
+                TaskStatus.valueOf(c.string("status")), c.string("deadline"), c.number("created"), c.nullNumber("completed_at")
             ))
         }
     }
@@ -117,27 +159,102 @@ internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NA
     ).use { c -> c.moveToFirst(); ProjectSummary(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3)) }
 
     fun save(project: Project) {
-        require(project.name.isNotBlank() && validProjectUrl(project.website) && validProjectUrl(project.repository))
+        validateProject(project)
         val values = ContentValues().apply {
             put("id", project.id); put("name", project.name.trim()); put("description", project.description)
             put("category", project.category.trim()); put("language", project.language); put("technology", project.technology)
             put("repository", project.repository.trim()); put("website", project.website.trim()); put("version", project.version)
             put("status", project.status); put("icon", project.icon); put("favorite", project.favorite)
             put("archived", project.archived); put("created", project.created)
+            put("tags", JSONArray(project.tags).toString()); put("priority", project.priority.name); put("sort_order", project.sortOrder)
         }
         upsert("project", project.id, values)
     }
 
     fun save(entry: ProjectEntry) {
-        require(entry.title.isNotBlank() && validProjectUrl(entry.url) && validDeadline(entry.deadline))
-        require(entry.kind != EntryKind.LINK || entry.url.isNotBlank())
+        validateEntry(entry)
         val values = ContentValues().apply {
             put("id", entry.id); put("project_id", entry.projectId); put("kind", entry.kind.name)
             put("title", entry.title.trim()); put("body", entry.body); put("url", entry.url.trim())
             put("priority", entry.priority.name); put("status", entry.status.name)
             put("deadline", entry.deadline); put("created", entry.created)
+            put("completed_at", entry.completedAt)
         }
         upsert("project_entry", entry.id, values)
+    }
+
+    fun filters(): List<SavedProjectFilter> = readableDatabase.rawQuery(
+        "SELECT * FROM project_filter ORDER BY name COLLATE NOCASE, id", null
+    ).use { c ->
+        buildList { while (c.moveToNext()) add(SavedProjectFilter(
+            c.string("id"), c.string("name"), c.string("query"), c.string("view"),
+            c.string("category"), c.string("tag"), ProjectSort.valueOf(c.string("sort_order"))
+        )) }
+    }
+
+    fun save(filter: SavedProjectFilter) {
+        validateFilter(filter)
+        val values = ContentValues().apply {
+            put("id", filter.id); put("name", filter.name.trim()); put("query", filter.query)
+            put("view", filter.view); put("category", filter.category); put("tag", filter.tag)
+            put("sort_order", filter.order.name)
+        }
+        upsert("project_filter", filter.id, values)
+    }
+
+    fun deleteFilter(id: String) { writableDatabase.delete("project_filter", "id = ?", arrayOf(id)) }
+
+    fun search(query: String, limit: Int = 30): List<ProjectSearchHit> {
+        val clean = query.trim().take(160)
+        if (clean.isEmpty()) return emptyList()
+        // Escape LIKE metacharacters; args remain bound and only a small result window is returned.
+        val term = "%" + clean.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        return readableDatabase.rawQuery(
+            """SELECT project_id, entry_id, title, detail, kind FROM (
+                SELECT id AS project_id, NULL AS entry_id, name AS title, substr(description, 1, 200) AS detail,
+                       NULL AS kind, created FROM project
+                WHERE name LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!' OR category LIKE ? ESCAPE '!'
+                   OR language LIKE ? ESCAPE '!' OR technology LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!'
+                UNION ALL
+                SELECT e.project_id, e.id, e.title, p.name, e.kind, e.created FROM project_entry e
+                    JOIN project p ON p.id = e.project_id
+                WHERE e.title LIKE ? ESCAPE '!' OR e.body LIKE ? ESCAPE '!'
+            ) ORDER BY created DESC, project_id, entry_id LIMIT ?""",
+            Array(9) { if (it == 8) limit.coerceIn(1, 100).toString() else term },
+        ).use { c -> buildList {
+            while (c.moveToNext()) add(ProjectSearchHit(c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                c.getString(4)?.let { EntryKind.valueOf(it) }))
+        } }
+    }
+
+    fun snapshot(): ProjectsBackup = transaction { ProjectsBackup(projects(), entries(), filters()) }
+
+    fun updateBackup(transform: (ProjectsBackup) -> ProjectsBackup) = transaction {
+        restore(transform(ProjectsBackup(projects(), entries(), filters())))
+    }
+
+    fun restore(value: ProjectsBackup) {
+        require(value.projects.size <= 10000 && value.entries.size <= 100000 && value.filters.size <= 1000)
+        val ids = value.projects.map { it.id }.toHashSet()
+        require(ids.size == value.projects.size && value.entries.map { it.id }.toSet().size == value.entries.size &&
+            value.filters.map { it.id }.toSet().size == value.filters.size && value.entries.all { it.projectId in ids })
+        value.projects.forEach(::validateProject)
+        value.entries.forEach(::validateEntry)
+        value.filters.forEach(::validateFilter)
+        transaction {
+            writableDatabase.delete("project", null, null)
+            writableDatabase.delete("project_filter", null, null)
+            value.projects.forEach(::save)
+            value.entries.forEach(::save)
+            value.filters.forEach(::save)
+        }
+    }
+
+    private fun <T> transaction(action: () -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { return action().also { db.setTransactionSuccessful() } }
+        finally { db.endTransaction() }
     }
 
     // INSERT OR REPLACE would delete the parent and cascade to its entries.
@@ -156,21 +273,44 @@ internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NA
     private fun Cursor.toProject(): Project = Project(
         string("id"), string("name"), string("description"), string("category"), string("language"),
         string("technology"), string("repository"), string("website"), string("version"), string("status"),
-        string("icon"), number("favorite") != 0L, number("archived") != 0L, number("created")
+        string("icon"), number("favorite") != 0L, number("archived") != 0L, number("created"),
+        JSONArray(string("tags")).let { array -> List(array.length()) { array.getString(it) } },
+        Priority.valueOf(string("priority")), number("sort_order").toInt()
     )
     private fun Cursor.string(column: String) = getString(getColumnIndexOrThrow(column))
     private fun Cursor.number(column: String) = getLong(getColumnIndexOrThrow(column))
 
-    companion object { const val NAME = "reivex_projects.db" }
+    private fun Cursor.nullNumber(column: String): Long? = getColumnIndexOrThrow(column).let { if (isNull(it)) null else getLong(it) }
+
+    companion object {
+        const val NAME = "reivex_projects.db"
+        internal fun createVersionOne(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE project (
+                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL,
+                language TEXT NOT NULL, technology TEXT NOT NULL, repository TEXT NOT NULL, website TEXT NOT NULL,
+                version TEXT NOT NULL, status TEXT NOT NULL, icon TEXT NOT NULL,
+                favorite INTEGER NOT NULL, archived INTEGER NOT NULL, created INTEGER NOT NULL
+            )""")
+            db.execSQL("""CREATE TABLE project_entry (
+                id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, url TEXT NOT NULL, priority TEXT NOT NULL,
+                status TEXT NOT NULL, deadline TEXT NOT NULL, created INTEGER NOT NULL
+            )""")
+            db.execSQL("CREATE INDEX project_entry_parent ON project_entry(project_id, created)")
+        }
+    }
 }
 
 class ProjectsStore private constructor(context: Context) {
-    private val db = ProjectsDatabase(context.applicationContext)
+    private val app = context.applicationContext
+    private val db = ProjectsDatabase(app)
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val records = MutableStateFlow<ProjectsSnapshot?>(null)
     private val readError = MutableStateFlow(false)
     val loadFailed = readError.asStateFlow()
+    private val savedFilters = MutableStateFlow<List<SavedProjectFilter>>(emptyList())
+    val filters = savedFilters.asStateFlow()
     val summaries: StateFlow<ProjectSummary?> = records.map { it?.summary }
         .stateIn(scope, SharingStarted.Eagerly, null)
     val loadedProjects: StateFlow<List<Project>?> = records.map { it?.projects }
@@ -195,8 +335,41 @@ class ProjectsStore private constructor(context: Context) {
         withContext(Dispatchers.IO) { mutex.withLock { db.entries(projectId) } }
     }
 
-    suspend fun save(project: Project) = change { db.save(project) }
-    suspend fun save(entry: ProjectEntry) = change { db.save(entry) }
+    suspend fun save(project: Project) = change {
+        val previous = records.value?.projects?.firstOrNull { it.id == project.id }
+        db.save(project)
+        val title = when {
+            previous == null -> "Projeto criado"
+            !previous.archived && project.archived -> "Projeto arquivado"
+            else -> "Projeto editado"
+        }
+        LocalActivityLog.record(app, ActivityKind.PROJECT, title)
+    }
+    suspend fun save(entry: ProjectEntry) = change {
+        val done = entry.kind == EntryKind.TASK && entry.status == TaskStatus.DONE
+        val previous = db.entries(entry.projectId).firstOrNull { it.id == entry.id }
+        val timestamp = if (done) {
+            if (previous?.status == TaskStatus.DONE) previous.completedAt
+            else maxOf(System.currentTimeMillis(), entry.created)
+        } else null
+        db.save(entry.copy(completedAt = timestamp))
+        val title = when {
+            done && previous?.status != TaskStatus.DONE -> "Tarefa concluída"
+            entry.kind == EntryKind.TASK && previous == null -> "Tarefa criada"
+            entry.kind == EntryKind.DOC || entry.kind == EntryKind.NOTE -> "Documentação atualizada"
+            else -> null
+        }
+        if (title != null) LocalActivityLog.record(app, ActivityKind.PROJECT, title)
+    }
+    suspend fun save(filter: SavedProjectFilter) = change { db.save(filter) }
+    suspend fun deleteFilter(id: String) = change { db.deleteFilter(id) }
+
+    suspend fun search(query: String, limit: Int = 30) = withContext(Dispatchers.IO) {
+        mutex.withLock { db.search(query, limit) }
+    }
+    suspend fun exportSnapshot() = withContext(Dispatchers.IO) { mutex.withLock { db.snapshot() } }
+    suspend fun restoreSnapshot(snapshot: ProjectsBackup) = change { db.restore(snapshot) }
+    suspend fun updateBackup(transform: (ProjectsBackup) -> ProjectsBackup) = change { db.updateBackup(transform) }
     suspend fun deleteProject(id: String) = change { db.deleteProject(id) }
     suspend fun deleteEntry(id: String) = change { db.deleteEntry(id) }
     private suspend fun change(action: () -> Unit) = withContext(Dispatchers.IO) {
@@ -205,6 +378,7 @@ class ProjectsStore private constructor(context: Context) {
 
     private fun publish() {
         records.value = ProjectsSnapshot(db.projects(), db.summary())
+        savedFilters.value = db.filters()
         revision.value += 1
         readError.value = false
     }

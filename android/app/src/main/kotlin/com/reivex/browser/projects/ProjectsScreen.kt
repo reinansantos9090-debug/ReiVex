@@ -24,18 +24,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
-fun ProjectsScreen(onBack: () -> Unit) {
+fun ProjectsScreen(onBack: () -> Unit) = ProjectsScreen(onBack, null, null)
+
+@Composable
+fun ProjectsScreen(onBack: () -> Unit, initialProjectId: String?, initialEntryId: String? = null) {
     val context = LocalContext.current
     val store = remember(context.applicationContext) { ProjectsStore.get(context) }
     val projects by store.loadedProjects.collectAsState()
     val loadFailed by store.loadFailed.collectAsState()
+    val savedFilters by store.filters.collectAsState()
     val scope = rememberCoroutineScope()
     val links = LocalUriHandler.current
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable(initialProjectId) { mutableStateOf(initialProjectId) }
+    var focusedEntry by rememberSaveable(initialEntryId) { mutableStateOf(initialEntryId) }
     var query by rememberSaveable { mutableStateOf("") }
     var view by rememberSaveable { mutableStateOf("Ativos") }
-    var category by rememberSaveable { mutableStateOf("Todas") }
-    var order by rememberSaveable { mutableStateOf("Recentes") }
+    var category by rememberSaveable { mutableStateOf("") }
+    var tag by rememberSaveable { mutableStateOf("") }
+    var order by rememberSaveable { mutableStateOf(ProjectSort.RECENT.name) }
+    var filterEditor by remember { mutableStateOf(false) }
     var entryQuery by rememberSaveable(selected) { mutableStateOf("") }
     var entryView by rememberSaveable(selected) { mutableStateOf("Todos") }
     var editProject by remember { mutableStateOf<Project?>(null) }
@@ -66,6 +73,13 @@ fun ProjectsScreen(onBack: () -> Unit) {
     BackHandler(selected != null) { selected = null }
 
     val current = projects?.firstOrNull { it.id == selected }
+    LaunchedEffect(projects, selected) {
+        if (selected != null && projects != null && current == null) {
+            selected = null
+            focusedEntry = null
+            message = "Este projeto não está disponível."
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = ::back) { Text("Voltar") }
@@ -80,7 +94,7 @@ fun ProjectsScreen(onBack: () -> Unit) {
             CircularProgressIndicator(Modifier.padding(16.dp))
         } else if (current == null) {
             val allProjects = projects.orEmpty()
-            val filtered = remember(allProjects, view, category, query, order) {
+            val filtered = remember(allProjects, view, category, tag, query, order) {
                 allProjects.asSequence()
                     .filter { when (view) {
                         "Ativos" -> !it.archived
@@ -88,27 +102,55 @@ fun ProjectsScreen(onBack: () -> Unit) {
                         "Favoritos" -> it.favorite
                         else -> true
                     } }
-                    .filter { category == "Todas" || it.category == category }
-                    .filter { p -> listOf(p.name, p.description, p.category, p.language, p.technology, p.repository, p.status)
+                    .filter { category.isEmpty() || it.category == category }
+                    .filter { tag.isEmpty() || tag in it.tags }
+                    .filter { p -> (listOf(p.name, p.description, p.category, p.language, p.technology, p.repository, p.status) + p.tags)
                         .any { it.contains(query.trim(), ignoreCase = true) } }
-                    .let { list -> if (order == "Nome") list.sortedBy { it.name.lowercase() } else list }
+                    .let { list -> when (ProjectSort.valueOf(order)) {
+                        ProjectSort.NAME -> list.sortedBy { it.name.lowercase() }
+                        ProjectSort.PRIORITY -> list.sortedByDescending { it.priority.ordinal }
+                        ProjectSort.CUSTOM -> list.sortedWith(compareBy<Project> { it.sortOrder }.thenBy { it.name.lowercase() })
+                        ProjectSort.RECENT -> list
+                    } }
                     .toList()
             }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Pesquisar projetos") }, singleLine = true)
             FlowRow {
-                Choice(view, listOf("Ativos", "Arquivados", "Favoritos", "Todos")) { view = it }
-                Choice(category, listOf("Todas") + allProjects.map { it.category }.filter { it.isNotBlank() && it != "Todas" }.distinct().sorted()) { category = it }
-                Choice(order, listOf("Recentes", "Nome")) { order = it }
+                Choice(view, projectViews) { view = it }
+                val categories = allProjects.map { it.category }.filter(String::isNotBlank).distinct().sorted()
+                Pick(if (category.isEmpty()) "Todas as categorias" else category,
+                    listOf("" to "Todas as categorias") + categories.map { it to it }) { category = it }
+                val tags = allProjects.flatMap(Project::tags).distinct().sorted()
+                Pick(if (tag.isEmpty()) "Todas as tags" else tag,
+                    listOf("" to "Todas as tags") + tags.map { it to it }) { tag = it }
+                Choice(ProjectSort.valueOf(order).label, ProjectSort.entries.map { it.label }) { selectedOrder ->
+                    order = ProjectSort.entries.first { it.label == selectedOrder }.name
+                }
+            }
+            FlowRow {
+                if (savedFilters.isNotEmpty()) {
+                    Pick("Filtros salvos", savedFilters.map { it.id to it.name }) { id ->
+                        val filter = savedFilters.firstOrNull { it.id == id } ?: return@Pick
+                        query = filter.query; view = filter.view; category = filter.category
+                        tag = filter.tag; order = filter.order.name
+                    }
+                    Pick("Excluir filtro", savedFilters.map { it.id to it.name }) { id ->
+                        confirmation = "Excluir este filtro salvo?" to { store.deleteFilter(id) }
+                    }
+                }
+                TextButton(onClick = { filterEditor = true }) { Text("Salvar filtro") }
             }
             if (filtered.isEmpty()) Text(if (allProjects.isEmpty()) "Nenhum projeto cadastrado." else "Nenhum projeto corresponde aos filtros.")
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = Project::id) { p ->
-                    Card(Modifier.fillMaxWidth().clickable { selected = p.id }) {
+                    Card(Modifier.fillMaxWidth().clickable { selected = p.id; focusedEntry = null }) {
                         Column(Modifier.padding(12.dp)) {
                             Text(listOf(p.icon, p.name).filter(String::isNotBlank).joinToString(" "), style = MaterialTheme.typography.titleMedium)
                             val info = listOf(p.category, p.version, p.status).filter(String::isNotBlank).joinToString(" · ")
                             if (info.isNotEmpty()) Text(info)
                             if (p.description.isNotBlank()) Text(p.description, maxLines = 2)
+                            Text("Prioridade: ${p.priority.label}")
+                            if (p.tags.isNotEmpty()) Text(p.tags.joinToString(" · "), maxLines = 1)
                         }
                     }
                 }
@@ -123,8 +165,10 @@ fun ProjectsScreen(onBack: () -> Unit) {
             val storedEntries = entries.orEmpty()
             val tasks = storedEntries.filter { it.kind == EntryKind.TASK }
             val filtered = storedEntries.filter {
-                (entryView == "Todos" || it.kind.label == entryView || (it.kind == EntryKind.TASK && it.status.label == entryView)) &&
-                    listOf(it.title, it.body, it.url).any { value -> value.contains(entryQuery.trim(), ignoreCase = true) }
+                val focus = focusedEntry
+                if (focus != null) it.id == focus else
+                    (entryView == "Todos" || it.kind.label == entryView || (it.kind == EntryKind.TASK && it.status.label == entryView)) &&
+                        listOf(it.title, it.body, it.url).any { value -> value.contains(entryQuery.trim(), ignoreCase = true) }
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
@@ -149,7 +193,9 @@ fun ProjectsScreen(onBack: () -> Unit) {
                                 { store.deleteProject(current.id); selected = null }
                         }) { Text("Excluir", color = MaterialTheme.colorScheme.error) }
                     }
-                    if (entries != null) Text("${tasks.count { it.status == TaskStatus.DONE }} de ${tasks.size} tarefas concluídas")
+                    if (current.tags.isNotEmpty()) Text(current.tags.joinToString(" · "))
+                    if (entries != null) TaskAnalytics(tasks)
+                    if (focusedEntry != null) TextButton(onClick = { focusedEntry = null }) { Text("Mostrar todos os itens") }
                     FlowRow {
                         EntryKind.entries.forEach { kind ->
                             TextButton(onClick = { editEntry = ProjectEntry(projectId = current.id, kind = kind) }) { Text("+ ${kind.label}") }
@@ -187,13 +233,26 @@ fun ProjectsScreen(onBack: () -> Unit) {
 
     editProject?.let { initial ->
         var value by remember(initial.id) { mutableStateOf(initial) }
+        var tagsText by remember(initial.id) { mutableStateOf(initial.tags.joinToString(", ")) }
+        var orderText by remember(initial.id) { mutableStateOf(initial.sortOrder.toString()) }
+        val tags = tagsText.split(',').map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }
+        val validTags = tags.size <= 32 && tags.none { it.length > 50 }
+        val position = orderText.toIntOrNull()?.takeIf { it in 0..999999 }
         EditDialog(if (projects.orEmpty().any { it.id == initial.id }) "Editar projeto" else "Novo projeto",
-            value.name.isNotBlank() && validProjectUrl(value.website) && validProjectUrl(value.repository),
-            running, { editProject = null }, { perform({ store.save(value) }, { selected = value.id; editProject = null }) }) {
+            value.name.isNotBlank() && validProjectUrl(value.website) && validProjectUrl(value.repository) && validTags && position != null,
+            running, { editProject = null }, {
+                perform({ store.save(value.copy(tags = tags, sortOrder = checkNotNull(position))) }, { selected = value.id; editProject = null })
+            }) {
             Field("Nome", value.name) { value = value.copy(name = it) }
             Field("Descrição", value.description, true) { value = value.copy(description = it) }
             Field("Ícone (texto ou emoji)", value.icon) { value = value.copy(icon = it.take(16)) }
             Field("Categoria", value.category) { value = value.copy(category = it) }
+            Field("Tags separadas por vírgula", tagsText, error = !validTags) { tagsText = it }
+            Field("Ordem personalizada (0–999999)", orderText, error = position == null) { orderText = it }
+            Text("Prioridade")
+            Choice(value.priority.label, Priority.entries.map { it.label }) { label ->
+                value = value.copy(priority = Priority.entries.first { it.label == label })
+            }
             Field("Linguagem", value.language) { value = value.copy(language = it) }
             Field("Tecnologia", value.technology) { value = value.copy(technology = it) }
             Field("URL do repositório", value.repository, error = !validProjectUrl(value.repository)) { value = value.copy(repository = it) }
@@ -221,6 +280,15 @@ fun ProjectsScreen(onBack: () -> Unit) {
         }
     }
 
+    if (filterEditor) {
+        var name by remember { mutableStateOf("") }
+        EditDialog("Salvar filtro atual", name.isNotBlank() && name.length <= 80, running, { filterEditor = false }, {
+            perform({ store.save(SavedProjectFilter(name = name, query = query, view = view,
+                category = category, tag = tag, order = ProjectSort.valueOf(order))) }, { filterEditor = false })
+        }) {
+            Field("Nome do filtro", name) { name = it }
+        }
+    }
     confirmation?.let { (question, action) ->
         AlertDialog(onDismissRequest = { if (!running) confirmation = null }, title = { Text(question) },
             confirmButton = { TextButton(enabled = !running, onClick = { perform(action) { confirmation = null } }) { Text("Confirmar") } },
@@ -233,15 +301,45 @@ fun ProjectsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Choice(selected: String, options: List<String>, change: (String) -> Unit) {
+private fun Choice(selected: String, options: List<String>, change: (String) -> Unit) =
+    Pick(selected, options.map { it to it }, change)
+
+@Composable
+private fun Pick(selected: String, options: List<Pair<String, String>>, change: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { expanded = true }) { Text("$selected ▾") }
         DropdownMenu(expanded, { expanded = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(text = { Text(option) }, onClick = { change(option); expanded = false })
+            options.forEach { (id, label) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { change(id); expanded = false })
             }
         }
+    }
+}
+
+@Composable
+private fun TaskAnalytics(tasks: List<ProjectEntry>) {
+    var period by rememberSaveable { mutableStateOf("Todo período") }
+    val visible = remember(tasks, period) {
+        val start = when (period) {
+            "Últimos 7 dias" -> System.currentTimeMillis() - 7 * 86_400_000L
+            "Últimos 30 dias" -> System.currentTimeMillis() - 30 * 86_400_000L
+            else -> null
+        }
+        if (start == null) tasks else tasks.filter { it.created >= start || (it.completedAt ?: Long.MIN_VALUE) >= start }
+    }
+    Text("Atividade das tarefas", style = MaterialTheme.typography.titleMedium)
+    Choice(period, listOf("Todo período", "Últimos 7 dias", "Últimos 30 dias")) { period = it }
+    if (visible.isEmpty()) {
+        Text("Nenhuma tarefa criada ou concluída no período.")
+        return
+    }
+    Text("Status atuais de tarefas criadas ou concluídas no período")
+    val counts = visible.groupingBy(ProjectEntry::status).eachCount()
+    TaskStatus.entries.forEach { status ->
+        val count = counts[status] ?: 0
+        Text("${status.label}: $count de ${visible.size}")
+        LinearProgressIndicator(progress = { count.toFloat() / visible.size }, modifier = Modifier.fillMaxWidth())
     }
 }
 

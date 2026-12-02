@@ -2,7 +2,9 @@ package com.reivex.browser.dashboard
 
 internal enum class DashboardCard(val id: String) {
     DOWNLOADS("downloads"),
-    PROJECTS("projects")
+    PROJECTS("projects"),
+    ACTIVITY("activity"),
+    UPDATES("updates")
 }
 
 internal data class DashboardLayout(

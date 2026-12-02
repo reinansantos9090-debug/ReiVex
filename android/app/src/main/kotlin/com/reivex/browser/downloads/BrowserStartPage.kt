@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -49,6 +51,7 @@ internal data class BrowserStartLink(
 )
 
 internal class BrowserStartPageStore(context: Context) {
+    private val app = context.applicationContext
     private val prefs = context.getSharedPreferences("reivex.start_page", Context.MODE_PRIVATE)
 
     private val iconDirectory = File(context.filesDir, "browser-favicons")
@@ -93,13 +96,15 @@ internal class BrowserStartPageStore(context: Context) {
     fun toggleFavorite(link: BrowserStartLink) {
         if (!isWebUrl(link.url)) return
         val current = favorites()
-        val result = if (current.any { it.url == link.url }) {
+        val removing = current.any { it.url == link.url }
+        val result = if (removing) {
             current.filterNot { it.url == link.url }
         } else {
             listOf(link.copy(title = link.title.trim().ifEmpty { Uri.parse(link.url).host.orEmpty() })) +
                 current
         }
         write("favorites", result.take(40))
+        LocalActivityLog.record(app, ActivityKind.BROWSER, if (removing) "Favorito removido" else "Favorito adicionado")
     }
 
     fun updateFavorite(oldUrl: String, newUrl: String, title: String): Boolean {
@@ -115,7 +120,10 @@ internal class BrowserStartPageStore(context: Context) {
         write("recents", recents().filter { it.visitedAtMillis == null || it.visitedAtMillis < earliest })
 
     fun removeRecent(url: String) = write("recents", recents().filterNot { it.url == url })
-    fun clearRecents() = prefs.edit().remove("recents").apply()
+    fun clearRecents() {
+        prefs.edit().remove("recents").apply()
+        LocalActivityLog.record(app, ActivityKind.BROWSER, "Histórico de navegação limpo")
+    }
 
     private fun isWebUrl(url: String): Boolean = validatedBrowserPage(url) != null
 

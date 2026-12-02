@@ -1,0 +1,656 @@
+package com.reivex.browser.github
+
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.reivex.browser.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
+import org.json.JSONObject
+import java.io.IOException
+
+private enum class GithubList(val title: String, val envelope: String? = null) {
+    INSTALLATIONS("Instalações", "installations"),
+    REPOS("Repositórios", "repositories"),
+    COMMITS("Commits"),
+    BRANCHES("Branches"),
+    PULLS("Pull requests"),
+    ISSUES("Issues"),
+    RELEASES("Releases"),
+    RUNS("Execuções do Actions", "workflow_runs"),
+    WORKFLOWS("Fluxos do Actions", "workflows"),
+    JOBS("Jobs", "jobs"),
+    REVIEWS("Revisões"),
+    COMMENTS("Comentários"),
+    CHECKS("Checks", "check_runs"),
+    FILES("Arquivos"),
+}
+
+private data class GithubItem(
+    val title: String,
+    val subtitle: String = "",
+    val url: String? = null,
+    val unwrapped: Boolean = false,
+    val action: (() -> Unit)? = null,
+)
+
+private data class GithubView(
+    val title: String,
+    val items: List<GithubItem>,
+    val next: (suspend () -> GithubView)? = null,
+    val actions: List<GithubItem> = emptyList(),
+)
+
+private data class GithubField(val name: String, val label: String, val max: Int, val optional: Boolean = false)
+
+private data class GithubEdit(
+    val title: String,
+    val target: HttpUrl,
+    val method: String,
+    val fields: JSONObject,
+    val input: String? = null,
+    val repo: GithubRepo,
+    val subject: String,
+    val form: List<GithubField> = emptyList(),
+    val note: String = "A alteração será enviada ao GitHub ao confirmar.",
+)
+
+@Composable
+fun GithubScreen(
+    onBack: () -> Unit,
+    clientId: String = stringResource(R.string.reivex_github_app_client_id),
+) {
+    val context = LocalContext.current
+    val uri = LocalUriHandler.current
+    val api = remember { GithubApi() }
+    val id = clientId.trim()
+    val session = remember(context.applicationContext, id) { GithubSession(context, id, api) }
+    val scope = rememberCoroutineScope()
+    var account by remember(session) { mutableStateOf<GithubAccount?>(null) }
+    var stack by remember(session) { mutableStateOf(emptyList<GithubView>()) }
+    var deviceCode by remember(session) { mutableStateOf<GithubDeviceCode?>(null) }
+    var linked by remember(session) { mutableStateOf(emptyList<GithubRepo>()) }
+    var busy by remember(session) { mutableStateOf<Job?>(null) }
+    var error by remember(session) { mutableStateOf<String?>(null) }
+    var manual by remember { mutableStateOf("") }
+    var compare by remember { mutableStateOf<GithubRepo?>(null) }
+    var compareBase by remember { mutableStateOf("") }
+    var compareHead by remember { mutableStateOf("") }
+    var edit by remember { mutableStateOf<GithubEdit?>(null) }
+    var input by remember { mutableStateOf("") }
+    var form by remember { mutableStateOf(emptyMap<String, String>()) }
+    var disconnect by remember { mutableStateOf(false) }
+    val isBusy = busy != null
+
+    fun reset() {
+        stack = emptyList()
+        linked = emptyList()
+        compare = null
+        edit = null
+    }
+
+    fun report(e: Exception) {
+        error = when (e) {
+            is GithubOAuthFailure, is GithubFailure -> e.message
+            is IOException -> "Falha de conexão com o GitHub. Verifique sua internet."
+            else -> "Não foi possível usar o GitHub. Tente novamente ou desconecte a conta deste aparelho."
+        }
+    }
+
+    fun run(task: suspend () -> Unit) {
+        if (busy != null) return
+        error = null
+        busy = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is GithubFailure && e.status == 401 && account != null) {
+                    try {
+                        session.disconnect()
+                        account = null
+                        reset()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        reset()
+                    }
+                }
+                report(e)
+            } finally {
+                deviceCode = null
+                busy = null
+            }
+        }
+        busy?.start()
+    }
+
+    fun back() {
+        if (isBusy) return
+        error = null
+        if (stack.isEmpty()) onBack() else stack = stack.dropLast(1)
+    }
+
+    fun push(view: GithubView) { stack = stack + view }
+
+    suspend fun token(): String? = if (account != null) session.token() else null
+
+    fun launchWeb(url: String) {
+        val safe = GithubUrls.web(url) ?: return
+        try { uri.openUri(safe) } catch (_: Exception) { error = "Nenhum navegador conseguiu abrir este link." }
+    }
+
+    fun GithubRepo.endpoint(vararg rest: String) = GithubUrls.api("repos", owner, name, *rest)
+
+    fun paginated(url: HttpUrl): HttpUrl =
+        url.newBuilder().setQueryParameter("per_page", "20").build()
+
+    fun describeFile(value: JSONObject): GithubItem {
+        val patch = value.optString("patch").takeIf { !value.isNull("patch") && it.isNotBlank() }
+        val summary = "${value.optString("status")} · +${value.optInt("additions")} / −${value.optInt("deletions")}"
+        return GithubItem(value.optString("filename"), summary) {
+            val clipped = patch?.take(24_000)
+            push(GithubView(
+                "Diff unificado",
+                listOf(GithubItem(value.optString("filename"), buildString {
+                    append(summary)
+                    append("\n\n")
+                    if (clipped == null) append("O GitHub não disponibilizou o patch. O arquivo pode ser binário ou grande.")
+                    else append("O GitHub pode limitar o patch retornado.\n\n").append(clipped)
+                    if (clipped != patch) append("\n\nPrévia limitada no ReiVex.")
+                }, value.optString("blob_url"), unwrapped = true))
+            ))
+        }
+    }
+
+    fun confirm(change: GithubEdit) { input = ""; form = emptyMap(); edit = change }
+
+    lateinit var list: suspend (HttpUrl, GithubList, GithubRepo?) -> GithubView
+    lateinit var openRepo: suspend (GithubRepo) -> Unit
+    list = { url, kind, repo ->
+        val page = api.page(url, token(), kind.envelope)
+        GithubView(
+            kind.title,
+            page.items.filterNot { kind == GithubList.ISSUES && it.has("pull_request") }.map { value ->
+                val number = value.optInt("number")
+                val web = value.optString("html_url")
+                val login = value.optJSONObject("user")?.optString("login").orEmpty()
+                when (kind) {
+                    GithubList.INSTALLATIONS -> GithubItem(
+                        value.optJSONObject("account")?.optString("login").orEmpty(),
+                        "Instalação ${value.optLong("id")}", web
+                    ) {
+                        run {
+                            push(list(paginated(GithubUrls.api(
+                                "user", "installations", value.getLong("id").toString(), "repositories"
+                            )), GithubList.REPOS, null))
+                        }
+                    }
+                    GithubList.REPOS -> GithubItem(value.optString("full_name"),
+                        if (value.optBoolean("private")) "Privado" else "Público", web
+                    ) {
+                        GithubRepo.parse(value.optString("full_name"))?.let { selected ->
+                            run { openRepo(selected) }
+                        }
+                    }
+                    GithubList.FILES -> describeFile(value)
+                    GithubList.BRANCHES -> {
+                        val name = value.getString("name")
+                        GithubItem(name, value.optJSONObject("commit")?.optString("sha").orEmpty()) {
+                            checkNotNull(repo)
+                            run {
+                                val source = paginated(repo.endpoint("commits")).newBuilder()
+                                    .addQueryParameter("sha", name).build()
+                                push(list(source, GithubList.COMMITS, repo).copy(title = "Commits · $name"))
+                            }
+                        }
+                    }
+                    GithubList.COMMITS -> {
+                        val sha = value.getString("sha")
+                        val commit = value.optJSONObject("commit")
+                        val author = commit?.optJSONObject("author")
+                        GithubItem(commit?.optString("message").orEmpty().lineSequence().first(),
+                            listOf(sha.take(12), author?.optString("name"), author?.optString("date")).joinToString(" · "), web
+                        ) {
+                            checkNotNull(repo)
+                            run {
+                                val full = api.json(repo.endpoint("commits", sha), token())
+                                push(GithubView("Commit ${sha.take(12)}",
+                                    listOf(GithubItem(sha,
+                                        full.optJSONObject("commit")?.optString("message").orEmpty(), web),
+                                        GithubItem("Arquivos", "A lista do GitHub pode estar incompleta.")) +
+                                        full.arrayObjects("files").map(::describeFile)))
+                            }
+                        }
+                    }
+                    GithubList.PULLS, GithubList.ISSUES -> {
+                        val title = "#$number · ${value.optString("title")}"
+                        val state = value.optString("state")
+                        GithubItem(title, "$state · $login", web) {
+                            checkNotNull(repo)
+                            val isPull = kind == GithubList.PULLS
+                            val path = if (isPull) "pulls" else "issues"
+                            val n = number.toString()
+                            val actions = mutableListOf(
+                                GithubItem("Comentários") {
+                                    run { push(list(paginated(repo.endpoint("issues", n, "comments")), GithubList.COMMENTS, repo)) }
+                                }
+                            )
+                            if (isPull) {
+                                actions += GithubItem("Revisões") {
+                                    run { push(list(paginated(repo.endpoint("pulls", n, "reviews")), GithubList.REVIEWS, repo)) }
+                                }
+                                actions += GithubItem("Arquivos alterados") {
+                                    run { push(list(paginated(repo.endpoint("pulls", n, "files")), GithubList.FILES, repo)) }
+                                }
+                                value.optJSONObject("head")?.optString("sha")?.takeIf(String::isNotBlank)?.let { sha ->
+                                    actions += GithubItem("Checks") {
+                                        run { push(list(paginated(repo.endpoint("commits", sha, "check-runs")), GithubList.CHECKS, repo)) }
+                                    }
+                                }
+                            }
+                            if (account != null) {
+                                actions += GithubItem("Adicionar comentário") {
+                                    confirm(GithubEdit("Adicionar comentário", repo.endpoint("issues", n, "comments"),
+                                        "POST", JSONObject(), "body", repo, "#$number"))
+                                }
+                                if (isPull && state == "open") {
+                                    actions += GithubItem("Editar título da PR") {
+                                        confirm(GithubEdit("Editar título da PR", repo.endpoint("pulls", n),
+                                            "PATCH", JSONObject(), "title", repo, "#$number"))
+                                    }
+                                    actions += GithubItem("Editar descrição da PR") {
+                                        confirm(GithubEdit("Editar descrição da PR", repo.endpoint("pulls", n),
+                                            "PATCH", JSONObject(), "body", repo, "#$number"))
+                                    }
+                                    actions += GithubItem("Solicitar revisores") {
+                                        confirm(GithubEdit("Solicitar revisores", repo.endpoint("pulls", n, "requested_reviewers"),
+                                            "POST", JSONObject(), repo = repo, subject = "#$number",
+                                            form = listOf(GithubField("reviewers", "Usuários separados por vírgulas", 256, true),
+                                                GithubField("team_reviewers", "Equipes (slugs) separadas por vírgulas", 256, true)),
+                                            note = "O GitHub pode enviar uma notificação aos revisores escolhidos."))
+                                    }
+                                }
+                                actions += GithubItem("Adicionar rótulos") {
+                                    confirm(GithubEdit("Adicionar rótulos", repo.endpoint("issues", n, "labels"),
+                                        "POST", JSONObject(), repo = repo, subject = "#$number",
+                                        form = listOf(GithubField("labels", "Rótulos existentes, separados por vírgulas", 256))))
+                                }
+                                if (!isPull) {
+                                    actions += GithubItem("Editar título") {
+                                        confirm(GithubEdit("Editar título", repo.endpoint(path, n),
+                                            "PATCH", JSONObject(), "title", repo, "#$number"))
+                                    }
+                                    actions += GithubItem("Editar descrição") {
+                                        confirm(GithubEdit("Editar descrição", repo.endpoint(path, n),
+                                            "PATCH", JSONObject(), "body", repo, "#$number"))
+                                    }
+                                    val target = if (state == "open") "closed" else "open"
+                                    val label = if (target == "closed") "Fechar issue" else "Reabrir issue"
+                                    actions += GithubItem(label) {
+                                        confirm(GithubEdit(label, repo.endpoint(path, n),
+                                            "PATCH", JSONObject().put("state", target), repo = repo, subject = "#$number"))
+                                    }
+                                }
+                            }
+                            push(GithubView(title,
+                                listOf(GithubItem("$state · $login",
+                                    value.optString("body").takeIf { !value.isNull("body") }.orEmpty(), web)),
+                                actions = actions))
+                        }
+                    }
+                    GithubList.RELEASES -> GithubItem(
+                        value.optString("name").takeIf { !value.isNull("name") && it.isNotBlank() }
+                            ?: value.optString("tag_name"),
+                        "${value.optString("tag_name")} · ${value.optString("published_at")}", web
+                    )
+                    GithubList.RUNS -> GithubItem(value.optString("name"),
+                        listOf(value.optString("head_branch"), value.optString("status"), value.optString("conclusion"),
+                            value.optString("run_started_at")).filter { it.isNotBlank() && it != "null" }.joinToString(" · "), web) {
+                        checkNotNull(repo)
+                        run {
+                            val id = value.getLong("id")
+                            push(list(paginated(repo.endpoint("actions", "runs", id.toString(), "jobs")), GithubList.JOBS, repo))
+                        }
+                    }
+                    GithubList.JOBS -> {
+                        val name = value.optString("name")
+                        val description = listOf(value.optString("status"), value.optString("conclusion"),
+                            value.optString("started_at"), value.optString("completed_at"))
+                            .filter { it.isNotBlank() && it != "null" }.joinToString(" · ")
+                        val jobId = value.getLong("id")
+                        val showLog: (() -> Unit)? = if (account != null) {
+                            {
+                                run {
+                                    val preview = api.jobLog(checkNotNull(repo), jobId, session.token())
+                                    push(GithubView("Prévia do log", listOf(GithubItem(name, buildString {
+                                        append("Ocultação parcial de credenciais conhecidas. Não compartilhe sem revisar.\n\n")
+                                        append(preview.text.ifBlank { "O GitHub retornou um log vazio." })
+                                        if (preview.truncated) append("\n\nPrévia limitada. Abra o log completo no GitHub.")
+                                    }, web, unwrapped = true))))
+                                }
+                            }
+                        } else null
+                        GithubItem(name, description, web, action = showLog)
+                    }
+                    GithubList.WORKFLOWS -> {
+                        val state = value.optString("state")
+                        val path = value.optString("path")
+                        val workflowName = value.optString("name")
+                        val validate: (() -> Unit)? = if (account != null && state == "active" &&
+                            Regex("""[.]github/workflows/[A-Za-z0-9_.-]+[.]ya?ml""").matches(path)) {
+                            {
+                                val selected = checkNotNull(repo)
+                                run {
+                                    val file = api.json(selected.endpoint(*listOf("contents").plus(path.split('/')).toTypedArray()), token())
+                                    val yaml = if (file.optString("encoding") == "base64" && file.optInt("size") in 1..65_536) {
+                                        Base64.decode(file.getString("content"), Base64.DEFAULT).decodeToString()
+                                    } else ""
+                                    if (!GithubWriteFields.isManualWorkflow(yaml)) throw GithubFailure(
+                                        422, "A execução manual (workflow_dispatch) não pôde ser confirmada no arquivo. Abra o workflow no GitHub."
+                                    )
+                                    confirm(GithubEdit("Executar workflow", selected.endpoint("actions", "workflows",
+                                        value.getLong("id").toString(), "dispatches"), "POST", JSONObject(),
+                                        repo = selected, subject = workflowName,
+                                        form = listOf(GithubField("ref", "Branch ou tag", 255),
+                                            GithubField("inputs", "Inputs em JSON, se necessários", 4096, true)),
+                                        note = "A execução usa o workflow existente e pode consumir minutos de Actions. Não inclua segredos."))
+                                }
+                            }
+                        } else null
+                        GithubItem(workflowName, "$state · $path", web, action = validate)
+                    }
+                    GithubList.REVIEWS, GithubList.COMMENTS -> GithubItem(
+                        listOf(login, value.optString("state")).filter(String::isNotBlank).joinToString(" · "),
+                        value.optString("body").takeIf { !value.isNull("body") }.orEmpty(), web
+                    )
+                    GithubList.CHECKS -> GithubItem(value.optString("name"),
+                        "${value.optString("status")} · ${value.optString("conclusion")}", web)
+                }
+            },
+            page.next?.let { next -> suspend { list(next, kind, repo) } },
+        )
+    }
+
+    openRepo = { requested ->
+        val value = api.json(requested.endpoint(), token())
+        val repo = GithubRepo.parse(value.getString("full_name")) ?: requested
+        if (account == null && value.optBoolean("private")) {
+            throw GithubFailure(403, "Conecte sua conta para consultar repositórios privados.")
+        }
+        val branch = value.optString("default_branch")
+        val web = value.optString("html_url")
+        fun item(label: String, category: GithubList, path: String, vararg query: Pair<String, String>) =
+            GithubItem(label) {
+                val url = paginated(repo.endpoint(*path.split('/').toTypedArray())).newBuilder().apply {
+                    query.forEach { (key, value) -> addQueryParameter(key, value) }
+                }.build()
+                run { push(list(url, category, repo)) }
+            }
+        val choices = mutableListOf(
+            item("Commits · $branch", GithubList.COMMITS, "commits", "sha" to branch),
+            item("Branches", GithubList.BRANCHES, "branches"),
+            item("Pull requests abertas", GithubList.PULLS, "pulls", "state" to "open"),
+            item("Pull requests fechadas", GithubList.PULLS, "pulls", "state" to "closed"),
+            item("Issues abertas", GithubList.ISSUES, "issues", "state" to "open"),
+            item("Issues fechadas", GithubList.ISSUES, "issues", "state" to "closed"),
+            item("Releases", GithubList.RELEASES, "releases"),
+            item("Execuções do Actions", GithubList.RUNS, "actions/runs"),
+            item("Fluxos do Actions", GithubList.WORKFLOWS, "actions/workflows"),
+            GithubItem("Comparar refs", "Branches, tags ou hashes") {
+                compareBase = branch
+                compareHead = ""
+                compare = repo
+            },
+            GithubItem(if (repo in linked) "Desvincular da sessão" else "Vincular nesta sessão") {
+                val add = repo !in linked
+                linked = if (add) linked + repo else linked - repo
+                error = null
+                stack = emptyList()
+            },
+        )
+        if (account != null) choices += GithubItem("Criar issue") {
+            confirm(GithubEdit("Criar issue", repo.endpoint("issues"), "POST",
+                JSONObject(), "title", repo, "nova issue"))
+        }
+        if (account != null) choices += GithubItem("Criar pull request") {
+            confirm(GithubEdit("Criar pull request", repo.endpoint("pulls"), "POST", JSONObject(),
+                repo = repo, subject = "nova pull request",
+                form = listOf(GithubField("title", "Título", 256),
+                    GithubField("head", "Branch de origem (já publicada)", 255),
+                    GithubField("base", "Branch de destino", 255),
+                    GithubField("body", "Descrição", 8000, true)),
+                note = "Só abre uma PR entre branches existentes. Não envia commits nem mescla."))
+        }
+        push(GithubView(repo.fullName,
+            listOf(GithubItem(
+                if (account == null) "Consulta pública" else "Consulta autenticada",
+                value.optString("description").takeIf { !value.isNull("description") }.orEmpty(),
+                web
+            )) + choices,
+        ))
+    }
+
+    LaunchedEffect(session) {
+        try { account = session.storedAccount() } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { report(e) }
+    }
+    BackHandler(stack.isNotEmpty() || isBusy) { back() }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = ::back, enabled = !isBusy) { Text("Voltar") }
+                Text(stack.lastOrNull()?.title ?: "GitHub", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(top = 10.dp))
+            }
+            if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            deviceCode?.let { code ->
+                Text("Abra o GitHub e digite este código para autorizar. Não compartilhe o código.")
+                SelectionContainer { Text(code.userCode, style = MaterialTheme.typography.headlineSmall) }
+                TextButton(onClick = { launchWeb(code.verificationUrl) }) { Text("Abrir github.com/login/device") }
+            }
+            if (isBusy) TextButton(onClick = { busy?.cancel() }) { Text("Cancelar solicitação") }
+
+            val shown = stack.lastOrNull()
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (shown == null) {
+                    item {
+                        val user = account
+                        Text(if (user == null) "Sem conta · leitura pública" else "Conta: @${user.login}")
+                        if (user == null) {
+                            if (id.matches(Regex("[A-Za-z0-9_]{4,128}"))) {
+                                Button(enabled = !isBusy, onClick = {
+                                    run {
+                                        val code = api.start(id)
+                                        deviceCode = code
+                                        account = session.login(code)
+                                        reset()
+                                    }
+                                }) { Text("Conectar conta GitHub") }
+                            } else {
+                                Text("Conexão indisponível neste APK: falta configurar o Client ID público da GitHub App.")
+                            }
+                        } else {
+                            Row {
+                                TextButton(enabled = !isBusy, onClick = {
+                                    run {
+                                        push(list(paginated(GithubUrls.api("user", "installations")), GithubList.INSTALLATIONS, null))
+                                    }
+                                }) { Text("Instalações") }
+                                TextButton(enabled = !isBusy, onClick = { disconnect = true }) { Text("Desconectar") }
+                            }
+                        }
+                        if (user == null && error != null && id.isNotEmpty()) TextButton(
+                            enabled = !isBusy, onClick = { disconnect = true }
+                        ) { Text("Limpar sessão neste aparelho") }
+                    }
+                    item {
+                        OutlinedTextField(value = manual, onValueChange = { manual = it.take(140) },
+                            label = { Text("Repositório (dono/nome)") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth())
+                        Button(enabled = !isBusy && GithubRepo.parse(manual) != null, onClick = {
+                            GithubRepo.parse(manual)?.let { selected -> run { openRepo(selected) } }
+                        }) { Text("Abrir repositório") }
+                    }
+                    if (linked.isNotEmpty()) item { Text("Vinculados nesta sessão") }
+                    items(linked) { repo ->
+                        GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }), isBusy, ::launchWeb)
+                    }
+                } else {
+                    if (shown.items.isEmpty()) item {
+                        Text(if (shown.next == null) "Nenhum item disponível." else "Nenhum item nesta página.")
+                    }
+                    items(shown.items) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
+                    items(shown.actions) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
+                    shown.next?.let { next ->
+                        item {
+                            Button(enabled = !isBusy, onClick = {
+                                run {
+                                    val following = next()
+                                    stack = stack.dropLast(1) + shown.copy(
+                                        items = shown.items + following.items, next = following.next
+                                    )
+                                }
+                            }) { Text("Carregar mais") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    compare?.let { repo ->
+        AlertDialog(
+            onDismissRequest = { compare = null },
+            title = { Text("Comparar · ${repo.fullName}") },
+            text = {
+                Column {
+                    OutlinedTextField(compareBase, { compareBase = it.take(255) }, label = { Text("Ref base") }, singleLine = true)
+                    OutlinedTextField(compareHead, { compareHead = it.take(255) }, label = { Text("Ref para comparar") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = compareBase.isNotBlank() && compareHead.isNotBlank(), onClick = {
+                    val base = compareBase.trim()
+                    val head = compareHead.trim()
+                    compare = null
+                    run {
+                        val comparison = api.json(repo.endpoint("compare", "$base...$head"), token())
+                        val coverage = "${comparison.optInt("total_commits")} commits informados. O GitHub pode limitar arquivos e patches."
+                        push(GithubView("Comparação", listOf(GithubItem("$base…$head", coverage,
+                            comparison.optString("html_url"))) + comparison.arrayObjects("files").map(::describeFile)))
+                    }
+                }) { Text("Comparar") }
+            },
+            dismissButton = { TextButton(onClick = { compare = null }) { Text("Cancelar") } },
+        )
+    }
+    edit?.let { change ->
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text(change.title) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("@${account?.login} · ${change.repo.fullName} · ${change.subject}")
+                    Text(change.note)
+                    change.input?.let {
+                        OutlinedTextField(input, { input = it.take(if (change.input == "title") 256 else 8000) },
+                            label = { Text(if (change.input == "title") "Novo título" else "Texto") })
+                    }
+                    change.form.forEach { field ->
+                        OutlinedTextField(form[field.name].orEmpty(),
+                            { form = form + (field.name to it.take(field.max)) },
+                            label = { Text(field.label) },
+                            singleLine = field.name !in setOf("body", "inputs"))
+                    }
+                    if (form["inputs"]?.isNotBlank() == true && GithubWriteFields.inputs(form["inputs"].orEmpty()) == null) {
+                        Text("Inputs precisam ser um objeto JSON com valores simples.", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                val fields = GithubWriteFields.payload(change.fields,
+                    change.form.map { it.name to it.optional }, form)
+                TextButton(enabled = account != null && fields != null && (change.input == null || input.isNotBlank()), onClick = {
+                    val validated = checkNotNull(fields)
+                    change.input?.let { validated.put(it, input.trim()) }
+                    edit = null
+                    run {
+                        api.change(change.target, session.token(), change.method, validated)
+                        stack = emptyList()
+                        push(GithubView("Alteração enviada", listOf(GithubItem(change.title, change.repo.fullName))))
+                    }
+                }) { Text("Confirmar envio") }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancelar") } },
+        )
+    }
+    if (disconnect) AlertDialog(
+        onDismissRequest = { disconnect = false },
+        title = { Text("Desconectar neste aparelho?") },
+        text = { Text("Isso remove a sessão e os vínculos locais. Para revogar a autorização, use as configurações da conta no GitHub.") },
+        confirmButton = {
+            TextButton(onClick = {
+                disconnect = false
+                run { session.disconnect(); account = null; reset() }
+            }) { Text("Desconectar") }
+        },
+        dismissButton = { TextButton(onClick = { disconnect = false }) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun GithubRow(item: GithubItem, busy: Boolean, open: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        if (item.action != null) TextButton(enabled = !busy, onClick = item.action) { Text(item.title) }
+        else Text(item.title, style = MaterialTheme.typography.titleSmall)
+        if (item.subtitle.isNotBlank()) {
+            if (item.unwrapped) {
+                SelectionContainer {
+                    Text(item.subtitle, modifier = Modifier.horizontalScroll(rememberScrollState()))
+                }
+            } else Text(item.subtitle)
+        }
+        val web = item.url?.let(GithubUrls::web)
+        if (web != null) TextButton(enabled = !busy, onClick = { open(web) }) { Text("Abrir no GitHub") }
+        HorizontalDivider()
+    }
+}

@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -85,13 +87,28 @@ class DownloadStore(context: Context) {
             if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0))) else null
         }
     }
-    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem = db.transaction { connection ->
-        val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-            check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem {
+        var oldState = ""
+        val item = db.transaction { connection ->
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
+                check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+            }
+            oldState = data.optString("state", "QUEUED")
+            change(data)
+            connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
+            DownloadItem(data)
         }
-        change(data)
-        connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
-        DownloadItem(data)
+        if (oldState != item.state) {
+            val title = when (item.state) {
+                "DOWNLOADING" -> "Download iniciado"
+                "CANCELLED" -> "Download cancelado"
+                "PAUSED", "WAITING" -> "Download interrompido"
+                "ERROR", "CORRUPT" -> "Falha de download"
+                else -> null
+            }
+            if (title != null) LocalActivityLog.record(context, ActivityKind.DOWNLOAD, title)
+        }
+        return item
     }
     suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
@@ -173,8 +190,9 @@ class DownloadStore(context: Context) {
             }
             return@withContext get(existingId) ?: earlier
         }
-        // Downloads are stored in ReiVex's private queue, without creating library records.
-        get(id)!!
+        val created = get(id)!!
+        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
+        created
     }
     fun profile(url: String): JSONObject = db.read { c ->
         c.rawQuery("SELECT secret FROM native_download_profiles WHERE id=?",arrayOf(digest(url.trim().toByteArray()))).use {
@@ -203,7 +221,34 @@ class DownloadStore(context: Context) {
             connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
 
         }
+        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download concluído")
     }
+    internal fun claimPending(id: String, now: Long): DownloadItem? {
+        var claimed = false
+        val item = mutate(id) {
+            if (it.optString("state") in DownloadState.pending &&
+                downloadEligible(it.optLong("earliestStart"), it.optLong("nextAttempt"), now)) {
+                it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
+                claimed = true
+            }
+        }
+        return item.takeIf { claimed }
+    }
+
+    fun setQueueEarliestStart(id: String, start: Long) {
+        mutate(id) {
+            require(it.optString("state") in setOf("QUEUED", "WAITING", "PAUSED")) { "O download já saiu da fila" }
+            it.put("earliestStart", start.coerceAtLeast(0L))
+        }
+    }
+
+    fun setQueuePriority(id: String, high: Boolean) {
+        mutate(id) {
+            require(it.optString("state") in setOf("QUEUED", "WAITING", "PAUSED")) { "O download já saiu da fila" }
+            it.put("priority", if (high) 1 else 0)
+        }
+    }
+
     fun control(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
@@ -296,6 +341,7 @@ class DownloadStore(context: Context) {
             target.uri?.let { target.discard(it) }
         }
         partial(id).delete()
+        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
         fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

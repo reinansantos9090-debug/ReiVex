@@ -9,6 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class BrowserP0LibraryTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private lateinit var store: BrowserStartPageStore

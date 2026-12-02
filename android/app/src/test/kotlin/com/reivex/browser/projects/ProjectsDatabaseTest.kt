@@ -7,6 +7,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ProjectsDatabaseTest {
     @Test fun editsPersistAndDeletionCascades() {
         val app = RuntimeEnvironment.getApplication()

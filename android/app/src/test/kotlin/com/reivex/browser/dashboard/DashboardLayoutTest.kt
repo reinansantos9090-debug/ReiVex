@@ -9,7 +9,7 @@ class DashboardLayoutTest {
     private val ids = DashboardCard.entries
 
     @Test fun restoresKnownUniqueCardsAndAddsNewDefaults() {
-        assertEquals(listOf(DashboardCard.PROJECTS, DashboardCard.DOWNLOADS),
+        assertEquals(listOf(DashboardCard.PROJECTS, DashboardCard.DOWNLOADS, DashboardCard.ACTIVITY, DashboardCard.UPDATES),
             DashboardLayout.decode("projects,bad,projects", "").order)
     }
 

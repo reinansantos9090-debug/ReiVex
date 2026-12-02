@@ -22,6 +22,11 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -38,7 +43,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.R
 import com.reivex.browser.downloads.DownloadBrowserActivity
-import com.reivex.browser.downloads.DownloadSettingsScreen
+import com.reivex.browser.activity.ActivityRepository
+import com.reivex.browser.activity.ActivityScreen
+import com.reivex.browser.github.GithubScreen
+import com.reivex.browser.updates.ReleaseRepository
+import com.reivex.browser.updates.UpdatesScreen
+import com.reivex.browser.updates.TagRelation
+import com.reivex.browser.updates.compareReleaseTag
+import com.reivex.browser.portability.BackupScreen
+import com.reivex.browser.portability.ProjectsPortableBackupSource
+import com.reivex.browser.settings.PlatformSettingsScreen
+import kotlinx.coroutines.flow.catch
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.DownloadState
 import com.reivex.browser.downloads.DownloadsActivity
@@ -68,19 +83,31 @@ private enum class Destination(val label: String, val icon: ImageVector) {
     DOWNLOADS("Downloads", Icons.Filled.Download),
     BROWSER("Navegador", Icons.Filled.Language),
     PROJECTS("Projetos", Icons.Filled.Folder),
+    GITHUB("GitHub", Icons.Filled.Code),
+    ACTIVITY("Atividades", Icons.Filled.History),
+    UPDATES("Atualizações", Icons.Filled.SystemUpdate),
     SETTINGS("Configurações", Icons.Filled.Settings),
+    SEARCH("Busca global", Icons.Filled.Search),
+    BACKUP("Backup", Icons.Filled.Backup),
 }
 
 @Composable
 private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
     var more by rememberSaveable { mutableStateOf(false) }
+    var projectTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var entryTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val backup = remember(context) { ProjectsPortableBackupSource(ProjectsStore.get(context)) }
     fun route(next: Destination) {
         more = false
         when (next) {
             Destination.DOWNLOADS -> openDownloads()
             Destination.BROWSER -> openBrowser()
-            else -> destination = next
+            else -> {
+                if (next == Destination.PROJECTS) { projectTarget = null; entryTarget = null }
+                destination = next
+            }
         }
     }
     BackHandler(enabled = destination != Destination.HOME || more) {
@@ -96,8 +123,25 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                         Destination.HOME -> Dashboard(
                             showInspector = hasInspector, go = ::route,
                         )
-                        Destination.PROJECTS -> ProjectsScreen(onBack = { route(Destination.HOME) })
-                        Destination.SETTINGS -> DownloadSettingsScreen(onBack = { route(Destination.HOME) })
+                        Destination.PROJECTS -> ProjectsScreen(onBack = { route(Destination.HOME) }, initialProjectId = projectTarget, initialEntryId = entryTarget)
+                        Destination.GITHUB -> GithubScreen(onBack = { route(Destination.HOME) })
+                        Destination.ACTIVITY -> ActivityScreen(onBack = { route(Destination.HOME) })
+                        Destination.UPDATES -> UpdatesScreen(onBack = { route(Destination.HOME) })
+                        Destination.SEARCH -> ReiVexGlobalSearch(
+                            onBack = { route(Destination.HOME) },
+                            onProject = { projectId, entryId ->
+                                projectTarget = projectId; entryTarget = entryId; destination = Destination.PROJECTS
+                            },
+                            onGitHub = { route(Destination.GITHUB) },
+                        )
+                        Destination.BACKUP -> BackupScreen(backup, onBack = { route(Destination.SETTINGS) })
+                        Destination.SETTINGS -> PlatformSettingsScreen(
+                            onBack = { route(Destination.HOME) },
+                            onGitHub = { route(Destination.GITHUB) },
+                            onUpdates = { route(Destination.UPDATES) },
+                            onActivity = { route(Destination.ACTIVITY) },
+                            onBackup = { route(Destination.BACKUP) },
+                        )
                         else -> Unit // Activities are opened directly; never stored as shell routes.
                     }
                 }
@@ -162,13 +206,16 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
 private fun MoreDestinations(onDismiss: () -> Unit, go: (Destination) -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         ListItem(headlineContent = { Text("Mais ferramentas") })
-        TextButton(
-            onClick = { go(Destination.SETTINGS) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        ) {
-            Icon(Destination.SETTINGS.icon, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(Destination.SETTINGS.label)
+        listOf(Destination.GITHUB, Destination.ACTIVITY, Destination.UPDATES, Destination.SEARCH,
+            Destination.BACKUP, Destination.SETTINGS).forEach { entry ->
+            TextButton(
+                onClick = { go(entry) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            ) {
+                Icon(entry.icon, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(entry.label)
+            }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -201,7 +248,14 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     var selected by rememberSaveable { mutableStateOf<DashboardCard?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val downloads by DownloadSnapshots.items.collectAsStateWithLifecycle()
-    val projects by remember(context) { ProjectsStore.get(context).summaries }.collectAsStateWithLifecycle()
+    val projectStore = remember(context) { ProjectsStore.get(context) }
+    val projects by projectStore.summaries.collectAsStateWithLifecycle()
+    val projectError by projectStore.loadFailed.collectAsStateWithLifecycle()
+    val activities by remember(context) { ActivityRepository.get(context).observe().catch { emit(emptyList()) } }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val releases = remember(context) { ReleaseRepository.get(context) }
+    val sources by releases.state.collectAsStateWithLifecycle()
+    LaunchedEffect(releases) { runCatching { releases.load() } }
     var downloadDataReady by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context.applicationContext) }
@@ -224,9 +278,23 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
         DashboardCard.PROJECTS to CardData(
             DashboardCard.PROJECTS, "Projetos",
             projects?.let { if (it.total == 0) "Nenhum projeto" else "${it.active} ativos · ${it.archived} arquivados" }
-                ?: "Carregando projetos…",
-            projects?.let { "${it.pendingTasks} tarefas pendentes" } ?: "Aguardando o catálogo local",
+                ?: if (projectError) "Não foi possível ler os projetos" else "Carregando projetos…",
+            projects?.let { "${it.pendingTasks} tarefas pendentes" } ?: "Abra Projetos para tentar novamente.",
             Destination.PROJECTS.icon, Destination.PROJECTS,
+        ),
+        DashboardCard.ACTIVITY to CardData(
+            DashboardCard.ACTIVITY, "Atividades", activities?.let { "${it.count { event -> !event.isRead }} não lidas" }
+                ?: "Lendo o histórico…", activities?.firstOrNull()?.title ?: "Ainda não há atividades registradas.",
+            Destination.ACTIVITY.icon, Destination.ACTIVITY,
+        ),
+        DashboardCard.UPDATES to CardData(
+            DashboardCard.UPDATES, "Atualizações", when {
+                sources.isEmpty() -> "Nenhuma fonte configurada"
+                sources.any { it.error != null } -> "Há verificações com erro"
+                sources.none { it.lastSuccess > 0 } -> "Nenhuma verificação concluída"
+                else -> "${sources.count { source -> source.releases.any { compareReleaseTag(it.tag, source.source.knownTag) == TagRelation.NEWER } }} fonte(s) com nova versão"
+            }, "Consulte as fontes e a última verificação no módulo.",
+            Destination.UPDATES.icon, Destination.UPDATES,
         ),
     )
     val picked = selected?.takeIf(layout::isVisible)?.let(rows::get)
@@ -247,7 +315,7 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
             item("controls") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = { editing = true }) { Text("Personalizar painel") }
-                    OutlinedButton(onClick = { go(Destination.BROWSER) }) { Text("Navegar") }
+                    OutlinedButton(onClick = { go(Destination.SEARCH) }) { Text("Buscar") }
                 }
             }
             items(layout.order.filter(layout::isVisible), key = { it.id }) { id ->

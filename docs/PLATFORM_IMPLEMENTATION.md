@@ -19,3 +19,15 @@ Esta branch é a única linha de implementação aprovada para P0, P1 e P2. Não
 - Organização avançada, backup/restauração com confirmação, busca e exportação. Sincronização remota permanece condicionada a uma infraestrutura explicitamente escolhida.
 
 As verificações no A15, assinatura estável e GitHub App real devem constar separadamente no relatório final.
+
+## Integração P1/P2: estado da prévia
+
+- A navegação usa a tela inicial nova como ponto de entrada. Downloads e navegador continuam em Activities separadas. Projetos, atividades e cache de releases não exigem migração destrutiva do banco de downloads.
+- O painel lê downloads, projetos, atividades e atualizações dos módulos. A busca local cobre projetos/tarefas/anotações, favoritos normais e downloads concluídos; não consulta o GitHub nem navegação privada.
+- A fila suporta prioridade, início agendado, limite global HTTP/HLS e retentativas. O limite não abrange processamento local do Android Transformer. Download com hash e destinos existentes seguem por caminhos compatíveis; vazão, reinício da fila, arquivos e persistência de permissões ainda exigem testes no dispositivo.
+- Navegação privada exige suporte ao recurso de perfis do WebKit e funciona em uma sessão HTTPS restrita, sem reaproveitar dados da sessão normal. A sessão desativa JavaScript, login e encaminhamento de downloads. Permissões de câmera e microfone no navegador normal exigem confirmação; localização, arquivos e notificações de sites ainda não estão implementados.
+- A linha do tempo recebe transições de downloads, ações em Projetos e Favoritos/Histórico do navegador normal e resultados de releases. Não persiste endereços ou nomes de arquivos para esses novos eventos. Não é ainda uma trilha completa dos eventos remotos GitHub.
+- Projetos locais incluem tarefas, notas, links, documentos, tags, ordem, favoritos, filtros salvos e indicadores. Backup/importação/exportação abrangem dados de projetos. Não incluem credenciais, configurações, histórico ou favoritos do navegador. Não existe sincronização entre dispositivos.
+- Updates consulta releases públicas, com cache, verificação manual e agendada, notificações e abertura de release; não instala automaticamente. Comparação aprofundada de versões e releases privadas seguem pendentes.
+- A integração GitHub usa APIs oficiais, não tem merge/aprovação/exclusão de branches, e depende de configurar o Client ID público de um GitHub App com Device Flow. Consulte [Configuração GitHub](github-module.md). A configuração vazia na prévia bloqueia autenticação honestamente. A sessão, permissões, paginação e operações remotas precisam ser exercitadas em uma conta de testes. O cache offline de GitHub, os resumos de PRs/issues no Dashboard e o feed de eventos do GitHub ainda não estão completos.
+- Os testes de Robolectric novos foram fixados numa versão de Android suportada pelo runner. O alvo do APK continua Android 36. Nenhum teste novo substitui a verificação de instalação, performance, navegação e privacidade no Galaxy A15.

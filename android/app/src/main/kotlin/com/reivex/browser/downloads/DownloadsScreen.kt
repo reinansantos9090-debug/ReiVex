@@ -187,7 +187,11 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
     fun action(item: DownloadItem,command: String) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { if(command=="forget") store.forget(item.id).also {DownloadScheduling.clear(context,item.id)} else store.control(item.id,command); DownloadSnapshots.refresh(context) }
+                withContext(Dispatchers.IO) { when(command) {
+                    "forget" -> store.forget(item.id).also { DownloadScheduling.clear(context,item.id) }
+                    "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
+                    else -> store.control(item.id,command)
+                }; DownloadSnapshots.refresh(context) }
                 if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
             } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
@@ -203,6 +207,37 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
         }) { Text("Remover") } },
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
+    fun updateEarliest(item: DownloadItem, at: Long) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    store.setQueueEarliestStart(item.id, at)
+                    DownloadSnapshots.refresh(context)
+                }
+                DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível agendar este download."
+            }
+        }
+    }
+    fun pickEarliest(item: DownloadItem) {
+        val calendar = java.util.Calendar.getInstance()
+        item.json.optLong("earliestStart").takeIf { it > System.currentTimeMillis() }?.let { calendar.timeInMillis = it }
+        android.app.DatePickerDialog(context, { _, year, month, day ->
+            android.app.TimePickerDialog(context, { _, hour, minute ->
+                calendar.set(year, month, day, hour, minute, 0)
+                calendar.set(java.util.Calendar.MILLISECOND, 0)
+                if (calendar.timeInMillis <= System.currentTimeMillis()) error = "Escolha um horário futuro."
+                else updateEarliest(item, calendar.timeInMillis)
+            }, calendar.get(java.util.Calendar.HOUR_OF_DAY), calendar.get(java.util.Calendar.MINUTE),
+                android.text.format.DateFormat.is24HourFormat(context)).show()
+        }, calendar.get(java.util.Calendar.YEAR), calendar.get(java.util.Calendar.MONTH),
+            calendar.get(java.util.Calendar.DAY_OF_MONTH)).apply {
+            datePicker.minDate = System.currentTimeMillis()
+        }.show()
+    }
     fun useCompletedFile(item: DownloadItem, share: Boolean) {
         scope.launch {
             try {
@@ -300,6 +335,14 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                         }
                         val progressLabel = if (rate == null) subtitle else "$subtitle • ${Formatter.formatFileSize(context, rate)}/s"
                         Text(progressLabel,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        val earliest = item.json.optLong("earliestStart")
+                        if (earliest > System.currentTimeMillis() && item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
+                            val date = java.util.Date(earliest)
+                            Text("Não antes de ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (item.json.optInt("priority") > 0 && item.state in setOf("QUEUED", "WAITING", "PAUSED"))
+                            Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
                         if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if(item.state in setOf("ERROR","CORRUPT","PAUSED","WAITING")) Text(item.json.optString("message").ifBlank {DownloadState.labels[item.state].orEmpty()},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
@@ -327,6 +370,18 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                             }
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                            if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
+                                DropdownMenuItem(text = { Text("Definir início mais cedo") },
+                                    onClick = { menu = false; pickEarliest(item) })
+                                if (item.json.optLong("earliestStart") > System.currentTimeMillis())
+                                    DropdownMenuItem(text = { Text("Remover agendamento") },
+                                        onClick = { menu = false; updateEarliest(item, 0L) })
+                                val high = item.json.optInt("priority") > 0
+                                DropdownMenuItem(
+                                    text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
+                                    onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
+                                )
+                            }
                             if(item.state in DownloadState.pending && item.state!="SAVING") DropdownMenuItem(text={Text("Pausar")},leadingIcon={Icon(Icons.Filled.Pause,null)},onClick={menu=false;action(item,"pause")})
                             if(item.state in setOf("PAUSED","ERROR")) DropdownMenuItem(text={Text("Retomar")},leadingIcon={Icon(Icons.Filled.PlayArrow,null)},onClick={menu=false;action(item,"resume")})
                             if(item.state=="CORRUPT") DropdownMenuItem(text={Text("Baixar novamente")},onClick={menu=false;action(item,"restart")})

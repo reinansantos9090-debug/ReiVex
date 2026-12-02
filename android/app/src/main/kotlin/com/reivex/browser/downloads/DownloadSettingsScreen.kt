@@ -31,6 +31,8 @@ fun DownloadSettingsScreen(onBack: ()->Unit) {
     var parallel by remember { mutableIntStateOf(2) }
     var buffer by remember { mutableIntStateOf(256) }
     var connections by remember { mutableIntStateOf(4) }
+    var rate by remember { mutableStateOf("0") }
+    var retryLimit by remember { mutableStateOf("0") }
     var wifi by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
@@ -63,6 +65,8 @@ fun DownloadSettingsScreen(onBack: ()->Unit) {
             store.ready(); adMode=prefs.getPreference("browser.ad_mode","balanced") ?: "balanced"; parallel=prefs.getPreference("downloads.parallel","2")?.toIntOrNull() ?: 2
             buffer=prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256
             connections=prefs.getPreference("downloads.connections","4")?.toIntOrNull() ?: 4
+            rate=prefs.getPreference(DOWNLOAD_GLOBAL_RATE,"0").orEmpty()
+            retryLimit=prefs.getPreference(DOWNLOAD_RETRY_LIMIT,"0").orEmpty()
             wifi=prefs.getPreference("downloads.wifi_only","false")=="true"
             defaultFolder=prefs.getPreference(DOWNLOAD_DEFAULT_DESTINATION,"").orEmpty()
         } } catch(_: Exception) { message="Não foi possível carregar as configurações" } finally { busy=false }
@@ -147,6 +151,27 @@ fun DownloadSettingsScreen(onBack: ()->Unit) {
             DownloadOption("Downloads simultâneos",Icons.Filled.Queue)
             Row(Modifier.padding(start=38.dp)) { (1..4).forEach { n -> FilterChip(selected=parallel==n,onClick={ parallel=n; save("downloads.parallel",n.toString()) },label={ Text("$n") },enabled=!busy) } }
             Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Filled.Wifi,null,Modifier.padding(end=16.dp).size(22.dp)); Text("Somente Wi-Fi",Modifier.weight(1f)); Switch(wifi,{ wifi=it; save("downloads.wifi_only",it.toString()) },enabled=!busy) }
+            DownloadOption("Limite global (KiB/s)", Icons.Filled.Speed)
+            listOf("0" to "Sem limite", "256" to "256", "1024" to "1024", "4096" to "4096").chunked(2).forEach { options ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { (value, label) ->
+                        FilterChip(selected=rate==value, onClick={ rate=value; save(DOWNLOAD_GLOBAL_RATE,value) },
+                            label={ Text(label) }, enabled=!busy)
+                    }
+                }
+            }
+            Text("Compartilhado entre downloads diretos, segmentados e HLS baixado pelo ReiVex. Não se aplica à conversão adaptativa do Android.",
+                style=MaterialTheme.typography.bodySmall)
+            DownloadOption("Novas tentativas automáticas", Icons.Filled.Refresh)
+            listOf("0" to "Sem limite", "3" to "3", "5" to "5", "10" to "10").chunked(2).forEach { options ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { (value, label) ->
+                        FilterChip(selected=retryLimit==value, onClick={ retryLimit=value; save(DOWNLOAD_RETRY_LIMIT,value) },
+                            label={ Text(label) }, enabled=!busy)
+                    }
+                }
+            }
+            Text("Só para falhas temporárias. Retomar reinicia a contagem.", style=MaterialTheme.typography.bodySmall)
             DownloadSection("Desempenho avançado")
             DownloadOption("Número de partes",Icons.Filled.CallSplit)
             Row(Modifier.padding(start=38.dp)) { listOf(1,2,4,8,16).forEach { n -> FilterChip(selected=connections==n,onClick={ connections=n; save("downloads.connections",n.toString()) },label={ Text("$n") },enabled=!busy) } }

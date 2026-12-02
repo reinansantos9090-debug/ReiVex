@@ -135,6 +135,12 @@ jobs:
           --tests com.reivex.browser.downloads.BrowserP0LibraryTest
           --tests com.reivex.browser.downloads.BrowserP0NavigationTest
           --tests com.reivex.browser.dashboard.DashboardLayoutTest
+          --tests com.reivex.browser.downloads.BrowserP0SecurityPolicyTest
+          --tests com.reivex.browser.downloads.DownloadQueuePolicyTest
+          --tests 'com.reivex.browser.github.*'
+          --tests 'com.reivex.browser.activity.*'
+          --tests 'com.reivex.browser.updates.*'
+          --tests 'com.reivex.browser.portability.*'
           --tests 'com.reivex.browser.projects.*'
 
       - name: Build ReiVex release APK

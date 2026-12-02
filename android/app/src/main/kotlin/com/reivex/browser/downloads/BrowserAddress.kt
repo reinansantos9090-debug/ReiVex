@@ -73,3 +73,25 @@ internal object BrowserAddress {
         return validatedBrowserPage(candidate)
     }
 }
+
+internal object BrowserPrivacyPolicy {
+    fun privateAddress(input: String, engine: BrowserSearchEngine): String? {
+        val raw = input.trim()
+        val page = if (raw.contains("://")) validatedBrowserPage(raw) else BrowserAddress.resolve(raw, engine)
+        return page?.takeIf { secureOrigin(it) != null }
+    }
+
+    fun secureOrigin(url: String): String? {
+        val parsed = validatedBrowserPage(url)?.let(::URI) ?: return null
+        if (!parsed.scheme.equals("https", true)) return null
+        val host = parsed.host.lowercase(java.util.Locale.ROOT)
+        return "https://" + host + if (parsed.port == -1 || parsed.port == 443) "" else ":${parsed.port}"
+    }
+
+    fun restorableAddress(url: String, hasExternalHeaders: Boolean): String? {
+        if (hasExternalHeaders) return null
+        val clean = validatedBrowserPage(url) ?: return null
+        val parsed = URI(clean)
+        return clean.takeIf { parsed.rawQuery == null && parsed.rawFragment == null }
+    }
+}
