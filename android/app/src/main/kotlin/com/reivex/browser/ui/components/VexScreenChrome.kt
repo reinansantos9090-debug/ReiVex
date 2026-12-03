@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 
 /** Page-level chrome. No assumptions about a module's data, navigation, or state. */
 @Composable
@@ -27,7 +28,7 @@ internal fun VexScreenHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(end = 16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -37,9 +38,9 @@ internal fun VexScreenHeader(
             }
         }
         Column(Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
+            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         actions()
     }

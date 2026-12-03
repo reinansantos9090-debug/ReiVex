@@ -35,6 +35,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.*
@@ -1051,7 +1055,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             } },2600)
                         }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
+                        else Icon(Icons.Outlined.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
                         Box {
                             IconButton(onClick={menu=true}) {
                                 Icon(Icons.Filled.MoreVert,"Menu do navegador")
@@ -1178,9 +1182,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
                 if (!keyboardVisible) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp),
                         horizontalArrangement=Arrangement.SpaceEvenly,
                         verticalAlignment=Alignment.CenterVertically,
                     ) {
@@ -1193,7 +1197,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             modifier=Modifier.size(48.dp),
                         ){
                             Icon(
-                                Icons.Filled.ArrowBack,
+                                Icons.AutoMirrored.Filled.ArrowBack,
                                 "Voltar página",
                                 modifier=Modifier.size(24.dp),
                             )
@@ -1204,7 +1208,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             modifier=Modifier.size(48.dp),
                         ){
                             Icon(
-                                Icons.Filled.ArrowForward,
+                                Icons.AutoMirrored.Filled.ArrowForward,
                                 "Avançar página",
                                 modifier=Modifier.size(24.dp),
                             )
@@ -1265,7 +1269,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             },
                             modifier = Modifier.size(48.dp),
                         ) {
-                            val icon = if (tab.home) Icons.Filled.Download else if (pageLoading) Icons.Filled.Close else Icons.Filled.Refresh
+                            val icon = if (tab.home) Icons.Outlined.Download else if (pageLoading) Icons.Filled.Close else Icons.Outlined.Refresh
                             val label = if (tab.home) "Downloads" else if (pageLoading) "Parar carregamento" else "Atualizar página"
                             Icon(icon, label)
                         }

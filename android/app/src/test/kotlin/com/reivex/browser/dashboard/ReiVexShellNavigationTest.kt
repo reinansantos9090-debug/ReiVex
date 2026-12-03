@@ -10,10 +10,13 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.DOWNLOADS))
         assertEquals(Destination.BROWSER, selectedPrimaryRoute(Destination.BROWSER))
         assertEquals(Destination.FILES, selectedPrimaryRoute(Destination.FILES))
-        assertEquals(Destination.TRANSFER, selectedPrimaryRoute(Destination.TRANSFER))
+        assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.TRANSFER))
+        assertEquals(Destination.DOWNLOADS, visibleDownloadRoute(Destination.TRANSFER))
+        assertEquals(listOf(Destination.DOWNLOADS, Destination.BROWSER, Destination.SCHEDULED,
+            Destination.FILES, Destination.MORE), primaryRoutes)
         assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.INTEGRITY))
         assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.LINK_CHECK))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.SCHEDULED))
+        assertEquals(Destination.SCHEDULED, selectedPrimaryRoute(Destination.SCHEDULED))
     }
 
     @Test fun retiredStateCannotReopenOldScreensAfterAnUpgrade() {
@@ -28,6 +31,6 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.HOME, shellParentRoute(Destination.TRANSFER, Destination.HOME))
         assertEquals(Destination.MORE, shellParentRoute(Destination.LINK_CHECK, Destination.MORE))
         assertEquals(Destination.MORE, shellParentRoute(Destination.INTEGRITY, Destination.MORE))
-        assertEquals(Destination.MORE, shellParentRoute(Destination.SCHEDULED, Destination.MORE))
+        assertEquals(Destination.HOME, shellParentRoute(Destination.SCHEDULED, Destination.MORE))
     }
 }

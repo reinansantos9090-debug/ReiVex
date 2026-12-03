@@ -25,6 +25,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.settings.VexSettingsChevron
+import com.reivex.browser.settings.VexSettingsDivider
+import com.reivex.browser.settings.VexSettingsGroup
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.*
@@ -69,7 +72,7 @@ private fun DownloadSettingsLayout(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
+                .padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             error?.let {
@@ -126,7 +129,9 @@ private val speedOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_GLOBAL_RATE, "0",
     listOf("0" to "Sem limite", "256" to "256 KiB/s", "1024" to "1.024 KiB/s", "4096" to "4.096 KiB/s"),
 )
-private val transferChoices = listOf(parallelOption, retriesOption, retryDelayOption, connectionsOption, bufferOption)
+private val queueChoices = listOf(parallelOption, retriesOption, retryDelayOption)
+private val performanceChoices = listOf(connectionsOption, bufferOption)
+private val transferChoices = queueChoices + performanceChoices
 private val networkChoices = listOf(speedOption)
 private const val UNMETERED_ONLY = "downloads.wifi_only"
 
@@ -189,29 +194,34 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     val enabled = !loading && !saving
     DownloadSettingsLayout(page, onBack, !enabled, failure) {
         if (network) {
-            VexSectionLabel("Conexão")
-            ListItem(
-                headlineContent = { Text("Somente redes sem medição") },
-                supportingContent = { Text("Use conexões como Wi-Fi quando o Android as classificar como não medidas.") },
-                leadingContent = { Icon(Icons.Filled.Wifi, null) },
-                trailingContent = {
-                    Switch(checked = unmetered, onCheckedChange = null, enabled = enabled)
-                },
-                modifier = Modifier.fillMaxWidth().toggleable(
-                    value = unmetered,
-                    enabled = enabled,
-                    role = Role.Switch,
-                    onValueChange = { save(UNMETERED_ONLY, it.toString()) },
-                ),
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
-            HorizontalDivider()
-            VexSectionLabel("Velocidade")
-        } else VexSectionLabel("Fila e retentativas")
-        options.forEachIndexed { index, option ->
-            if (!network && index == 2) VexSectionLabel("Desempenho")
-            DownloadSettingRow(option, values[option.key], enabled) { selected = option }
-            HorizontalDivider()
+            VexSettingsGroup("Conexão") {
+                ListItem(
+                    headlineContent = { Text("Somente redes sem medição", style = MaterialTheme.typography.bodyLarge) },
+                    supportingContent = {
+                        Text("Use conexões como Wi-Fi quando o Android as classificar como não medidas.",
+                            style = MaterialTheme.typography.bodySmall)
+                    },
+                    leadingContent = { Icon(Icons.Filled.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
+                    trailingContent = { Switch(checked = unmetered, onCheckedChange = null, enabled = enabled) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(
+                        value = unmetered,
+                        enabled = enabled,
+                        role = Role.Switch,
+                        onValueChange = { save(UNMETERED_ONLY, it.toString()) },
+                    ),
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                )
+            }
+        }
+        val groups = if (network) listOf("Velocidade" to networkChoices) else
+            listOf("Fila e retentativas" to queueChoices, "Desempenho" to performanceChoices)
+        groups.forEach { (heading, choices) ->
+            VexSettingsGroup(heading) {
+                choices.forEachIndexed { index, option ->
+                    if (index > 0) VexSettingsDivider()
+                    DownloadSettingRow(option, values[option.key], enabled) { selected = option }
+                }
+            }
         }
     }
     selected?.let { option ->
@@ -246,15 +256,16 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 @Composable
 private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(value.name) },
+        headlineContent = { Text(value.name, style = MaterialTheme.typography.bodyLarge) },
         supportingContent = {
-            current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.primary) }
-                ?: Text("Valor ainda não carregado")
+            current?.let { Text(value.label(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                ?: Text("Valor ainda não carregado", style = MaterialTheme.typography.bodySmall)
         },
-        leadingContent = { Icon(value.icon, null) },
-        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+        leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { VexSettingsChevron() },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
 }
 
@@ -381,36 +392,37 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
-        VexSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
-        Column(Modifier.fillMaxWidth().selectableGroup()) {
-            adLevels.forEach { (id, label, description) ->
-                val active = mode == id
-                ListItem(
-                    headlineContent = { Text(label) },
-                    supportingContent = { Text(description) },
-                    leadingContent = { RadioButton(selected = active, onClick = null, enabled = loaded && !saving) },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                    modifier = Modifier.fillMaxWidth().selectable(
-                        selected = active, enabled = loaded && !saving, role = Role.RadioButton,
-                    ) {
-                        if (!active) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            saving = true
-                            error = null
-                            try {
-                                withContext(NonCancellable + Dispatchers.IO) {
-                                    prefs.setPreference("browser.ad_mode", id)
-                                    BrowserAdBlock.mode = id
-                                }
-                                mode = id
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                error = "Não foi possível salvar o nível de proteção."
-                            } finally { saving = false }
-                        }
-                    },
-                )
-                HorizontalDivider()
+        VexSettingsGroup("Nível de proteção", "Se o modo mudar, recarregue a página aberta.") {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                adLevels.forEachIndexed { index, (id, label, description) ->
+                    if (index > 0) VexSettingsDivider()
+                    val active = mode == id
+                    ListItem(
+                        headlineContent = { Text(label, style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
+                        leadingContent = { RadioButton(selected = active, onClick = null, enabled = loaded && !saving) },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).selectable(
+                            selected = active, enabled = loaded && !saving, role = Role.RadioButton,
+                        ) {
+                            if (!active) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                saving = true
+                                error = null
+                                try {
+                                    withContext(NonCancellable + Dispatchers.IO) {
+                                        prefs.setPreference("browser.ad_mode", id)
+                                        BrowserAdBlock.mode = id
+                                    }
+                                    mode = id
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "Não foi possível salvar o nível de proteção."
+                                } finally { saving = false }
+                            }
+                        },
+                    )
+                }
             }
         }
         VexSectionLabel("Listas de filtros", status)

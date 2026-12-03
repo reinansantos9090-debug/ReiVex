@@ -1,8 +1,13 @@
 # ReiVex: foco em downloads
 
 O ReiVex abre na Central de downloads. As abas são **Downloads, Navegador,
-Fila, Arquivos e Mais**. Importação, Integridade e Checar link abrem telas
-próprias em Ferramentas, não em Configurações.
+Agendados, Arquivos e Mais**. Downloads incorpora a fila: os estados, a
+velocidade total e as ações em lote ficam na mesma tela do histórico,
+sem outra lista para gerenciar as mesmas transferências. Agendados mantém
+os horários definidos pelo usuário, separados das retentativas automáticas.
+Importação, Integridade e Checar link abrem telas próprias em Mais.
+A barra clássica, os cabeçalhos compactos e as listas de configurações
+seguem padrões visuais do ReiAnix, usando componentes próprios do ReiVex.
 
 Projetos, GitHub e atualização de repositórios não aparecem nem no painel,
 nem em Configurações. As tabelas, preferências e o código anteriores não

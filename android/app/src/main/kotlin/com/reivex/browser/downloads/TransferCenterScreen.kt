@@ -7,8 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,14 +15,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -40,7 +37,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +48,7 @@ import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -64,8 +61,6 @@ private data class TransferQueueSelection(val action: TransferQueueAction, val i
 private data class TransferQueueEntry(val item: DownloadItem, val bucket: TransferBucket)
 private data class TransferQueueView(
     val entries: List<TransferQueueEntry>,
-    val counts: Map<TransferBucket, Int>,
-    val speed: Long,
     val nextActionAt: Long?,
     val sampledAt: Long,
     val availableActions: Map<TransferQueueAction, List<String>>,
@@ -77,17 +72,13 @@ private fun DownloadItem.retryGuardUntil(): Long =
     transferRetryGuardUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus"))
 
 private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
-    val counts = mutableMapOf<TransferBucket, Int>()
     val actions = TransferQueueAction.entries.associateWith { mutableListOf<String>() }
-    var speed = 0L
     var nextActionAt: Long? = null
     val rows = buildList {
         items.forEach { item ->
             val state = item.state
             val bucket = TransferBucket.from(state, item.json.optLong("nextAttempt")) ?: return@forEach
             add(TransferQueueEntry(item, bucket))
-            counts[bucket] = counts.getOrDefault(bucket, 0) + 1
-            speed = addTransferSpeed(speed, state, item.json.optLong("speed"))
             val guard = item.retryGuardUntil()
             if (guard > now) nextActionAt = minOf(nextActionAt ?: guard, guard)
             TransferQueueAction.entries.forEach { action ->
@@ -97,20 +88,19 @@ private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
             }
         }
     }
-    return TransferQueueView(rows, counts, speed, nextActionAt, now, actions)
+    return TransferQueueView(rows, nextActionAt, now, actions)
 }
 
 @Composable
-internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = false) {
+internal fun ScheduledDownloadsScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
     val store = remember(app) { DownloadStore(app) }
-    val scope = rememberCoroutineScope()
     val snapshot by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var retryClock by remember { mutableLongStateOf(0L) }
     val view = remember(snapshot, retryClock) { queueView(snapshot, System.currentTimeMillis()) }
-    val scheduledRows = remember(view, scheduledOnly) {
-        if (!scheduledOnly) emptyList() else view.entries.mapNotNull { entry ->
+    val scheduledRows = remember(view) {
+        view.entries.mapNotNull { entry ->
             scheduledTransferStart(entry.item.state, entry.item.json.optLong("earliestStart"), view.sampledAt)
                 ?.let { at -> at to entry }
         }.sortedBy { it.first }
@@ -123,16 +113,14 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
             retryClock = System.currentTimeMillis()
         }
     }
-    var filter by rememberSaveable { mutableStateOf<TransferBucket?>(null) }
     var loadVersion by remember { mutableIntStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var schedulingFailed by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
-    var showMenu by remember { mutableStateOf(false) }
+    val executor = rememberQueueActionExecutor(app, store)
+    val busy = executor.busy
+    val notice = executor.notice
+    val schedulingFailed = executor.schedulingFailed
 
     // The transfer job and its worker already publish progress to DownloadSnapshots.
     // Read storage on entry or explicit refresh, not on another polling loop.
@@ -152,7 +140,77 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
     }
 
     fun execute(selection: TransferQueueSelection?) {
-        if (busy || loading) return
+        if (loading) return
+        executor.execute(selection) { refreshed ->
+            if (refreshed) loaded = true
+            loadFailed = !refreshed
+        }
+    }
+
+    BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
+
+    Column(Modifier.fillMaxSize()) {
+        VexScreenHeader("Agendados") {
+            IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
+                Icon(Icons.Default.Refresh, "Atualizar agendamentos")
+            }
+        }
+        if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (loadFailed) item("load-error") {
+                VexEmptyState("Não foi possível atualizar os agendamentos",
+                    if (loaded) "Os dados exibidos são da última leitura bem-sucedida." else "Tente consultar o armazenamento local novamente.",
+                    action = { TextButton(onClick = { loadVersion++ }, enabled = !busy && !loading) { Text("Tentar novamente") } })
+            }
+            if (notice != null || schedulingFailed) item("notice") {
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(notice.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                        if (schedulingFailed) {
+                            Text("A fila pode ter sido alterada, mas não foi possível solicitar a retomada ao Android.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { execute(null) }, enabled = loaded && !busy && !loading) {
+                                Text("Solicitar retomada da fila")
+                            }
+                        }
+                    }
+                }
+            }
+            if (loaded) {
+                item("summary") {
+                    VexSectionLabel("Próximos horários", "Pausas e regras de rede continuam valendo.")
+                }
+                if (scheduledRows.isEmpty()) item("empty") {
+                    VexEmptyState("Nenhum download agendado",
+                        "Em Downloads, abra o menu de um item e escolha Agendar início.")
+                }
+                items(scheduledRows, key = { "scheduled:${it.second.item.id}" }) { (_, entry) ->
+                    TransferQueueCard(context, entry, view.sampledAt, loaded && !loadFailed && !loading && !busy) { action ->
+                        execute(TransferQueueSelection(action, listOf(entry.item.id)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class QueueActionExecutor(
+    private val app: Context,
+    private val store: DownloadStore,
+    private val scope: CoroutineScope,
+) {
+    var busy by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+    var schedulingFailed by mutableStateOf(false)
+        private set
+
+    fun dismissNotice() { notice = null }
+
+    fun execute(selection: TransferQueueSelection?, onRefresh: (Boolean) -> Unit = {}) {
+        if (busy) return
         if (!queueActionLock.tryLock()) {
             notice = "Já há outra ação em andamento. Aguarde e tente novamente."
             return
@@ -194,12 +252,13 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
                     } finally {
                         try {
                             withContext(Dispatchers.IO) { DownloadSnapshots.items.value = store.all() }
-                            loaded = true
-                            loadFailed = false
+                            onRefresh(true)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
-                            loadFailed = true
+                            val refreshError = "Não foi possível atualizar a lista."
+                            notice = notice?.let { "$it $refreshError" } ?: refreshError
+                            onRefresh(false)
                         }
                     }
                 }
@@ -209,119 +268,90 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
             }
         }
     }
+}
 
-    BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
+@Composable
+private fun rememberQueueActionExecutor(context: Context, store: DownloadStore): QueueActionExecutor {
+    val scope = rememberCoroutineScope()
+    return remember(context, store, scope) { QueueActionExecutor(context, store, scope) }
+}
 
-    Column(Modifier.fillMaxSize()) {
-        VexScreenHeader(if (scheduledOnly) "Downloads agendados" else "Central da fila",
-            onBack = if (busy) null else onBack) {
-            IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
-                Icon(Icons.Default.Refresh, "Atualizar fila")
-            }
-            if (!scheduledOnly) Box {
-                IconButton(onClick = { showMenu = true }, enabled = loaded && !loadFailed && !loading && !busy) {
-                    Icon(Icons.Default.MoreVert, "Ações em lote")
-                }
-                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    TransferQueueAction.entries.forEach { action ->
-                        val targets = view.availableActions.getValue(action)
-                        DropdownMenuItem(text = { Text("${action.bulkLabel} (${targets.size})") },
-                            enabled = targets.isNotEmpty(), onClick = {
-                                showMenu = false
-                                pending = TransferQueueSelection(action, targets)
-                            })
-                    }
-                }
-            }
+/** Global queue controls, independent of the active Downloads list filter. */
+@Composable
+internal fun TransferBulkActions(enabled: Boolean, snapshot: List<DownloadItem>) {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val store = remember(app) { DownloadStore(app) }
+    val executor = rememberQueueActionExecutor(app, store)
+    var open by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
+    var retryClock by remember { mutableLongStateOf(0L) }
+    // No second storage observer. Compute eligibility from the caller's live list
+    // only while the action menu is open.
+    val view = remember(open, snapshot, retryClock) {
+        if (open) queueView(snapshot, System.currentTimeMillis()) else null
+    }
+    LaunchedEffect(view?.nextActionAt) {
+        view?.nextActionAt?.let {
+            delay((it - System.currentTimeMillis()).coerceAtLeast(1L))
+            retryClock = System.currentTimeMillis()
         }
-        if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (loadFailed) item("load-error") {
-                VexEmptyState("Não foi possível atualizar a fila",
-                    if (loaded) "Os dados exibidos são da última leitura bem-sucedida." else "Tente consultar o armazenamento local novamente.",
-                    action = { TextButton(onClick = { loadVersion++ }, enabled = !busy && !loading) { Text("Tentar novamente") } })
-            }
-            if (notice != null || schedulingFailed) item("notice") {
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(notice.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                        if (schedulingFailed) {
-                            Text("A fila pode ter sido alterada, mas não foi possível solicitar a retomada ao Android.",
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { execute(null) }, enabled = loaded && !busy && !loading) {
-                                Text("Solicitar retomada da fila")
-                            }
-                        }
-                    }
-                }
-            }
-            if (loaded) {
-                item("summary") {
-                    if (scheduledOnly) {
-                        VexSectionLabel("Próximos horários",
-                            "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.")
-                    } else {
-                        TransferQueueSummary(context, view, filter, change = { filter = it })
-                    }
-                }
-                val rows = if (scheduledOnly) scheduledRows.map { it.second }
-                    else view.entries.filter { filter == null || it.bucket == filter }
-                if (rows.isEmpty()) item("empty") {
-                    if (scheduledOnly) {
-                        VexEmptyState("Nenhum download agendado",
-                            "Para definir ou alterar um horário, abra o menu do item em Downloads e escolha Agendar início.")
-                    } else {
-                        VexEmptyState(if (filter == null) "Nenhum download na fila" else "Nenhum item neste estado",
-                            if (filter == null) "Downloads concluídos e cancelados ficam no histórico de Downloads."
-                            else "Selecione outro filtro para ver mais itens.")
-                    }
-                }
-                items(rows, key = { "transfer:${it.item.id}" }) { entry ->
-                    TransferQueueCard(context, entry, view.sampledAt, loaded && !loadFailed && !loading && !busy) { action ->
-                        execute(TransferQueueSelection(action, listOf(entry.item.id)))
-                    }
-                }
+    }
+    BackHandler(enabled = executor.busy) { }
+    Box {
+        IconButton(onClick = { open = true }, enabled = enabled && !executor.busy) {
+            Icon(Icons.Default.PlaylistPlay, "Ações da fila")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            TransferQueueAction.entries.forEach { action ->
+                val targets = view?.availableActions?.get(action).orEmpty()
+                DropdownMenuItem(text = { Text("${action.bulkLabel} (${targets.size})") },
+                    enabled = enabled && targets.isNotEmpty(), onClick = {
+                        open = false
+                        pending = TransferQueueSelection(action, targets)
+                    })
             }
         }
     }
     pending?.let { confirmation ->
-        val explanation = when (confirmation.action) {
-            TransferQueueAction.PAUSE -> "Interrompe os itens ainda elegíveis. Nenhum arquivo será apagado."
-            TransferQueueAction.RESUME -> "Recoloca os pausados elegíveis na fila, mantendo agendamentos, esperas pendentes e regras de rede."
-            TransferQueueAction.RETRY -> "Recoloca falhas na fila. Itens aguardando tentativa automática seguem o horário previsto. Falhas de integridade não serão reiniciadas."
-        }
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
-            text = { Text("${confirmation.ids.size} na fila inteira, não apenas no filtro atual. $explanation") },
-            confirmButton = { TextButton(onClick = { pending = null; execute(confirmation) },
-                enabled = !loadFailed && !loading && !busy) { Text("Confirmar") } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancelar") } })
+        TransferQueueConfirmation(confirmation, enabled && !executor.busy,
+            dismiss = { pending = null },
+            confirm = { pending = null; executor.execute(confirmation) })
+    }
+    if (executor.busy) {
+        AlertDialog(onDismissRequest = {}, title = { Text("Atualizando a fila") },
+            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
+    } else executor.notice?.let { notice ->
+        AlertDialog(onDismissRequest = executor::dismissNotice, title = { Text("Ações da fila") },
+            text = {
+                Text(if (executor.schedulingFailed)
+                    "$notice A fila pode ter sido alterada, mas não foi possível solicitar a retomada ao Android."
+                else notice)
+            },
+            confirmButton = {
+                TextButton(onClick = executor::dismissNotice) { Text("Fechar") }
+            },
+            dismissButton = if (executor.schedulingFailed) {
+                { TextButton(onClick = { executor.execute(null) }) { Text("Solicitar retomada") } }
+            } else null)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TransferQueueSummary(
-    context: Context,
-    view: TransferQueueView,
-    filter: TransferBucket?,
-    change: (TransferBucket?) -> Unit,
+private fun TransferQueueConfirmation(
+    confirmation: TransferQueueSelection,
+    enabled: Boolean,
+    dismiss: () -> Unit,
+    confirm: () -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            VexSectionLabel("Velocidade total")
-            Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
-                style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = filter == null, onClick = { change(null) },
-                    label = { Text("Todos (${view.entries.size})") })
-                TransferBucket.entries.forEach { bucket ->
-                    FilterChip(selected = filter == bucket, onClick = { change(bucket) },
-                        label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
-                }
-            }
-        }
+    val explanation = when (confirmation.action) {
+        TransferQueueAction.PAUSE -> "Interrompe os itens ainda elegíveis. Nenhum arquivo será apagado."
+        TransferQueueAction.RESUME -> "Recoloca os pausados elegíveis na fila, mantendo agendamentos, esperas pendentes e regras de rede."
+        TransferQueueAction.RETRY -> "Recoloca falhas na fila. Itens aguardando tentativa automática seguem o horário previsto. Falhas de integridade não serão reiniciadas."
     }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(confirmation.action.bulkLabel) },
+        text = { Text("${confirmation.ids.size} na fila inteira, não apenas no filtro atual. $explanation") },
+        confirmButton = { TextButton(onClick = confirm, enabled = enabled) { Text("Confirmar") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } })
 }
 
 @Composable

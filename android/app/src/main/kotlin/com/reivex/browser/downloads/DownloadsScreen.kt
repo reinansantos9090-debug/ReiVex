@@ -37,7 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.reivex.browser.R
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
@@ -62,7 +65,7 @@ fun summarizeDownloads(rows: List<DownloadItem>): DownloadSummary {
             "QUEUED", "WAITING" -> queued++
             "DOWNLOADING", "VERIFYING", "SAVING" -> active++
         }
-        if (item.state == "DOWNLOADING") speed += item.json.optLong("speed").coerceAtLeast(0L)
+        speed = addTransferSpeed(speed, item.state, item.json.optLong("speed"))
     }
     return DownloadSummary(active, queued, completed, speed)
 }
@@ -206,8 +209,10 @@ class DownloadsActivity: ComponentActivity() {
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
 initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList(),
-onBack: (() -> Unit)? = null) {
+onBack: (() -> Unit)? = null,
+showBrowserShortcut: Boolean = true) {
     val context=LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val store=remember(context) { DownloadStore(context) }
     val scope=rememberCoroutineScope()
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
@@ -235,24 +240,59 @@ onBack: (() -> Unit)? = null) {
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
-    LaunchedEffect(store) {
-        try {
-            withContext(Dispatchers.IO) { store.ready() }
-            initialized=true
-            while(isActive) { withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }; delay(1000) }
-        } catch(cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error="Não foi possível acessar os downloads. Abra o app normalmente e tente novamente." }
+    LaunchedEffect(store, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                withContext(Dispatchers.IO) {
+                    store.ready()
+                    DownloadSnapshots.items.value = store.all()
+                }
+                initialized = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível acessar os downloads. Abra o app normalmente e tente novamente."
+            }
+        }
+    }
+    var retryClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val nextRetryGuard = remember(items, retryClock) {
+        items.asSequence().map {
+            transferRetryGuardUntil(it.state, it.json.optLong("nextAttempt"), it.json.optInt("lastHttpStatus"))
+        }.filter { it > retryClock }.minOrNull()
+    }
+    LaunchedEffect(nextRetryGuard) {
+        nextRetryGuard?.let {
+            delay((it - System.currentTimeMillis()).coerceAtLeast(1L))
+            retryClock = System.currentTimeMillis()
+        }
     }
     fun action(item: DownloadItem,command: String) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { when(command) {
-                    "forget" -> store.forget(item.id).also { DownloadScheduling.clear(context,item.id) }
-                    "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
-                    else -> store.control(item.id,command)
-                }; DownloadSnapshots.refresh(context) }
-                if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
-            } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
+                val resumes = command == "resume" || command == "restart"
+                val applied = withContext(Dispatchers.IO) {
+                    if (resumes) {
+                        val current = store.get(item.id) ?: return@withContext false
+                        if (transferRetryGuardUntil(current.state, current.json.optLong("nextAttempt"),
+                            current.json.optInt("lastHttpStatus")) > System.currentTimeMillis()) {
+                            return@withContext false
+                        }
+                    }
+                    when (command) {
+                        "forget" -> store.forget(item.id).also { DownloadScheduling.clear(context, item.id) }
+                        "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
+                        else -> store.control(item.id, command)
+                    }
+                    DownloadSnapshots.refresh(context)
+                    true
+                }
+                if (applied && resumes) DownloadScheduling.schedule(context)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente."
+            }
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
@@ -351,35 +391,35 @@ onBack: (() -> Unit)? = null) {
             else downloadLibraryMatches(item.state, item.mime, item.name, category, nameQuery, includeCancelled)
         }
     }
-    val (completed, inProgress) = remember(allDownloads) {
-        allDownloads.filter { it.state != "CANCELLED" }.partition { it.state == "COMPLETE" }
+    val statuses = DownloadListStatus.entries
+    val currentStatus = statuses.getOrElse(selectedTab) { DownloadListStatus.ALL }
+    val counts = remember(allDownloads) {
+        statuses.associateWith { status ->
+            allDownloads.count { status.matches(it.state, it.json.optLong("nextAttempt")) }
+        }
     }
-    val visible = remember(selectedTab, newestFirst, allDownloads, inProgress, completed) {
-        when (selectedTab) {
-            1 -> inProgress
-            2 -> completed
-            else -> allDownloads
-        }.let { if (newestFirst) it else it.asReversed() }
+    val visible = remember(currentStatus, newestFirst, allDownloads) {
+        allDownloads.filter { currentStatus.matches(it.state, it.json.optLong("nextAttempt")) }
+            .let { if (newestFirst) it else it.asReversed() }
     }
-    val statusLabels = listOf("Todos", "Não concluídos", "Concluídos")
     fun newDownload() {
         usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
     }
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader(
-            title = "Downloads",
-            subtitle = "Acompanhe a fila e encontre seus arquivos.",
-            onBack = onBack,
-        ) {
-            IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
-                Icon(Icons.Filled.Public, "Abrir navegador")
+        VexScreenHeader(title = "Downloads", onBack = onBack) {
+            if (showBrowserShortcut) IconButton(onClick = {
+                startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java))
+            }) { Icon(Icons.Filled.Public, "Abrir navegador") }
+            else IconButton(onClick = { showSearch = !showSearch; if (!showSearch) nameQuery = "" }) {
+                Icon(Icons.Filled.Search, if (showSearch) "Fechar busca" else "Buscar downloads")
             }
+            TransferBulkActions(enabled = initialized && !busy, snapshot = items)
             Box {
                 IconButton(onClick = { queueMenu = true }, enabled = initialized && !busy) {
                     Icon(Icons.Filled.MoreVert, "Opções de downloads")
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
-                    DropdownMenuItem(
+                    if (showBrowserShortcut) DropdownMenuItem(
                         text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
                         leadingIcon = { Icon(Icons.Filled.Search, null) },
                         onClick = { queueMenu = false; showSearch = !showSearch; if (!showSearch) nameQuery = "" },
@@ -405,9 +445,12 @@ onBack: (() -> Unit)? = null) {
             summaryText.forEach {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (summary.bytesPerSecond > 0) Text(
-                "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+            Text(
+                if (summary.bytesPerSecond > 0) "${Formatter.formatShortFileSize(context, summary.bytesPerSecond)}/s no total"
+                else "Sem transferência ativa",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (summary.bytesPerSecond > 0) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         FlowRow(
@@ -416,14 +459,18 @@ onBack: (() -> Unit)? = null) {
         ) {
             Box {
                 OutlinedButton(onClick = { showStatusMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(statusLabels[selectedTab])
+                    Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(currentStatus.label)
                     Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                 }
                 DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
-                    listOf(allDownloads.size, inProgress.size, completed.size).forEachIndexed { i, count ->
-                        DropdownMenuItem(text = { Text("${statusLabels[i]} ($count)") }, onClick = {
-                            selectedTab = i; showStatusMenu = false
-                        })
+                    statuses.forEach { entry ->
+                        DropdownMenuItem(
+                            text = { Text("${entry.label} (${counts.getValue(entry)})") },
+                            leadingIcon = if (entry == currentStatus) ({ Icon(Icons.Filled.Check, null) }) else null,
+                            onClick = { selectedTab = entry.ordinal; showStatusMenu = false },
+                        )
                     }
                 }
             }
@@ -470,9 +517,12 @@ onBack: (() -> Unit)? = null) {
             ) {
                 if (initialized && visible.isEmpty()) item {
                     VexEmptyState(
-                        title = if (category != null || nameQuery.isNotBlank()) "Nada encontrado" else "Nenhum download",
-                        message = if (category != null || nameQuery.isNotBlank()) "Ajuste a busca ou a categoria."
-                            else "Os arquivos desta lista aparecerão aqui.",
+                        title = if (items.isEmpty()) "Nenhum download" else "Nada encontrado",
+                        message = when {
+                            items.isEmpty() -> "Toque em Adicionar ou abra um arquivo no navegador."
+                            category != null || nameQuery.isNotBlank() -> "Ajuste a busca ou a categoria."
+                            else -> "Não há downloads no estado selecionado."
+                        },
                     )
                 }
                 items(visible, key = { it.id }) { item ->
@@ -481,7 +531,11 @@ onBack: (() -> Unit)? = null) {
                     val state = item.state
                     val mime = item.mime
                     val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
-                    val primary = downloadCardAction(state)
+                    val waitingForRetry = transferRetryGuardUntil(state, item.json.optLong("nextAttempt"),
+                        item.json.optInt("lastHttpStatus")) > maxOf(retryClock, System.currentTimeMillis())
+                    val primary = downloadCardAction(state)?.takeUnless {
+                        waitingForRetry && it in setOf(DownloadCardAction.RESTART, DownloadCardAction.RESUME)
+                    }
                     val percent = downloadPercent(item)
                     val progress = remember(state, percent) { downloadCardProgress(state, percent) }
                     DownloadFileCard(
@@ -593,6 +647,12 @@ onBack: (() -> Unit)? = null) {
                         val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
                         Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val earliest = item.json.optLong("earliestStart")
+                        val nextAttempt = item.json.optLong("nextAttempt")
+                        if (nextAttempt > System.currentTimeMillis() && state in setOf("WAITING", "ERROR", "PAUSED")) {
+                            val date = java.util.Date(nextAttempt)
+                            Text("Nova tentativa: ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         val canSchedule = state == "QUEUED" || state == "WAITING" || state == "PAUSED"
                         if (earliest > System.currentTimeMillis() && canSchedule) {
                             val date = java.util.Date(earliest)
@@ -738,7 +798,7 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompletedFilesScreen(onBack: () -> Unit) {
+internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
     val store = remember(context) { DownloadStore(context) }
     val scope = rememberCoroutineScope()

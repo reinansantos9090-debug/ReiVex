@@ -156,7 +156,7 @@ internal fun DownloadFocusHub(go: (Destination) -> Unit) {
                     trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
-                        if (failed) reload++ else go(Destination.TRANSFER)
+                        if (failed) reload++ else go(Destination.DOWNLOADS)
                     },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

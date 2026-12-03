@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +30,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,11 +43,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.downloads.DownloadsScreen
+import com.reivex.browser.downloads.CompletedFilesScreen
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.SmartDownloadSuggestion
 import com.reivex.browser.downloads.SmartDownloadNotifications
@@ -48,7 +58,7 @@ import com.reivex.browser.downloads.DownloadBatchScreen
 import com.reivex.browser.downloads.DownloadIntegrityScreen
 import com.reivex.browser.downloads.DownloadLinkCheckScreen
 import com.reivex.browser.portability.BrowserFavoritesBackupScreen
-import com.reivex.browser.downloads.TransferCenterScreen
+import com.reivex.browser.downloads.ScheduledDownloadsScreen
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.components.ReiVexPageTransition
@@ -136,12 +146,7 @@ class ReiVexHomeActivity : ComponentActivity() {
                     reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
                     ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
                     onSmartDownloadChange = ::smartDownloadSettingsChanged,
-                    openDownloads = { startReiVexPane(this, Intent(this, DownloadsActivity::class.java)) },
                     openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
-                    openFiles = {
-                        startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
-                            .putExtra(DownloadsActivity.EXTRA_FILES_ONLY, true))
-                    },
                 )
             }
         }
@@ -179,34 +184,44 @@ private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOA
     Destination.LEGACY_ACTIVITY, Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES,
     Destination.SEARCH, Destination.CUSTOMIZE)
 
-internal fun visibleDownloadRoute(route: Destination): Destination =
-    if (route in retiredRoutes) Destination.HOME else route
+internal fun visibleDownloadRoute(route: Destination): Destination = when {
+    route == Destination.TRANSFER -> Destination.DOWNLOADS
+    route in retiredRoutes -> Destination.HOME
+    else -> route
+}
 
 internal fun selectedPrimaryRoute(route: Destination): Destination? = when (visibleDownloadRoute(route)) {
     // The overview is not the Downloads tab. Keeping the tab unselected here
     // exposes its actual open action to accessibility services.
     Destination.HOME -> null
     Destination.DOWNLOADS -> Destination.DOWNLOADS
-    Destination.BROWSER, Destination.FILES, Destination.TRANSFER -> route
+    Destination.BROWSER, Destination.FILES, Destination.SCHEDULED -> route
     else -> Destination.MORE
 }
 
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
-        Destination.ACTIVITY, Destination.TRANSFER, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
+        Destination.ACTIVITY, Destination.BATCH, Destination.INTEGRITY,
         Destination.LINK_CHECK, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
         else -> Destination.HOME
     }
 
-private val primaryRoutes = listOf(Destination.DOWNLOADS, Destination.BROWSER, Destination.TRANSFER,
+internal val primaryRoutes = listOf(Destination.DOWNLOADS, Destination.BROWSER, Destination.SCHEDULED,
     Destination.FILES, Destination.MORE)
+
+private fun Destination.navigationIcon(selected: Boolean): ImageVector = if (selected) icon else when (this) {
+    Destination.DOWNLOADS -> Icons.Outlined.Download
+    Destination.BROWSER -> Icons.Outlined.Language
+    Destination.SCHEDULED -> Icons.Outlined.Schedule
+    Destination.FILES -> Icons.Outlined.FolderOpen
+    Destination.MORE -> Icons.Outlined.MoreHoriz
+    else -> icon
+}
 
 @Composable
 private fun ReiVexShell(
-    openDownloads: () -> Unit,
     openBrowser: () -> Unit,
-    openFiles: () -> Unit,
     copiedDownload: String?,
     clipboardShortcut: Int,
     reviewCopiedDownload: () -> Unit,
@@ -228,11 +243,9 @@ private fun ReiVexShell(
         val next = visibleDownloadRoute(requested)
         if (destination == next) return
         when (next) {
-            Destination.DOWNLOADS -> openDownloads()
             Destination.BROWSER -> openBrowser()
-            Destination.FILES -> openFiles()
             else -> {
-                toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
+                toolParent = if (next in setOf(Destination.ACTIVITY, Destination.BATCH,
                         Destination.INTEGRITY, Destination.LINK_CHECK, Destination.SETTINGS)) destination else null
                 savedDestination = next
             }
@@ -257,8 +270,9 @@ private fun ReiVexShell(
                                 Box(Modifier.weight(1f)) { DownloadFocusHub(go = ::route) }
                             }
                             Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
-                            Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
-                            Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
+                            Destination.DOWNLOADS -> DownloadsScreen(showBrowserShortcut = false)
+                            Destination.FILES -> CompletedFilesScreen()
+                            Destination.SCHEDULED -> ScheduledDownloadsScreen()
                             Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                             Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
                             Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
@@ -269,29 +283,22 @@ private fun ReiVexShell(
                                 onBackup = { route(Destination.BACKUP) },
                                 onSmartDownloadChange = onSmartDownloadChange,
                             )
-                            else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
+                            else -> Unit // Browser retains its separate WebView lifecycle.
                         }
                     }
                 }
             }
-            val colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             if (rail) {
                 Row(Modifier.fillMaxSize()) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
-                                icon = { Icon(entry.icon, contentDescription = entry.label) },
+                                icon = { Icon(entry.navigationIcon(active == entry), contentDescription = null) },
                                 label = { Text(entry.label) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    indicatorColor = MaterialTheme.colorScheme.background,
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
                                 ),
                             )
@@ -306,16 +313,7 @@ private fun ReiVexShell(
                     // Keep editors/scanners focused, especially while the keyboard is open.
                     if (destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
-                            primaryRoutes.forEach { entry ->
-                                NavigationBarItem(
-                                    selected = active == entry, onClick = { route(entry) },
-                                    icon = { Icon(entry.icon, contentDescription = if (labels) null else entry.label) },
-                                    label = if (labels) ({ Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
-                                    colors = colors,
-                                )
-                            }
-                        }
+                        ClassicReiVexNavigation(active, labels, ::route)
                     }
                 }
             }
@@ -324,11 +322,40 @@ private fun ReiVexShell(
 }
 
 @Composable
+private fun ClassicReiVexNavigation(
+    selected: Destination?, showLabels: Boolean, onClick: (Destination) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        primaryRoutes.forEach { route ->
+            val active = route == selected
+            val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                Modifier.weight(1f).heightIn(min = 64.dp)
+                    .selectable(selected = active, onClick = { onClick(route) }, role = Role.Tab)
+                    .padding(horizontal = 2.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(route.navigationIcon(active), if (showLabels) null else route.label,
+                    tint = tint, modifier = Modifier.size(24.dp))
+                if (showLabels) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(route.label, style = MaterialTheme.typography.labelMedium, color = tint,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
-    title = "Ferramentas",
-    subtitle = "Cada tarefa abre em sua própria tela",
+    title = "Mais",
+    subtitle = null,
     tools = listOf(
-        Destination.SCHEDULED to "Consulte os próximos downloads agendados",
         Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
         Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
@@ -340,7 +367,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
 
 @Composable
 private fun Directory(
-    title: String, subtitle: String, tools: List<Pair<Destination, String>>,
+    title: String, subtitle: String?, tools: List<Pair<Destination, String>>,
     onBack: () -> Unit, go: (Destination) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -349,7 +376,7 @@ private fun Directory(
             ListItem(
                 headlineContent = { Text(entry.label, style = MaterialTheme.typography.titleMedium) },
                 supportingContent = { Text(description, style = MaterialTheme.typography.bodyMedium) },
-                leadingContent = { Icon(entry.icon, null) },
+                leadingContent = { Icon(entry.icon, null, tint = MaterialTheme.colorScheme.primary) },
                 trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable { go(entry) },

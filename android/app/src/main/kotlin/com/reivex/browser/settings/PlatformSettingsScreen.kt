@@ -11,12 +11,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
@@ -37,7 +39,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -89,47 +90,59 @@ internal fun PlatformSettingsScreen(
                 SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
                     fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
                     fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
-                    VexSectionLabel("Downloads")
-                    SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
-                        page = SettingsPage.TRANSFERS
+                    VexSettingsGroup("Downloads") {
+                        SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
+                            page = SettingsPage.TRANSFERS
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
+                            page = SettingsPage.NETWORK
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
+                            page = SettingsPage.DESTINATION
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
+                            page = SettingsPage.LINK_PROFILE
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Link, "Download inteligente", "Detecte links copiados e configure filtros e avisos.") {
+                            page = SettingsPage.SMART_DOWNLOAD
+                        }
                     }
-                    SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
-                        page = SettingsPage.NETWORK
+                    VexSettingsGroup("Navegador") {
+                        SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
+                            page = SettingsPage.BROWSER
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados dos sites.") {
+                            page = SettingsPage.PRIVACY
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", action = onBackup)
                     }
-                    SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
-                        page = SettingsPage.DESTINATION
-                    }
-                    SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
-                        page = SettingsPage.LINK_PROFILE
-                    }
-                    SettingsRow(Icons.Filled.Download, "Download inteligente", "Detecte URLs copiadas, escolha filtros e configure as notificações.") {
-                        page = SettingsPage.SMART_DOWNLOAD
-                    }
-                    VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
-                    SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
-                        page = SettingsPage.BROWSER
-                    }
-                    SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
-                        page = SettingsPage.PRIVACY
-                    }
-                    SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
-                    VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
-                    SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
-                    SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
-                        val uri = Uri.parse("package:${context.packageName}")
-                        val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
-                        failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
-                            ?.let { "Não foi possível abrir as configurações do Android." }
+                    VexSettingsGroup("Aplicativo") {
+                        SettingsRow(Icons.Filled.History, "Atividades", "Consulte os eventos e as preferências do histórico.", action = onActivity)
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
+                            val uri = Uri.parse("package:${context.packageName}")
+                            val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                            failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
+                                ?.let { "Não foi possível abrir as configurações do Android." }
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
+                            page = SettingsPage.STORAGE
+                        }
+                        VexSettingsDivider()
+                        SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
+                            page = SettingsPage.ABOUT
+                        }
                     }
                     failure?.let { SettingsMessage(it, error = true) }
-                    SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
-                        page = SettingsPage.STORAGE
-                    }
-                    SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
-                        page = SettingsPage.ABOUT
-                    }
                 }
             }
             else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
@@ -155,32 +168,36 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         onChange()
     }
     SettingsPageLayout("Download inteligente", onBack) {
-        SmartSwitch("Detectar links copiados", "Sempre revise no editor antes de baixar.", enabled) {
-            enabled = it
-            smart.setEnabled(it)
-            onChange()
-        }
-        SmartSwitch(
-            "Notificações e atalho",
-            if (Build.VERSION.SDK_INT < 29) "Mantém a detecção em segundo plano enquanto a notificação estiver ativa."
-            else "Mostra avisos de links detectados e um atalho para conferir o link copiado.",
-            notification,
-            enabled,
-        ) { choice ->
-            notification = choice
-            smart.setNotification(choice)
-            denied = false
-            if (choice && Build.VERSION.SDK_INT >= 33 &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else onChange()
+        VexSettingsGroup("Detecção e avisos") {
+            SmartSwitch("Detectar links copiados", "Sempre revise no editor antes de baixar.", enabled) {
+                enabled = it
+                smart.setEnabled(it)
+                onChange()
+            }
+            VexSettingsDivider()
+            SmartSwitch(
+                "Notificações e atalho",
+                if (Build.VERSION.SDK_INT < 29) "Mantém a detecção em segundo plano enquanto a notificação estiver ativa."
+                else "Mostra avisos de links detectados e um atalho para conferir o link copiado.",
+                notification,
+                enabled,
+            ) { choice ->
+                notification = choice
+                smart.setNotification(choice)
+                denied = false
+                if (choice && Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else onChange()
+            }
+            VexSettingsDivider()
+            SmartSwitch("Sugerir qualquer link HTTP ou HTTPS", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
+                all = it
+                smart.setAllLinks(it)
+                onChange()
+            }
         }
         if (denied) SettingsMessage("Notificações não permitidas. A detecção dentro do ReiVex continua disponível.")
-        SmartSwitch("Sugerir qualquer link HTTP ou HTTPS", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
-            all = it
-            smart.setAllLinks(it)
-            onChange()
-        }
         OutlinedTextField(
             value = excluded,
             onValueChange = {
@@ -202,15 +219,13 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
 @Composable
 private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
-        trailingContent = {
-            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
-                modifier = Modifier.semantics { contentDescription = title })
-        },
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyLarge) },
+        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
-    HorizontalDivider()
 }
 
 @Composable
@@ -223,25 +238,58 @@ private fun SettingsPageLayout(
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         VexScreenHeader(title = title, onBack = onBack)
         Column(
-            Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(scroll)
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(scroll)
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
             content = content,
         )
     }
 }
 
 @Composable
-private fun SettingsRow(icon: ImageVector, title: String, description: String, action: () -> Unit) {
+internal fun VexSettingsGroup(
+    title: String,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+internal fun VexSettingsDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+}
+
+@Composable
+internal fun VexSettingsChevron() {
+    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector?, title: String, description: String,
+    enabled: Boolean = true, action: () -> Unit,
+) {
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
-        leadingContent = { Icon(icon, null) },
-        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
-        modifier = Modifier.clickable(role = Role.Button, onClick = action),
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyLarge) },
+        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
+        leadingContent = if (icon != null) ({
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        }) else null,
+        trailingContent = { VexSettingsChevron() },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = action),
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
-    HorizontalDivider()
 }
 
 @Composable
@@ -368,16 +416,11 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
 
     SettingsPageLayout("Privacidade do navegador", onBack) {
-        VexSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
-        BrowserDataControl.entries.forEach { item ->
-            ListItem(
-                headlineContent = { Text(item.label) },
-                supportingContent = { Text(item.effect) },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
-                modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) { control = item },
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
-            HorizontalDivider()
+        VexSettingsGroup("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.") {
+            BrowserDataControl.entries.forEachIndexed { index, item ->
+                if (index > 0) VexSettingsDivider()
+                SettingsRow(null, item.label, item.effect, enabled = !clearing) { control = item }
+            }
         }
         feedback?.let { SettingsMessage(it, error = failed) }
     }
