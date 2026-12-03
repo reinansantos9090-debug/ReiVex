@@ -36,3 +36,5 @@ BitTorrent downloads:
   Sources: https://github.com/frostwire/frostwire-jlibtorrent
            https://github.com/arvidn/libtorrent
   License texts are packaged under assets/licenses in the Android builds.
+  Pinned corresponding source and bundled native component licenses:
+  android/app/src/main/assets/licenses/TORRENT-SOURCES.txt
