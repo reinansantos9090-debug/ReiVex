@@ -108,3 +108,19 @@ entre downloads independentes.
   simples. O comportamento geral permanece igual, e a opção não muda a
   validação da faixa em uma retomada. Os testes HTTP em loopback
   conferem os cabeçalhos nos dois caminhos: início e retomada.
+
+## Navegação desktop, busca na página e sessão privada
+
+- **Visualização de sites** oferece versão para computador nas novas guias
+  normais e texto a 100/115/130/150%. A escolha individual prevalece e é
+  restaurada junto da guia normal quando permitido. Nenhum endereço com
+  query, fragmento ou cabeçalhos externos passa a ser salvo por isso.
+- **Encontrar na página** usa a busca local do WebView com anterior/próximo.
+  O termo não vai para um buscador nem é guardado ao sair da página.
+- A sessão privada exige [perfil separado do WebView](https://developer.android.com/reference/androidx/webkit/ProfileStore).
+  Somente depois de validar o perfil pode usar JavaScript e armazenamento
+  do próprio site. Mantém cookies, permissões sensíveis, downloads e
+  acesso a arquivos bloqueados. No encerramento, solicita limpeza apenas
+  ao armazenamento privado e não reutiliza o perfil. O provedor pode
+  adiar a remoção física. Sem suporte a perfis, a sessão não abre o
+  navegador normal como substituto.

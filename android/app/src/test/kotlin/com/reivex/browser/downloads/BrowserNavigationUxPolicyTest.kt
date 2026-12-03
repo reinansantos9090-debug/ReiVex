@@ -27,4 +27,22 @@ class BrowserNavigationUxPolicyTest {
         assertFalse(desktop.contains("Android"))
         assertNull(BrowserNavigationUxPolicy.desktopUserAgent("Unrecognized provider"))
     }
+    @Test fun restoresDesktopChoicesWithoutReopeningSensitiveAddresses() {
+        val restored = restoreNormalBrowserTabs(listOf("https://example.com/file?token=secret",
+            "https://example.com/docs", "https://example.com/account#private"), "110")
+        assertEquals(listOf("", "https://example.com/docs", ""), restored.map { it.address })
+        assertEquals(listOf(true,true,false), restored.map { it.desktop })
+        assertEquals("110", encodeDesktopFlags(restored))
+        assertFalse(restoreNormalBrowserTabs(listOf("https://example.com"), null).single().desktop)
+        assertFalse(restoreNormalBrowserTabs(listOf("https://example.com"), "11").single().desktop)
+        assertFalse(restoreNormalBrowserTabs(listOf("https://example.com"), "x").single().desktop)
+    }
+
+    @Test fun onlySupportedPageTextScalesAreAccepted() {
+        assertEquals(100, browserTextScale(null))
+        assertEquals(100, browserTextScale("1000"))
+        assertEquals(100, browserTextScale("invalid"))
+        assertEquals(115, browserTextScale("115"))
+        assertEquals(150, browserTextScale("150"))
+    }
 }

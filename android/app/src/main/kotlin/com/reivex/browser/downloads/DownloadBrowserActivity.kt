@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.webkit.*
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
@@ -83,9 +86,24 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val tabs=mutableStateListOf<BrowserTab>()
     private val recentlyClosed = RecentlyClosedBrowserPages()
     private var canReopenTab by mutableStateOf(false)
-    private val searchPreferences by lazy { getSharedPreferences("reivex.browser_navigation", MODE_PRIVATE) }
+    private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var restoreNormalTabs by mutableStateOf(false)
+    private var defaultDesktop by mutableStateOf(false)
+    private var pageTextScale by mutableIntStateOf(100)
+
+    private fun loadPagePreferences() {
+        defaultDesktop = runCatching { searchPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
+        pageTextScale = browserTextScale(runCatching { searchPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
+    }
+
+    private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
+        BrowserTab(url, headers).apply { desktopMode = desktop }
+
+    override fun onResume() {
+        super.onResume()
+        loadPagePreferences()
+    }
     private var browserHomeUrl by mutableStateOf<String?>(null)
 
     private fun updateBrowserHome(address: String?) {
@@ -133,6 +151,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         accept(intent)
         searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
         restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
+        loadPagePreferences()
         browserHomeUrl = searchPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = searchPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
         val diskTabs = if (savedInstanceState == null && restoreNormalTabs && requested.isBlank())
@@ -141,11 +160,13 @@ class DownloadBrowserActivity: ComponentActivity() {
         val restored = savedInstanceState?.getStringArrayList("browser.urls")
             ?: diskTabs?.let { list -> (0 until minOf(list.length(), 24)).map { list.optString(it) } }
             ?: emptyList()
-        restored.take(24).forEach { url ->
-            tabs.add(BrowserTab(BrowserPrivacyPolicy.restorableAddress(url, false).orEmpty()))
+        val desktopFlags = if (savedInstanceState != null) savedInstanceState.getString("browser.desktop_modes")
+            else if (diskTabs != null) searchPreferences.getString("normal_tab_desktop_modes", null) else null
+        restoreNormalBrowserTabs(restored, desktopFlags).forEach { saved ->
+            tabs.add(createNormalTab(saved.address, desktop = saved.desktop))
         }
         if (tabs.isEmpty()) {
-            tabs.add(if (requested.isNotBlank()) BrowserTab(requested, sourceHeaders) else BrowserTab(browserHomeUrl.orEmpty()))
+            tabs.add(if (requested.isNotBlank()) createNormalTab(requested, sourceHeaders) else createNormalTab(browserHomeUrl.orEmpty()))
         }
         val selected = savedInstanceState?.getInt("browser.selected")
             ?: if (diskTabs != null) searchPreferences.getInt("normal_tab_selected", 0) else 0
@@ -162,7 +183,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onNewIntent(intent);accept(intent)
         if(requested.isNotBlank()) {
             privateOpen = false
-            val tab=BrowserTab(requested,sourceHeaders);tabs.add(tab);activeTabId=tab.id
+            val tab=createNormalTab(requested,sourceHeaders);tabs.add(tab);activeTabId=tab.id
         }
     }
     private fun accept(intent: Intent) {
@@ -182,34 +203,37 @@ class DownloadBrowserActivity: ComponentActivity() {
         incomingGeneration++
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT)
     }
-    private fun normalTabSnapshot(): Pair<List<String>, Int> {
+    private fun normalTabSnapshot(): Pair<List<BrowserNormalTabState>, Int> {
         val selected = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
         val start = if (selected < 24) 0 else selected - 23
         return tabs.drop(start).take(24).map { tab ->
-            if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
+            val address = if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
+            BrowserNormalTabState(address, tab.desktopMode)
         } to (selected - start)
     }
 
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
         paneMotion.onSaveInstanceState(outState)
-        val (urls, selected) = normalTabSnapshot()
-        outState.putStringArrayList("browser.urls", ArrayList(urls))
+        val (snapshot, selected) = normalTabSnapshot()
+        outState.putStringArrayList("browser.urls", ArrayList(snapshot.map { it.address }))
+        outState.putString("browser.desktop_modes", encodeDesktopFlags(snapshot))
         outState.putInt("browser.selected", selected)
     }
 
     override fun onStop() {
         super.onStop()
         if (restoreNormalTabs) {
-            val (urls, selected) = normalTabSnapshot()
-            searchPreferences.edit().putString("normal_tabs", JSONArray(urls).toString())
+            val (snapshot, selected) = normalTabSnapshot()
+            searchPreferences.edit().putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
+                .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
                 .putInt("normal_tab_selected", selected).apply()
         }
     }
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
         fun newTab(url:String=browserHomeUrl.orEmpty(), headers:Map<String,String> = emptyMap()) {
-            val tab=BrowserTab(url,headers)
+            val tab=createNormalTab(url,headers)
             tabs.add(tab);activeTabId=tab.id;overview=false
         }
         LaunchedEffect(incomingGeneration) {
@@ -331,6 +355,19 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
+        var showAppearance by remember {mutableStateOf(false)}
+        var showPageFind by remember { mutableStateOf(false) }
+        var findQuery by remember { mutableStateOf("") }
+        var findActive by remember { mutableIntStateOf(0) }
+        var findCount by remember { mutableIntStateOf(0) }
+        var findReady by remember { mutableStateOf(false) }
+        val findFocus = remember { FocusRequester() }
+        fun closePageFind() {
+            showPageFind = false
+            findQuery = ""
+            findReady = false
+            focusManager.clearFocus()
+        }
         var protectionReady by remember {mutableStateOf(false)}
         var protectionError by remember {mutableStateOf("")}
         var rememberedMode by remember {mutableStateOf(BrowserAdBlock.mode)}
@@ -489,7 +526,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                 // Respect the mobile viewport without zooming the whole page out when
                 // a player/popover temporarily reports wider overflow content.
                 settings.useWideViewPort=true; settings.loadWithOverviewMode=tab.desktopMode
-                settings.textZoom=100
+                settings.textZoom=pageTextScale
+                setFindListener { active, count, done ->
+                    if (showPageFind && findQuery.isNotBlank()) {
+                        findActive = active
+                        findCount = count
+                        findReady = done
+                    }
+                }
                 settings.setSupportZoom(true);settings.builtInZoomControls=true;settings.displayZoomControls=false
                 // Some sites serve a broken embedded-WebView experience when they
                 // see Android's `; wv` / `Version/4.0` markers. Keep WebView's
@@ -525,6 +569,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        if (showPageFind) closePageFind()
                         siteDownloadRequest = null
                         sitePromptSeen = false
                         siteDownloadJob?.cancel()
@@ -718,6 +763,20 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        LaunchedEffect(browser,showPageFind,findQuery) {
+            browser.clearMatches()
+            findActive = 0
+            findCount = 0
+            findReady = false
+            val query = findQuery.trim()
+            if (showPageFind && query.isNotEmpty()) {
+                delay(180)
+                browser.findAllAsync(query)
+            }
+        }
+        LaunchedEffect(browser,pageTextScale) {
+            if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
+        }
         LaunchedEffect(showSettings) {
             if(!showSettings && rememberedMode!=BrowserAdBlock.mode) {
                 rememberedMode=BrowserAdBlock.mode
@@ -805,6 +864,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         BackHandler {
             when {
                 fullscreen.active -> fullscreen.hide()
+                showPageFind -> closePageFind()
+                showAppearance -> showAppearance=false
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
                 pendingOffer!=null -> { if(!submitting)pendingOffer=null }
@@ -813,6 +874,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browser.canGoBack() -> browser.goBack()
                 else -> finish()
             }
+        }
+        if (showAppearance) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                BrowserAppearanceSettings(onBack = { showAppearance = false }) { desktop, scale ->
+                    defaultDesktop = desktop
+                    pageTextScale = scale
+                }
+            }
+            return
         }
         if(showSettings) {
             DownloadSettingsScreen {showSettings=false}
@@ -1078,7 +1148,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                                 HorizontalDivider()
                                 BrowserMenuLabel("Preferências")
-                                DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
+                                DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
+                                DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
                                 DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                                 DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
                                 DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
@@ -1088,7 +1159,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         menu=false
                                         restoreNormalTabs = !restoreNormalTabs
                                         val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
-                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected")
+                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected").remove("normal_tab_desktop_modes")
                                         editor.apply()
                                     },
                                 )
@@ -1098,6 +1169,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 if (!tab.home) {
                                     HorizontalDivider()
                                     BrowserMenuLabel("Página atual")
+                                    DropdownMenuItem(
+                                        text = { Text("Encontrar na página") },
+                                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                                        onClick = { menu = false; showPageFind = true },
+                                    )
                                 }
                                 if (!tab.home && tab.url.startsWith("http")) {
                                     val saved = favorites.any { it.url == tab.url }
@@ -1112,7 +1188,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         },
                                     )
                                 }
-                                if (!tab.home && desktopUA != null) DropdownMenuItem(
+                                if (desktopUA != null) DropdownMenuItem(
                                     text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
                                     onClick={
                                         menu=false
@@ -1142,6 +1218,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }
                     }
+                }
+                if (showPageFind && !tab.home) {
+                    LaunchedEffect(Unit) { findFocus.requestFocus() }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = findQuery,
+                            onValueChange = { findQuery = it.take(256) },
+                            label = { Text("Encontrar na página") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                if (findReady && findCount > 0) browser.findNext(true)
+                            }),
+                            modifier = Modifier.weight(1f).focusRequester(findFocus),
+                        )
+                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(false) }) {
+                            Icon(Icons.Filled.KeyboardArrowUp,"Ocorrência anterior")
+                        }
+                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(true) }) {
+                            Icon(Icons.Filled.KeyboardArrowDown,"Próxima ocorrência")
+                        }
+                        IconButton(onClick = ::closePageFind) { Icon(Icons.Filled.Close,"Fechar busca na página") }
+                    }
+                    if (findReady) Text(
+                        if (findCount == 0) "Nenhuma ocorrência" else "${findActive + 1} de $findCount",
+                        Modifier.padding(start = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
                 Box(Modifier.fillMaxWidth().height(4.dp)) {
                     if (progress in 1..99 && !tab.home) LinearProgressIndicator(

@@ -37,6 +37,7 @@ internal enum class DownloadSettingsPage(val title: String, val summary: String)
     NETWORK("Rede e limites", "Rede sem medição, carregamento e velocidade total."),
     DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
     LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
+    BROWSER_APPEARANCE("Visualização de sites", "Modo para computador e tamanho de texto."),
     BROWSER("Bloqueio de anúncios", "Nível de proteção e atualização das listas do navegador."),
 }
 
@@ -55,6 +56,7 @@ internal fun DownloadSettingsScreen(page: DownloadSettingsPage, onBack: () -> Un
         DownloadSettingsPage.DESTINATION -> DestinationSettings(onBack)
         DownloadSettingsPage.LINK_PROFILE -> LinkProfileSettings(onBack)
         DownloadSettingsPage.BROWSER -> BrowserFilterSettings(onBack)
+        DownloadSettingsPage.BROWSER_APPEARANCE -> BrowserAppearanceSettings(onBack)
     }
 }
 

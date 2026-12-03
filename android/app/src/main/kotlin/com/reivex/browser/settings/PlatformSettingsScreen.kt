@@ -63,6 +63,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     DESTINATION(DownloadSettingsPage.DESTINATION),
     LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
     BROWSER(DownloadSettingsPage.BROWSER),
+    BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
     STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD,
 }
 
@@ -106,6 +107,9 @@ internal fun PlatformSettingsScreen(
                         page = SettingsPage.SMART_DOWNLOAD
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
+                        page = SettingsPage.BROWSER_APPEARANCE
+                    }
                     SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
                         page = SettingsPage.BROWSER
                     }

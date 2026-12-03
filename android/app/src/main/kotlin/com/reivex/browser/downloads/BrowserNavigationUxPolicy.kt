@@ -20,3 +20,24 @@ internal object BrowserNavigationUxPolicy {
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$version Safari/537.36"
     }
 }
+
+internal const val BROWSER_NAVIGATION_PREFS = "reivex.browser_navigation"
+internal const val BROWSER_DESKTOP_DEFAULT = "prefer_desktop"
+internal const val BROWSER_TEXT_SCALE = "web_text_scale"
+
+internal fun browserTextScale(raw: String?): Int =
+    raw?.toIntOrNull()?.takeIf { it in listOf(100,115,130,150) } ?: 100
+
+internal data class BrowserNormalTabState(val address: String, val desktop: Boolean)
+
+internal fun restoreNormalBrowserTabs(addresses: List<String>, flags: String?): List<BrowserNormalTabState> {
+    val bounded = addresses.take(24)
+    val matchedFlags = flags?.takeIf { it.length == bounded.size && it.all { f -> f == '0' || f == '1' } }
+    return bounded.mapIndexed { index, address ->
+        BrowserNormalTabState(BrowserPrivacyPolicy.restorableAddress(address, false).orEmpty(),
+            matchedFlags?.get(index) == '1')
+    }
+}
+
+internal fun encodeDesktopFlags(tabs: List<BrowserNormalTabState>): String =
+    tabs.take(24).joinToString("") { if (it.desktop) "1" else "0" }
