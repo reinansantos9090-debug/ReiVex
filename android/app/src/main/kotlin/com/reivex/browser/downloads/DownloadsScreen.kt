@@ -1165,16 +1165,16 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     Dialog(
         onDismissRequest={ if(!busy) onDismiss() },
-        properties=DialogProperties(usePlatformDefaultWidth=false),
+        properties=DialogProperties(usePlatformDefaultWidth=false, decorFitsSystemWindows=false),
     ) {
         Surface(
-            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth()
-                .fillMaxHeight(0.84f),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
         ) {
-            Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
                         modifier=Modifier.weight(1f))
@@ -1194,9 +1194,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
                         Text("Usar link em um download existente")
                     }
@@ -1226,8 +1226,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         },
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit,
-                        maxLines=6,
-                        minLines=3,
+                        maxLines=3,
+                        minLines=1,
                         colors=lines,
                         textStyle=MaterialTheme.typography.bodyMedium,
                         placeholder={Text("https://…")},
@@ -1265,10 +1265,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             enabled=canEdit
                         ) {Text("Encontrar vídeo no navegador")}
                     }
-                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Text("Nome do arquivo", color = ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        val confirmed=sizeResult?.takeIf { (it.bytes ?: 0L)>0L }
+                        val confirmed=sizeResult?.takeIf { sizeProbeUrl == url.trim() && (it.bytes ?: 0L)>0L }
                         if(sizeLoading) {
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
@@ -1290,8 +1289,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 modifier=Modifier.size(20.dp))
                         }
                     }
-                    val measured = sizeResult?.takeIf { (it.bytes ?: 0L) > 0L }
-                    if (!sizeLoading && measured != null) {
+                    val measured = sizeResult?.takeIf { sizeProbeUrl == url.trim() && (it.bytes ?: 0L) > 0L }
+                    if (measured != null) {
                         val space = storageBytes?.let { " • Livre: " + Formatter.formatFileSize(context, it) }.orEmpty()
                         Text(
                             "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) + space,

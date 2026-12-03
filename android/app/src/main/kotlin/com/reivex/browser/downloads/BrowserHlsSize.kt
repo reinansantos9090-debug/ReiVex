@@ -38,6 +38,14 @@ internal object BrowserHlsSize {
             inspect(url, fetch = { target, sizeOnly -> fetch(url, target, headers, sizeOnly) })
         }
 
+    // Same transport for the explicit quality picker. Cancellation closes the
+    // request when the tab changes, and the resolved URL stays the base.
+    suspend fun fetchPlaylist(url: String, headers: Map<String, String>): Reply? =
+        withContext(Dispatchers.IO) {
+            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true)
+                ?.takeIf { it.status == 200 && it.text != null }
+        }
+
     internal suspend fun inspect(
         url: String,
         budgetMs: Long = 6_000,
@@ -85,12 +93,13 @@ internal object BrowserHlsSize {
 
     private suspend fun fetch(
         source: String, target: String, headers: Map<String, String>, sizeOnly: Boolean,
+        allowMediaHttpDowngrade: Boolean = false,
     ): Reply? {
         val origin = URL(source)
         var endpoint = target
         repeat(4) {
             val current = URL(endpoint)
-            if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade = false)) return null
+            if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade)) return null
             val builder = Request.Builder().url(DownloadHttp.validateUrl(endpoint).toASCIIString())
                 .header("User-Agent","ReiVex/Downloads").header("Accept-Encoding","identity")
             DownloadHttp.applySessionHeaders(origin, current, headers, DownloadSessionHeaders::cookieForTarget) { key, value ->
@@ -102,7 +111,7 @@ internal object BrowserHlsSize {
             val location = response.second ?: return response.first
             endpoint = runCatching { URL(current, location).toString().also { DownloadHttp.validateUrl(it) } }
                 .getOrNull() ?: return null
-            if (!DownloadHttp.canFollowRedirect(current, URL(endpoint), allowMediaHttpDowngrade = false)) return null
+            if (!DownloadHttp.canFollowRedirect(current, URL(endpoint), allowMediaHttpDowngrade)) return null
         }
         return null
     }

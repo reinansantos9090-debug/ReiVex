@@ -23,6 +23,11 @@ internal class DownloadBatchReview(
     val overLimit: Boolean = false,
 )
 
+internal fun DownloadBatchReview.selectedLinks(excludedLines: Set<Int>): List<DownloadBatchLink> =
+    links.filterNot { it.line in excludedLines }
+
+internal fun isValidBatchStart(start: Long, now: Long): Boolean = start == 0L || start > now
+
 internal fun reviewDownloadBatch(input: String): DownloadBatchReview {
     if (input.length > DOWNLOAD_BATCH_MAX_TEXT) return DownloadBatchReview(overLimit = true)
     val links = mutableListOf<DownloadBatchLink>()

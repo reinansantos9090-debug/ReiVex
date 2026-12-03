@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -359,6 +361,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
         val sourceOptions=remember { BrowserMediaShelf() }
         val inspectedHls=remember {mutableSetOf<String>()}
+        val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
         val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
@@ -414,9 +417,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(provided.keys.none {it.equals("Referer",true)})provided["Referer"]=source.page
                         web?.settings?.userAgentString?.let {provided["User-Agent"]=it}
                         val headers=DownloadSessionHeaders.resolve(applicationContext,source.url,provided)
-                        val variants=withTimeoutOrNull(8_000) {
-                            BrowserHlsDiscovery.inspect(source,headers)
-                        }.orEmpty()
+                        val variants=hlsProbeSlots.withPermit {
+                            if (generation != discoveryGeneration || !sourceOptions.contains(source))
+                                emptyList()
+                            else withTimeoutOrNull(8_000) {
+                                BrowserHlsDiscovery.inspect(source,headers)
+                            }.orEmpty()
+                        }
                         if(generation==discoveryGeneration && sourceOptions.contains(source)) {
                             variants.forEach(sourceOptions::record)
                             updateCandidates()

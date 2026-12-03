@@ -1,0 +1,31 @@
+# Downloads avançados do ReiVex
+
+Partir da main publicada. Não reintroduzir a PR #26, não alterar o ReiAnix,
+não adicionar técnicas para baixar do YouTube e não copiar código externo.
+
+1. **Compatibilidade:** preservar o fluxo existente na revisão do navegador e
+   de links compartilhados, mantendo confirmação e campos avançados acessíveis.
+   Na transferência direta, revisar o reuso do último prefixo verificado ao
+   sair de múltiplas conexões, exigindo identidade HTTP forte antes de anexar.
+2. **Lotes e configurações:** selecionar as linhas na revisão, definir pasta,
+   prioridade e horário para novos itens. Gravar as preferências do lote junto
+   com a inserção, antes de o agendador ver os itens. Nunca modificar itens já
+   existentes. Organizar ajustes em subpáginas sem trocar as abas principais.
+3. **Validação:** cobrir seleção, identidade e integridade com entradas
+   controladas, executar testes Kotlin/JVM, captura Node e build Android. Não
+   usar emulador. Tratar resultados de desempenho como hipóteses até medir
+   cenários representativos e testar em dispositivo real.
+
+Referências de produto (sem reutilizar o código):
+
+- [Seal](https://github.com/JunkFood02/Seal/releases/tag/v1.12.0):
+  separa tamanho exato de estimativa e busca falhas mais acionáveis.
+- [YTDLnis](https://github.com/deniscerri/ytdlnis/blob/main/README-pt.md):
+  revisão rápida e edição/agendamento para vários arquivos.
+- [Aria2App](https://github.com/devgianlu/Aria2App/blob/master/CHANGELOG.md)
+  e [manual do aria2](https://aria2.github.io/manual/en/html/aria2c.html):
+  distinguem tarefas simultâneas de conexões por arquivo e limites por servidor.
+- [AB Download Manager](https://github.com/amir1376/ab-download-manager/blob/master/CHANGELOG.md):
+  controles de fila e tamanho de parte ajustável. Não equivale ao mesmo motor no ReiVex.
+- [Gopeed](https://github.com/GopeedLab/gopeed#-introduction):
+  recuperação após interrupção e metadados separados da criação da tarefa.

@@ -7,7 +7,7 @@ import java.io.RandomAccessFile
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
-    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer): Boolean = coroutineScope {
+    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer, expectedResource: String? = null): Boolean = coroutineScope {
         var position=start
         target.open().use { out ->
             out.setLength(start);out.seek(start)
@@ -19,8 +19,14 @@ internal object DownloadRanges {
                     val c=DownloadHttp.connect(url,headers,offset,validator,end,allowMediaHttpDowngrade=true,
                         redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
                     try {
+                        val status=c.responseCode
+                        if (status in setOf(401,403,404,410)) throw Refused(status)
+                        if (status in setOf(408,425,429) || status>=500)
+                            throw DownloadRetryableHttpFailure(status,c.getHeaderField("Retry-After"))
+                        if (expectedResource!=null && c.url.toString()!=expectedResource)
+                            throw IOException("Destino da faixa mudou")
                         val r=DownloadHttp.range(c.getHeaderField("Content-Range"))
-                        if(c.responseCode!=206 || r?.start!=offset || r.end!=end || r.total!=total || c.getHeaderField("ETag")!=validator)throw IOException("Servidor não confirmou as faixas paralelas")
+                        if(status!=206 || r?.start!=offset || r.end!=end || r.total!=total || c.getHeaderField("ETag")!=validator)throw IOException("Servidor não confirmou as faixas paralelas")
                         if(c.getHeaderField("Content-Encoding")?.let {it!="identity"}==true)throw IOException("Representação comprimida")
                         val bytes=ByteArray((end-offset+1).toInt());var read=0
                         c.inputStream.use { input ->
@@ -39,4 +45,5 @@ internal object DownloadRanges {
         true
     }
     class Paused: IOException()
+    class Refused(val status: Int): IOException()
 }

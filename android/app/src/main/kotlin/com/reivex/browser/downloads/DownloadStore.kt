@@ -113,10 +113,13 @@ class DownloadStore(context: Context) {
     suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
-        detectedSize: Long? = null, detectedExact: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
+        detectedSize: Long? = null, detectedExact: Boolean = false,
+        initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
+        preserveExisting: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         DownloadHttp.validateUrl(url)
         require(url.length<=16384) { "O link é longo demais" }
+        require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
         require(name.isNotBlank() && name.length <= 200 && name !in setOf(".", "..") && name.none { it == '/' || it == '\\' || it.code < 32 }) { "Nome de arquivo inválido" }
         require(hashType in setOf("SHA-256", "SHA-1", "MD5"))
@@ -136,6 +139,10 @@ class DownloadStore(context: Context) {
             .put("sourceHost",DownloadHttp.validateUrl(url).host.orEmpty().take(255))
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(name)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+        // Batch placement must be written with the row, before a running worker
+        // can claim it. A link already in the store retains its own settings.
+        if (initialQueueStart > 0L) data.put("earliestStart", initialQueueStart)
+        if (initialHighPriority) data.put("priority", 1)
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.
         detectedSize?.takeIf { it>0L }?.let { size ->
@@ -170,6 +177,7 @@ class DownloadStore(context: Context) {
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
+            if (preserveExisting) return@withContext earlier
             if(earlier.state !in setOf("COMPLETE","CANCELLED","CORRUPT","ERROR")) {
                 // New metadata from the originating app can improve the displayed
                 // size for an existing job. Never change the transfer's total.

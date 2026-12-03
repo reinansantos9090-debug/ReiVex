@@ -140,6 +140,13 @@ class DownloadEngine(private val context: Context) {
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)")
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
+            val fallbackResource=item.json.optString("rangeFallbackResource")
+            if (resume > 0L && code == 206 && fallbackResource.isNotBlank() &&
+                !RangeFallbackCheckpoint.matches(item.total, validator, fallbackResource, range?.total,
+                    connection.getHeaderField("ETag"), DownloadStore.digest(connection.url.toString().toByteArray()))) {
+                restart(id,target)
+                throw IOException("O servidor não confirmou a versão da parte salva; reiniciando com segurança")
+            }
             if(code==206 && (range==null || range.start!=resume)) throw PermanentFailure("O servidor retornou uma faixa de bytes inválida")
             if(resume>0 && code==200) { restart(id,target); resume=0 }
             val newValidator=connection.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
@@ -214,7 +221,7 @@ class DownloadEngine(private val context: Context) {
                 }
                 it.put("total",total).put("validator",newValidator ?: "")
                 if(contentType.startsWith("video/")) it.put("mime",contentType)
-                if(resume==0L) { it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
+                if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
                 if(serverHash!=null) it.put("serverHash",serverHash.first).put("serverHashType",serverHash.second)
             }
             // The browser/server may refine the name or extension after enqueue.
@@ -224,14 +231,41 @@ class DownloadEngine(private val context: Context) {
             val prefs=ReiVexPreferences(context)
             val connections=(prefs.getPreference("downloads.connections","4").toIntOrNull() ?: 4).coerceIn(1,16)
             if(connections>1 && total>=4*1024*1024 && !store.get(id)!!.json.optBoolean("parallelDisabled") &&
-                newValidator?.startsWith("\"")==true && connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {
+                newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
+                connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {
+                // Record a preservable prefix only for a clean plan whose
+                // initial request and every fragment reference the same URL.
+                val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }
                 connection.disconnect(); connection=null
-                try {
-                    if(DownloadRanges.receive(context,store,id,secret.getString("url"),requestHeaders,target,resume,total,newValidator,connections,pacer)) verifyAndSave(id,target)
+                val complete = try {
+                    DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
+                        resume,total,newValidator,connections,pacer,expectedResource=knownResource)
                 } catch(cancelled: CancellationException) { throw cancelled }
-                catch(rejected: DownloadCaptureGuard.Rejected) {throw rejected}
+                catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
-                catch(error: Exception) { if(store.get(id)?.state=="DOWNLOADING") { restart(id,target);store.mutate(id){it.put("parallelDisabled",true)};throw IOException("Retomando com uma conexão",error) } }
+                catch(refused: DownloadRanges.Refused) {
+                    throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). Confira o link e a sessão.")
+                }
+                catch(error: IOException) {
+                    val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
+                    val keep = knownResource != null && checkpoint.total == total &&
+                        RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
+                            checkpoint.json.optString("validator"),newValidator)
+                    // On the next attempt transfer() trims any bytes beyond
+                    // the committed checkpoint before opening the response.
+                    if (!keep) restart(id,target)
+                    store.mutate(id) {
+                        it.put("parallelDisabled",true)
+                        if (keep && knownResource != null)
+                            it.put("rangeFallbackResource",DownloadStore.digest(knownResource.toByteArray()))
+                    }
+                    if (error is DownloadRetryableHttpFailure) throw error
+                    throw IOException("Retomando com uma conexão",error)
+                }
+                if (complete) {
+                    phase=DownloadFailureMessage.Phase.FINISHING
+                    verifyAndSave(id,target)
+                }
                 return
             }
             val bufferSize=(prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256).coerceIn(64,512)*1024
@@ -366,7 +400,7 @@ class DownloadEngine(private val context: Context) {
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"
     private fun restart(id: String,target: DownloadTransferFile) {
         target.open().use { it.setLength(0); it.sync() }
-        store.mutate(id) { it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1); it.remove("validator"); it.remove("serverHash"); it.remove("serverHashType");it.put("hlsIndex",0);it.remove("hlsFingerprint");if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0) }
+        store.mutate(id) { it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1); it.remove("validator"); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType");it.put("hlsIndex",0);it.remove("hlsFingerprint");if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0) }
     }
     private suspend fun verifyAndSave(id: String,target: DownloadTransferFile) {
         val file=target.legacyFile // Pre-Android 10 and previously started private downloads.

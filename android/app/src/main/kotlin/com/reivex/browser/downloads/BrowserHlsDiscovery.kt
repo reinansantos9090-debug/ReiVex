@@ -37,17 +37,22 @@ internal object BrowserHlsDiscovery {
     suspend fun inspect(source:BrowserMediaOption,headers:Map<String,String>):List<BrowserMediaOption> =
         withContext(Dispatchers.IO) {
             if(!isProbeCandidate(source) || !BrowserMediaOption.eligible(source))return@withContext emptyList()
-            val probeOnly=source.format!="hls"
+            if (source.format == "hls" || source.mimeHint.contains("mpegurl", true)) {
+                val playlist = BrowserHlsSize.fetchPlaylist(source.url, headers)
+                    ?: return@withContext emptyList()
+                return@withContext variants(playlist.text.orEmpty(), playlist.url, source)
+            }
             // Some players serve HLS at signed extensionless URLs. Check only
             // the first 64 KiB of those page-declared URLs, then require a real
             // HLS playlist header before expanding variants.
             val connection=DownloadHttp.connect(source.url,headers,0,null,
                 connectTimeoutMs=1800,readTimeoutMs=2500,allowMediaHttpDowngrade=true,
-                probeRange=if(probeOnly)"bytes=0-65535" else null,
+                probeRange="bytes=0-65535",
                 redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
             try {
+                val sniffLimit = 64 * 1024
                 if(connection.responseCode !in setOf(200,206) ||
-                    connection.getHeaderFieldLong("Content-Length",-1)>MAX_BYTES)return@withContext emptyList()
+                    connection.getHeaderFieldLong("Content-Length",-1)>sniffLimit)return@withContext emptyList()
                 val text=connection.inputStream.use { input ->
                     val out=java.io.ByteArrayOutputStream()
                     val buffer=ByteArray(8192)
@@ -55,7 +60,7 @@ internal object BrowserHlsDiscovery {
                         currentCoroutineContext().ensureActive()
                         val n=input.read(buffer)
                         if(n<0)break
-                        if(out.size()+n>MAX_BYTES)return@withContext emptyList()
+                        if(out.size()+n>sniffLimit)return@withContext emptyList()
                         out.write(buffer,0,n)
                     }
                     out.toString(Charsets.UTF_8.name())
