@@ -190,3 +190,16 @@ temporárias. **Automática** mantém o intervalo anterior. Quando o servidor
 pedir um prazo maior ou o atraso progressivo já for maior, esse prazo
 continua valendo. Retomar manualmente e a velocidade de uma transferência
 em andamento não mudam.
+
+#### Revisão automática no navegador
+
+Ao revisar um arquivo selecionado, o ReiVex consulta o tamanho automaticamente
+e reaproveita o total que o navegador já conhece. Para arquivos diretos, usa
+os cabeçalhos, sem baixar o corpo; conserva a consulta de um byte já suportada
+para o caso restrito de links assinados do S3. Playlists podem usar metadados
+do manifesto. Se o servidor não informar o tamanho, o botão **Iniciar**
+continua disponível para confirmação. Nenhum download é incluído automaticamente.
+
+Pop-ups bloqueados não mostram diálogo nem trocam a página. As exceções em
+**Permissões de sites** continuam disponíveis; janelas sem interação e os
+destinos já bloqueados pelo filtro continuam bloqueados.

@@ -269,7 +269,6 @@ class DownloadBrowserActivity: ComponentActivity() {
         val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
         var privacyNotice by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
-        var pendingPopup by remember { mutableStateOf<BrowserPopupOffer?>(null) }
         val privateSupported = remember { supportsPrivateBrowser() }
         var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
         var mediaWaiting by remember { mutableStateOf<BrowserMediaPermission?>(null) }
@@ -517,7 +516,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
-                        pendingPopup = null
                         siteDownloadRequest = null
                         sitePromptSeen = false
                         siteDownloadJob?.cancel()
@@ -568,7 +566,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
                         val verified = BrowserLocationPolicy.trustedOrigin(origin, committedOrigin, this@apply.url.orEmpty(), foreground)
                         if (verified == null || locationConsent != null || locationRuntimeInFlight ||
-                            mediaPermission != null || mediaWaiting != null || pendingPopup != null) {
+                            mediaPermission != null || mediaWaiting != null) {
                             callback.invoke(origin, false, false)
                             return
                         }
@@ -614,6 +612,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         if(!isUserGesture) return false
+                        val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
                         popupViews.add(popup)
                         fun closePopup() {
@@ -635,27 +634,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
                                 val target=r.url.toString()
-                                if(r.url.scheme in setOf("http","https") && !BrowserAdBlock.blocked(target,
-                                    page=tab.url,type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
-                                    // Unknown cross-site popups are usually ad redirects. Only
-                                    // let a popup navigate the tab when filtering is disabled
-                                    // or the destination belongs to the current site.
-                                    val sourcePage = view.url.orEmpty()
-                                    val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
-                                    val destinationOrigin = BrowserPrivacyPolicy.secureOrigin(target)
-                                    if(BrowserAdBlock.related(sourcePage,target) ||
-                                        BrowserVerificationPolicy.isVerificationResource(target,tab.url) ||
-                                        (sourceOrigin != null && sourceOrigin in popupSites && destinationOrigin != null)) {
-                                        view.loadUrl(target,mapOf("Referer" to sourcePage))
-                                    } else if (sourceOrigin != null && destinationOrigin != null && pendingPopup == null) {
-                                        pendingPopup = BrowserPopupOffer(sourcePage, sourceOrigin, target, destinationOrigin)
-                                    }
-                                }
+                                val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
+                                val permitted = mayOpenBrowserPopup(
+                                    sourcePage, view.url, target,
+                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage,
+                                        type=io.github.edsuns.adblockclient.ResourceType.POPUP),
+                                    related = BrowserAdBlock.related(sourcePage,target),
+                                    verified = BrowserVerificationPolicy.isVerificationResource(target,sourcePage),
+                                    allowed = sourceOrigin != null && sourceOrigin in popupSites &&
+                                        BrowserPrivacyPolicy.secureOrigin(target) != null,
+                                )
+                                if (permitted) view.loadUrl(target,mapOf("Referer" to sourcePage))
                                 closePopup(); return true
                             }
                         }
                         popup.setDownloadListener { url,ua,cd,mime,length ->
-                            offer(url,ua,cd,mime,title,view.url.orEmpty(),browserLength=length.takeIf{it>0});
+                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,
+                                type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
+                                offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0})
+                            }
                             closePopup()
                         }
                         (resultMsg.obj as WebView.WebViewTransport).webView=popup; resultMsg.sendToTarget(); return true
@@ -894,19 +891,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 dismissButton = { TextButton(onClick = { siteDownloadRequest = null }) { Text("Cancelar") } },
             )
         }
-        val popup = pendingPopup
-        if (popup != null) AlertDialog(
-            onDismissRequest = { pendingPopup = null },
-            title = { Text("Pop-up bloqueado") },
-            text = { Text("${popup.sourceOrigin} solicitou abrir ${popup.targetOrigin}. Abrir este endereço?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingPopup = null
-                    if (browser.url == popup.sourcePage) browser.loadUrl(popup.target)
-                }) { Text("Abrir uma vez") }
-            },
-            dismissButton = { TextButton(onClick = { pendingPopup = null }) { Text("Não abrir") } },
-        )
         val location = locationConsent
         if (location != null) AlertDialog(
             onDismissRequest = { cancelLocation() },
@@ -1382,7 +1366,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 hlsHint=offer.hlsHint,
                 initialKnownSize=offer.browserLength,
                 initialEstimatedSize=offer.providerEstimatedSize,
-                automaticSizeProbe=false,
+                fromBrowser=true,
             ) }
         }
         if(showMedia) AlertDialog(

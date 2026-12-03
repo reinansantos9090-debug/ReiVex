@@ -8,10 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-internal data class BrowserPopupOffer(
-    val sourcePage: String, val sourceOrigin: String, val target: String, val targetOrigin: String,
-)
-
 @Composable
 internal fun BrowserSitePopupSettings(
     current: String?, allowed: Set<String>, onClose: () -> Unit, onResetPage: () -> Unit,
@@ -23,7 +19,7 @@ internal fun BrowserSitePopupSettings(
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Text("Pop-ups externos ficam bloqueados por padrão. Janelas sem interação continuam bloqueadas mesmo quando você permite um site.")
+                    Text("Pop-ups externos são bloqueados em silêncio por padrão. Janelas sem interação continuam bloqueadas mesmo quando você permite um site.")
                 }
                 if (current != null && current !in allowed) item {
                     OutlinedButton(onClick = { onChange(current, true) }) {
