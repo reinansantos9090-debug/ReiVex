@@ -4,6 +4,8 @@ import android.text.format.Formatter
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +76,7 @@ internal fun downloadHubTotals(items: List<DownloadItem>): DownloadHubTotals {
     return DownloadHubTotals(active, queued, needsReview, completed, rate)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadFocusHub(go: (Destination) -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -118,9 +122,14 @@ internal fun DownloadFocusHub(go: (Destination) -> Unit) {
                     Text("Central de downloads", style = MaterialTheme.typography.headlineLarge)
                     Text("Navegue, reúna links e organize suas transferências.",
                         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { go(Destination.BATCH) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Icon(Destination.BATCH.icon, null, modifier = Modifier.padding(end = 8.dp))
-                        Text("Importar links")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { go(Destination.BATCH) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Icon(Destination.BATCH.icon, null, modifier = Modifier.padding(end = 8.dp))
+                            Text("Importar links")
+                        }
+                        OutlinedButton(onClick = { go(Destination.MORE) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Ferramentas")
+                        }
                     }
                 }
             }

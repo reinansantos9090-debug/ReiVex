@@ -1,17 +1,14 @@
 # ReiVex: foco em downloads
 
-O ReiVex volta a abrir como navegador e gerenciador de downloads. O visual
-AMOLED continua. **Início, Downloads, Navegador, Arquivos, Mais** são as
-áreas principais. “Mais” reúne importação em lote, controles da fila,
-histórico operacional e configurações.
+O ReiVex abre na Central de downloads. As abas são **Downloads, Navegador,
+Fila, Arquivos e Mais**. Importação, Integridade e Checar link abrem telas
+próprias em Ferramentas, não em Configurações.
 
-Projetos, GitHub, Atualizações, busca anterior, preferências e dados existentes
-não são apagados. Estão em **Aplicativo → Recursos anteriores**,
-dentro de Configurações; o painel anterior também segue disponível lá.
-O Início novo não abre esses repositórios nem carrega os projetos ao iniciar.
-Atividades no fluxo principal mostra somente downloads e navegador; a limpeza
-desse recorte preserva atividades dos recursos anteriores. O histórico
-completo e o monitoramento anterior continuam acessíveis nessa área.
+Projetos, GitHub e atualização de repositórios não aparecem nem no painel,
+nem em Configurações. As tabelas, preferências e o código anteriores não
+foram apagados; a edição focada em downloads também não consulta antigos
+monitores no segundo plano. A limpeza de atividades nesse fluxo afeta
+somente downloads e navegador.
 
 ## Comparação de produto
 
@@ -30,3 +27,21 @@ completo e o monitoramento anterior continuam acessíveis nessa área.
   somente Wi-Fi, prioridade, agendamento, retentativas e limites de taxa.
   Não se adicionou torrent, varredura de sites em massa nem importação
   em segundo plano para imitar concorrentes. Cada um exige escopo e testes próprios.
+
+## Repositórios abertos consultados
+
+- [AB Download Manager](https://github.com/amir1376/ab-download-manager):
+  navegação estruturada em torno de transferências e filas.
+- [aria2](https://aria2.github.io/manual/en/html/README.html): comparação
+  explícita da soma de verificação. O ReiVex oferece uma tela local para
+  conferir arquivos que já existem, sem instalar outro motor.
+- [Download Navi](https://github.com/TachibanaGeneralLaboratories/download-navi):
+  downloads divididos e regras orientadas ao dispositivo. Em vez de duplicar
+  segmentação e Wi-Fi, o ReiVex expõe a checagem de suporte a intervalo no servidor.
+- [Seal](https://github.com/JunkFood02/Seal): menus focados em operações de
+  download e ferramentas do usuário. Não se reutilizam código, motores ou
+  componentes visuais desses projetos.
+
+Checar link só faz consulta quando tocado, sem cookie do navegador; resultado
+parcial ou erro não equivale a suporte a retomada. Integridade lê apenas
+o arquivo escolhido, localmente, sem modificar a saída.

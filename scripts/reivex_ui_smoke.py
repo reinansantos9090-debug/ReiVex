@@ -24,15 +24,13 @@ MARKERS = {
     "inicio": ("Central de downloads", "Visão geral da fila"),
     "downloads": ("Downloads", "Buscar pelo nome do arquivo", "Adicionar download", "Nenhum download"),
     "navegador": ("ReiVex", "Favoritos", "Recentes", "Pesquisar ou digitar endereço", "Pesquisar ou inserir URL"),
-    "projetos": ("Novo projeto", "Pesquisar projetos", "Buscar projetos", "Nenhum projeto"),
     "ferramentas": ("Ferramentas", "Controles e utilitários de download"),
     "arquivos": ("Downloads concluídos", "Nenhum arquivo concluído"),
     "fila": ("Central da fila",),
+    "integridade": ("Integridade", "Verificar integridade", "Verificar arquivo"),
+    "link": ("Checar link", "Diagnóstico do link", "Verificar link"),
     "lote": ("Importar links", "Download em lote", "Importação em lote"),
-    "anteriores": ("Seus projetos, vínculos e preferências foram preservados.",),
-    "github": ("Conta e conexão", "Abrir repositório", "Repositório (dono/nome)"),
     "atividades": ("Buscar atividade", "Acompanhar GitHub", "Nenhuma atividade"),
-    "atualizacoes": ("Adicionar origem", "Verificar agora", "Origens monitoradas", "Nenhuma origem"),
     "configuracoes": ("Armazenamento", "Privacidade e segurança", "Sobre o ReiVex"),
 }
 
@@ -145,26 +143,6 @@ def tap(label, *, bottom_bar=False):
     shell("input", "tap", str(x), str(y))
 
 
-def reveal(label):
-    """Scroll a real screen only when the requested control is not already visible."""
-    for _ in range(4):
-        root, _ = dump_window()
-        if clickable_centers(root, label):
-            return
-        dimensions = []
-        for node in root.iter("node"):
-            if belongs_to_app(node):
-                match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-                if match:
-                    dimensions.append(tuple(map(int, match.groups())))
-        if not dimensions:
-            break
-        x1, y1, x2, y2 = max(dimensions, key=lambda p: (p[2]-p[0])*(p[3]-p[1]))
-        x = (x1 + x2) // 2
-        shell("input", "swipe", str(x), str(y1 + (y2-y1)*3//4), str(x), str(y1 + (y2-y1)//4), "360")
-        time.sleep(0.3)
-
-
 def wait_screen(key, activity):
     return wait_for_window(
         lambda window: active_component() == activity and has_marker(window, MARKERS[key]),
@@ -197,7 +175,7 @@ def record_motion(folder):
     shell("rm", "-f", MOTION_VIDEO)
     with (folder / "screenrecord.log").open("wb") as log:
         process = subprocess.Popen(
-            ["adb", "shell", "screenrecord", "--time-limit", "18", MOTION_VIDEO],
+            ["adb", "shell", "screenrecord", "--time-limit", "18", "--bit-rate", "2500000", MOTION_VIDEO],
             stdout=log, stderr=subprocess.STDOUT,
         )
         try:
@@ -248,40 +226,29 @@ def profile(out, name, *, small, reduced):
         return_to_home()
 
     with record_motion(folder):
+        tap("Fila", bottom_bar=True)
+        capture_screen(folder, 5, "fila", HOME)
+        return_to_home()
         tap("Mais", bottom_bar=True)
-        capture_screen(folder, 5, "ferramentas", HOME)
-        tap("Central da fila")
-        capture_screen(folder, 6, "fila", HOME)
-        back()
-        wait_screen("ferramentas", HOME)
+        capture_screen(folder, 6, "ferramentas", HOME)
 
+    def verify_no_retired_entries():
+        root, _ = dump_window()
+        if any(clickable_centers(root, name) for name in ("Projetos", "GitHub", "Recursos anteriores")):
+            raise RuntimeError("A retired workspace entry is still interactive")
+
+    verify_no_retired_entries()
     for number, label, route in (
         (7, "Importar links", "lote"),
-        (8, "Atividades", "atividades"),
-        (9, "Configurações", "configuracoes"),
-    ):
-        tap(label)
-        capture_screen(folder, number, route, HOME)
-        if route != "configuracoes":
-            back()
-            wait_screen("ferramentas", HOME)
-
-    reveal("Recursos anteriores")
-    tap("Recursos anteriores")
-    capture_screen(folder, 10, "anteriores", HOME)
-    for number, label, route in (
-        (11, "Projetos", "projetos"),
-        (12, "GitHub", "github"),
-        (13, "Atualizações", "atualizacoes"),
+        (8, "Integridade", "integridade"),
+        (9, "Checar link", "link"),
+        (10, "Atividades", "atividades"),
+        (11, "Configurações", "configuracoes"),
     ):
         tap(label)
         capture_screen(folder, number, route, HOME)
         back()
-        wait_screen("anteriores", HOME)
-    back()
-    wait_screen("configuracoes", HOME)
-    back()
-    wait_screen("ferramentas", HOME)
+        wait_screen("ferramentas", HOME)
     return_to_home()
 
 

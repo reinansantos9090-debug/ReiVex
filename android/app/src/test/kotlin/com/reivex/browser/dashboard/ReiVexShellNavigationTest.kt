@@ -4,26 +4,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReiVexShellNavigationTest {
-    @Test fun secondaryRoutesHighlightTheirPrimarySection() {
-        assertEquals(Destination.HOME, selectedPrimaryRoute(Destination.HOME))
+    @Test fun primaryDestinationsBelongToDownloads() {
+        assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.HOME))
+        assertEquals(Destination.BROWSER, selectedPrimaryRoute(Destination.BROWSER))
         assertEquals(Destination.FILES, selectedPrimaryRoute(Destination.FILES))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.CUSTOMIZE))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.PROJECTS))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.SETTINGS))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.GITHUB))
-        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.UPDATES))
+        assertEquals(Destination.TRANSFER, selectedPrimaryRoute(Destination.TRANSFER))
+        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.INTEGRITY))
+        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.LINK_CHECK))
     }
 
-    @Test fun systemAndHeaderBackUseTheSameParentRules() {
-        assertEquals(Destination.SETTINGS, shellParentRoute(Destination.BACKUP, false, Destination.HOME))
-        assertEquals(Destination.PROJECTS, shellParentRoute(Destination.GITHUB, true, Destination.HOME))
-        assertEquals(Destination.LEGACY, shellParentRoute(Destination.GITHUB, false, Destination.HOME))
-        assertEquals(Destination.SETTINGS, shellParentRoute(Destination.LEGACY, false, Destination.HOME))
-        assertEquals(Destination.LEGACY_DASHBOARD, shellParentRoute(Destination.CUSTOMIZE, false, Destination.HOME))
-        assertEquals(Destination.HOME, shellParentRoute(Destination.TRANSFER, false, Destination.HOME, Destination.HOME))
-        assertEquals(Destination.MORE, shellParentRoute(Destination.SEARCH, false, Destination.MORE))
-        assertEquals(Destination.HOME, shellParentRoute(Destination.SEARCH, false, Destination.HOME))
-        assertEquals(Destination.LEGACY, shellParentRoute(Destination.UPDATES, false, Destination.HOME))
-        assertEquals(Destination.SEARCH, shellParentRoute(Destination.GITHUB, false, Destination.HOME, Destination.SEARCH))
+    @Test fun retiredStateCannotReopenOldScreensAfterAnUpgrade() {
+        for (route in listOf(Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES, Destination.LEGACY)) {
+            assertEquals(Destination.HOME, visibleDownloadRoute(route))
+            assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(route))
+        }
+    }
+
+    @Test fun backFromToolsReturnsToTheCallingScreen() {
+        assertEquals(Destination.SETTINGS, shellParentRoute(Destination.BACKUP))
+        assertEquals(Destination.HOME, shellParentRoute(Destination.TRANSFER, Destination.HOME))
+        assertEquals(Destination.MORE, shellParentRoute(Destination.LINK_CHECK, Destination.MORE))
+        assertEquals(Destination.MORE, shellParentRoute(Destination.INTEGRITY, Destination.MORE))
     }
 }

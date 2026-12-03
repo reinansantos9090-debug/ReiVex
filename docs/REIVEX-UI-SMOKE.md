@@ -30,8 +30,8 @@ durante a troca de módulos, nos dois perfis:
 - **compacto:** 320 dp de largura (720 px a 360 dpi), fonte em 130% e
   as três escalas de animação desativadas.
 
-O teste tenta guardar uma gravação curta da ida de Início a Ferramentas,
-da abertura da Central da fila e da volta a Ferramentas. Se o encoder do emulador
+O teste tenta guardar uma gravação curta da ida de Início à Fila, da volta
+ao Início e da abertura de Ferramentas. Se o encoder do emulador
 não gravar, o log registra a limitação; as fotos e as demais verificações
 seguem válidas. Em caso de falha, a tarefa tenta guardar também a última
 tela, a árvore da interface e o log de falhas do Android.

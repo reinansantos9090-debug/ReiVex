@@ -217,14 +217,8 @@ class ReleaseRepository private constructor(private val context: Context) {
 }
 
 class ReleaseCheckWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = try {
-        if (ReleaseRepository.get(applicationContext).syncAll() && runAttemptCount < 3) Result.retry()
-        else Result.success()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        Result.failure()
-    }
+    // No automatic GitHub release traffic in the downloader edition; local records are retained.
+    override suspend fun doWork(): Result = Result.success()
 }
 
 internal fun encodeStatus(s: ReleaseStatus): JSONObject = JSONObject().apply {

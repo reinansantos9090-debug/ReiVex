@@ -13,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -50,7 +49,6 @@ private enum class SettingsPage { OVERVIEW, DOWNLOADS, STORAGE, PRIVACY, ABOUT }
 @Composable
 internal fun PlatformSettingsScreen(
     onBack: () -> Unit,
-    onLegacy: () -> Unit,
     onActivity: () -> Unit,
     onBackup: () -> Unit,
 ) {
@@ -88,12 +86,11 @@ internal fun PlatformSettingsScreen(
                 SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
                     page = SettingsPage.PRIVACY
                 }
-                SettingsRow(Icons.Filled.Archive, "Backup e exportação", "Exporte dados ou revise um backup antes de restaurar.", onBackup)
+                SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
                 VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
                 SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
                     page = SettingsPage.ABOUT
                 }
-                SettingsRow(Icons.Filled.Code, "Recursos anteriores", "Abra seus projetos e integrações preservadas.", onLegacy)
             }
         }
     }
@@ -272,7 +269,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { if (!clearing) control = null },
             title = { Text("Limpar: ${selected.label}?") },
-            text = { Text(selected.effect + " Projetos, arquivos baixados e favoritos não serão apagados.") },
+            text = { Text(selected.effect + " Arquivos baixados e favoritos não serão apagados.") },
             confirmButton = { TextButton(enabled = !clearing, onClick = {
                 clearing = true
                 feedback = null
@@ -310,9 +307,9 @@ private fun AboutSettings(onBack: () -> Unit) {
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
         failure?.let { SettingsMessage(it, error = true) }
         VexSectionLabel("Como o ReiVex trata os dados", modifier = Modifier.padding(top = 12.dp))
-        SettingsMessage("Seus projetos, tarefas e a fila ficam neste aparelho. Não há conta própria do ReiVex nem sincronização automática entre aparelhos.")
+        SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
         SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
-        SettingsMessage("GitHub e atualizações consultam as APIs oficiais. O cache de consultas é público e temporário; sessões GitHub e credenciais não fazem parte do backup.")
-        SettingsMessage("Os arquivos de backup não são criptografados. Escolha onde guardá-los e evite compartilhar arquivos com projetos ou notas privadas.")
+        SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
+        SettingsMessage("O backup de favoritos não inclui senhas, cookies nem o histórico privado. Escolha com cuidado onde guardar o arquivo.")
     }
 }

@@ -209,13 +209,6 @@ internal class PublicActivityMonitor private constructor(context: Context) {
 }
 
 class PublicGithubActivityWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = try {
-        PublicActivityMonitor.get(applicationContext).checkAll()
-        Result.success()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        // Wait for the next low-frequency run rather than amplifying API failures with retries.
-        Result.failure()
-    }
+    // Preserve the stored sources, but an inactive workspace must not contact remote hosts.
+    override suspend fun doWork(): Result = Result.success()
 }
