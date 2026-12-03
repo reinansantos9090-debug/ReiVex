@@ -189,10 +189,13 @@ class DownloadStore(context: Context) {
                         it.put("detectedSize",detectedSize)
                             .put("detectedSizeExact",detectedExact)
                     }
-                    if(earlier.state in setOf("WAITING","PAUSED")) {
+                    if (it.optString("state") in setOf("WAITING","PAUSED")) {
+                        val deadline = serverRetryDeadline(it)
                         it.put("secret",DownloadSecrets.encrypt(payload.toString()))
-                            .put("state","QUEUED").put("nextAttempt",0)
-                            .put("attempts",0).put("message","")
+                        if (deadline <= System.currentTimeMillis()) {
+                            it.put("state","QUEUED").put("nextAttempt",0)
+                                .put("attempts",0).put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                        }
                     }
                 }
             }
@@ -235,7 +238,7 @@ class DownloadStore(context: Context) {
         var claimed = false
         val item = mutate(id) {
             if (it.optString("state") in DownloadState.pending &&
-                downloadEligible(it.optLong("earliestStart"), it.optLong("nextAttempt"), now)) {
+                downloadEligible(it.optLong("earliestStart"), maxOf(it.optLong("nextAttempt"),serverRetryDeadline(it)), now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
@@ -265,6 +268,15 @@ class DownloadStore(context: Context) {
         }
     }
 
+    private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
+        row.optString("state"), row.optLong("nextAttempt"), row.optInt("lastHttpStatus"),
+        row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
+    )
+
+    private fun checkServerRetryDeadline(row: JSONObject) {
+        if (serverRetryDeadline(row) > System.currentTimeMillis()) throw DownloadRetryWait()
+    }
+
     fun control(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
@@ -273,7 +285,9 @@ class DownloadStore(context: Context) {
             "resume" -> {
                 mutate(id) {
                     if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {
+                        checkServerRetryDeadline(it)
                         it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
+                            .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     }
                 }
             }
@@ -298,8 +312,9 @@ class DownloadStore(context: Context) {
                 require(before.state !in setOf("DOWNLOADING","SAVING","VERIFYING","COMPLETE"))
                 mutate(id) {
                     require(it.optString("state") in setOf("PAUSED","ERROR","CORRUPT","CANCELLED"))
+                    checkServerRetryDeadline(it)
                     it.put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
-                        .put("attempts",0).put("nextAttempt",0)
+                        .put("attempts",0).put("nextAttempt",0).remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                 }
             }
         }
@@ -339,8 +354,11 @@ class DownloadStore(context: Context) {
                 it.remove("detectedSize");it.remove("detectedSizeExact")
             }
             if(newHlsHint) it.put("hls",true)
+            val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",digest(url.toByteArray())).put("expectedHash",normalized)
-                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",0)
+                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
+                .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
+            if (deadline == 0L) it.put("lastHttpStatus",-1)
         }
         if(previousOutput.isNotBlank()) runCatching {
             val uri=Uri.parse(previousOutput)

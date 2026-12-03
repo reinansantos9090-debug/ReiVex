@@ -20,6 +20,25 @@ class DownloadCardControlsTest {
     }
 
     @Test
+    fun `only confirmed link failures ask for a new link`() {
+        for (status in listOf(401,403,404,410)) {
+            assertEquals(DownloadCardAction.RENEW_LINK, downloadCardAction("ERROR", status))
+            assertEquals(DownloadCardAction.RESUME, downloadCardAction("PAUSED", status))
+        }
+        for (status in listOf(-1,200,408,429,500,503)) {
+            assertEquals(DownloadCardAction.RESUME, downloadCardAction("ERROR", status))
+        }
+    }
+
+    @Test
+    fun `server deadline cannot be cleared by a manual retry`() {
+        assertEquals(9_000L, protectedDownloadRetryUntil("WAITING", 9_000, 429))
+        assertEquals(9_000L, protectedDownloadRetryUntil("ERROR", 9_000, 503))
+        assertEquals(10_000L, protectedDownloadRetryUntil("ERROR", 11_000, 500, 10_000))
+        assertEquals(0L, protectedDownloadRetryUntil("ERROR", 9_000, 404))
+    }
+
+    @Test
     fun `active transfer with measured data draws a determinate bar`() {
         assertEquals(DownloadCardProgress.Fraction(0f), downloadCardProgress("DOWNLOADING", 0))
         assertEquals(DownloadCardProgress.Fraction(0.42f), downloadCardProgress("DOWNLOADING", 42))

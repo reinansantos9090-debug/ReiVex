@@ -131,13 +131,13 @@ class DownloadEngine(private val context: Context) {
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
             }
-            if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.")
-            if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.")
-            if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado")
+            if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
+            if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
+            if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
             if(code==416) { restart(id,target); throw IOException("Faixa anterior indisponível; reiniciando") }
             if(code==408 || code==425 || code==429 || code>=500)
                 throw DownloadRetryableHttpFailure(code,connection.getHeaderField("Retry-After"))
-            if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)")
+            if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
             val fallbackResource=item.json.optString("rangeFallbackResource")
@@ -245,7 +245,7 @@ class DownloadEngine(private val context: Context) {
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
                 catch(refused: DownloadRanges.Refused) {
-                    throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). Confira o link e a sessão.")
+                    throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). Confira o link e a sessão.",refused.status)
                 }
                 catch(error: IOException) {
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
@@ -360,7 +360,12 @@ class DownloadEngine(private val context: Context) {
             throw cancelled
         } catch(error: Exception) {
             val item=store.get(id) ?: return
-            if(item.state !in DownloadState.pending) return
+            if(item.state !in DownloadState.pending && item.state != "PAUSED") return
+            val retryResponse = error as? DownloadRetryableHttpFailure
+            val confirmedStatus = retryResponse?.status ?: (error as? PermanentFailure)?.httpStatus ?: -1
+            val now = System.currentTimeMillis()
+            val serverDeadline = DownloadRetryPolicy.retryAfterDelay(retryResponse?.retryAfter,now)
+                ?.takeIf { it > 0L }?.let { now + it } ?: 0L
             val attempts=item.json.optInt("attempts")+1
             // Congestion, network preemption and temporary stalls must remain
             // resumable even after many attempts. Only definitive bad sources,
@@ -375,12 +380,22 @@ class DownloadEngine(private val context: Context) {
                 (!retryable && attempts>=12)
             val minimumRetryMs = if(retryable && !permanent)
                 readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0")) else 0L
+            val nextAttempt = DownloadRetryPolicy.nextAttempt(attempts,id,retryResponse?.retryAfter,now,minimumRetryMs)
             store.mutate(id) {
+                if (it.optLong("generation") != item.generation ||
+                    it.optString("signature") != item.json.optString("signature")) return@mutate
+                val state = it.optString("state")
+                if (state == "PAUSED") {
+                    if (serverDeadline > 0L || confirmedStatus == 429 || confirmedStatus == 503) {
+                        it.put("lastHttpStatus",confirmedStatus).put("nextAttempt",nextAttempt)
+                            .put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
+                    }
+                    return@mutate
+                }
+                if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@mutate
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
-                    .put("nextAttempt",DownloadRetryPolicy.nextAttempt(
-                        attempts,id,(error as? DownloadRetryableHttpFailure)?.retryAfter,
-                        System.currentTimeMillis(),minimumRetryMs))
-                    .put("lastHttpStatus",(error as? DownloadRetryableHttpFailure)?.status ?: -1)
+                    .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
+                    .put("lastHttpStatus",confirmedStatus)
                     .put("lastFailureKind",error.javaClass.simpleName.take(64))
                     .put("lastFailurePhase",phase.name)
                     .put("message",when(error) {
@@ -749,7 +764,7 @@ class DownloadEngine(private val context: Context) {
         }
         return connection.getHeaderField("Content-MD5")?.let { raw -> runCatching { Base64.decode(raw,Base64.DEFAULT) }.getOrNull()?.takeIf { it.size==16 }?.let { bytes -> bytes.joinToString("") { "%02x".format(it) } to "MD5" } }
     }
-    private class PermanentFailure(message: String): IOException(message)
+    private class PermanentFailure(message: String, val httpStatus: Int? = null): IOException(message)
     companion object {
         private val runner=Mutex()
         internal fun isRunning():Boolean=runner.isLocked

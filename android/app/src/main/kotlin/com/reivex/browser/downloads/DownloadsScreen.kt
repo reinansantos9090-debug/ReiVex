@@ -252,7 +252,11 @@ onBack: (() -> Unit)? = null) {
                     else -> store.control(item.id,command)
                 }; DownloadSnapshots.refresh(context) }
                 if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
-            } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
+            } catch (wait: DownloadRetryWait) {
+                error = wait.message.orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
@@ -481,7 +485,11 @@ onBack: (() -> Unit)? = null) {
                     val state = item.state
                     val mime = item.mime
                     val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
-                    val primary = downloadCardAction(state)
+                    val httpStatus = item.json.optInt("lastHttpStatus", -1)
+                    val primary = downloadCardAction(state, httpStatus)
+                    val retryDeadline = protectedDownloadRetryUntil(state,item.json.optLong("nextAttempt"),
+                        httpStatus,item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL))
+                    val retryAllowed = retryDeadline <= System.currentTimeMillis()
                     val percent = downloadPercent(item)
                     val progress = remember(state, percent) { downloadCardProgress(state, percent) }
                     DownloadFileCard(
@@ -497,10 +505,13 @@ onBack: (() -> Unit)? = null) {
                                 DownloadCardAction.PAUSE -> DownloadCardPrimaryAction(onClick = { action(item, "pause") }) {
                                     Icon(Icons.Filled.Pause, "Pausar download")
                                 }
-                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }) {
+                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }, enabled = retryAllowed) {
                                     Icon(Icons.Filled.PlayArrow, "Retomar download")
                                 }
-                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }) {
+                                DownloadCardAction.RENEW_LINK -> DownloadCardPrimaryAction(onClick = { edit=item; add=true }) {
+                                    Icon(Icons.Filled.Link, "Atualizar link")
+                                }
+                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }, enabled = retryAllowed) {
                                     Icon(Icons.Filled.Refresh, "Baixar novamente")
                                 }
                             }
@@ -592,6 +603,14 @@ onBack: (() -> Unit)? = null) {
                         }
                         val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
                         Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!retryAllowed && state in setOf("WAITING","ERROR","PAUSED")) {
+                            val date = java.util.Date(retryDeadline)
+                            val waitingLabel = if (item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL) > 0)
+                                "O servidor pediu aguardar até " else "Nova tentativa disponível em "
+                            Text(waitingLabel + android.text.format.DateFormat.getMediumDateFormat(context).format(date) + " às " +
+                                android.text.format.DateFormat.getTimeFormat(context).format(date),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         val earliest = item.json.optLong("earliestStart")
                         val canSchedule = state == "QUEUED" || state == "WAITING" || state == "PAUSED"
                         if (earliest > System.currentTimeMillis() && canSchedule) {

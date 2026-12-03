@@ -69,3 +69,11 @@ parâmetros excede o limite de inspeção. O endereço original não é alterado
 Quando a página mistura vídeos, áudios e arquivos, a lista de detecção
 oferece filtros locais com contagem e mantém a opção de ver todos. A
 seleção não muda a descoberta, o endereço do arquivo ou a confirmação.
+
+Na fila, falhas HTTP confirmadas de autenticação, acesso recusado ou
+arquivo indisponível (401/403/404/410) destacam **Atualizar link** em
+Downloads, usando o editor existente. Outros erros conservam as ações
+anteriores. Esperas solicitadas pelo servidor permanecem na tarefa mesmo
+ao retomar, tentar de novo, compartilhar o mesmo endereço ou preparar um
+link substituto; isso não muda as regras de rede nem é um limite global
+entre downloads independentes.
