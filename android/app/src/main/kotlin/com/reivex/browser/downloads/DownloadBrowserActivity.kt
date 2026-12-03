@@ -49,6 +49,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.reivex.browser.ui.motion.ReiVexPaneMotion
+import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
@@ -73,6 +75,7 @@ private fun mediaRequestKey(url:String):String = runCatching {
 
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
+    private val paneMotion = ReiVexPaneMotion(this)
     private val tabs=mutableStateListOf<BrowserTab>()
     private val recentlyClosed = RecentlyClosedBrowserPages()
     private var canReopenTab by mutableStateOf(false)
@@ -121,7 +124,9 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var web: WebView?=null
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); accept(intent)
+        super.onCreate(savedInstanceState)
+        paneMotion.onCreate(intent, savedInstanceState)
+        accept(intent)
         searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
         restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
         browserHomeUrl = searchPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
@@ -143,6 +148,12 @@ class DownloadBrowserActivity: ComponentActivity() {
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
         setContent { ReiVexComposeTheme { BrowserShell() } }
     }
+    override fun finish() {
+        paneMotion.beforeFinish()
+        super.finish()
+        paneMotion.afterFinish()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent);accept(intent)
         if(requested.isNotBlank()) {
@@ -177,6 +188,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
+        paneMotion.onSaveInstanceState(outState)
         val (urls, selected) = normalTabSnapshot()
         outState.putStringArrayList("browser.urls", ArrayList(urls))
         outState.putInt("browser.selected", selected)
@@ -1037,7 +1049,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         )
                         IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
                             if (tab.home) {
-                                startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))
+                                startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                                 return@IconButton
                             }
                         discoveryGeneration++
@@ -1135,7 +1147,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 if (!tab.home) {
                                     DropdownMenuItem(
                                         text = { Text("Abrir Downloads") },
-                                        onClick = { menu = false; startActivity(Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
+                                        onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                     )
                                     validatedBrowserPage(tab.url)?.let { url ->
                                         DropdownMenuItem(text={Text("Copiar endereço")},onClick={
@@ -1270,7 +1282,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         IconButton(
                             onClick = {
                                 if (tab.home) {
-                                    startActivity(Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+                                    startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                                 } else if (pageLoading) {
                                     manuallyStopped = true
                                     browser.stopLoading()

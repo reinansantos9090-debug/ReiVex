@@ -51,8 +51,7 @@ o arquivo escolhido, localmente, sem modificar a saída.
 O teste visual abre as telas reais no Android 16 em 393 dp / fonte padrão e
 320 dp / fonte a 130% / animações desativadas. Ele salva capturas para revisão,
 confere as rotas de **Mais** e **Configurações** e não usa downloads pessoais.
-As navegações entre páginas internas usam deslocamento curto com superfícies
-opacas, sem misturar o texto da tela anterior com o da próxima.
+As transições adotam zoom central e fade inspirados na [navegação do CloudStream](https://github.com/recloudstream/cloudstream/blob/e8331f5d067547868a2aa6af966ba39c0918b2f3/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt#L751-L806). A implementação do ReiVex mantém o fundo AMOLED, respeita a escala de animação do Android e não muda os fluxos das telas.
 
 Os testes de **Checar link** usam HTTP local com respostas controladas para
 verificar que a consulta não manda credenciais, não segue redirecionamentos e

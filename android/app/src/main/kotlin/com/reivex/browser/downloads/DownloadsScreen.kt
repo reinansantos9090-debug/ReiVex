@@ -39,6 +39,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.R
+import com.reivex.browser.ui.motion.ReiVexPaneMotion
+import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
@@ -71,6 +73,7 @@ object DownloadSnapshots {
 }
 
 class DownloadsActivity: ComponentActivity() {
+    private val paneMotion = ReiVexPaneMotion(this)
     companion object {
         const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
     }
@@ -85,7 +88,9 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingSizeHint by mutableStateOf<Long?>(null)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); showIntent(intent)
+        super.onCreate(savedInstanceState)
+        paneMotion.onCreate(intent, savedInstanceState)
+        showIntent(intent)
         setContent { ReiVexComposeTheme {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -101,6 +106,17 @@ class DownloadsActivity: ComponentActivity() {
             }
         } }
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        paneMotion.onSaveInstanceState(outState)
+    }
+
+    override fun finish() {
+        paneMotion.beforeFinish()
+        super.finish()
+        paneMotion.afterFinish()
+    }
+
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); showIntent(intent) }
 
     private fun showIntent(intent: Intent) {
@@ -355,7 +371,7 @@ onBack: (() -> Unit)? = null) {
             subtitle = "Acompanhe a fila e encontre seus arquivos.",
             onBack = onBack,
         ) {
-            IconButton(onClick = { context.startActivity(Intent(context, DownloadBrowserActivity::class.java)) }) {
+            IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
             Box {
@@ -1233,7 +1249,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         )
                         TextButton(
                             onClick={
-                                context.startActivity(
+                                startReiVexPane(
+                                    context,
                                     Intent(context,DownloadBrowserActivity::class.java)
                                         .setData(Uri.parse(url))
                                 )

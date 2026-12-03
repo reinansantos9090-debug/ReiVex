@@ -205,10 +205,10 @@ def return_to_home():
     wait_screen("inicio", HOME)
 
 @contextlib.contextmanager
-def record_motion(folder):
+def record_motion(folder, name="transicoes"):
     """Best-effort recording; no recording is not evidence of motion."""
     shell("rm", "-f", MOTION_VIDEO)
-    with (folder / "screenrecord.log").open("wb") as log:
+    with (folder / f"{name}.log").open("wb") as log:
         process = subprocess.Popen(
             ["adb", "shell", "screenrecord", "--time-limit", "18", "--bit-rate", "2500000", MOTION_VIDEO],
             stdout=log, stderr=subprocess.STDOUT,
@@ -222,8 +222,8 @@ def record_motion(folder):
                 process.terminate()
                 process.wait(timeout=5)
             if process.returncode == 0:
-                adb("pull", MOTION_VIDEO, str(folder / "transicoes.mp4"), check=False)
-            if not (folder / "transicoes.mp4").is_file():
+                adb("pull", MOTION_VIDEO, str(folder / f"{name}.mp4"), check=False)
+            if not (folder / f"{name}.mp4").is_file():
                 print(f"{folder.name}: screenrecord unsupported; screenshots only.", flush=True)
 
 
@@ -256,9 +256,11 @@ def profile(out, name, *, small, reduced):
         (3, "Navegador", "navegador", BROWSER),
         (4, "Arquivos", "arquivos", DOWNLOADS),
     ):
-        tap(label, bottom_bar=True)
-        capture_screen(folder, number, route, activity)
-        return_to_home()
+        motion = record_motion(folder, "transicoes-navegador") if route == "navegador" else contextlib.nullcontext()
+        with motion:
+            tap(label, bottom_bar=True)
+            capture_screen(folder, number, route, activity)
+            return_to_home()
 
     with record_motion(folder):
         tap("Fila", bottom_bar=True)
@@ -285,10 +287,11 @@ def profile(out, name, *, small, reduced):
         capture_screen(folder, number, route, HOME)
         if route == "configuracoes":
             verify_no_retired_entries()
-            tap("Rede e limites")
-            capture_screen(folder, 13, "rede", HOME)
-            back()
-            wait_screen("configuracoes", HOME)
+            with record_motion(folder, "transicoes-configuracoes"):
+                tap("Rede e limites")
+                capture_screen(folder, 13, "rede", HOME)
+                back()
+                wait_screen("configuracoes", HOME)
         back()
         wait_screen("ferramentas", HOME)
     return_to_home()

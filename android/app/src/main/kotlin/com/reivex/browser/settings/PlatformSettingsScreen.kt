@@ -41,6 +41,7 @@ import com.reivex.browser.BuildConfig
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
+import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
@@ -69,57 +70,59 @@ internal fun PlatformSettingsScreen(
     val overviewScroll = rememberScrollState()
     fun back() { if (page == SettingsPage.OVERVIEW) onBack() else page = SettingsPage.OVERVIEW }
     BackHandler(enabled = page != SettingsPage.OVERVIEW) { back() }
-    when (val destination = page) {
-        SettingsPage.STORAGE -> StorageSettings(::back)
-        SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
-        SettingsPage.ABOUT -> AboutSettings(::back)
-        SettingsPage.OVERVIEW -> {
-            val context = LocalContext.current
-            var failure by rememberSaveable { mutableStateOf<String?>(null) }
-            SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
-                fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
-                fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
-                VexSectionLabel("Downloads")
-                SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
-                    page = SettingsPage.TRANSFERS
-                }
-                SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
-                    page = SettingsPage.NETWORK
-                }
-                SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
-                    page = SettingsPage.DESTINATION
-                }
-                SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
-                    page = SettingsPage.LINK_PROFILE
-                }
-                VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
-                SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
-                    page = SettingsPage.BROWSER
-                }
-                SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
-                    page = SettingsPage.PRIVACY
-                }
-                SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
-                VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
-                SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
-                SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
-                    val uri = Uri.parse("package:${context.packageName}")
-                    val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
-                    failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
-                        ?.let { "Não foi possível abrir as configurações do Android." }
-                }
-                failure?.let { SettingsMessage(it, error = true) }
-                SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
-                    page = SettingsPage.STORAGE
-                }
-                SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
-                    page = SettingsPage.ABOUT
+    ReiVexPageTransition(page, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { destination ->
+        when (destination) {
+            SettingsPage.STORAGE -> StorageSettings(::back)
+            SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
+            SettingsPage.ABOUT -> AboutSettings(::back)
+            SettingsPage.OVERVIEW -> {
+                val context = LocalContext.current
+                var failure by rememberSaveable { mutableStateOf<String?>(null) }
+                SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
+                    fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
+                    fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
+                    VexSectionLabel("Downloads")
+                    SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
+                        page = SettingsPage.TRANSFERS
+                    }
+                    SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
+                        page = SettingsPage.NETWORK
+                    }
+                    SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
+                        page = SettingsPage.DESTINATION
+                    }
+                    SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
+                        page = SettingsPage.LINK_PROFILE
+                    }
+                    VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
+                        page = SettingsPage.BROWSER
+                    }
+                    SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
+                        page = SettingsPage.PRIVACY
+                    }
+                    SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
+                    VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
+                    SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
+                        val uri = Uri.parse("package:${context.packageName}")
+                        val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                        failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
+                            ?.let { "Não foi possível abrir as configurações do Android." }
+                    }
+                    failure?.let { SettingsMessage(it, error = true) }
+                    SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
+                        page = SettingsPage.STORAGE
+                    }
+                    SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
+                        page = SettingsPage.ABOUT
+                    }
                 }
             }
+            else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
         }
-        else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
     }
 }
 

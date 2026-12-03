@@ -7,12 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,6 +46,8 @@ import com.reivex.browser.downloads.DownloadLinkCheckScreen
 import com.reivex.browser.portability.BrowserFavoritesBackupScreen
 import com.reivex.browser.downloads.TransferCenterScreen
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.ui.motion.startReiVexPane
+import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 
 class ReiVexHomeActivity : ComponentActivity() {
@@ -64,10 +60,10 @@ class ReiVexHomeActivity : ComponentActivity() {
         setContent {
             ReiVexComposeTheme {
                 ReiVexShell(
-                    openDownloads = { startActivity(Intent(this, DownloadsActivity::class.java)) },
-                    openBrowser = { startActivity(Intent(this, DownloadBrowserActivity::class.java)) },
+                    openDownloads = { startReiVexPane(this, Intent(this, DownloadsActivity::class.java)) },
+                    openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
                     openFiles = {
-                        startActivity(Intent(this, DownloadsActivity::class.java)
+                        startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
                             .putExtra(DownloadsActivity.EXTRA_FILES_ONLY, true))
                     },
                 )
@@ -160,35 +156,23 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
             val labels = maxWidth >= 360.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
             val active = selectedPrimaryRoute(destination)
             val body: @Composable (Modifier) -> Unit = { modifier ->
-                AnimatedContent(
-                    targetState = destination, modifier = modifier,
-                    // Keep each page opaque to avoid blending text during the transition.
-                    transitionSpec = {
-                        val forward = if (targetState == shellParentRoute(initialState, toolParent)) -1 else 1
-                        slideInHorizontally(tween(160)) { it / 26 * forward }
-                            .togetherWith(slideOutHorizontally(tween(160)) { -it / 26 * forward })
-                            .using(SizeTransform(clip = true) { _, _ -> tween(0) })
-                    },
-                    label = "ReiVex page",
-                ) { page ->
+                ReiVexPageTransition(destination, label = "ReiVex page", modifier = modifier) { page ->
                     holder.SaveableStateProvider(page.name) {
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                            when (page) {
-                                Destination.HOME -> DownloadFocusHub(go = ::route)
-                                Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
-                                Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
-                                Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
-                                Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
-                                Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
-                                Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
-                                Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
-                                Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)
-                                Destination.SETTINGS -> PlatformSettingsScreen(
-                                    onBack = ::goBack, onActivity = { route(Destination.ACTIVITY) },
-                                    onBackup = { route(Destination.BACKUP) },
-                                )
-                                else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
-                            }
+                        when (page) {
+                            Destination.HOME -> DownloadFocusHub(go = ::route)
+                            Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
+                            Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
+                            Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
+                            Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
+                            Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
+                            Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
+                            Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
+                            Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)
+                            Destination.SETTINGS -> PlatformSettingsScreen(
+                                onBack = ::goBack, onActivity = { route(Destination.ACTIVITY) },
+                                onBackup = { route(Destination.BACKUP) },
+                            )
+                            else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
                         }
                     }
                 }
