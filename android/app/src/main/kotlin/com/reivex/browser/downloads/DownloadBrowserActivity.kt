@@ -1067,7 +1067,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             } },2600)
                         }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar vídeos na página") }
+                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
                         Box {
                             IconButton(onClick={menu=true}) {
                                 Icon(Icons.Filled.MoreVert,"Menu do navegador")
@@ -1436,6 +1436,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     item.capture!=null -> "Player confirmado"
                                     item.confirmedResponse -> "Identificado na resposta"
                                     item.format=="audio" -> "Fonte de áudio"
+                                    item.format=="file" -> "Link de arquivo"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                     mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
                                         "Página intermediária"

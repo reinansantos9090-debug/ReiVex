@@ -2,8 +2,10 @@
 
 import argparse
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -297,6 +299,73 @@ def profile(out, name, *, small, reduced):
     return_to_home()
 
 
+
+def browser_file_picker(out):
+    """Assert that a real WebView can list and review a file without requesting it."""
+    html = b"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>ReiVex capture fixture</title>
+<h1>ReiVex capture fixture</h1>
+<p><a href="/reivex-fixture.zip?sig=a%2Bb">Arquivo de teste</a></p>
+<p><a href="/nao-e-download.html?name=fake.zip">Navegacao de teste</a></p>"""
+    paths = []
+
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def serve(self, body):
+            paths.append(self.path)
+            if self.path != "/":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            if body:
+                self.wfile.write(html)
+
+        def do_GET(self):
+            self.serve(True)
+
+        def do_HEAD(self):
+            self.serve(False)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server:
+        port = server.server_port
+        port_spec = f"tcp:{port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            adb("reverse", port_spec, port_spec)
+            shell("am", "start", "-W", "-n", BROWSER, "-a", "android.intent.action.VIEW",
+                  "-d", f"http://127.0.0.1:{port}/")
+            wait_for_window(lambda root: has_marker(root, ("ReiVex capture fixture",)),
+                            "fixture page in the browser")
+            tap("Encontrar arquivos na página")
+            _, picker = wait_for_window(
+                lambda root: has_marker(root, ("Downloads detectados",)) and
+                has_marker(root, ("Arquivo • Link de arquivo",)),
+                "direct ZIP in the detected files picker",
+            )
+            if b"reivex-fixture.zip" not in picker or b"nao-e-download.html" in picker:
+                raise RuntimeError("Unexpected detected files in the browser picker")
+            (out / "capture-picker.xml").write_bytes(picker)
+            tap("Arquivo • Link de arquivo")
+            _, editor = wait_for_window(
+                lambda root: has_marker(root, ("Nome do arquivo",)),
+                "download review editor",
+            )
+            if b"reivex-fixture.zip" not in editor or b"sig=a%2Bb" not in editor:
+                raise RuntimeError("Editor lost the filename or changed the signed URL")
+            if "/" not in paths or any(path.startswith(("/reivex-fixture.zip", "/nao-e-download.html"))
+                                       for path in paths):
+                raise RuntimeError("Listing or reviewing a candidate requested a file or navigation link")
+            (out / "capture-review.xml").write_bytes(editor)
+            print("WebView direct-file capture: list and signed review validated without download", flush=True)
+        finally:
+            adb("reverse", "--remove", port_spec, check=False)
+            server.shutdown()
+            thread.join(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -311,6 +380,7 @@ def main():
 
     try:
         profile(args.out, "normal", small=False, reduced=False)
+        browser_file_picker(args.out)
         profile(args.out, "320dp-font130-motion-off", small=True, reduced=True)
     except Exception:
         # Diagnostics are useful even if only the first few screens worked.

@@ -134,6 +134,21 @@ resolução, não repete requisições POST, não oferece segmentos como mídias
 independentes e não baixa nada sem confirmação. Para um link comum, mantenha
 pressionado e escolha **Revisar download do link**.
 
+Ao tocar **Encontrar arquivos na página**, o seletor também procura links
+diretos sem o atributo HTML `download`, como ZIP, PDF, EPUB, legendas,
+áudio e vídeo. Inclui links renderizados abaixo da dobra, preserva a
+URL assinada e não visita nem baixa esses arquivos durante a listagem.
+A extensão é uma pista, não uma confirmação do conteúdo enviado pelo
+servidor. Links sem extensão ainda precisam de evidência (como uma resposta
+de anexo) ou da ação manual pelo menu de contexto.
+
+O [histórico oficial do 1DM](https://www.apps2sd.info/idm/changelog.html)
+documenta a lista de mídias encontradas. Esta implementação não copia o
+código do 1DM; também não equivale ao Grabber de múltiplas guias do
+[1DM+](https://www.apps2sd.info/idmp/changelog.html). A descoberta é
+testada aqui com páginas controladas; isso não compara os dois apps ao
+vivo nem prova cobertura equivalente em todos os sites.
+
 Anexos e arquivos de áudio/vídeo identificados em respostas HTTP permanecem
 na lista da página por até dez minutos, mesmo se a página não fizer outra
 requisição. O navegador dá prioridade a esses arquivos quando a lista
