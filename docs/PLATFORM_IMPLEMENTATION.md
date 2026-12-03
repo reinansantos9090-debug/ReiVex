@@ -39,3 +39,9 @@ Para validação em dispositivo, veja o [roteiro Galaxy A15](A15_TEST_PLAN.md). 
 O backup de preferências cobre, em arquivo separado, apenas a ordem e a visibilidade dos cartões do Dashboard. A prévia é validada contra a configuração ainda atual antes de gravar.
 
 Consulte também a [matriz de aceitação](ACCEPTANCE_MATRIX.md) e a [documentação de privacidade](PRIVACY.md). Configurações separa a limpeza de cookies, armazenamento de sites e cache WebView.
+
+Validação da suíte completa: corrigida a identificação de episódio explícito
+no mesmo segmento da URL. O teste de metadados HTTP cobre agora cada etapa
+real de fallback sem baixar o corpo. Os testes do gráfico de commits usam
+o JSON do Android no Robolectric; o teste de migração mantém a API 28 e
+fecha o banco sem assumir que SQLiteOpenHelper implementa AutoCloseable.

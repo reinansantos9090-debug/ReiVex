@@ -23,7 +23,9 @@ class ProjectActivityRankingTest {
             db.execSQL("INSERT INTO project_entry VALUES('old','a','TASK','Legacy completion','','','NORMAL','DONE','',7,NULL)")
             db.version = 2
         }
-        ProjectsDatabase(app).use { db ->
+        // SQLiteOpenHelper does not implement AutoCloseable on API 28.
+        val db = ProjectsDatabase(app)
+        try {
             val beta = Project(name = "Beta", created = 5)
             val archived = Project(name = "Archived", archived = true, created = 5)
             db.save(beta)
@@ -51,7 +53,9 @@ class ProjectActivityRankingTest {
             }
             assertTrue("project_task_created" in indexes)
             assertTrue("project_task_completed" in indexes)
+        } finally {
+            db.close()
+            app.deleteDatabase(ProjectsDatabase.NAME)
         }
-        app.deleteDatabase(ProjectsDatabase.NAME)
     }
 }

@@ -75,6 +75,13 @@ object DownloadIdentity {
                 series = seriesCandidate(i - 1)
                 break
             }
+            // A slug may carry both the series and an explicit episode suffix.
+            val suffix = Regex("""(?i)\s+(?:epis[oó]dio|episode|ep)[\s._-]*0*(\d{1,4})$""").find(token)
+            if (suffix != null) {
+                episode = suffix.groupValues[1].toInt().toString()
+                series = seriesCandidate(i)
+                break
+            }
             if (token.lowercase() in setOf("episodio", "episode", "ep")) {
                 val next = parts.getOrNull(i + 1)?.trim()?.toIntOrNull()
                 if (next != null && next in 0..9999) {

@@ -9,7 +9,12 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class)
 class ProjectCommitFrequencyTest {
     @Test fun makesOneAnonymousRequestAndMarksAdditionalPagesAsPartial() = runBlocking {
         var requests = 0
