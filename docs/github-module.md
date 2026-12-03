@@ -3,8 +3,11 @@
 Sem configuração, o APK permite consulta pública a um repositório pelo nome
 `dono/repo`. Para habilitar a conta, registre uma [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app),
 habilite Device Flow em **Identifying and authorizing users** e informe o **Client
-ID público** em `reivex_github_app_client_id` (recurso Android) ou passe-o ao
-componente `GithubScreen` no build de distribuição. Não insira segredos,
+ID público** na variável de repositório `REIVEX_GITHUB_APP_CLIENT_ID`
+em Settings → Secrets and variables → Actions → Variables. Em build local,
+use a propriedade Gradle `-PreivexGithubAppClientId=…`. Existe um recurso
+Android vazio como alternativa para builds personalizados. IDs públicos no
+formato antigo `Iv1.…` são aceitos. Não insira segredos,
 chaves privadas ou PATs no APK. Instale a App somente nos repositórios
 necessários e autorize a conta no site do GitHub.
 

@@ -37,6 +37,16 @@ android {
     }
 
     defaultConfig {
+        // Only a public GitHub App Client ID may be included in the APK.
+        val githubClientId = providers.gradleProperty("reivexGithubAppClientId")
+            .orElse(providers.environmentVariable("REIVEX_GITHUB_APP_CLIENT_ID"))
+            .orNull.orEmpty().trim()
+        require(githubClientId.isEmpty() || (
+            githubClientId.length in 4..128 &&
+                githubClientId.matches(Regex("[A-Za-z0-9_]+(?:[.][A-Za-z0-9_]+)?")) &&
+                !githubClientId.matches(Regex("(?i)(?:gh[pousr]_|github_pat_).*|[0-9a-f]{40}"))
+            )) { "Configure apenas o Client ID público da GitHub App. Não forneça tokens nem segredos." }
+        buildConfigField("String", "REIVEX_GITHUB_APP_CLIENT_ID", "\"$githubClientId\"")
         applicationId = "com.reivex.browser"
         minSdk = 24
         targetSdk = 36

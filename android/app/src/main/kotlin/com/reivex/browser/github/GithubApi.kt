@@ -122,7 +122,7 @@ internal class GithubApi(builder: OkHttpClient.Builder = OkHttpClient.Builder())
         .build()
 
     suspend fun start(clientId: String): GithubDeviceCode {
-        require(clientId.matches(Regex("[A-Za-z0-9_]{4,128}")))
+        require(isGithubPublicClientId(clientId))
         val json = oauth("login/device/code", "client_id" to clientId)
         val interval = json.optLong("interval", 5).coerceAtLeast(5)
         val lifetime = json.getLong("expires_in").coerceIn(1, 3600)

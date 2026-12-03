@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.BuildConfig
 import com.reivex.browser.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -98,7 +99,8 @@ private data class GithubEdit(
 @Composable
 fun GithubScreen(
     onBack: () -> Unit,
-    clientId: String = stringResource(R.string.reivex_github_app_client_id),
+    clientId: String = BuildConfig.REIVEX_GITHUB_APP_CLIENT_ID.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.reivex_github_app_client_id),
     projectRepository: String? = null,
 ) {
     val context = LocalContext.current
@@ -107,7 +109,7 @@ fun GithubScreen(
     val publicDisk = remember(context.applicationContext) { GithubPublicCacheDisk(context) }
     val publicReads = remember(api, publicDisk) { GithubPublicReadCache(api, publicDisk) }
     val publicScopes = remember(publicReads) { mutableMapOf<String, GithubPublicScope>() }
-    val id = clientId.trim()
+    val id = clientId.trim().takeIf(::isGithubPublicClientId).orEmpty()
     val session = remember(context.applicationContext, id) { GithubSession(context, id, api) }
     val scope = rememberCoroutineScope()
     var account by remember(session) { mutableStateOf<GithubAccount?>(null) }
@@ -546,7 +548,7 @@ fun GithubScreen(
                             run { publicDisk.clear(); publicScopes.clear() }
                         }) { Text("Limpar cache público") }
                         if (user == null) {
-                            if (id.matches(Regex("[A-Za-z0-9_]{4,128}"))) {
+                            if (id.isNotEmpty()) {
                                 Button(enabled = accountReady && !isBusy, onClick = {
                                     run {
                                         val code = api.start(id)

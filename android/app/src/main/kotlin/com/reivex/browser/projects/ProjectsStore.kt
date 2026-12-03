@@ -109,28 +109,24 @@ fun validDeadline(value: String): Boolean = value.isBlank() || runCatching {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(value) != null
 }.getOrDefault(false)
 
-internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, 2) {
+internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, 3) {
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     override fun onCreate(db: SQLiteDatabase) {
         createVersionOne(db)
         migrateToVersionTwo(db)
+        createActivityIndexes(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Missing Projects migration $oldVersion → $newVersion" }
-        migrateToVersionTwo(db)
+        check(oldVersion in 1..2 && newVersion == 3) { "Missing Projects migration $oldVersion → $newVersion" }
+        if (oldVersion == 1) migrateToVersionTwo(db)
+        createActivityIndexes(db)
     }
 
-    private fun migrateToVersionTwo(db: SQLiteDatabase) {
-        db.execSQL("ALTER TABLE project ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
-        db.execSQL("ALTER TABLE project ADD COLUMN priority TEXT NOT NULL DEFAULT 'NORMAL'")
-        db.execSQL("ALTER TABLE project ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE project_entry ADD COLUMN completed_at INTEGER")
-        db.execSQL("""CREATE TABLE project_filter (
-            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, view TEXT NOT NULL,
-            category TEXT NOT NULL, tag TEXT NOT NULL, sort_order TEXT NOT NULL
-        )""")
+    private fun createActivityIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX project_task_created ON project_entry(created, project_id) WHERE kind = 'TASK'")
+        db.execSQL("CREATE INDEX project_task_completed ON project_entry(completed_at, project_id) WHERE kind = 'TASK' AND completed_at IS NOT NULL")
     }
 
     fun projects(): List<Project> = readableDatabase.rawQuery(
@@ -157,6 +153,44 @@ internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NA
             WHERE e.kind = 'TASK' AND e.status != 'DONE' AND p.archived = 0)
            FROM project""", null
     ).use { c -> c.moveToFirst(); ProjectSummary(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3)) }
+
+    fun activityRanking(start: Long, end: Long, limit: Int): List<ProjectActivityRank> {
+        require(start <= end)
+        return readableDatabase.rawQuery(
+            """WITH event AS (
+                SELECT project_id, created AS happened, 1 AS opened, 0 AS finished
+                  FROM project_entry
+                 WHERE kind = 'TASK' AND created BETWEEN ? AND ?
+                UNION ALL
+                SELECT project_id, completed_at AS happened, 0 AS opened, 1 AS finished
+                  FROM project_entry
+                 WHERE kind = 'TASK' AND completed_at IS NOT NULL AND completed_at BETWEEN ? AND ?
+            ), top AS (
+                SELECT p.id, p.name, sum(event.opened) AS opened, sum(event.finished) AS finished,
+                       count(*) AS activity, max(event.happened) AS last_event
+                  FROM event JOIN project p ON p.id = event.project_id
+                 WHERE p.archived = 0
+                 GROUP BY p.id, p.name
+                 ORDER BY activity DESC, last_event DESC, p.name COLLATE NOCASE, p.id
+                 LIMIT ?
+            )
+            SELECT top.id, top.name, top.opened, top.finished,
+                   sum(CASE WHEN e.status = 'TODO' THEN 1 ELSE 0 END),
+                   sum(CASE WHEN e.status = 'DOING' THEN 1 ELSE 0 END),
+                   sum(CASE WHEN e.status = 'REVIEW' THEN 1 ELSE 0 END),
+                   sum(CASE WHEN e.status = 'DONE' THEN 1 ELSE 0 END),
+                   sum(CASE WHEN e.status = 'BLOCKED' THEN 1 ELSE 0 END)
+              FROM top LEFT JOIN project_entry e ON e.project_id = top.id AND e.kind = 'TASK'
+             GROUP BY top.id, top.name, top.opened, top.finished, top.activity, top.last_event
+             ORDER BY top.activity DESC, top.last_event DESC, top.name COLLATE NOCASE, top.id""",
+            arrayOf(start.toString(), end.toString(), start.toString(), end.toString(), limit.coerceIn(1, 10).toString()),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(ProjectActivityRank(c.getString(0), c.getString(1), c.getInt(2), c.getInt(3),
+                    (4..8).map(c::getInt)))
+            }
+        }
+    }
 
     fun save(project: Project) {
         validateProject(project)
@@ -284,6 +318,17 @@ internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NA
 
     companion object {
         const val NAME = "reivex_projects.db"
+        internal fun migrateToVersionTwo(db: SQLiteDatabase) {
+            db.execSQL("ALTER TABLE project ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE project ADD COLUMN priority TEXT NOT NULL DEFAULT 'NORMAL'")
+            db.execSQL("ALTER TABLE project ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE project_entry ADD COLUMN completed_at INTEGER")
+            db.execSQL("""CREATE TABLE project_filter (
+                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, view TEXT NOT NULL,
+                category TEXT NOT NULL, tag TEXT NOT NULL, sort_order TEXT NOT NULL
+            )""")
+        }
+
         internal fun createVersionOne(db: SQLiteDatabase) {
             db.execSQL("""CREATE TABLE project (
                 id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL,
@@ -372,6 +417,15 @@ class ProjectsStore private constructor(context: Context) {
     suspend fun updateBackup(transform: (ProjectsBackup) -> ProjectsBackup) = change { db.updateBackup(transform) }
     suspend fun deleteProject(id: String) = change { db.deleteProject(id) }
     suspend fun deleteEntry(id: String) = change { db.deleteEntry(id) }
+    internal fun activityRanking(period: ProjectActivityPeriod) = revision.map {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val end = System.currentTimeMillis()
+                db.activityRanking(end - period.days * 86_400_000L, end, limit = 5)
+            }
+        }
+    }
+
     private suspend fun change(action: () -> Unit) = withContext(Dispatchers.IO) {
         mutex.withLock { action(); publish() }
     }

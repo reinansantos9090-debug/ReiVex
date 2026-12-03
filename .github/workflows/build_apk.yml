@@ -17,6 +17,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -122,30 +124,33 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node --test android/app/src/test/js/browser-media-capture.test.cjs
 
-      - name: Test download compatibility and platform foundations
+      - name: Test complete Android JVM suite
         if: github.event_name == 'pull_request'
-        run: >-
-          gradle -p android --no-daemon :app:testDebugUnitTest
-          --tests com.reivex.browser.downloads.DownloadOrdinaryFileTest
-          --tests com.reivex.browser.downloads.DownloadIdentitySharedNameTest
-          --tests com.reivex.browser.downloads.DownloadResourceIdentityTest
-          --tests com.reivex.browser.downloads.DownloadContainerDetectorTest
-          --tests com.reivex.browser.downloads.DownloadDestinationsTest
-          --tests com.reivex.browser.downloads.BrowserAddressTest
-          --tests com.reivex.browser.downloads.BrowserP0LibraryTest
-          --tests com.reivex.browser.downloads.BrowserP0NavigationTest
-          --tests 'com.reivex.browser.dashboard.*'
-          --tests com.reivex.browser.downloads.BrowserP0SecurityPolicyTest
-          --tests com.reivex.browser.downloads.BrowserLocationPolicyTest
-          --tests com.reivex.browser.downloads.BrowserFavoriteFoldersTest
-          --tests com.reivex.browser.downloads.BrowserNavigationUxPolicyTest
-          --tests com.reivex.browser.downloads.DownloadCategoryTest
-          --tests com.reivex.browser.downloads.DownloadQueuePolicyTest
-          --tests 'com.reivex.browser.github.*'
-          --tests 'com.reivex.browser.activity.*'
-          --tests 'com.reivex.browser.updates.*'
-          --tests 'com.reivex.browser.portability.*'
-          --tests 'com.reivex.browser.projects.*'
+        run: gradle -p android --no-daemon :app:testDebugUnitTest
+
+      - name: Summarize verified JVM test results
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          reports = Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")
+          tests = failures = errors = skipped = 0
+          for report in reports:
+              suite = ElementTree.parse(report).getroot()
+              tests += int(suite.get("tests", "0"))
+              failures += int(suite.get("failures", "0"))
+              errors += int(suite.get("errors", "0"))
+              skipped += int(suite.get("skipped", "0"))
+          if tests <= skipped or failures or errors:
+              raise SystemExit(f"Test evidence is incomplete: {tests} tests, {failures} failures, {errors} errors, {skipped} skipped.")
+          line = f"JVM: {tests - skipped} passaram, {skipped} ignorados, {failures + errors} falhas."
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Testes JVM\n" + line + "\n")
+          PYTHON
 
       - name: Build ReiVex release APK
         if: steps.signing_mode.outputs.mode != 'debug_preview'

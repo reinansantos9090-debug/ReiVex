@@ -48,6 +48,9 @@ fun ProjectsScreen(
     var tag by rememberSaveable { mutableStateOf("") }
     var order by rememberSaveable { mutableStateOf(ProjectSort.RECENT.name) }
     var filterEditor by remember { mutableStateOf(false) }
+    var rankingOpen by rememberSaveable { mutableStateOf(false) }
+    var rankingDays by rememberSaveable { mutableIntStateOf(ProjectActivityPeriod.WEEK.days) }
+    var rankingRefresh by remember { mutableIntStateOf(0) }
     var entryQuery by rememberSaveable(selected) { mutableStateOf("") }
     var entryView by rememberSaveable(selected) { mutableStateOf("Todos") }
     var editProject by remember { mutableStateOf<Project?>(null) }
@@ -144,9 +147,28 @@ fun ProjectsScreen(
                     }
                 }
                 TextButton(onClick = { filterEditor = true }) { Text("Salvar filtro") }
+                if (allProjects.any { !it.archived }) TextButton(onClick = { rankingOpen = !rankingOpen }) {
+                    Text(if (rankingOpen) "Ocultar atividade" else "Projetos mais ativos")
+                }
             }
+            val ranking = if (rankingOpen && allProjects.any { !it.archived }) {
+                val period = ProjectActivityPeriod.entries.first { it.days == rankingDays }
+                val results = remember(store, period, rankingRefresh) {
+                    store.activityRanking(period).map<List<ProjectActivityRank>, ProjectActivityRankingState> {
+                        ProjectActivityRankingState.Ready(it)
+                    }.catch { emit(ProjectActivityRankingState.Failed) }
+                }
+                key(period, rankingRefresh) {
+                    val state by results.collectAsState(initial = ProjectActivityRankingState.Loading)
+                    state
+                }
+            } else null
             if (filtered.isEmpty()) Text(if (allProjects.isEmpty()) "Nenhum projeto cadastrado." else "Nenhum projeto corresponde aos filtros.")
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ranking != null) item(key = "activity-ranking") {
+                    ProjectActivityRanking(ranking, rankingDays, onPeriod = { rankingDays = it },
+                        onReload = { rankingRefresh++ }, onOpen = { selected = it; focusedEntry = null })
+                }
                 items(filtered, key = Project::id) { p ->
                     Card(Modifier.fillMaxWidth().clickable { selected = p.id; focusedEntry = null }) {
                         Column(Modifier.padding(12.dp)) {
