@@ -180,17 +180,8 @@ jobs:
           -PreivexBuildNumber="$GITHUB_RUN_NUMBER"
           -PreivexBuildVersion="0.1.${GITHUB_RUN_NUMBER}"
 
-      # Normal Android Studio debug builds remain unminified for diagnostics.
-      # The GitHub debug preview gets R8 to minimize the shipped APK instead.
-      - name: Build compact ReiVex debug APK for PR preview
-        if: github.event_name == 'pull_request'
-        run: >-
-          gradle -p android --no-daemon :app:assembleDebug
-          -PreivexCompactDebug=true
-          -PreivexCompactNativeApk=true
-          -PreivexBuildNumber="$GITHUB_RUN_NUMBER"
-          -PreivexBuildVersion="0.1.$GITHUB_RUN_NUMBER"
-
+      # The signed release variant is the one arm64 PR preview. Debug remains
+      # available for unsigned main/manual builds and for the x86_64 smoke runner.
       - name: Report APK sizes and included native ABIs
         run: >-
           python3 scripts/report_apk_size.py
@@ -224,8 +215,7 @@ jobs:
           fi
           echo "Verified package com.reivex.browser and ReiVex launcher (mode: $REIVEX_APK_MODE)."
 
-      # Publish separate artifacts so Android users can download just the
-      # desired APK instead of a ZIP containing both variants.
+      # Upload only the selected installable variant. APKs are already ZIPs.
       - name: Upload ReiVex Release APK
         if: steps.signing_mode.outputs.mode != 'debug_preview'
         uses: actions/upload-artifact@v4
@@ -234,15 +224,17 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
       - name: Upload ReiVex Debug APK
-        if: github.event_name == 'pull_request' || steps.signing_mode.outputs.mode == 'debug_preview'
+        if: steps.signing_mode.outputs.mode == 'debug_preview'
         uses: actions/upload-artifact@v4
         with:
           name: ReiVex-Debug-APK-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
       - name: Explain signing and artifact type
         if: success()
@@ -267,11 +259,29 @@ jobs:
             rm -f -- "$REIVEX_ANDROID_KEYSTORE_PATH"
           fi
 
+  android-ui-smoke:
+    # Parallel with the arm64 build and JVM suite. Keep the same PR coverage
+    # and exercise the very same checked-out revision without signing secrets.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'work/reivex-plataforma' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
-      # Reuse dependencies already resolved for the ordinary app on this runner,
-      # after arm64 artifacts have been verified and uploaded.
-      - name: Test native ReiVex screens on Android 16
-        if: ${{ success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'work/reivex-plataforma' }}
-        uses: ./.github/actions/reivex-ui-smoke
+      - name: Set up Java
+        uses: actions/setup-java@v5
         with:
-          offline-gradle: "true"
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: false
+
+      - name: Test native ReiVex screens on Android 16
+        uses: ./.github/actions/reivex-ui-smoke

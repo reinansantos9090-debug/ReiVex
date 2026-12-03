@@ -107,3 +107,19 @@ que não há detecção fora do ReiVex, depois toque no atalho e confirme que
 o editor abre sem criar uma transferência sozinho. Teste recusar a
 permissão de notificações, ignorar a sugestão e a rota de compartilhamento.
 Em Android 7–9, valide uma cópia fora do app com o serviço ligado e desligado.
+
+
+### Tempo de validação no GitHub Actions
+
+Na PR do ReiVex, o job de APK arm64 ainda executa a suíte JVM, os testes
+da captura do navegador e a verificação de identidade/assinatura do APK.
+O teste visual no Android 16 roda em paralelo, com o APK x86_64 próprio do
+emulador, nas duas configurações de tela. Ambos devem passar para declarar
+o build pronto. Os vídeos permanecem disponíveis no job do emulador.
+
+O APK arm64 da PR é a variante release compacta com assinatura temporária.
+A PR não compila mais um segundo APK arm64 de depuração. O APK de depuração
+continua sendo produzido como alternativa em builds sem chave fora de PRs.
+Tempo de parede e minutos somados dos jobs são métricas diferentes: para
+comparar com um build anterior, use do início ao fim da execução completa,
+sem confundir o efeito do cache com o tempo da fila do GitHub.
