@@ -332,16 +332,19 @@ class DownloadEngine(private val context: Context) {
             // invalid destinations and rejected captured media are terminal.
             val retryable=error is IOException && error !is PermanentFailure &&
                 error !is DownloadCaptureGuard.Rejected
-            val retryLimit = readDownloadRetryLimit(ReiVexPreferences(context).getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
+            val preferences = ReiVexPreferences(context)
+            val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = retryable && retryLimit > 0 && attempts > retryLimit
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
                 error is SecurityException || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
+            val minimumRetryMs = if(retryable && !permanent)
+                readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0")) else 0L
             store.mutate(id) {
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",DownloadRetryPolicy.nextAttempt(
                         attempts,id,(error as? DownloadRetryableHttpFailure)?.retryAfter,
-                        System.currentTimeMillis()))
+                        System.currentTimeMillis(),minimumRetryMs))
                     .put("lastHttpStatus",(error as? DownloadRetryableHttpFailure)?.status ?: -1)
                     .put("lastFailureKind",error.javaClass.simpleName.take(64))
                     .put("lastFailurePhase",phase.name)

@@ -101,6 +101,18 @@ private val retriesOption = DownloadChoice(
     Icons.Filled.Refresh, DOWNLOAD_RETRY_LIMIT, "0",
     listOf("0" to "Sem limite", "3" to "3 tentativas", "5" to "5 tentativas", "10" to "10 tentativas"),
 )
+private val retryDelayOption = DownloadChoice(
+    "Espera mínima entre tentativas", "Vale só para falhas temporárias. Se o servidor pedir uma espera maior, ela será respeitada.",
+    Icons.Filled.Schedule, DOWNLOAD_RETRY_MINIMUM_SECONDS, "0",
+    DOWNLOAD_RETRY_INTERVALS_SECONDS.map { seconds ->
+        seconds.toString() to when {
+            seconds==0 -> "Automática"
+            seconds<60 -> "$seconds segundos"
+            seconds==60 -> "1 minuto"
+            else -> "${seconds/60} minutos"
+        }
+    },
+)
 private val connectionsOption = DownloadChoice(
     "Partes por download", "O ReiVex usa uma conexão quando o servidor não aceita faixas de bytes com segurança. A alteração vale na próxima transferência ou retomada.",
     Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map { it.toString() to it.toString() },
@@ -114,7 +126,7 @@ private val speedOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_GLOBAL_RATE, "0",
     listOf("0" to "Sem limite", "256" to "256 KiB/s", "1024" to "1.024 KiB/s", "4096" to "4.096 KiB/s"),
 )
-private val transferChoices = listOf(parallelOption, retriesOption, connectionsOption, bufferOption)
+private val transferChoices = listOf(parallelOption, retriesOption, retryDelayOption, connectionsOption, bufferOption)
 private val networkChoices = listOf(speedOption)
 private const val UNMETERED_ONLY = "downloads.wifi_only"
 

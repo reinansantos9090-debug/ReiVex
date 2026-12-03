@@ -150,3 +150,10 @@ credenciais da antiga origem. Se a URL mudou, recomeça a transferência:
 o app não presume que os bytes de duas URLs sejam do mesmo arquivo. O
 hash e a pasta anteriores aparecem no editor para conferência. Android
 7–9 ou Galaxy A15 físico exigem validação de dispositivo separada da CI.
+
+Em **Configurações → Fila e transferências → Espera mínima entre tentativas**,
+é possível escolher um intervalo para retentativas automáticas após falhas
+temporárias. **Automática** mantém o intervalo anterior. Quando o servidor
+pedir um prazo maior ou o atraso progressivo já for maior, esse prazo
+continua valendo. Retomar manualmente e a velocidade de uma transferência
+em andamento não mudam.
