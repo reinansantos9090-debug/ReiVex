@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.History
@@ -69,6 +72,8 @@ import kotlinx.coroutines.flow.catch
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.DownloadState
 import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.downloads.DownloadBatchScreen
+import com.reivex.browser.downloads.TransferCenterScreen
 import com.reivex.browser.projects.ProjectsScreen
 import com.reivex.browser.projects.ProjectsStore
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -90,6 +95,10 @@ class ReiVexHomeActivity : ComponentActivity() {
                 ReiVexShell(
                     openDownloads = { startActivity(Intent(this, DownloadsActivity::class.java)) },
                     openBrowser = { startActivity(Intent(this, DownloadBrowserActivity::class.java)) },
+                    openFiles = {
+                        startActivity(Intent(this, DownloadsActivity::class.java)
+                            .putExtra(DownloadsActivity.EXTRA_FILES_ONLY, true))
+                    },
                 )
             }
         }
@@ -100,6 +109,12 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Filled.Dashboard),
     DOWNLOADS("Downloads", Icons.Filled.Download),
     BROWSER("Navegador", Icons.Filled.Language),
+    FILES("Arquivos", Icons.Filled.FolderOpen),
+    TRANSFER("Central da fila", Icons.Filled.Speed),
+    BATCH("Importar links", Icons.Filled.PlaylistAdd),
+    LEGACY("Recursos anteriores", Icons.Filled.Folder),
+    LEGACY_DASHBOARD("Painel anterior", Icons.Filled.Dashboard),
+    LEGACY_ACTIVITY("Histórico anterior", Icons.Filled.History),
     PROJECTS("Projetos", Icons.Filled.Folder),
     GITHUB("GitHub", Icons.Filled.Code),
     ACTIVITY("Atividades", Icons.Filled.History),
@@ -112,8 +127,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
 }
 
 internal fun selectedPrimaryRoute(route: Destination): Destination = when (route) {
-    Destination.HOME, Destination.DOWNLOADS, Destination.BROWSER, Destination.PROJECTS -> route
-    Destination.CUSTOMIZE -> Destination.HOME
+    Destination.HOME, Destination.DOWNLOADS, Destination.BROWSER, Destination.FILES -> route
     else -> Destination.MORE
 }
 
@@ -124,18 +138,22 @@ internal fun shellParentRoute(
     toolParent: Destination? = null,
 ): Destination = when (route) {
     Destination.BACKUP -> Destination.SETTINGS
-    Destination.GITHUB -> if (hasProjectOrigin) Destination.PROJECTS else toolParent ?: Destination.MORE
-    Destination.ACTIVITY, Destination.UPDATES -> toolParent ?: Destination.MORE
+    Destination.GITHUB -> if (hasProjectOrigin) Destination.PROJECTS else toolParent ?: Destination.LEGACY
+    Destination.PROJECTS, Destination.UPDATES, Destination.LEGACY_DASHBOARD,
+    Destination.LEGACY_ACTIVITY -> Destination.LEGACY
+    Destination.ACTIVITY, Destination.BATCH, Destination.TRANSFER -> toolParent ?: Destination.MORE
+    Destination.LEGACY -> Destination.SETTINGS
+    Destination.CUSTOMIZE -> Destination.LEGACY_DASHBOARD
     Destination.SETTINGS -> Destination.MORE
     Destination.SEARCH -> searchParent
     else -> Destination.HOME
 }
 
 private val primaryRoutes = listOf(Destination.HOME, Destination.DOWNLOADS, Destination.BROWSER,
-    Destination.PROJECTS, Destination.MORE)
+    Destination.FILES, Destination.MORE)
 
 @Composable
-private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
+private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, openFiles: () -> Unit) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
     var searchParent by rememberSaveable { mutableStateOf(Destination.HOME) }
     var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
@@ -144,19 +162,20 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
     var githubTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val holder = rememberSaveableStateHolder()
     val context = LocalContext.current
-    val backup = remember(context) { ProjectsPortableBackupSource(ProjectsStore.get(context)) }
 
     fun route(next: Destination) {
         if (destination == next) return
         when (next) {
             Destination.DOWNLOADS -> openDownloads()
             Destination.BROWSER -> openBrowser()
+            Destination.FILES -> openFiles()
             else -> {
                 if (next == Destination.PROJECTS) { projectTarget = null; entryTarget = null }
                 if (next == Destination.GITHUB) githubTarget = null
                 if (next == Destination.SEARCH) searchParent = destination
-                toolParent = if (next in setOf(Destination.GITHUB, Destination.ACTIVITY, Destination.UPDATES)) {
-                    destination.takeIf { it in setOf(Destination.HOME, Destination.MORE, Destination.SETTINGS, Destination.SEARCH) }
+                toolParent = if (next in setOf(Destination.GITHUB, Destination.ACTIVITY, Destination.BATCH, Destination.TRANSFER)) {
+                    destination.takeIf { it in setOf(Destination.HOME, Destination.MORE, Destination.SETTINGS,
+                        Destination.SEARCH, Destination.LEGACY_DASHBOARD, Destination.LEGACY) }
                 } else null
                 destination = next
             }
@@ -189,8 +208,14 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                     holder.SaveableStateProvider(page.name) {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             when (page) {
-                                Destination.HOME -> Dashboard(active = destination == Destination.HOME, go = ::route)
+                                Destination.HOME -> DownloadFocusHub(go = ::route)
                                 Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
+                                Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
+                                Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
+                                Destination.LEGACY -> LegacyDirectory(onBack = ::goBack, go = ::route)
+                                Destination.LEGACY_DASHBOARD -> Dashboard(
+                                    active = destination == Destination.LEGACY_DASHBOARD, go = ::route,
+                                )
                                 Destination.CUSTOMIZE -> DashboardPersonalization(onBack = ::goBack)
                                 Destination.PROJECTS -> ProjectsScreen(
                                     onBack = ::goBack, initialProjectId = projectTarget, initialEntryId = entryTarget,
@@ -201,7 +226,8 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                                     },
                                 )
                                 Destination.GITHUB -> GithubScreen(onBack = ::goBack, projectRepository = githubTarget)
-                                Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack)
+                                Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
+                                Destination.LEGACY_ACTIVITY -> ActivityScreen(onBack = ::goBack)
                                 Destination.UPDATES -> UpdatesScreen(onBack = ::goBack)
                                 Destination.SEARCH -> ReiVexGlobalSearch(
                                     onBack = ::goBack,
@@ -210,10 +236,13 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                                     },
                                     onGitHub = { route(Destination.GITHUB) },
                                 )
-                                Destination.BACKUP -> BackupScreen(backup, onBack = ::goBack)
+                                Destination.BACKUP -> {
+                                    val backup = remember(context) { ProjectsPortableBackupSource(ProjectsStore.get(context)) }
+                                    BackupScreen(backup, onBack = ::goBack)
+                                }
                                 Destination.SETTINGS -> PlatformSettingsScreen(
-                                    onBack = ::goBack, onGitHub = { route(Destination.GITHUB) },
-                                    onUpdates = { route(Destination.UPDATES) }, onActivity = { route(Destination.ACTIVITY) },
+                                    onBack = ::goBack, onLegacy = { route(Destination.LEGACY) },
+                                    onActivity = { route(Destination.ACTIVITY) },
                                     onBackup = { route(Destination.BACKUP) },
                                 )
                                 else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
@@ -253,7 +282,7 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
                     body(Modifier.weight(1f).fillMaxWidth())
                     // More is a route, not a sheet. Search/backup/customization are focused
                     // tasks and return via the same toolbar and platform Back behavior.
-                    if (destination !in setOf(Destination.SEARCH, Destination.BACKUP, Destination.CUSTOMIZE)) {
+                    if (destination !in setOf(Destination.SEARCH, Destination.BACKUP, Destination.CUSTOMIZE, Destination.BATCH)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
                             primaryRoutes.forEach { entry ->
@@ -273,16 +302,40 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit) {
 }
 
 @Composable
-private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
-    val tools = listOf(
-        Destination.GITHUB to "Repositórios, commits, PRs e issues",
-        Destination.ACTIVITY to "Histórico e notificações dos módulos",
-        Destination.UPDATES to "Versões, fontes e verificações",
-        Destination.SETTINGS to "Preferências, privacidade e backup",
-        Destination.SEARCH to "Buscar no ReiVex",
-    )
+private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
+    title = "Ferramentas",
+    subtitle = "Controles e utilitários de download",
+    tools = listOf(
+        Destination.BATCH to "Cole ou importe um arquivo de texto com vários links",
+        Destination.TRANSFER to "Acompanhe transferências, pausas e falhas",
+        Destination.ACTIVITY to "Consulte o histórico das operações",
+        Destination.SETTINGS to "Conexões, rede, armazenamento e privacidade",
+    ),
+    onBack = onBack, go = go,
+)
+
+@Composable
+private fun LegacyDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
+    title = "Recursos anteriores",
+    subtitle = "Seus projetos, vínculos e preferências foram preservados.",
+    tools = listOf(
+        Destination.PROJECTS to "Projetos, tarefas, documentos e anotações",
+        Destination.GITHUB to "Conta e repositórios vinculados",
+        Destination.UPDATES to "Fontes e versões acompanhadas anteriormente",
+        Destination.LEGACY_DASHBOARD to "Painel e personalização da plataforma anterior",
+        Destination.LEGACY_ACTIVITY to "Histórico completo e monitoramento anterior",
+        Destination.SEARCH to "Busca nos recursos anteriores",
+    ),
+    onBack = onBack, go = go,
+)
+
+@Composable
+private fun Directory(
+    title: String, subtitle: String, tools: List<Pair<Destination, String>>,
+    onBack: () -> Unit, go: (Destination) -> Unit,
+) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { VexScreenHeader("Ferramentas", "Escolha uma área do ReiVex", onBack = onBack) }
+        item { VexScreenHeader(title, subtitle, onBack = onBack) }
         items(tools, key = { it.first.name }) { (entry, description) ->
             ListItem(
                 headlineContent = { Text(entry.label, style = MaterialTheme.typography.titleMedium) },

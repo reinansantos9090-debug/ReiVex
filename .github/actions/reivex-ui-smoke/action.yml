@@ -14,6 +14,8 @@ runs:
       AVD: reivex-ui-smoke
     run: |
       set -euo pipefail
+      mkdir -p ui-smoke
+      git rev-parse HEAD > ui-smoke/tested-revision.txt
       test -c /dev/kvm
       # Only control access on the disposable GitHub-hosted runner.
       printf 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"\n' |
@@ -26,10 +28,10 @@ runs:
       SDK_ROOT="${ANDROID_HOME:?Android SDK missing from GitHub runner}"
       TOOLS="$SDK_ROOT/cmdline-tools/latest/bin"
       # Ignore SIGPIPE from yes once the SDK manager has accepted all prompts.
-      (set +o pipefail; yes | "$TOOLS/sdkmanager" --licenses)
-      "$TOOLS/sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
-        "ndk;28.0.13004108" "cmake;3.22.1" "emulator" "$ANDROID_IMAGE"
-      printf 'no\n' | "$TOOLS/avdmanager" create avd --name "$AVD" --package "$ANDROID_IMAGE" --force
+      (set +o pipefail; yes | timeout 3m "$TOOLS/sdkmanager" --licenses) 2>&1 | tee ui-smoke/sdk-licenses.log
+      timeout 7m "$TOOLS/sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
+        "ndk;28.0.13004108" "cmake;3.22.1" "emulator" "$ANDROID_IMAGE" 2>&1 | tee ui-smoke/sdk-install.log
+      printf 'no\n' | timeout 3m "$TOOLS/avdmanager" create avd --name "$AVD" --package "$ANDROID_IMAGE" --force
       echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
       echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
 
@@ -41,7 +43,7 @@ runs:
       set -euo pipefail
       flags=()
       if [[ "$OFFLINE_GRADLE" == true ]]; then flags+=(--offline); fi
-      gradle -p android --no-daemon --no-parallel --max-workers=2 "${flags[@]}" :app:assembleDebug -PreivexQaX86=true
+      timeout 10m gradle -p android --no-daemon --no-parallel --max-workers=2 "${flags[@]}" :app:assembleDebug -PreivexQaX86=true 2>&1 | tee ui-smoke/x86-build.log
       python3 - <<'PY'
       from zipfile import ZipFile
 
@@ -76,8 +78,8 @@ runs:
       adb shell svc wifi disable
       adb shell svc data disable
       test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-      adb install android/app/build/outputs/apk/debug/app-debug.apk
-      python3 -u scripts/reivex_ui_smoke.py --out ui-smoke 2>&1 | tee ui-smoke/ui-run.log
+      timeout 2m adb install android/app/build/outputs/apk/debug/app-debug.apk
+      timeout 12m python3 -u scripts/reivex_ui_smoke.py --out ui-smoke 2>&1 | tee ui-smoke/ui-run.log
 
   - name: Upload Android UI smoke evidence
     if: always()

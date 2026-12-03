@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.*
 import android.net.Uri
 import android.os.*
+import android.provider.MediaStore
 import android.text.format.Formatter
 import android.webkit.*
 import androidx.activity.ComponentActivity
@@ -29,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -42,6 +46,7 @@ import com.reivex.browser.ui.components.VexEmptyState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
+import java.util.Locale
 
 data class DownloadSummary(val active: Int, val queued: Int, val completed: Int, val bytesPerSecond: Long)
 
@@ -67,6 +72,11 @@ object DownloadSnapshots {
 }
 
 class DownloadsActivity: ComponentActivity() {
+    companion object {
+        const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
+    }
+
+    private var filesOnly by mutableStateOf(false)
     private var incoming by mutableStateOf("")
     private var incomingTitle by mutableStateOf("")
     private var incomingCapture by mutableStateOf<String?>(null)
@@ -76,19 +86,44 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingSizeHint by mutableStateOf<Long?>(null)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); accept(intent)
+        super.onCreate(savedInstanceState); showIntent(intent)
         setContent { ReiVexComposeTheme {
             Surface(Modifier.fillMaxSize()) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
-                        playerCapture=incomingCapture,hlsHint=incomingHlsHint,
-                        initialEstimatedSize=incomingSizeHint,
-                        initialCandidates=incomingChoices, onBack = ::finish)
+                    if (filesOnly) {
+                        CompletedFilesScreen(onBack = ::finish)
+                    } else {
+                        DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
+                            playerCapture=incomingCapture,hlsHint=incomingHlsHint,
+                            initialEstimatedSize=incomingSizeHint,
+                            initialCandidates=incomingChoices, onBack = ::finish)
+                    }
                 }
             }
         } }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); accept(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); showIntent(intent) }
+
+    private fun showIntent(intent: Intent) {
+        // Only the plain explicit navigation intent opts into Arquivos. An
+        // ACTION_VIEW/SEND or URI delivered to the exported activity still
+        // enters the normal, user-confirmed download flow.
+        filesOnly = intent.action == null && intent.data == null &&
+            intent.getBooleanExtra(EXTRA_FILES_ONLY, false)
+        if (filesOnly) {
+            incoming = ""
+            incomingTitle = ""
+            incomingName = ""
+            incomingCapture = null
+            incomingHlsHint = false
+            incomingHeaders = emptyMap()
+            incomingSizeHint = null
+            incomingChoices = emptyList()
+            return
+        }
+        accept(intent)
+    }
+
     private fun accept(intent: Intent) {
         val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
         val directFields=listOfNotNull(intent.dataString) +
@@ -287,20 +322,11 @@ onBack: (() -> Unit)? = null) {
     fun useCompletedFile(item: DownloadItem, share: Boolean) {
         scope.launch {
             try {
-                val uri = withContext(Dispatchers.IO) { completedFileUri(context, item) }
-                    ?: throw IllegalStateException("Arquivo indisponível")
-                val mime = item.mime.substringBefore(';').ifBlank { "application/octet-stream" }
-                val target = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
-                    if (share) { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
-                    else setDataAndType(uri, mime)
-                    clipData = ClipData.newRawUri(item.name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(target, if (share) "Compartilhar arquivo" else "Abrir arquivo"))
+                launchCompletedFile(context, item, share)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                error = "Arquivo indisponível ou sem permissão. Confira se ainda está na pasta escolhida."
+                error = COMPLETED_FILE_UNAVAILABLE
             }
         }
     }
@@ -639,6 +665,263 @@ onBack: (() -> Unit)? = null) {
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
         initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
+}
+
+private const val COMPLETED_FILE_UNAVAILABLE =
+    "Arquivo indisponível ou sem permissão. Confira se ainda está na pasta escolhida."
+
+private suspend fun launchCompletedFile(context: Context, item: DownloadItem, share: Boolean) {
+    val uri = withContext(Dispatchers.IO) { completedFileUri(context, item) }
+        ?: throw IllegalStateException("Arquivo indisponível")
+    val mime = item.mime.substringBefore(';').ifBlank { "application/octet-stream" }
+    val target = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
+        if (share) { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
+        else setDataAndType(uri, mime)
+        clipData = ClipData.newRawUri(item.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(target, if (share) "Compartilhar arquivo" else "Abrir arquivo"))
+}
+
+private enum class CompletedFilesSort(val label: String) {
+    RECENT("Adicionados recentemente"), NAME("Nome"), SIZE("Maior tamanho"),
+}
+
+private data class CompletedFileEntry(
+    val item: DownloadItem,
+    val name: String,
+    val category: DownloadCategory,
+    val bytes: Long?,
+    val location: String?,
+)
+
+private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
+    val name = item.name
+    val output = Uri.parse(item.output)
+    val location = when {
+        output.scheme == "file" -> "Pasta de downloads do app"
+        output.scheme == "content" && output.authority == MediaStore.AUTHORITY -> "Downloads / ReiVex"
+        output.scheme == "content" && item.json.optString("destination").isNotBlank() -> "Pasta escolhida"
+        else -> null
+    }
+    return CompletedFileEntry(
+        item = item,
+        name = name,
+        category = DownloadCategory.from(item.mime, name),
+        bytes = item.bytes.takeIf { it > 0 } ?: item.total.takeIf { it > 0 },
+        location = location,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompletedFilesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { DownloadStore(context) }
+    val scope = rememberCoroutineScope()
+    val snapshots by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    var nameQuery by rememberSaveable { mutableStateOf("") }
+    var categoryName by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
+    var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryMenu by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+    val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+
+    LaunchedEffect(store, refresh) {
+        loadFailed = false
+        try {
+            withContext(Dispatchers.IO) {
+                store.ready()
+                DownloadSnapshots.items.value = store.all()
+            }
+            initialized = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
+        }
+    }
+
+    val entries = remember(snapshots) {
+        snapshots.asSequence().filter { it.state == "COMPLETE" }.map(::completedFileEntry).toList()
+    }
+    val visible = remember(entries, category, nameQuery, sort) {
+        val query = nameQuery.trim()
+        val filtered = entries.filter { file ->
+            (category == null || file.category == category) && file.name.contains(query, ignoreCase = true)
+        }
+        when (sort) {
+            CompletedFilesSort.RECENT -> filtered // DownloadStore returns newest inserted record first.
+            CompletedFilesSort.NAME -> filtered.sortedBy { it.name.lowercase(Locale.getDefault()) }
+            CompletedFilesSort.SIZE -> filtered.sortedByDescending { it.bytes ?: -1L }
+        }
+    }
+
+    fun perform(file: CompletedFileEntry, failure: String, operation: suspend () -> Unit) {
+        if (busyId != null) return
+        busyId = file.item.id
+        message = null
+        isError = false
+        scope.launch {
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                isError = true
+                message = failure
+            } finally {
+                busyId = null
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        VexScreenHeader(title = "Arquivos", subtitle = "Downloads concluídos", onBack = onBack)
+        LazyColumn(
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        ) {
+            item(key = "tools") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = nameQuery, onValueChange = { nameQuery = it.take(200) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Buscar arquivo") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        trailingIcon = if (nameQuery.isNotBlank()) ({
+                            IconButton(onClick = { nameQuery = "" }) { Icon(Icons.Filled.Close, "Limpar busca") }
+                        }) else null,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box {
+                            OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text(category?.label ?: "Categorias")
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                            }
+                            DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
+                                DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
+                                    categoryName = ""
+                                    categoryMenu = false
+                                })
+                                DownloadCategory.entries.forEach { entry ->
+                                    DropdownMenuItem(text = { Text(entry.label) }, onClick = {
+                                        categoryName = entry.name
+                                        categoryMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        Box {
+                            OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Icon(Icons.Filled.SwapVert, contentDescription = null)
+                                Text("Ordenar")
+                            }
+                            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                CompletedFilesSort.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = { Text(order.label) },
+                                        leadingIcon = { if (sort == order) Icon(Icons.Filled.Check, "Selecionado") },
+                                        onClick = { sort = order; sortMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!initialized && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    message?.let {
+                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (loadFailed) item(key = "error") {
+                VexEmptyState(
+                    title = "Arquivos indisponíveis",
+                    message = "Não foi possível acessar o histórico local.",
+                    modifier = Modifier.padding(top = 16.dp),
+                    action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
+                )
+            } else if (initialized && visible.isEmpty()) item(key = "empty") {
+                val filtered = category != null || nameQuery.isNotBlank()
+                VexEmptyState(
+                    title = if (filtered) "Nenhum resultado" else "Nenhum arquivo concluído",
+                    message = if (filtered) "Tente outro nome ou escolha uma categoria diferente."
+                        else "Seus downloads aparecem aqui após serem salvos.",
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
+            if (initialized) items(visible, key = { "file:${it.item.id}" }) { file ->
+                var menu by remember { mutableStateOf(false) }
+                ListItem(
+                    headlineContent = { Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        val size = file.bytes?.let { Formatter.formatFileSize(context, it) } ?: "Tamanho não registrado"
+                        Text(listOfNotNull(file.category.label, size, file.location).joinToString(" · "))
+                    },
+                    trailingContent = {
+                        Row {
+                            IconButton(onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
+                                launchCompletedFile(context, file.item, false)
+                            } }, enabled = busyId == null) {
+                                Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
+                                    contentDescription = "Abrir arquivo", modifier = Modifier.size(24.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Box {
+                                IconButton(onClick = { menu = true }, enabled = busyId == null) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Compartilhar arquivo") },
+                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                        onClick = {
+                                            menu = false
+                                            perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
+                                        })
+                                    DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                        menu = false
+                                        confirmRemovalId = file.item.id
+                                    })
+                                }
+                            }
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                )
+                HorizontalDivider()
+            }
+        }
+    }
+    entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
+        AlertDialog(
+            onDismissRequest = { confirmRemovalId = null },
+            title = { Text("Remover do histórico?") },
+            text = { Text("O arquivo deixará de aparecer no ReiVex, mas não será apagado da pasta onde foi salvo.") },
+            confirmButton = { TextButton(onClick = {
+                confirmRemovalId = null
+                perform(file, "Não foi possível remover o registro do arquivo.") {
+                    withContext(Dispatchers.IO) {
+                        val current = store.get(file.item.id)
+                        if (current != null) {
+                            check(current.state == "COMPLETE")
+                            store.forget(current.id)
+                        }
+                        DownloadSnapshots.items.value = store.all()
+                    }
+                    message = "Registro removido. O arquivo foi mantido."
+                }
+            }) { Text("Remover registro") } },
+            dismissButton = { TextButton(onClick = { confirmRemovalId = null }) { Text("Cancelar") } },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

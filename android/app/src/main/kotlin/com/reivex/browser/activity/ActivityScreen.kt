@@ -38,13 +38,14 @@ private data class ActivityLoad(val events: List<ActivityEvent>, val failed: Boo
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ActivityScreen(onBack: () -> Unit) {
+fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
     val context = LocalContext.current
     val repository = remember(context) { ActivityRepository.get(context) }
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
-    val load: ActivityLoad? by remember(repository, reload) {
-        repository.observe().map { ActivityLoad(it) }.catch { emit(ActivityLoad(emptyList(), failed = true)) }
+    val visibleKinds = if (downloadsOnly) downloadActivityKinds else ActivityKind.entries
+    val load: ActivityLoad? by remember(repository, reload, downloadsOnly) {
+        repository.observe(if (downloadsOnly) downloadActivityKinds else null).map { ActivityLoad(it) }.catch { emit(ActivityLoad(emptyList(), failed = true)) }
     }.collectAsStateWithLifecycle(initialValue = null)
     val events = load?.events.orEmpty()
     val enabledKinds by repository.enabledKinds.collectAsStateWithLifecycle()
@@ -87,7 +88,7 @@ fun ActivityScreen(onBack: () -> Unit) {
     }
 
     BackHandler(enabled = page != ActivityPage.TIMELINE || busy) { timeline() }
-    if (page == ActivityPage.MONITOR) {
+    if (!downloadsOnly && page == ActivityPage.MONITOR) {
         PublicActivityMonitorScreen(ActivityKind.GITHUB in enabledKinds, ::timeline)
         return
     }
@@ -100,7 +101,7 @@ fun ActivityScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 VexSectionLabel("Eventos registrados", "A escolha vale para novos eventos e não apaga o histórico.")
-                ActivityKind.entries.forEach { kind ->
+                visibleKinds.forEach { kind ->
                     val isChecked = kind.name in chosen
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(isChecked, enabled = !busy, role = Role.Checkbox) { enabled ->
@@ -178,7 +179,7 @@ fun ActivityScreen(onBack: () -> Unit) {
                         message = null
                         page = ActivityPage.RECORDING
                     })
-                    DropdownMenuItem(text = { Text("Acompanhar GitHub público") }, onClick = {
+                    if (!downloadsOnly) DropdownMenuItem(text = { Text("Acompanhar GitHub público") }, onClick = {
                         menuOpen = false
                         page = ActivityPage.MONITOR
                     })
@@ -201,7 +202,7 @@ fun ActivityScreen(onBack: () -> Unit) {
                         Box {
                             FilterChip(filter != null, { filterOpen = true }, label = { Text(filter?.label ?: "Todos os tipos") })
                             DropdownMenu(filterOpen, { filterOpen = false }) {
-                                (listOf<ActivityKind?>(null) + ActivityKind.entries).forEach { kind ->
+                                (listOf<ActivityKind?>(null) + visibleKinds).forEach { kind ->
                                     DropdownMenuItem(text = { Text(kind?.label ?: "Todos os tipos") }, onClick = {
                                         filter = kind
                                         filterOpen = false
@@ -223,7 +224,10 @@ fun ActivityScreen(onBack: () -> Unit) {
             } else if (load != null && sections.isEmpty()) item(key = "empty") {
                 VexEmptyState(
                     if (events.isEmpty()) "Nenhuma atividade ainda" else "Sem resultados",
-                    if (events.isEmpty()) "Eventos dos módulos aparecem aqui conforme as suas preferências de registro."
+                    if (events.isEmpty()) {
+                        if (downloadsOnly) "Eventos de downloads e do navegador aparecem aqui."
+                        else "Eventos dos módulos aparecem aqui conforme as suas preferências de registro."
+                    }
                     else "Tente outro termo ou ajuste os filtros.",
                     modifier = Modifier.padding(top = 16.dp),
                 )
@@ -252,10 +256,11 @@ fun ActivityScreen(onBack: () -> Unit) {
     }
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false }, title = { Text("Limpar atividades?") },
-        text = { Text("O histórico local será apagado. Seus downloads e projetos não serão alterados.") },
+        text = { Text(if (downloadsOnly) "Serão apagados apenas os eventos de downloads e do navegador. Nenhum arquivo será apagado."
+            else "O histórico local será apagado. Seus downloads e projetos não serão alterados.") },
         confirmButton = { TextButton({
             confirmClear = false
-            execute("Não foi possível limpar o histórico.") { repository.clear() }
+            execute("Não foi possível limpar o histórico.") { repository.clear(if (downloadsOnly) downloadActivityKinds else null) }
         }) { Text("Limpar histórico") } },
         dismissButton = { TextButton({ confirmClear = false }) { Text("Cancelar") } },
     )

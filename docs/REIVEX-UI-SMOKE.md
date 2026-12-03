@@ -1,8 +1,8 @@
 # Verificação visual do ReiVex em emulador
 
-O workflow **ReiVex Android UI Smoke** roda no PR para a `main` da branch
-`work/reivex-plataforma`. O disparo manual (`workflow_dispatch`) também
-pode ser usado quando o workflow estiver disponível na branch padrão.
+A etapa **Test native ReiVex screens on Android 16** roda no build da
+PR para a `main` da branch `work/reivex-plataforma`. Um workflow
+separado permite o disparo manual quando disponível na branch padrão.
 Usa o runner padrão do GitHub, o emulador oficial e uma imagem Android 16
 (API 36) x86_64. Não precisa de serviço pago nem segredo do GitHub.
 
@@ -30,8 +30,8 @@ durante a troca de módulos, nos dois perfis:
 - **compacto:** 320 dp de largura (720 px a 360 dpi), fonte em 130% e
   as três escalas de animação desativadas.
 
-O teste tenta guardar uma gravação curta da ida de Início para Projetos,
-da volta ao Início e da abertura de Ferramentas. Se o encoder do emulador
+O teste tenta guardar uma gravação curta da ida de Início a Ferramentas,
+da abertura da Central da fila e da volta a Ferramentas. Se o encoder do emulador
 não gravar, o log registra a limitação; as fotos e as demais verificações
 seguem válidas. Em caso de falha, a tarefa tenta guardar também a última
 tela, a árvore da interface e o log de falhas do Android.

@@ -29,6 +29,17 @@ data class ActivityEvent(
     val isRead: Boolean = false,
 )
 
+internal val downloadActivityKinds = setOf(ActivityKind.DOWNLOAD, ActivityKind.BROWSER)
+
+private fun activitySelection(kinds: Set<ActivityKind>?): Pair<String?, Array<String>?> = when {
+    kinds == null -> null to null
+    kinds.isEmpty() -> "0" to null
+    else -> {
+        val args = kinds.map(ActivityKind::name).toTypedArray()
+        "kind IN (${List(args.size) { "?" }.joinToString(",")})" to args
+    }
+}
+
 class ActivityRepository private constructor(context: Context) {
     private val db = object : SQLiteOpenHelper(context, "reivex_activity.db", null, 1) {
         override fun onCreate(db: SQLiteDatabase) {
@@ -58,8 +69,9 @@ class ActivityRepository private constructor(context: Context) {
         }
     }
 
-    fun observe(): Flow<List<ActivityEvent>> = version.map {
-        db.readableDatabase.query("events", null, null, null, null, null, "occurred DESC, event_key DESC", "1000").use { cursor ->
+    fun observe(kinds: Set<ActivityKind>? = null): Flow<List<ActivityEvent>> = version.map {
+        val (where, args) = activitySelection(kinds)
+        db.readableDatabase.query("events", null, where, args, null, null, "occurred DESC, event_key DESC", "1000").use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val kind = runCatching { ActivityKind.valueOf(cursor.getString(1)) }.getOrNull() ?: continue
@@ -99,8 +111,9 @@ class ActivityRepository private constructor(context: Context) {
         version.update { it + 1 }
     }
 
-    suspend fun clear() = withContext(Dispatchers.IO) {
-        db.writableDatabase.delete("events", null, null)
+    suspend fun clear(kinds: Set<ActivityKind>? = null) = withContext(Dispatchers.IO) {
+        val (where, args) = activitySelection(kinds)
+        db.writableDatabase.delete("events", where, args)
         version.update { it + 1 }
     }
 

@@ -34,4 +34,22 @@ class ActivityRepositoryTest {
             repository.clear()
         }
     }
+    @Test fun clearingDownloaderHistoryPreservesLegacyEvents() = runBlocking {
+        val repository = ActivityRepository.get(RuntimeEnvironment.getApplication())
+        repository.clear()
+        repository.setRecording(ActivityKind.entries.toSet())
+        try {
+            repository.record(ActivityEvent("browser:test", ActivityKind.BROWSER, "Favorito"))
+            repository.record(ActivityEvent("download:test", ActivityKind.DOWNLOAD, "Arquivo"))
+            repository.record(ActivityEvent("project:test", ActivityKind.PROJECT, "Projeto"))
+            assertEquals(downloadActivityKinds, repository.observe(downloadActivityKinds).first().map { it.kind }.toSet())
+            repository.clear(emptySet())
+            assertEquals(3, repository.observe().first().size)
+            repository.clear(downloadActivityKinds)
+            assertTrue(repository.observe(downloadActivityKinds).first().isEmpty())
+            assertEquals(ActivityKind.PROJECT, repository.observe().first().single().kind)
+        } finally {
+            repository.clear()
+        }
+    }
 }

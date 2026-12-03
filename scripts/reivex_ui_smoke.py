@@ -21,11 +21,15 @@ MOTION_SCALES = ("window_animation_scale", "transition_animation_scale", "animat
 # Match distinctive visible controls, not top-level labels that may also occur
 # on Dashboard shortcuts or in Ferramentas.
 MARKERS = {
-    "inicio": ("Visão geral",),
+    "inicio": ("Central de downloads", "Visão geral da fila"),
     "downloads": ("Downloads", "Buscar pelo nome do arquivo", "Adicionar download", "Nenhum download"),
     "navegador": ("ReiVex", "Favoritos", "Recentes", "Pesquisar ou digitar endereço", "Pesquisar ou inserir URL"),
     "projetos": ("Novo projeto", "Pesquisar projetos", "Buscar projetos", "Nenhum projeto"),
-    "ferramentas": ("Ferramentas",),
+    "ferramentas": ("Ferramentas", "Controles e utilitários de download"),
+    "arquivos": ("Downloads concluídos", "Nenhum arquivo concluído"),
+    "fila": ("Central da fila",),
+    "lote": ("Importar links", "Download em lote", "Importação em lote"),
+    "anteriores": ("Seus projetos, vínculos e preferências foram preservados.",),
     "github": ("Conta e conexão", "Abrir repositório", "Repositório (dono/nome)"),
     "atividades": ("Buscar atividade", "Acompanhar GitHub", "Nenhuma atividade"),
     "atualizacoes": ("Adicionar origem", "Verificar agora", "Origens monitoradas", "Nenhuma origem"),
@@ -141,6 +145,26 @@ def tap(label, *, bottom_bar=False):
     shell("input", "tap", str(x), str(y))
 
 
+def reveal(label):
+    """Scroll a real screen only when the requested control is not already visible."""
+    for _ in range(4):
+        root, _ = dump_window()
+        if clickable_centers(root, label):
+            return
+        dimensions = []
+        for node in root.iter("node"):
+            if belongs_to_app(node):
+                match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+                if match:
+                    dimensions.append(tuple(map(int, match.groups())))
+        if not dimensions:
+            break
+        x1, y1, x2, y2 = max(dimensions, key=lambda p: (p[2]-p[0])*(p[3]-p[1]))
+        x = (x1 + x2) // 2
+        shell("input", "swipe", str(x), str(y1 + (y2-y1)*3//4), str(x), str(y1 + (y2-y1)//4), "360")
+        time.sleep(0.3)
+
+
 def wait_screen(key, activity):
     return wait_for_window(
         lambda window: active_component() == activity and has_marker(window, MARKERS[key]),
@@ -217,28 +241,47 @@ def profile(out, name, *, small, reduced):
     for number, label, route, activity in (
         (2, "Downloads", "downloads", DOWNLOADS),
         (3, "Navegador", "navegador", BROWSER),
+        (4, "Arquivos", "arquivos", DOWNLOADS),
     ):
         tap(label, bottom_bar=True)
         capture_screen(folder, number, route, activity)
         return_to_home()
 
     with record_motion(folder):
-        tap("Projetos", bottom_bar=True)
-        capture_screen(folder, 4, "projetos", HOME)
-        return_to_home()
         tap("Mais", bottom_bar=True)
-        capture_screen(folder, 9, "ferramentas", HOME)
+        capture_screen(folder, 5, "ferramentas", HOME)
+        tap("Central da fila")
+        capture_screen(folder, 6, "fila", HOME)
+        back()
+        wait_screen("ferramentas", HOME)
 
     for number, label, route in (
-        (5, "GitHub", "github"),
-        (6, "Atividades", "atividades"),
-        (7, "Atualizações", "atualizacoes"),
-        (8, "Configurações", "configuracoes"),
+        (7, "Importar links", "lote"),
+        (8, "Atividades", "atividades"),
+        (9, "Configurações", "configuracoes"),
+    ):
+        tap(label)
+        capture_screen(folder, number, route, HOME)
+        if route != "configuracoes":
+            back()
+            wait_screen("ferramentas", HOME)
+
+    reveal("Recursos anteriores")
+    tap("Recursos anteriores")
+    capture_screen(folder, 10, "anteriores", HOME)
+    for number, label, route in (
+        (11, "Projetos", "projetos"),
+        (12, "GitHub", "github"),
+        (13, "Atualizações", "atualizacoes"),
     ):
         tap(label)
         capture_screen(folder, number, route, HOME)
         back()
-        wait_screen("ferramentas", HOME)
+        wait_screen("anteriores", HOME)
+    back()
+    wait_screen("configuracoes", HOME)
+    back()
+    wait_screen("ferramentas", HOME)
     return_to_home()
 
 

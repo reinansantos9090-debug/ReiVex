@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,8 +50,7 @@ private enum class SettingsPage { OVERVIEW, DOWNLOADS, STORAGE, PRIVACY, ABOUT }
 @Composable
 internal fun PlatformSettingsScreen(
     onBack: () -> Unit,
-    onGitHub: () -> Unit,
-    onUpdates: () -> Unit,
+    onLegacy: () -> Unit,
     onActivity: () -> Unit,
     onBackup: () -> Unit,
 ) {
@@ -69,12 +67,10 @@ internal fun PlatformSettingsScreen(
             val context = LocalContext.current
             var failure by rememberSaveable { mutableStateOf<String?>(null) }
             SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
-                VexSectionLabel("Ferramentas e integrações")
+                VexSectionLabel("Transferências e navegação")
                 SettingsRow(Icons.Filled.Download, "Downloads e navegador", "Pastas, transferências, filtros e perfis de download.") {
                     page = SettingsPage.DOWNLOADS
                 }
-                SettingsRow(Icons.Filled.Code, "GitHub", "Conecte e gerencie o acesso no módulo GitHub.", onGitHub)
-                SettingsRow(Icons.Filled.SystemUpdate, "Atualizações", "Configure as fontes e revise o acompanhamento de versões.", onUpdates)
                 SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
                 VexSectionLabel("Dados e dispositivo", modifier = Modifier.padding(top = 16.dp))
                 SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
@@ -97,6 +93,7 @@ internal fun PlatformSettingsScreen(
                 SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
                     page = SettingsPage.ABOUT
                 }
+                SettingsRow(Icons.Filled.Code, "Recursos anteriores", "Abra seus projetos e integrações preservadas.", onLegacy)
             }
         }
     }
