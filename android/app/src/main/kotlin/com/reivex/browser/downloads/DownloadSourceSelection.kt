@@ -47,7 +47,7 @@ object DownloadSourceSelection {
             path.endsWith(".php") || path.endsWith(".aspx"))
             return Kind.PAGE_OR_GATEWAY
         if(ext=="bin")return Kind.POSSIBLE_MEDIA
-        if(DownloadSignedLinkPolicy.avoidPrefetch(url))return Kind.POSSIBLE_MEDIA
+        if(DownloadSignedLinkPolicy.hasSignature(url))return Kind.POSSIBLE_MEDIA
         val query=uri.rawQuery.orEmpty()
         if(query.split('&').take(80).any {
             val name=it.substringBefore('=').lowercase(Locale.ROOT)

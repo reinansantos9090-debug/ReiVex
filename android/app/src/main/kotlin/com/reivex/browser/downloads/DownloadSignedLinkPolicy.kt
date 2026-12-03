@@ -20,19 +20,24 @@ internal object DownloadSignedLinkPolicy {
     )
     private const val MAX_QUERY_FIELDS = 100
 
-    fun avoidPrefetch(url:String):Boolean {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return true
+    private fun signatureEvidence(url: String): Boolean? {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
         val query = uri.rawQuery ?: return false
-        if (query.length > 16_384) return true
+        if (query.length > 16_384) return null
         val fields = query.split('&', limit = MAX_QUERY_FIELDS + 1)
-        if (fields.size > MAX_QUERY_FIELDS) return true
+        if (fields.size > MAX_QUERY_FIELDS) return null
         return fields.any { field ->
             val key = runCatching {
                 URLDecoder.decode(field.substringBefore('='), StandardCharsets.UTF_8.name()).lowercase(Locale.ROOT)
-            }.getOrNull() ?: return true
+            }.getOrNull() ?: return null
             key in signatureKeys
         }
     }
+
+    fun avoidPrefetch(url: String): Boolean = signatureEvidence(url) != false
+
+    /** An uninspectable URL is not positive evidence of a media link. */
+    fun hasSignature(url: String): Boolean = signatureEvidence(url) == true
 
     /**
      * AWS SigV4 presigned video URLs are commonly signed for GET, not HEAD.
