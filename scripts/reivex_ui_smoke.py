@@ -24,7 +24,11 @@ MARKERS = {
     "inicio": ("Central de downloads", "Visão geral da fila"),
     "downloads": ("Downloads", "Buscar pelo nome do arquivo", "Adicionar download", "Nenhum download"),
     "navegador": ("ReiVex", "Favoritos", "Recentes", "Pesquisar ou digitar endereço", "Pesquisar ou inserir URL"),
-    "ferramentas": ("Ferramentas", "Controles e utilitários de download"),
+    "ferramentas": (
+        "Ferramentas", "Cada tarefa abre em sua própria tela",
+        "Adicione vários links de uma vez", "Confira a resposta",
+        "Consulte o histórico de downloads e navegação", "Conexões, rede, armazenamento e privacidade",
+    ),
     "arquivos": ("Downloads concluídos", "Nenhum arquivo concluído"),
     "fila": ("Central da fila",),
     "agendados": ("Downloads agendados", "Próximos horários"),
@@ -134,8 +138,37 @@ def clickable_centers(root, label):
     return targets
 
 
-def tap(label, *, bottom_bar=False):
-    root, _ = wait_for_window(lambda window: clickable_centers(window, label), f"action {label!r}")
+def scroll_visible_list(root, *, toward_end):
+    candidates = []
+    for node in root.iter("node"):
+        if not belongs_to_app(node) or node.get("scrollable") != "true":
+            continue
+        match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if not match:
+            continue
+        left, top, right, bottom = map(int, match.groups())
+        if right > left and bottom - top >= 80:
+            candidates.append((left, top, right, bottom))
+    if not candidates:
+        return False
+    left, top, right, bottom = max(candidates, key=lambda box: (box[2] - box[0]) * (box[3] - box[1]))
+    x = (left + right) // 2
+    margin = (bottom - top) // 5
+    start, end = (bottom - margin, top + margin) if toward_end else (top + margin, bottom - margin)
+    shell("input", "swipe", str(x), str(start), str(x), str(end), "430")
+    return True
+
+
+def tap(label, *, bottom_bar=False, within_list=False):
+    find = lambda window: clickable_centers(window, label)
+    if within_list:
+        # A Compact/Large text profile fits fewer entries. Scroll the actual list;
+        # do not assume every action is visible or use device-specific coordinates.
+        for toward_end in (True, True, True, False, False, False):
+            root, _ = dump_window()
+            if find(root) or not scroll_visible_list(root, toward_end=toward_end):
+                break
+    root, _ = wait_for_window(find, f"action {label!r}")
     coords = clickable_centers(root, label)
     if len(coords) != 1 and not bottom_bar:
         raise RuntimeError(f"Ambiguous real UI action {label!r}: {len(coords)} matches")
@@ -248,7 +281,7 @@ def profile(out, name, *, small, reduced):
         (11, "Configurações", "configuracoes"),
         (12, "Agendados", "agendados"),
     ):
-        tap(label)
+        tap(label, within_list=True)
         capture_screen(folder, number, route, HOME)
         if route == "configuracoes":
             verify_no_retired_entries()
