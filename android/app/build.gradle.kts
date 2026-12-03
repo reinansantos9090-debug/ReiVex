@@ -37,16 +37,21 @@ android {
     }
 
     defaultConfig {
+        // Only a public GitHub App Client ID may be included in the APK.
+        val githubClientId = providers.gradleProperty("reivexGithubAppClientId")
+            .orElse(providers.environmentVariable("REIVEX_GITHUB_APP_CLIENT_ID"))
+            .orNull.orEmpty().trim()
+        require(githubClientId.isEmpty() || (
+            githubClientId.length in 4..128 &&
+                githubClientId.matches(Regex("[A-Za-z0-9_]+(?:[.][A-Za-z0-9_]+)?")) &&
+                !githubClientId.matches(Regex("(?i)(?:gh[pousr]_|github_pat_).*|[0-9a-f]{40}"))
+            )) { "Configure apenas o Client ID público da GitHub App. Não forneça tokens nem segredos." }
+        buildConfigField("String", "REIVEX_GITHUB_APP_CLIENT_ID", "\"$githubClientId\"")
         applicationId = "com.reivex.browser"
         minSdk = 24
         targetSdk = 36
         versionCode = providers.gradleProperty("reivexBuildNumber").orNull?.toIntOrNull()?.takeIf { it >= 2 } ?: 2
         versionName = providers.gradleProperty("reivexBuildVersion").orNull?.takeIf { it.isNotBlank() } ?: "0.2.1"
-        // Both the production APK and on-device preview run on arm64.
-        // Do not bundle the emulator's x86_64 FFmpeg libraries in the APK.
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -67,6 +72,10 @@ android {
 
     buildTypes {
         getByName("debug") {
+            // Emulator-only smoke build; ordinary Debug and every Release stay arm64.
+            ndk {
+                abiFilters += if (providers.gradleProperty("reivexQaX86").orNull == "true") "x86_64" else "arm64-v8a"
+            }
             // Compact GitHub preview, while retaining an unminified local
             // Android Studio debug build for readable stack traces.
             if (providers.gradleProperty("reivexCompactDebug").orNull == "true") {
@@ -79,6 +88,7 @@ android {
             }
         }
         getByName("release") {
+            ndk { abiFilters += "arm64-v8a" }
             // R8 removes unreachable Compose/AndroidX code and app resources.
             // Native FFmpeg and browser filtering are retained.
             isMinifyEnabled = true
@@ -109,6 +119,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
@@ -124,4 +135,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+// Keep the failing assertion and stack trace in CI, not just the test name.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Fetch instrumented test SDKs from Apache Maven's documented Central endpoint.
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }

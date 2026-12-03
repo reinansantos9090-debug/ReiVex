@@ -5,6 +5,12 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+internal const val DOWNLOAD_RETRY_MINIMUM_SECONDS = "downloads.retry_minimum_seconds"
+internal val DOWNLOAD_RETRY_INTERVALS_SECONDS = listOf(0,10,30,60,120,300)
+
+internal fun readDownloadRetryMinimum(raw: String?): Long =
+    raw?.toIntOrNull()?.takeIf { it in DOWNLOAD_RETRY_INTERVALS_SECONDS }?.times(1000L) ?: 0L
+
 /** Respect standards-defined server retry limits without blocking a transfer thread. */
 internal class DownloadRetryableHttpFailure(
     val status:Int,
@@ -30,11 +36,12 @@ internal object DownloadRetryPolicy {
         }.getOrNull()
     }
 
-    fun nextAttempt(attempts:Int,id:String,header:String?,nowMillis:Long):Long {
+    fun nextAttempt(attempts:Int,id:String,header:String?,nowMillis:Long,minimumDelayMs:Long=0L):Long {
         val step=(2000L * (1L shl attempts.coerceIn(0,5))).coerceAtMost(60_000L)
         // Small deterministic jitter spreads simultaneous retries after a network outage.
         val jitter=((id.hashCode().toLong() and 0xffffL)%((step/5)+1))
+        val localDelay=maxOf(step,minimumDelayMs.coerceIn(0L,300_000L))+jitter
         val allowed=retryAfterDelay(header,nowMillis) ?: 0L
-        return nowMillis+maxOf(step+jitter,allowed)
+        return nowMillis+maxOf(localDelay,allowed)
     }
 }

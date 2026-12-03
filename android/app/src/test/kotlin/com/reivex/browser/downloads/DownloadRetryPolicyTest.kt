@@ -29,4 +29,17 @@ class DownloadRetryPolicyTest {
         assertNull(DownloadRetryPolicy.retryAfterDelay("not a date",0))
         assertEquals(0L,DownloadRetryPolicy.retryAfterDelay("-1000",0))
     }
+    @Test fun theChosenIntervalIsAMinimumAndNeverOverridesLongerServerWait() {
+        val now=1_700_000_000_000L
+        assertEquals(now+30_000L,DownloadRetryPolicy.nextAttempt(1,"",null,now,30_000L))
+        assertEquals(now+120_000L,DownloadRetryPolicy.nextAttempt(1,"","120",now,30_000L))
+        assertEquals(now+60_000L,DownloadRetryPolicy.nextAttempt(5,"",null,now,30_000L))
+        assertEquals(now+4_000L,DownloadRetryPolicy.nextAttempt(1,"",null,now))
+    }
+    @Test fun onlyRecognizedDelayPreferencesApply() {
+        assertEquals(0L,readDownloadRetryMinimum(null))
+        assertEquals(0L,readDownloadRetryMinimum("9999999999"))
+        assertEquals(10_000L,readDownloadRetryMinimum("10"))
+        assertEquals(300_000L,readDownloadRetryMinimum("300"))
+    }
 }

@@ -26,7 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.reivex.browser.ui.components.VexScreenHeader
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -35,25 +35,45 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var title by mutableStateOf("Nova guia")
     var url by mutableStateOf(initialUrl)
     var home by mutableStateOf(initialUrl.isBlank())
+    var desktopMode by mutableStateOf(false)
     var preview by mutableStateOf<Bitmap?>(null)
+    var favicon by mutableStateOf<Bitmap?>(null)
+    var permissionRevision by mutableIntStateOf(0)
     var saved=Bundle()
     var scrollX=0;var scrollY=0
 }
 
 @Composable internal fun BrowserTabOverview(tabs:List<BrowserTab>,selected:String,onSelect:(BrowserTab)->Unit,
-    onClose:(BrowserTab)->Unit,onNew:()->Unit,onBack:()->Unit) {
+    onClose:(BrowserTab)->Unit,onNew:()->Unit,onBack:()->Unit,
+    onCloseAll:()->Unit, onReopen:()->Unit, canReopen:Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    var confirmCloseAll by remember { mutableStateOf(false) }
+    if (confirmCloseAll) AlertDialog(
+        onDismissRequest = { confirmCloseAll = false },
+        title = { Text("Fechar todas as guias?") },
+        text = { Text("O conteúdo e os formulários das páginas abertas serão descartados.") },
+        confirmButton = { TextButton(onClick = { confirmCloseAll = false; onCloseAll() }) { Text("Fechar todas") } },
+        dismissButton = { TextButton(onClick = { confirmCloseAll = false }) { Text("Cancelar") } },
+    )
     androidx.activity.compose.BackHandler(onBack=onBack)
     val dismissThreshold=with(LocalDensity.current) { 52.dp.toPx() }
-    Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(onClick=onBack){Icon(Icons.Filled.ArrowBack,"Voltar")}
-                Text("Guias (${tabs.size})",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+            VexScreenHeader(title = "Guias", subtitle = "${tabs.size} em navegação", onBack = onBack) {
+                Box {
+                    IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
+                            onClick={menu=false;onReopen()})
+                        DropdownMenuItem(text={Text("Fechar todas as guias")},
+                            onClick={menu=false;confirmCloseAll=true})
+                    }
+                }
                 IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
                     Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
             }
-            LazyVerticalGrid(columns=GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(12.dp),
+            LazyVerticalGrid(columns=GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
                 horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 items(tabs,key={it.id}) {tab ->
                     var dragOffset by remember(tab.id) { mutableFloatStateOf(0f) }
@@ -93,10 +113,12 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     ) {
                         Column(Modifier.fillMaxSize().padding(8.dp)) {
                             Row(
-                                Modifier.fillMaxWidth().height(28.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment=Alignment.CenterVertically,
                             ) {
-                                Icon(
+                                val favicon = tab.favicon
+                                if (favicon != null && !tab.home) Image(favicon.asImageBitmap(), null, Modifier.size(16.dp))
+                                else Icon(
                                     if(tab.home)Icons.Outlined.Home else Icons.Outlined.Language,
                                     contentDescription=null,
                                     modifier=Modifier.size(16.dp),
@@ -107,7 +129,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 Text(
                                     tab.title,
                                     Modifier.weight(1f),
-                                    style=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp),
+                                    style=MaterialTheme.typography.bodyMedium,
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
@@ -133,7 +155,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             Text(
                                 if(tab.home)"Início" else BrowserAdBlock.host(tab.url),
                                 Modifier.fillMaxWidth().padding(top=3.dp),
-                                style=MaterialTheme.typography.labelSmall.copy(fontSize=10.sp),
+                                style=MaterialTheme.typography.labelMedium,
                                 maxLines=1,
                                 overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )

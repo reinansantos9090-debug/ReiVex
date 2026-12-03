@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.*
 import android.net.Uri
 import android.os.*
+import android.provider.MediaStore
 import android.text.format.Formatter
 import android.webkit.*
 import androidx.activity.ComponentActivity
@@ -11,15 +12,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,10 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,10 +39,33 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.R
+import com.reivex.browser.ui.motion.ReiVexPaneMotion
+import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexEmptyState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
+import java.util.Locale
+
+data class DownloadSummary(val active: Int, val queued: Int, val completed: Int, val bytesPerSecond: Long)
+
+fun summarizeDownloads(rows: List<DownloadItem>): DownloadSummary {
+    var active = 0
+    var queued = 0
+    var completed = 0
+    var speed = 0L
+    rows.forEach { item ->
+        when (item.state) {
+            "COMPLETE" -> completed++
+            "QUEUED", "WAITING" -> queued++
+            "DOWNLOADING", "VERIFYING", "SAVING" -> active++
+        }
+        if (item.state == "DOWNLOADING") speed += item.json.optLong("speed").coerceAtLeast(0L)
+    }
+    return DownloadSummary(active, queued, completed, speed)
+}
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -49,6 +73,12 @@ object DownloadSnapshots {
 }
 
 class DownloadsActivity: ComponentActivity() {
+    private val paneMotion = ReiVexPaneMotion(this)
+    companion object {
+        const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
+    }
+
+    private var filesOnly by mutableStateOf(false)
     private var incoming by mutableStateOf("")
     private var incomingTitle by mutableStateOf("")
     private var incomingCapture by mutableStateOf<String?>(null)
@@ -58,19 +88,57 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingSizeHint by mutableStateOf<Long?>(null)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); accept(intent)
+        super.onCreate(savedInstanceState)
+        paneMotion.onCreate(intent, savedInstanceState)
+        showIntent(intent)
         setContent { ReiVexComposeTheme {
-            Surface(Modifier.fillMaxSize()) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
-                        playerCapture=incomingCapture,hlsHint=incomingHlsHint,
-                        initialEstimatedSize=incomingSizeHint,
-                        initialCandidates=incomingChoices)
+                    if (filesOnly) {
+                        CompletedFilesScreen(onBack = ::finish)
+                    } else {
+                        DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
+                            playerCapture=incomingCapture,hlsHint=incomingHlsHint,
+                            initialEstimatedSize=incomingSizeHint,
+                            initialCandidates=incomingChoices, onBack = ::finish)
+                    }
                 }
             }
         } }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); accept(intent) }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        paneMotion.onSaveInstanceState(outState)
+    }
+
+    override fun finish() {
+        paneMotion.beforeFinish()
+        super.finish()
+        paneMotion.afterFinish()
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); showIntent(intent) }
+
+    private fun showIntent(intent: Intent) {
+        // Only the plain explicit navigation intent opts into Arquivos. An
+        // ACTION_VIEW/SEND or URI delivered to the exported activity still
+        // enters the normal, user-confirmed download flow.
+        filesOnly = intent.action == null && intent.data == null &&
+            intent.getBooleanExtra(EXTRA_FILES_ONLY, false)
+        if (filesOnly) {
+            incoming = ""
+            incomingTitle = ""
+            incomingName = ""
+            incomingCapture = null
+            incomingHlsHint = false
+            incomingHeaders = emptyMap()
+            incomingSizeHint = null
+            incomingChoices = emptyList()
+            return
+        }
+        accept(intent)
+    }
+
     private fun accept(intent: Intent) {
         val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
         val directFields=listOfNotNull(intent.dataString) +
@@ -133,33 +201,43 @@ class DownloadsActivity: ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
-initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
+initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList(),
+onBack: (() -> Unit)? = null) {
     val context=LocalContext.current
     val store=remember(context) { DownloadStore(context) }
     val scope=rememberCoroutineScope()
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var queueMenu by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var newestFirst by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showStatusMenu by remember { mutableStateOf(false) }
+    var newestFirst by rememberSaveable { mutableStateOf(false) }
+    var categoryName by rememberSaveable { mutableStateOf("") }
+    val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+    var showCategoryMenu by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var nameQuery by rememberSaveable { mutableStateOf("") }
+    var includeCancelled by rememberSaveable { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var add by remember { mutableStateOf(false) }
+    var usingIncoming by remember(initialUrl, initialCandidates) { mutableStateOf(initialUrl.isNotBlank()) }
     var selectedSource by remember(initialUrl,initialCandidates) {mutableStateOf(initialUrl)}
     var sourcePicker by remember(initialUrl,initialCandidates) {
         mutableStateOf(initialCandidates.size>1)
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
-    var parallel by remember { mutableIntStateOf(2) }
+    var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
     LaunchedEffect(store) {
         try {
             withContext(Dispatchers.IO) { store.ready() }
-            parallel=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
             initialized=true
             while(isActive) { withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }; delay(1000) }
         } catch(cancelled: CancellationException) { throw cancelled }
@@ -168,150 +246,381 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
     fun action(item: DownloadItem,command: String) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { if(command=="forget") store.forget(item.id).also {DownloadScheduling.clear(context,item.id)} else store.control(item.id,command); DownloadSnapshots.refresh(context) }
+                withContext(Dispatchers.IO) { when(command) {
+                    "forget" -> store.forget(item.id).also { DownloadScheduling.clear(context,item.id) }
+                    "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
+                    else -> store.control(item.id,command)
+                }; DownloadSnapshots.refresh(context) }
                 if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
             } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
+    val summary = remember(items) { summarizeDownloads(items) }
+    if (removeRecord != null) AlertDialog(
+        onDismissRequest = { removeRecord = null },
+        title = { Text("Remover do histórico?") },
+        text = { Text("O arquivo concluído não será apagado.") },
+        confirmButton = { TextButton(onClick = {
+            removeRecord?.let { action(it, "forget") }
+            removeRecord = null
+        }) { Text("Remover") } },
+        dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
+    )
+    rateTarget?.let { item ->
+        var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
+        AlertDialog(
+            onDismissRequest = { rateTarget = null },
+            title = { Text("Limite deste download") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text("Vale a partir da próxima transferência HTTP ou HLS. O limite global continua valendo. Não se aplica a DASH.")
+                    downloadableItemRates.forEach { value ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { rate = value }) {
+                            RadioButton(selected = rate == value, onClick = null)
+                            Text(if (value == 0) "Sem limite individual" else "$value KiB/s")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rateTarget = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                store.setIndividualRate(item.id, rate)
+                                DownloadSnapshots.refresh(context)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "Não foi possível alterar o limite. Pause o download e tente novamente."
+                        }
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { rateTarget = null }) { Text("Cancelar") } },
+        )
+    }
+    fun updateEarliest(item: DownloadItem, at: Long) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    store.setQueueEarliestStart(item.id, at)
+                    DownloadSnapshots.refresh(context)
+                }
+                DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível agendar este download."
+            }
+        }
+    }
+    fun pickEarliest(item: DownloadItem) {
+        val calendar = java.util.Calendar.getInstance()
+        item.json.optLong("earliestStart").takeIf { it > System.currentTimeMillis() }?.let { calendar.timeInMillis = it }
+        android.app.DatePickerDialog(context, { _, year, month, day ->
+            android.app.TimePickerDialog(context, { _, hour, minute ->
+                calendar.set(year, month, day, hour, minute, 0)
+                calendar.set(java.util.Calendar.MILLISECOND, 0)
+                if (calendar.timeInMillis <= System.currentTimeMillis()) error = "Escolha um horário futuro."
+                else updateEarliest(item, calendar.timeInMillis)
+            }, calendar.get(java.util.Calendar.HOUR_OF_DAY), calendar.get(java.util.Calendar.MINUTE),
+                android.text.format.DateFormat.is24HourFormat(context)).show()
+        }, calendar.get(java.util.Calendar.YEAR), calendar.get(java.util.Calendar.MONTH),
+            calendar.get(java.util.Calendar.DAY_OF_MONTH)).apply {
+            datePicker.minDate = System.currentTimeMillis()
+        }.show()
+    }
+    fun useCompletedFile(item: DownloadItem, share: Boolean) {
+        scope.launch {
+            try {
+                launchCompletedFile(context, item, share)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = COMPLETED_FILE_UNAVAILABLE
+            }
+        }
+    }
+    val allDownloads = remember(items, category, nameQuery, includeCancelled) {
+        items.filter { item ->
+            if (category == null && nameQuery.isBlank()) includeCancelled || item.state != "CANCELLED"
+            else downloadLibraryMatches(item.state, item.mime, item.name, category, nameQuery, includeCancelled)
+        }
+    }
+    val (completed, inProgress) = remember(allDownloads) {
+        allDownloads.filter { it.state != "CANCELLED" }.partition { it.state == "COMPLETE" }
+    }
+    val visible = remember(selectedTab, newestFirst, allDownloads, inProgress, completed) {
+        when (selectedTab) {
+            1 -> inProgress
+            2 -> completed
+            else -> allDownloads
+        }.let { if (newestFirst) it else it.asReversed() }
+    }
+    val statusLabels = listOf("Todos", "Não concluídos", "Concluídos")
+    fun newDownload() {
+        usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
+    }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("ReiVex",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-            IconButton(onClick={
-                context.startActivity(Intent(context,DownloadBrowserActivity::class.java))
-            }) { Icon(Icons.Filled.Public,"Abrir navegador") }
+        VexScreenHeader(
+            title = "Downloads",
+            subtitle = "Acompanhe a fila e encontre seus arquivos.",
+            onBack = onBack,
+        ) {
+            IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
+                Icon(Icons.Filled.Public, "Abrir navegador")
+            }
             Box {
-                IconButton(onClick={queueMenu=true},enabled=initialized && !busy) {
-                    Icon(Icons.Filled.MoreVert,"Mais opções")
+                IconButton(onClick = { queueMenu = true }, enabled = initialized && !busy) {
+                    Icon(Icons.Filled.MoreVert, "Opções de downloads")
                 }
-                DropdownMenu(expanded=queueMenu,onDismissRequest={queueMenu=false}) {
-                    DropdownMenuItem(text={Text("Adicionar download")},leadingIcon={Icon(Icons.Filled.Add,null)},onClick={queueMenu=false;add=true})
-                    DropdownMenuItem(text={Text(if(newestFirst)"Mais antigos primeiro" else "Mais recentes primeiro")},leadingIcon={Icon(Icons.Filled.SwapVert,null)},onClick={newestFirst=!newestFirst;queueMenu=false})
+                DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        onClick = { queueMenu = false; showSearch = !showSearch; if (!showSearch) nameQuery = "" },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (includeCancelled) "Ocultar cancelados" else "Mostrar cancelados") },
+                        onClick = { queueMenu = false; includeCancelled = !includeCancelled; if (includeCancelled) selectedTab = 0 },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (newestFirst) "Mais antigos primeiro" else "Mais recentes primeiro") },
+                        leadingIcon = { Icon(Icons.Filled.SwapVert, null) },
+                        onClick = { newestFirst = !newestFirst; queueMenu = false },
+                    )
                 }
             }
         }
-        val allDownloads=items.filter {it.state!="CANCELLED"}
-        val activeDownloads=allDownloads.filter {it.state!="COMPLETE"}
-        val completedDownloads=allDownloads.filter {it.state=="COMPLETE"}
-        TabRow(selectedTabIndex=selectedTab) {
-            listOf(
-                "Todos" to allDownloads.size,
-                "Baixando" to activeDownloads.size,
-                "Completos" to completedDownloads.size,
-            ).forEachIndexed { index, (label,count) ->
-                Tab(
-                    selected=selectedTab==index,
-                    onClick={selectedTab=index},
-                    text={Text("$label ($count)",maxLines=1,overflow=TextOverflow.Ellipsis)},
-                )
+        if (initialized) FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val summaryText = listOf("${summary.active} ativos", "${summary.queued} na fila", "${summary.completed} concluídos")
+            summaryText.forEach {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (summary.bytesPerSecond > 0) Text(
+                "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                OutlinedButton(onClick = { showStatusMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(statusLabels[selectedTab])
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
+                    listOf(allDownloads.size, inProgress.size, completed.size).forEachIndexed { i, count ->
+                        DropdownMenuItem(text = { Text("${statusLabels[i]} ($count)") }, onClick = {
+                            selectedTab = i; showStatusMenu = false
+                        })
+                    }
+                }
+            }
+            Box {
+                OutlinedButton(onClick = { showCategoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(category?.label ?: "Categorias")
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
+                        categoryName = ""; showCategoryMenu = false
+                    })
+                    DownloadCategory.entries.forEach { entry ->
+                        DropdownMenuItem(text = { Text(entry.label) }, onClick = {
+                            categoryName = entry.name; showCategoryMenu = false
+                        })
+                    }
+                }
             }
         }
-        if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(20.dp))
-        if(!initialized && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (includeCancelled) Text(
+            "Cancelados aparecem em Todos.",
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (showSearch) OutlinedTextField(
+            value = nameQuery, onValueChange = { nameQuery = it.take(200) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            label = { Text("Buscar pelo nome") }, singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = {
+                if (nameQuery.isNotBlank()) IconButton(onClick = { nameQuery = "" }) {
+                    Icon(Icons.Filled.Close, "Limpar busca")
+                }
+            },
+        )
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        if (!initialized && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize().padding(bottom=88.dp),contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp)) {
-                val visibleDownloads=when(selectedTab) {
-                    1 -> activeDownloads
-                    2 -> completedDownloads
-                    else -> allDownloads
-                }.let { rows -> if(newestFirst)rows else rows.reversed() }
-                items(visibleDownloads,key={it.id}) { item ->
-                var menu by remember(item.id) {mutableStateOf(false)}
-                Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable {menu=true}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                        // This is a general-purpose download manager, not an
-                        // episode-only list. Show the same exact filename as
-                        // the notification, including its real extension.
-                        Text(item.name,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        val received=Formatter.formatFileSize(context,item.bytes)
-                        val displayTotal=downloadDisplaySize(item)
-                        val hlsCount=item.json.optInt("hlsCount")
-                        val total=if(displayTotal!=null) {
-                            (if(displayTotal.exact)"" else "≈ ")+
-                                Formatter.formatFileSize(context,if(displayTotal.exact)displayTotal.bytes
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (initialized && visible.isEmpty()) item {
+                    VexEmptyState(
+                        title = if (category != null || nameQuery.isNotBlank()) "Nada encontrado" else "Nenhum download",
+                        message = if (category != null || nameQuery.isNotBlank()) "Ajuste a busca ou a categoria."
+                            else "Os arquivos desta lista aparecerão aqui.",
+                    )
+                }
+                items(visible, key = { it.id }) { item ->
+                    var menu by remember(item.id) { mutableStateOf(false) }
+                    val name = item.name
+                    val state = item.state
+                    val mime = item.mime
+                    val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
+                    val primary = downloadCardAction(state)
+                    val percent = downloadPercent(item)
+                    val progress = remember(state, percent) { downloadCardProgress(state, percent) }
+                    DownloadFileCard(
+                        name = name,
+                        category = fileCategory,
+                        progress = progress,
+                        primaryAction = if (primary == null) null else ({
+                            when (primary) {
+                                DownloadCardAction.OPEN -> DownloadCardPrimaryAction(onClick = { useCompletedFile(item, false) }) {
+                                    Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
+                                        contentDescription = "Abrir arquivo concluído", modifier = Modifier.size(24.dp))
+                                }
+                                DownloadCardAction.PAUSE -> DownloadCardPrimaryAction(onClick = { action(item, "pause") }) {
+                                    Icon(Icons.Filled.Pause, "Pausar download")
+                                }
+                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }) {
+                                    Icon(Icons.Filled.PlayArrow, "Retomar download")
+                                }
+                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }) {
+                                    Icon(Icons.Filled.Refresh, "Baixar novamente")
+                                }
+                            }
+                        }),
+                        menu = if (state == "SAVING" || state == "CANCELLED") null else ({
+                            Box {
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
+                                DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                    if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
+                                        DropdownMenuItem(text = { Text("Agendar início") },
+                                            onClick = { menu = false; pickEarliest(item) })
+                                        if (item.json.optLong("earliestStart") > System.currentTimeMillis())
+                                            DropdownMenuItem(text = { Text("Remover agendamento") },
+                                                onClick = { menu = false; updateEarliest(item, 0L) })
+                                        val high = item.json.optInt("priority") > 0
+                                        DropdownMenuItem(
+                                            text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
+                                            onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
+                                        )
+                                    }
+                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
+                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
+                                            onClick = { menu = false; rateTarget = item })
+                                    }
+                                    if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
+                                    if (item.state == "COMPLETE") {
+                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
+                                    }
+                                    if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
+                                        text={Text("Copiar diagnóstico")},
+                                        leadingIcon={Icon(Icons.Filled.ContentCopy,null)},
+                                        onClick={
+                                            menu=false
+                                            // No URL, signatures, authorization or cookies are ever copied.
+                                            val snapshot=listOf(
+                                                "Estado: "+item.state,
+                                                "Fonte: "+item.json.optString("sourceHost","não registrada"),
+                                                "Servidor final: "+item.json.optString("effectiveHost","não confirmado"),
+                                                "Etapa: "+item.json.optString("lastFailurePhase","unknown"),
+                                                "Falha: "+item.json.optString("lastFailureKind","unknown"),
+                                                "HTTP: "+item.json.optInt("lastHttpStatus",-1),
+                                                "Cabeçalhos enviados: "+item.json.optString("requestHeaderNames","não registrados"),
+                                                "Tentativas: "+item.json.optInt("attempts"),
+                                                "Bytes: "+item.bytes
+                                            ).joinToString("\n")
+                                            val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                                as? android.content.ClipboardManager
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
+                                                "Diagnóstico ReiVex",snapshot))
+                                        }
+                                    )
+                                    if(item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                }
+                            }
+                        }),
+                    ) {
+                        val stateLabel = DownloadState.labels[state] ?: state
+                        val stateColor = when (state) {
+                            "ERROR", "CORRUPT" -> MaterialTheme.colorScheme.error
+                            "DOWNLOADING" -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        val percentLabel = percent?.takeIf { progress is DownloadCardProgress.Fraction }
+                        Text(
+                            text = if (percentLabel != null) "$stateLabel · $percentLabel%" else stateLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = stateColor,
+                        )
+
+                        val received = Formatter.formatFileSize(context, item.bytes)
+                        val displayTotal = downloadDisplaySize(item)
+                        val hlsCount = item.json.optInt("hlsCount")
+                        val total = if (displayTotal != null) {
+                            (if (displayTotal.exact) "" else "≈ ") +
+                                Formatter.formatFileSize(context, if (displayTotal.exact) displayTotal.bytes
                                     else DownloadSizeIntelligence.roundedForDisplay(displayTotal.bytes))
                         } else "tamanho a confirmar"
-                        val parts=if(item.total<=0 && hlsCount>0)
-                            " • ${item.json.optInt("hlsIndex")} / $hlsCount partes"
-                        else ""
-                        val subtitle=when {
-                            item.state=="QUEUED" && item.bytes==0L -> "Na fila • $total"
-                            item.state=="WAITING" && item.bytes==0L -> "0 B • $total"
+                        val parts = if (item.total <= 0 && hlsCount > 0)
+                            " · ${item.json.optInt("hlsIndex")} / $hlsCount partes" else ""
+                        val metadata = when {
+                            state == "COMPLETE" && item.bytes > 0L -> received
+                            state == "COMPLETE" || (state == "QUEUED" && item.bytes == 0L) -> total
                             else -> "$received / $total$parts"
                         }
-                        Text(subtitle,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        if(item.state in setOf("ERROR","CORRUPT","PAUSED","WAITING")) Text(item.json.optString("message").ifBlank {DownloadState.labels[item.state].orEmpty()},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
-                    }
-                    Box(Modifier.padding(start=16.dp)) {
-                        val percent=downloadPercent(item)
-                        when {
-                            // User-selected look: a bright, outlined circular
-                            // checkmark, separate from the notification's icon.
-                            // Shared by the Todos and Completos lists.
-                            item.state=="COMPLETE" -> Icon(
-                                painter=painterResource(R.drawable.ic_reivex_download_complete_circle),
-                                contentDescription="Download concluído",
-                                modifier=Modifier.size(28.dp),
-                                tint=Color.Unspecified
-                            )
-                            // 100% received still requires verification and
-                            // publishing before the download is complete.
-                            item.state in setOf("VERIFYING","SAVING") ||
-                                (item.state=="DOWNLOADING" && (percent==null || percent>=100)) ->
-                                CircularProgressIndicator(Modifier.size(28.dp),color=Color.White,strokeWidth=2.dp)
-                            else -> Canvas(Modifier.size(28.dp)) {
-                                drawCircle(Color.White,style=Stroke(1.8.dp.toPx()))
-                                if(percent!=null && percent>0)drawArc(Color.White,-90f,360f*percent/100f,true)
-                            }
+                        val rate = item.json.optLong("speed").takeIf { state == "DOWNLOADING" && it > 0 }
+                        val eta = rate?.takeIf { item.total > item.bytes }?.let { speed ->
+                            android.text.format.DateUtils.formatElapsedTime((item.total - item.bytes) / speed)
                         }
-                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                            if(item.state in DownloadState.pending && item.state!="SAVING") DropdownMenuItem(text={Text("Pausar")},leadingIcon={Icon(Icons.Filled.Pause,null)},onClick={menu=false;action(item,"pause")})
-                            if(item.state in setOf("PAUSED","ERROR")) DropdownMenuItem(text={Text("Retomar")},leadingIcon={Icon(Icons.Filled.PlayArrow,null)},onClick={menu=false;action(item,"resume")})
-                            if(item.state=="CORRUPT") DropdownMenuItem(text={Text("Baixar novamente")},onClick={menu=false;action(item,"restart")})
-                            if(item.state!="SAVING") DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
-                            if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
-                                text={Text("Copiar diagnóstico")},
-                                leadingIcon={Icon(Icons.Filled.ContentCopy,null)},
-                                onClick={
-                                    menu=false
-                                    // No URL, signatures, authorization or cookies are ever copied.
-                                    val snapshot=listOf(
-                                        "Estado: "+item.state,
-                                        "Fonte: "+item.json.optString("sourceHost","não registrada"),
-                                        "Servidor final: "+item.json.optString("effectiveHost","não confirmado"),
-                                        "Etapa: "+item.json.optString("lastFailurePhase","unknown"),
-                                        "Falha: "+item.json.optString("lastFailureKind","unknown"),
-                                        "HTTP: "+item.json.optInt("lastHttpStatus",-1),
-                                        "Cabeçalhos enviados: "+item.json.optString("requestHeaderNames","não registrados"),
-                                        "Tentativas: "+item.json.optInt("attempts"),
-                                        "Bytes: "+item.bytes
-                                    ).joinToString("\n")
-                                    val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                        as? android.content.ClipboardManager
-                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
-                                        "Diagnóstico ReiVex",snapshot))
-                                }
-                            )
-                            if(item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                        val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
+                        Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val earliest = item.json.optLong("earliestStart")
+                        val canSchedule = state == "QUEUED" || state == "WAITING" || state == "PAUSED"
+                        if (earliest > System.currentTimeMillis() && canSchedule) {
+                            val date = java.util.Date(earliest)
+                            Text("Não antes de ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (item.json.optInt("priority") > 0 && canSchedule)
+                            Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
+                        if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val reason = item.json.optString("message")
+                            .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
+                            .orEmpty()
+                        if (reason.isNotBlank() && reason != stateLabel) {
+                            Text(reason, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                         }
                     }
                 }
             }
-        }
-        FloatingActionButton(
-            onClick={
-                selectedSource=""
-                sourcePicker=false
-                edit=null
-                error=""
-                add=true
-            },
-            modifier=Modifier.align(Alignment.BottomEnd).padding(end=20.dp,bottom=20.dp).size(64.dp),
-            shape=CircleShape,
-            containerColor=MaterialTheme.colorScheme.primary,
-            contentColor=MaterialTheme.colorScheme.onPrimary,
-        ) {
-            Icon(Icons.Filled.Add,"Adicionar download",Modifier.size(32.dp))
-        }
+            ExtendedFloatingActionButton(
+                onClick = ::newDownload,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
+                icon = { Icon(Icons.Filled.Add, null) },
+                text = { Text("Adicionar") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            )
         }
     }
     if(add && sourcePicker && edit==null) AlertDialog(
@@ -343,10 +652,15 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
         val sameOrigin=runCatching {
             DownloadHttp.sameOrigin(java.net.URL(initialUrl),java.net.URL(selectedSource))
         }.getOrDefault(false)
-        val chosenHeaders=if(sameOrigin) suppliedHeaders else suppliedHeaders.filterKeys {
+        val chosenHeaders=if(!usingIncoming || edit != null) emptyMap() else if(sameOrigin) suppliedHeaders else suppliedHeaders.filterKeys {
             it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
         }
-        DownloadDialog(selectedSource,chosenHeaders,initialTitle,initialName,edit,busy,error,
+        DownloadDialog(
+            initialUrl = selectedSource.takeIf { usingIncoming && edit == null }.orEmpty(),
+            initialHeaders = chosenHeaders,
+            initialTitle = initialTitle.takeIf { usingIncoming && edit == null }.orEmpty(),
+            initialName = initialName.takeIf { usingIncoming && edit == null }.orEmpty(),
+            editing = edit, busy = busy, submissionError = error,
             onDismiss={ if(!busy) { add=false; edit=null } },onSubmit={ url,name,dest,hash,type,headers,autoName,detected ->
         busy=true; error=""
         scope.launch {
@@ -356,11 +670,11 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                     val profile=store.profile(url)
                     val combined=downloadProfileHeaders(profile).toMutableMap()
                     headers.forEach { (key,value) -> combined.keys.filter {it.equals(key,true)}.toList().forEach(combined::remove); combined[key]=value }
-                    val expected=""
-                    val algorithm="SHA-256"
+                    val expected=hash
+                    val algorithm=type
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
-                        playerCapture?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
-                        hlsHint=hlsHint && url==initialUrl,
+                        playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
+                        hlsHint=usingIncoming && hlsHint && url==initialUrl,
                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest)
                     DownloadSnapshots.refresh(context)
@@ -372,15 +686,279 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
             catch(_: Exception) { error="Não foi possível adicionar o download. Confira o link, a pasta e o nome do arquivo." }
             finally { busy=false }
         }
-    },hlsHint=hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
-        initialEstimatedSize=initialEstimatedSize?.takeIf {selectedSource==initialUrl}) }
+    },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
+        initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
 }
 
+private const val COMPLETED_FILE_UNAVAILABLE =
+    "Arquivo indisponível ou sem permissão. Confira se ainda está na pasta escolhida."
+
+private suspend fun launchCompletedFile(context: Context, item: DownloadItem, share: Boolean) {
+    val uri = withContext(Dispatchers.IO) { completedFileUri(context, item) }
+        ?: throw IllegalStateException("Arquivo indisponível")
+    val mime = item.mime.substringBefore(';').ifBlank { "application/octet-stream" }
+    val target = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
+        if (share) { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
+        else setDataAndType(uri, mime)
+        clipData = ClipData.newRawUri(item.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(target, if (share) "Compartilhar arquivo" else "Abrir arquivo"))
+}
+
+private enum class CompletedFilesSort(val label: String) {
+    RECENT("Adicionados recentemente"), NAME("Nome"), SIZE("Maior tamanho"),
+}
+
+private data class CompletedFileEntry(
+    val item: DownloadItem,
+    val name: String,
+    val category: DownloadCategory,
+    val bytes: Long?,
+    val location: String?,
+)
+
+private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
+    val name = item.name
+    val output = Uri.parse(item.output)
+    val location = when {
+        output.scheme == "file" -> "Pasta de downloads do app"
+        output.scheme == "content" && output.authority == MediaStore.AUTHORITY -> "Downloads / ReiVex"
+        output.scheme == "content" && item.json.optString("destination").isNotBlank() -> "Pasta escolhida"
+        else -> null
+    }
+    return CompletedFileEntry(
+        item = item,
+        name = name,
+        category = DownloadCategory.from(item.mime, name),
+        bytes = item.bytes.takeIf { it > 0 } ?: item.total.takeIf { it > 0 },
+        location = location,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompletedFilesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { DownloadStore(context) }
+    val scope = rememberCoroutineScope()
+    val snapshots by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    var nameQuery by rememberSaveable { mutableStateOf("") }
+    var categoryName by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
+    var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryMenu by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+    val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+
+    LaunchedEffect(store, refresh) {
+        loadFailed = false
+        try {
+            withContext(Dispatchers.IO) {
+                store.ready()
+                DownloadSnapshots.items.value = store.all()
+            }
+            initialized = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
+        }
+    }
+
+    val entries = remember(snapshots) {
+        snapshots.asSequence().filter { it.state == "COMPLETE" }.map(::completedFileEntry).toList()
+    }
+    val visible = remember(entries, category, nameQuery, sort) {
+        val query = nameQuery.trim()
+        val filtered = entries.filter { file ->
+            (category == null || file.category == category) && file.name.contains(query, ignoreCase = true)
+        }
+        when (sort) {
+            CompletedFilesSort.RECENT -> filtered // DownloadStore returns newest inserted record first.
+            CompletedFilesSort.NAME -> filtered.sortedBy { it.name.lowercase(Locale.getDefault()) }
+            CompletedFilesSort.SIZE -> filtered.sortedByDescending { it.bytes ?: -1L }
+        }
+    }
+
+    fun perform(file: CompletedFileEntry, failure: String, operation: suspend () -> Unit) {
+        if (busyId != null) return
+        busyId = file.item.id
+        message = null
+        isError = false
+        scope.launch {
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                isError = true
+                message = failure
+            } finally {
+                busyId = null
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        VexScreenHeader(title = "Arquivos", subtitle = "Downloads concluídos", onBack = onBack)
+        LazyColumn(
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "tools") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = nameQuery, onValueChange = { nameQuery = it.take(200) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Buscar arquivo") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        trailingIcon = if (nameQuery.isNotBlank()) ({
+                            IconButton(onClick = { nameQuery = "" }) { Icon(Icons.Filled.Close, "Limpar busca") }
+                        }) else null,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box {
+                            OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text(category?.label ?: "Categorias")
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                            }
+                            DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
+                                DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
+                                    categoryName = ""
+                                    categoryMenu = false
+                                })
+                                DownloadCategory.entries.forEach { entry ->
+                                    DropdownMenuItem(text = { Text(entry.label) }, onClick = {
+                                        categoryName = entry.name
+                                        categoryMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        Box {
+                            OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Icon(Icons.Filled.SwapVert, contentDescription = null)
+                                Text("Ordenar")
+                            }
+                            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                CompletedFilesSort.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = { Text(order.label) },
+                                        leadingIcon = { if (sort == order) Icon(Icons.Filled.Check, "Selecionado") },
+                                        onClick = { sort = order; sortMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!initialized && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    message?.let {
+                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (loadFailed) item(key = "error") {
+                VexEmptyState(
+                    title = "Arquivos indisponíveis",
+                    message = "Não foi possível acessar o histórico local.",
+                    modifier = Modifier.padding(top = 16.dp),
+                    action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
+                )
+            } else if (initialized && visible.isEmpty()) item(key = "empty") {
+                val filtered = category != null || nameQuery.isNotBlank()
+                VexEmptyState(
+                    title = if (filtered) "Nenhum resultado" else "Nenhum arquivo concluído",
+                    message = if (filtered) "Tente outro nome ou escolha uma categoria diferente."
+                        else "Seus downloads aparecem aqui após serem salvos.",
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
+            if (initialized) items(visible, key = { "file:${it.item.id}" }) { file ->
+                var menu by remember { mutableStateOf(false) }
+                DownloadFileCard(
+                    name = file.name,
+                    category = file.category,
+                    primaryAction = {
+                        DownloadCardPrimaryAction(
+                            onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
+                                launchCompletedFile(context, file.item, false)
+                            } },
+                            enabled = busyId == null,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
+                                contentDescription = "Abrir arquivo", modifier = Modifier.size(24.dp))
+                        }
+                    },
+                    menu = {
+                        Box {
+                            IconButton(onClick = { menu = true }, enabled = busyId == null) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Compartilhar arquivo") },
+                                    leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                    onClick = {
+                                        menu = false
+                                        perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
+                                    })
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                    menu = false
+                                    confirmRemovalId = file.item.id
+                                })
+                            }
+                        }
+                    },
+                ) {
+                    Text("Concluído", style = MaterialTheme.typography.labelLarge)
+                    val size = file.bytes?.let { Formatter.formatFileSize(context, it) } ?: "Tamanho não registrado"
+                    Text(listOfNotNull(file.category.label, size, file.location).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
+        AlertDialog(
+            onDismissRequest = { confirmRemovalId = null },
+            title = { Text("Remover do histórico?") },
+            text = { Text("O arquivo deixará de aparecer no ReiVex, mas não será apagado da pasta onde foi salvo.") },
+            confirmButton = { TextButton(onClick = {
+                confirmRemovalId = null
+                perform(file, "Não foi possível remover o registro do arquivo.") {
+                    withContext(Dispatchers.IO) {
+                        val current = store.get(file.item.id)
+                        if (current != null) {
+                            check(current.state == "COMPLETE")
+                            store.forget(current.id)
+                        }
+                        DownloadSnapshots.items.value = store.all()
+                    }
+                    message = "Registro removido. O arquivo foi mantido."
+                }
+            }) { Text("Remover registro") } },
+            dismissButton = { TextButton(onClick = { confirmRemovalId = null }) { Text("Cancelar") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String>,initialTitle: String,initialName: String,editing: DownloadItem?,busy: Boolean,submissionError: String,onDismiss: ()->Unit,
     onSubmit: (String,String,String,String,String,Map<String,String>,Boolean,DownloadSizeProbe.Result?)->Unit,
     hlsHint: Boolean = false,initialKnownSize:Long? = null,
-    initialEstimatedSize:Long? = null) {
+    initialEstimatedSize:Long? = null, automaticSizeProbe: Boolean = true,
+    replaceWithInitialSource: Boolean = false,
+    onChooseExisting: (() -> Unit)? = null,
+) {
     val context=LocalContext.current
     var url by remember { mutableStateOf(initialUrl) }
     val initialReferer=initialHeaders.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty()
@@ -393,6 +971,44 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
+    val pickerScope = rememberCoroutineScope()
+    var destinationChecking by remember { mutableStateOf(editing == null) }
+    var destinationError by remember { mutableStateOf("") }
+    var destinationName by remember { mutableStateOf("") }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) pickerScope.launch {
+            destinationChecking = true
+            try {
+                withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
+                destination = uri.toString()
+                destinationError = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                destinationError = "Não foi possível usar esta pasta. Escolha uma pasta gravável no armazenamento local."
+            } finally {
+                destinationChecking = false
+            }
+        }
+    }
+    LaunchedEffect(editing?.id) {
+        if (editing == null) {
+            try {
+                destination = ReiVexPreferences(context).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                destinationError = "Não foi possível carregar a pasta padrão."
+            } finally {
+                destinationChecking = false
+            }
+        }
+    }
+    LaunchedEffect(destination) {
+        val selected = destination
+        val label = withContext(Dispatchers.IO) { downloadTreeName(context, selected) }
+        destinationName = label.orEmpty()
+    }
     var hash by remember { mutableStateOf(editing?.json?.optString("expectedHash").orEmpty()) }
     var hashType by remember { mutableStateOf(editing?.json?.optString("hashType","SHA-256") ?: "SHA-256") }
     var cookie by remember { mutableStateOf(initialHeaders.entries.firstOrNull { it.key.equals("cookie",true) }?.value.orEmpty()) }
@@ -402,7 +1018,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var login by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var originalHeaders by remember { mutableStateOf(initialHeaders) }
-    var sourceLoading by remember { mutableStateOf(editing!=null) }
+    var sourceLoading by remember { mutableStateOf(editing!=null && !replaceWithInitialSource) }
     var sessionOrigin by remember { mutableStateOf(runCatching { java.net.URL(initialUrl) }.getOrNull()) }
     val providedSize=remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         initialKnownSize?.takeIf{it>0}?.let {
@@ -422,6 +1038,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    var approvedProbeUrl by remember { mutableStateOf<String?>(null) }
     var storageBytes by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         storageBytes=withContext(Dispatchers.IO) {
@@ -430,7 +1047,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     // Debounce edits; finish metadata inspection before enabling the new transfer.
     // The exact same authenticated redirect policy applies as in downloads.
-    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry) {
+    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,automaticSizeProbe,approvedProbeUrl) {
         sizeLoading=true
         try {
             if(initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
@@ -447,6 +1064,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             if(hlsHint && sizeRetry==0 && sizeResult?.bytes?.let {it>0L}==true &&
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
+            if (!canProbeDownloadMetadata(automaticSizeProbe, approvedProbeUrl, url)) return@LaunchedEffect
             delay(200)
             val target=url.trim()
             if(runCatching { DownloadHttp.validateUrl(target) }.isFailure) {
@@ -508,7 +1126,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         } finally { sizeLoading=false }
     }
     LaunchedEffect(editing?.id) {
-        if(editing!=null) try {
+        if(editing!=null && !replaceWithInitialSource) try {
             val secret=withContext(Dispatchers.IO) { DownloadStore(context).secret(editing) }
             url=secret.getString("url"); name=editing.name; destination=editing.json.optString("destination"); sessionOrigin=runCatching { java.net.URL(url) }.getOrNull()
             hash=editing.json.optString("expectedHash"); hashType=editing.json.optString("hashType","SHA-256")
@@ -520,19 +1138,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSession by remember { mutableStateOf(false) }
-    val canEdit=!busy && !sourceLoading
-    val ink=Color.White
-    val lines=TextFieldDefaults.colors(
-        focusedContainerColor=Color.Transparent,
-        unfocusedContainerColor=Color.Transparent,
-        disabledContainerColor=Color.Transparent,
-        focusedTextColor=ink,
-        unfocusedTextColor=ink,
-        disabledTextColor=Color.Gray,
-        focusedIndicatorColor=Color.LightGray,
-        unfocusedIndicatorColor=Color.Gray,
-        focusedPlaceholderColor=Color.Gray,
-        unfocusedPlaceholderColor=Color.Gray,
+    val canEdit=!busy && !sourceLoading && !destinationChecking
+    val ink = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val lines = TextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
     fun begin() {
         try {
@@ -547,6 +1159,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
             }
+            require(destination.isBlank() || selectedDownloadTree(context, destination) != null) {
+                "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
+            }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
             onSubmit(url.trim(),name.trim(),destination,hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
@@ -556,22 +1171,19 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         properties=DialogProperties(usePlatformDefaultWidth=false),
     ) {
         Surface(
-            // Compact central editor like the reference image, not a
-            // full-screen or oversized download manager sheet.
-            modifier=Modifier.fillMaxWidth(0.62f).widthIn(min=225.dp,max=340.dp)
-                .fillMaxHeight(0.42f).heightIn(min=305.dp,max=445.dp),
-            shape=RoundedCornerShape(24.dp),
-            color=Color.Black,
-            tonalElevation=0.dp,
-            shadowElevation=12.dp,
+            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth()
+                .fillMaxHeight(0.84f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
         ) {
             Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Download",style=MaterialTheme.typography.titleMedium,color=ink,
+                    Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
                         modifier=Modifier.weight(1f))
                     Box {
                         IconButton(onClick={menuExpanded=true}) {
-                            Icon(Icons.Filled.MoreVert,"Opções do download",tint=Color.LightGray)
+                            Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
                             DropdownMenuItem(text={Text("Sessão e autenticação")},
@@ -588,6 +1200,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 Spacer(Modifier.height(20.dp))
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
+                        Text("Usar link em um download existente")
+                    }
+                    if(replaceWithInitialSource) Text(
+                        "Confirme que é o mesmo arquivo. Se o endereço mudou, o download recomeça para não misturar dados dos dois links.",
+                        color=muted,style=MaterialTheme.typography.bodySmall,
+                    )
                     Text("Link",color=ink,style=MaterialTheme.typography.bodyMedium)
                     TextField(
                         value=url,
@@ -598,7 +1217,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             if(nextOrigin!=null) {
                                 if(sessionOrigin?.let { !DownloadHttp.sameOrigin(it,nextOrigin) }==true) {
                                     originalHeaders=originalHeaders.filterKeys {
-                                        it.lowercase() !in setOf("authorization","cookie","referer")
+                                        it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
                                     }
                                     cookie="";user="";password="";referer=""
                                 }
@@ -621,7 +1240,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             .getOrDefault("")
                         if(confirmedHost.isNotBlank()) {
                             Text("Arquivo encontrado após redirecionamento: "+confirmedHost,
-                                color=Color.LightGray,
+                                color=muted,
                                 style=MaterialTheme.typography.bodySmall)
                             TextButton(onClick={
                                 (context.getSystemService(Context.CLIPBOARD_SERVICE)
@@ -635,12 +1254,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         Text(
                             "Este endereço parece uma página ou intermediário. " +
                                 "O link real do vídeo pode ser diferente.",
-                            color=Color.LightGray,
+                            color=muted,
                             style=MaterialTheme.typography.bodySmall
                         )
                         TextButton(
                             onClick={
-                                context.startActivity(
+                                startReiVexPane(
+                                    context,
                                     Intent(context,DownloadBrowserActivity::class.java)
                                         .setData(Uri.parse(url))
                                 )
@@ -650,48 +1270,47 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text("Nome",color=Color.LightGray,
-                            style=MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.width(5.dp))
+                        Text("Nome do arquivo", color = ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         val confirmed=sizeResult?.takeIf { (it.bytes ?: 0L)>0L }
-                        if(!sizeLoading && confirmed!=null && storageBytes!=null) {
-                            Text(
-                                (if(confirmed.exact)"" else "≈ ")+"${Formatter.formatFileSize(context,confirmed.bytes!!)} / " +
-                                    Formatter.formatFileSize(context,storageBytes!!),
-                                color=Color.LightGray,fontSize=9.sp,maxLines=1,
-                                overflow=TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
                         if(sizeLoading) {
                             CircularProgressIndicator(Modifier.size(16.dp),
-                                color=Color.LightGray,strokeWidth=2.dp)
+                                color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
                         } else if(confirmed==null) {
-                            IconButton(onClick={sizeRetry++},modifier=Modifier.size(32.dp)) {
+                            IconButton(onClick={approvedProbeUrl=url.trim();sizeRetry++},modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
-                                    tint=Color.LightGray,modifier=Modifier.size(20.dp))
+                                    tint=muted,modifier=Modifier.size(20.dp))
                             }
                         }
                         IconButton(
-                            modifier=Modifier.size(32.dp),
+                            modifier=Modifier.size(48.dp),
                             onClick={
                                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
                                     ?.setPrimaryClip(android.content.ClipData.newPlainText("Nome",name))
                             },
                         ) {
-                            Icon(Icons.Filled.ContentCopy,"Copiar nome",tint=Color.LightGray,
+                            Icon(Icons.Filled.ContentCopy,"Copiar nome",tint=muted,
                                 modifier=Modifier.size(20.dp))
                         }
+                    }
+                    val measured = sizeResult?.takeIf { (it.bytes ?: 0L) > 0L }
+                    if (!sizeLoading && measured != null && storageBytes != null) {
+                        Text(
+                            "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) +
+                                " • Livre: " + Formatter.formatFileSize(context, storageBytes!!),
+                            color = muted, style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                     if(!sizeLoading && (sizeResult?.bytes ?: 0L)<=0L && url.isNotBlank()) {
                         val sizeMessage=when(sizeResult?.source) {
                             "signed-http-401" -> "O servidor exige autenticação. Abra novamente o vídeo e capture o link."
                             "signed-http-403" -> "O servidor recusou o link; ele pode ter expirado. Gere um link novo na página."
-                            else -> "O servidor não informou o tamanho antes do download. Toque em atualizar para consultar novamente."
+                            else -> if (!canProbeDownloadMetadata(automaticSizeProbe, approvedProbeUrl, url))
+                                "Toque em atualizar para consultar o tamanho, ou confirme para baixar sem essa consulta."
+                                else "O servidor não informou o tamanho antes do download. Toque em atualizar para consultar novamente."
                         }
                         Text(sizeMessage,
-                            color=Color.LightGray,style=MaterialTheme.typography.bodySmall)
+                            color=muted,style=MaterialTheme.typography.bodySmall)
                     }
                     TextField(
                         value=name,
@@ -702,10 +1321,36 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         textStyle=MaterialTheme.typography.bodyMedium,
                         colors=lines,
                     )
+                    Text(
+                        if (destination.isBlank()) "Destino: Downloads/ReiVex"
+                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}",
+                        style = MaterialTheme.typography.bodySmall, color = muted,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(enabled = canEdit, onClick = {
+                            try { folderPicker.launch(selectedDownloadTree(context, destination)) }
+                            catch (_: ActivityNotFoundException) { destinationError = "O seletor de pastas do Android não está disponível." }
+                        }) { Text("Escolher pasta") }
+                        if (destination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
+                            destination = ""; destinationError = ""
+                        }) { Text("Usar padrão") }
+                    }
+                    if (editing != null && destination != editing.json.optString("destination")) Text(
+                        "Ao mudar de pasta, esta transferência começa do zero.",
+                        color = muted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (destinationError.isNotBlank()) Text(destinationError, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
                     if(showSession) {
-                        Text(if(destination.isBlank())"Destino: Downloads/ReiVex"
-                            else "Destino: $destination",
-                            style=MaterialTheme.typography.bodySmall,color=Color.LightGray)
+                        OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = canEdit)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("SHA-256", "SHA-1", "MD5").forEach { algorithm ->
+                                TextButton(enabled = canEdit, onClick = { hashType = algorithm }) {
+                                    Text(if (hashType == algorithm) "✓ $algorithm" else algorithm)
+                                }
+                            }
+                        }
                         TextField(referer,{referer=it},label={Text("Referer")},
                             modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
                         TextField(cookie,{cookie=it},label={Text("Cookie")},
@@ -721,14 +1366,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     if(submissionError.isNotBlank()) Text(submissionError,
                         color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                 }
-                Row(Modifier.fillMaxWidth().padding(top=12.dp),
-                    horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick=onDismiss,enabled=canEdit) {
-                        Text("Cancelar",color=Color.LightGray)
+                        Text("Cancelar")
                     }
-                    TextButton(onClick=::begin,enabled=canEdit && !sizeLoading) {
-                        Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar",
-                            color=if(canEdit)Color.White else Color.Gray)
+                    Button(onClick=::begin,enabled=canEdit && !sizeLoading) {
+                        Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
                     }
                 }
             }

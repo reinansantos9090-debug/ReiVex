@@ -93,4 +93,18 @@ class BrowserMediaOptionTest {
         // An unrelated standalone playlist must remain selectable.
         assertEquals(1,BrowserMediaResults.combine(emptyList(),listOf(master)).size)
     }
+    @Test fun offersConfirmedExtensionlessFilesAndAudioWithoutInventingQuality() {
+        val signed = source("https://cdn.example/get?token=a%2Bb", "", "file")
+            .copy(origin="attachment", mimeHint="application/zip", disposition="attachment; filename=pack.zip")
+        val audio = source("https://cdn.example/listen?track=42", "", "audio")
+            .copy(origin="response-media", mimeHint="audio/mpeg")
+        val userLink = source("https://player.example/get/9", "", "file").copy(origin="download-link")
+        val options = BrowserMediaResults.combine(emptyList(), listOf(signed, audio, userLink))
+        assertEquals(3, options.size)
+        assertEquals("attachment; filename=pack.zip", options.single { it.url == signed.url }.disposition)
+        assertEquals("audio/mpeg", options.single { it.url == audio.url }.mimeHint)
+        assertEquals("Qualidade não informada", options.single { it.url == audio.url }.quality)
+        assertFalse(BrowserMediaOption.eligible(signed.copy(disposition="inline")))
+        assertFalse(BrowserMediaOption.eligible(audio.copy(mimeHint="image/png")))
+    }
 }

@@ -1,0 +1,432 @@
+package com.reivex.browser.settings
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reivex.browser.BuildConfig
+import com.reivex.browser.downloads.DownloadSettingsPage
+import com.reivex.browser.downloads.DownloadSettingsScreen
+import com.reivex.browser.downloads.DownloadSnapshots
+import com.reivex.browser.downloads.SmartDownloadClipboard
+import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
+    OVERVIEW,
+    TRANSFERS(DownloadSettingsPage.TRANSFERS),
+    NETWORK(DownloadSettingsPage.NETWORK),
+    DESTINATION(DownloadSettingsPage.DESTINATION),
+    LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
+    BROWSER(DownloadSettingsPage.BROWSER),
+    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD,
+}
+
+@Composable
+internal fun PlatformSettingsScreen(
+    onBack: () -> Unit,
+    onActivity: () -> Unit,
+    onBackup: () -> Unit,
+    onSmartDownloadChange: () -> Unit = {},
+) {
+    var page by rememberSaveable { mutableStateOf(SettingsPage.OVERVIEW) }
+    val overviewScroll = rememberScrollState()
+    fun back() { if (page == SettingsPage.OVERVIEW) onBack() else page = SettingsPage.OVERVIEW }
+    BackHandler(enabled = page != SettingsPage.OVERVIEW) { back() }
+    ReiVexPageTransition(page, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { destination ->
+        when (destination) {
+            SettingsPage.SMART_DOWNLOAD -> SmartDownloadSettings(::back, onSmartDownloadChange)
+            SettingsPage.STORAGE -> StorageSettings(::back)
+            SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
+            SettingsPage.ABOUT -> AboutSettings(::back)
+            SettingsPage.OVERVIEW -> {
+                val context = LocalContext.current
+                var failure by rememberSaveable { mutableStateOf<String?>(null) }
+                SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
+                    fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
+                    fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
+                    VexSectionLabel("Downloads")
+                    SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
+                        page = SettingsPage.TRANSFERS
+                    }
+                    SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
+                        page = SettingsPage.NETWORK
+                    }
+                    SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
+                        page = SettingsPage.DESTINATION
+                    }
+                    SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
+                        page = SettingsPage.LINK_PROFILE
+                    }
+                    SettingsRow(Icons.Filled.Download, "Download inteligente", "Detecte URLs copiadas, escolha filtros e configure as notificações.") {
+                        page = SettingsPage.SMART_DOWNLOAD
+                    }
+                    VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
+                        page = SettingsPage.BROWSER
+                    }
+                    SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
+                        page = SettingsPage.PRIVACY
+                    }
+                    SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
+                    VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
+                    SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
+                        val uri = Uri.parse("package:${context.packageName}")
+                        val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                        failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
+                            ?.let { "Não foi possível abrir as configurações do Android." }
+                    }
+                    failure?.let { SettingsMessage(it, error = true) }
+                    SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
+                        page = SettingsPage.STORAGE
+                    }
+                    SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
+                        page = SettingsPage.ABOUT
+                    }
+                }
+            }
+            else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
+        }
+    }
+}
+
+@Composable
+private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
+    val context = LocalContext.current
+    val smart = remember(context) { SmartDownloadClipboard(context.applicationContext) }
+    var enabled by remember { mutableStateOf(smart.isEnabled()) }
+    var notification by remember { mutableStateOf(smart.showsNotification()) }
+    var all by remember { mutableStateOf(smart.acceptsAllLinks()) }
+    var excluded by remember { mutableStateOf(smart.excludedExtensions()) }
+    var denied by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        denied = !allowed
+        if (!allowed) {
+            notification = false
+            smart.setNotification(false)
+        }
+        onChange()
+    }
+    SettingsPageLayout("Download inteligente", onBack) {
+        SmartSwitch("Detectar links copiados", "Sempre revise no editor antes de baixar.", enabled) {
+            enabled = it
+            smart.setEnabled(it)
+            onChange()
+        }
+        SmartSwitch(
+            "Notificações e atalho",
+            if (Build.VERSION.SDK_INT < 29) "Mantém a detecção em segundo plano enquanto a notificação estiver ativa."
+            else "Mostra avisos de links detectados e um atalho para conferir o link copiado.",
+            notification,
+            enabled,
+        ) { choice ->
+            notification = choice
+            smart.setNotification(choice)
+            denied = false
+            if (choice && Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else onChange()
+        }
+        if (denied) SettingsMessage("Notificações não permitidas. A detecção dentro do ReiVex continua disponível.")
+        SmartSwitch("Sugerir qualquer link HTTP ou HTTPS", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
+            all = it
+            smart.setAllLinks(it)
+            onChange()
+        }
+        OutlinedTextField(
+            value = excluded,
+            onValueChange = {
+                excluded = it.take(256)
+                smart.setExcludedExtensions(excluded)
+            },
+            enabled = enabled,
+            label = { Text("Extensões ignoradas") },
+            supportingText = { Text("Exemplo: jpg, png, apk") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        if (Build.VERSION.SDK_INT >= 29) SettingsMessage(
+            "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
+        )
+    }
+}
+
+@Composable
+private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(description) },
+        trailingContent = {
+            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = title })
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun SettingsPageLayout(
+    title: String,
+    onBack: () -> Unit,
+    scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        VexScreenHeader(title = title, onBack = onBack)
+        Column(
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(scroll)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun SettingsRow(icon: ImageVector, title: String, description: String, action: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(description) },
+        leadingContent = { Icon(icon, null) },
+        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+        modifier = Modifier.clickable(role = Role.Button, onClick = action),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun SettingsMessage(message: String, error: Boolean = false) {
+    Text(
+        message,
+        modifier = Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private data class StorageDetails(val favicons: Long, val databases: Long, val platform: PlatformStorageUsage?)
+
+@Composable
+private fun StorageSettings(onBack: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val faviconDir = remember(context) { File(context.filesDir, "browser-favicons") }
+    val rows by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    val completedBytes = remember(rows) {
+        rows.asSequence().filter { it.state == "COMPLETE" }.sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) }
+    }
+    val scope = rememberCoroutineScope()
+    var details by remember { mutableStateOf<StorageDetails?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    var cleaning by remember { mutableStateOf(false) }
+    var measurementFailed by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(context, refresh) {
+        loading = true
+        measurementFailed = false
+        try {
+            details = withContext(Dispatchers.IO) {
+                DownloadSnapshots.refresh(context)
+                val icons = faviconDir.listFiles().orEmpty().filter { it.isFile && it.extension == "png" }.sumOf { it.length() }
+                val db = context.databaseList().sumOf { context.getDatabasePath(it).length() }
+                StorageDetails(icons, db, readOwnStorageUsage(context))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            measurementFailed = true
+        } finally {
+            loading = false
+        }
+    }
+    fun formatted(size: Long) = Formatter.formatFileSize(context, size)
+
+    SettingsPageLayout("Armazenamento", onBack) {
+        VexSectionLabel("Espaço do ReiVex")
+        val usage = details?.platform
+        when {
+            loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            measurementFailed -> SettingsMessage("Não foi possível calcular o espaço ocupado.", error = true)
+            usage != null -> {
+                StorageLine("Espaço neste volume", formatted(usage.total))
+                StorageLine("Aplicativo instalado", formatted(usage.app))
+                StorageLine("Dados locais sem cache", formatted(usage.dataWithoutCache))
+                StorageLine("Cache total", formatted(usage.cache))
+            }
+            else -> SettingsMessage("O Android não disponibilizou o total de armazenamento neste aparelho.")
+        }
+        if (!measurementFailed) details?.let {
+            StorageLine("Arquivos dos bancos locais", formatted(it.databases))
+            StorageLine("Ícones locais do navegador", formatted(it.favicons))
+        }
+        TextButton(onClick = { refresh++ }, enabled = !loading && !cleaning) { Text("Atualizar medição") }
+
+        VexSectionLabel("Downloads e backups", modifier = Modifier.padding(top = 12.dp))
+        StorageLine("Downloads concluídos (tamanho registrado)", formatted(completedBytes))
+        SettingsMessage("O aplicativo não mede os backups fora do local escolhido para exportação.")
+        VexSectionLabel("Limpeza", modifier = Modifier.padding(top = 12.dp))
+        OutlinedButton(onClick = { confirm = true }, enabled = !cleaning) { Text("Limpar ícones locais") }
+        feedback?.let { SettingsMessage(it) }
+    }
+
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Limpar ícones dos sites?") },
+        text = { Text("Remove apenas ícones locais. Não apaga favoritos, sessões, dados dos sites nem downloads.") },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            cleaning = true
+            feedback = null
+            scope.launch {
+                try {
+                    val failures = withContext(Dispatchers.IO) {
+                        faviconDir.listFiles().orEmpty().count { it.isFile && it.extension == "png" && !it.delete() }
+                    }
+                    feedback = if (failures == 0) "Ícones locais limpos." else "Alguns ícones locais não puderam ser removidos."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    feedback = "Não foi possível limpar os ícones locais."
+                } finally {
+                    cleaning = false
+                    refresh++
+                }
+            }
+        }) { Text("Limpar ícones") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun StorageLine(label: String, value: String) {
+    ListItem(
+        headlineContent = { Text(label) },
+        supportingContent = { Text(value) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun BrowserPrivacySettings(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var control by rememberSaveable { mutableStateOf<BrowserDataControl?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+
+    SettingsPageLayout("Privacidade do navegador", onBack) {
+        VexSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
+        BrowserDataControl.entries.forEach { item ->
+            ListItem(
+                headlineContent = { Text(item.label) },
+                supportingContent = { Text(item.effect) },
+                trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+                modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) { control = item },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
+            HorizontalDivider()
+        }
+        feedback?.let { SettingsMessage(it, error = failed) }
+    }
+
+    control?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { if (!clearing) control = null },
+            title = { Text("Limpar: ${selected.label}?") },
+            text = { Text(selected.effect + " Arquivos baixados e favoritos não serão apagados.") },
+            confirmButton = { TextButton(enabled = !clearing, onClick = {
+                clearing = true
+                feedback = null
+                failed = false
+                scope.launch {
+                    try {
+                        feedback = clearBrowserData(context, selected)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                        feedback = "Não foi possível limpar esses dados neste aparelho."
+                    } finally {
+                        clearing = false
+                        control = null
+                    }
+                }
+            }) { Text("Confirmar limpeza") } },
+            dismissButton = { TextButton(enabled = !clearing, onClick = { control = null }) { Text("Cancelar") } },
+        )
+    }
+}
+
+@Composable
+private fun AboutSettings(onBack: () -> Unit) {
+    val uri = LocalUriHandler.current
+    var failure by remember { mutableStateOf<String?>(null) }
+    fun open(url: String) {
+        failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
+    }
+    SettingsPageLayout("Sobre o ReiVex", onBack) {
+        VexSectionLabel("ReiVex", "Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
+        SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
+        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
+        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
+        failure?.let { SettingsMessage(it, error = true) }
+        VexSectionLabel("Como o ReiVex trata os dados", modifier = Modifier.padding(top = 12.dp))
+        SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
+        SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
+        SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
+        SettingsMessage("O backup de favoritos não inclui senhas, cookies nem o histórico privado. Escolha com cuidado onde guardar o arquivo.")
+    }
+}

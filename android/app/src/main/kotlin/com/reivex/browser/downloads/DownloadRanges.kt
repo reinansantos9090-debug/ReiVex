@@ -7,7 +7,7 @@ import java.io.RandomAccessFile
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
-    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int): Boolean = coroutineScope {
+    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer): Boolean = coroutineScope {
         var position=start
         target.open().use { out ->
             out.setLength(start);out.seek(start)
@@ -24,7 +24,7 @@ internal object DownloadRanges {
                         if(c.getHeaderField("Content-Encoding")?.let {it!="identity"}==true)throw IOException("Representação comprimida")
                         val bytes=ByteArray((end-offset+1).toInt());var read=0
                         c.inputStream.use { input ->
-                            while(read<bytes.size) {ensureActive();if(store.get(id)?.state!="DOWNLOADING")throw Paused();val n=input.read(bytes,read,bytes.size-read);if(n<0)throw IOException("Faixa incompleta");read+=n}
+                            while(read<bytes.size) {ensureActive();if(store.get(id)?.state!="DOWNLOADING")throw Paused();val n=input.read(bytes,read,limiter.readSize(bytes.size-read));if(n<0)throw IOException("Faixa incompleta");limiter.consume(n);read+=n}
                             if(input.read()!=-1)throw IOException("Faixa maior que o esperado")
                         };bytes
                     } finally {c.disconnect()}

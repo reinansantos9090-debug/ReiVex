@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 
 private val ReiVexLightColorScheme = lightColorScheme(
     primary = ReiVexTokens.Colors.lightPrimary,
+    surfaceTint = ReiVexTokens.Colors.lightPrimary,
     onPrimary = ReiVexTokens.Colors.lightOnPrimary,
     primaryContainer = ReiVexTokens.Colors.lightPrimaryContainer,
     onPrimaryContainer = ReiVexTokens.Colors.lightOnPrimaryContainer,
@@ -47,6 +48,7 @@ private val ReiVexLightColorScheme = lightColorScheme(
 
 private val ReiVexDarkColorScheme = darkColorScheme(
     primary = ReiVexTokens.Colors.primary,
+    surfaceTint = ReiVexTokens.Colors.primary,
     onPrimary = ReiVexTokens.Colors.onPrimary,
     primaryContainer = ReiVexTokens.Colors.primaryContainer,
     onPrimaryContainer = ReiVexTokens.Colors.onPrimaryContainer,
@@ -83,12 +85,7 @@ private val ReiVexDarkColorScheme = darkColorScheme(
     scrim = ReiVexTokens.Colors.overlay,
 )
 
-/**
- * Shared Material 3 theme for all future native ReiVex screens.
- *
- * This step establishes visual tokens only. It does not select a screen,
- * create navigation, or connect to application/domain state.
- */
+/** Shared native theme. The ReiVex entry points use the AMOLED default. */
 @Keep
 @Composable
 fun ReiVexComposeTheme(

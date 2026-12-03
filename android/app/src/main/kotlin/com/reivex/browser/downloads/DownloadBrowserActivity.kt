@@ -41,15 +41,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.reivex.browser.ui.motion.ReiVexPaneMotion
+import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
@@ -74,7 +75,46 @@ private fun mediaRequestKey(url:String):String = runCatching {
 
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
+    private val paneMotion = ReiVexPaneMotion(this)
     private val tabs=mutableStateListOf<BrowserTab>()
+    private val recentlyClosed = RecentlyClosedBrowserPages()
+    private var canReopenTab by mutableStateOf(false)
+    private val searchPreferences by lazy { getSharedPreferences("reivex.browser_navigation", MODE_PRIVATE) }
+    private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
+    private var restoreNormalTabs by mutableStateOf(false)
+    private var browserHomeUrl by mutableStateOf<String?>(null)
+
+    private fun updateBrowserHome(address: String?) {
+        browserHomeUrl = address
+        val editor = searchPreferences.edit()
+        if (address == null) editor.remove("browser_home_url") else editor.putString("browser_home_url", address)
+        editor.apply()
+    }
+
+    private fun copyWebAddress(url: String) {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val clip = android.content.ClipData.newPlainText("Endereço da web", url)
+        if (Build.VERSION.SDK_INT >= 33 && ('?' in url || '#' in url)) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        clipboard?.setPrimaryClip(clip)
+    }
+
+    private fun shareWebAddress(url: String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }, null))
+    }
+    private var privateOpen by mutableStateOf(false)
+    private var popupSites by mutableStateOf<Set<String>>(emptySet())
+
+    private fun savePopupSitePreferences(sites: Set<String>) {
+        popupSites = sites
+        searchPreferences.edit().putStringSet("popup_sites", sites).apply()
+    }
     private var activeTabId by mutableStateOf("")
     private var incomingGeneration by mutableIntStateOf(0)
     private var requested by mutableStateOf("")
@@ -84,16 +124,42 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var web: WebView?=null
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); accept(intent)
-        val restored=savedInstanceState?.getStringArrayList("browser.urls").orEmpty()
-        if(restored.isNotEmpty())restored.forEach {tabs.add(BrowserTab(it))}
-        if(tabs.isEmpty())tabs.add(BrowserTab(requested,sourceHeaders))
-        activeTabId=tabs.getOrElse(savedInstanceState?.getInt("browser.selected") ?: 0){tabs.first()}.id
+        super.onCreate(savedInstanceState)
+        paneMotion.onCreate(intent, savedInstanceState)
+        accept(intent)
+        searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
+        restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
+        browserHomeUrl = searchPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
+        popupSites = searchPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
+        val diskTabs = if (savedInstanceState == null && restoreNormalTabs && requested.isBlank())
+            runCatching { JSONArray(searchPreferences.getString("normal_tabs", "[]")) }.getOrNull()
+            else null
+        val restored = savedInstanceState?.getStringArrayList("browser.urls")
+            ?: diskTabs?.let { list -> (0 until minOf(list.length(), 24)).map { list.optString(it) } }
+            ?: emptyList()
+        restored.take(24).forEach { url ->
+            tabs.add(BrowserTab(BrowserPrivacyPolicy.restorableAddress(url, false).orEmpty()))
+        }
+        if (tabs.isEmpty()) {
+            tabs.add(if (requested.isNotBlank()) BrowserTab(requested, sourceHeaders) else BrowserTab(browserHomeUrl.orEmpty()))
+        }
+        val selected = savedInstanceState?.getInt("browser.selected")
+            ?: if (diskTabs != null) searchPreferences.getInt("normal_tab_selected", 0) else 0
+        activeTabId=tabs.getOrElse(selected){tabs.first()}.id
         setContent { ReiVexComposeTheme { BrowserShell() } }
     }
+    override fun finish() {
+        paneMotion.beforeFinish()
+        super.finish()
+        paneMotion.afterFinish()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent);accept(intent)
-        if(requested.isNotBlank()) {val tab=BrowserTab(requested,sourceHeaders);tabs.add(tab);activeTabId=tab.id}
+        if(requested.isNotBlank()) {
+            privateOpen = false
+            val tab=BrowserTab(requested,sourceHeaders);tabs.add(tab);activeTabId=tab.id
+        }
     }
     private fun accept(intent: Intent) {
         // Nuvio's external-player ACTION_VIEW can also land in the browser,
@@ -112,35 +178,155 @@ class DownloadBrowserActivity: ComponentActivity() {
         incomingGeneration++
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT)
     }
+    private fun normalTabSnapshot(): Pair<List<String>, Int> {
+        val selected = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
+        val start = if (selected < 24) 0 else selected - 23
+        return tabs.drop(start).take(24).map { tab ->
+            if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
+        } to (selected - start)
+    }
+
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putStringArrayList("browser.urls",ArrayList(tabs.map {if(it.home)"" else it.url}))
-        outState.putInt("browser.selected",tabs.indexOfFirst {it.id==activeTabId}.coerceAtLeast(0))
+        paneMotion.onSaveInstanceState(outState)
+        val (urls, selected) = normalTabSnapshot()
+        outState.putStringArrayList("browser.urls", ArrayList(urls))
+        outState.putInt("browser.selected", selected)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (restoreNormalTabs) {
+            val (urls, selected) = normalTabSnapshot()
+            searchPreferences.edit().putString("normal_tabs", JSONArray(urls).toString())
+                .putInt("normal_tab_selected", selected).apply()
+        }
     }
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
-        fun newTab(url:String="") {
-            val tab=BrowserTab(url,if(url==requested)sourceHeaders else emptyMap())
+        fun newTab(url:String=browserHomeUrl.orEmpty(), headers:Map<String,String> = emptyMap()) {
+            val tab=BrowserTab(url,headers)
             tabs.add(tab);activeTabId=tab.id;overview=false
         }
         LaunchedEffect(incomingGeneration) {
             overview=false
-            if(requested.isNotBlank() && tabs.none {it.initialUrl==requested})newTab(requested)
+            if(requested.isNotBlank() && tabs.none {it.initialUrl==requested})newTab(requested, sourceHeaders)
+        }
+        fun rememberClosed(tab: BrowserTab) {
+            if (!tab.home) recentlyClosed.record(tab.url)
+            canReopenTab = recentlyClosed.isNotEmpty
+        }
+        fun reopenLatest() {
+            val page = recentlyClosed.takeLatest()
+            canReopenTab = recentlyClosed.isNotEmpty
+            if (page != null) newTab(page)
+        }
+        if (privateOpen) {
+            BrowserPrivateScreen(searchEngine) { privateOpen = false }
+            return
         }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
             onSelect={activeTabId=it.id;overview=false},
             onClose={tab ->
-                val index=tabs.indexOf(tab);tabs.remove(tab)
-                if(tabs.isEmpty())newTab()
-                else if(activeTabId==tab.id)activeTabId=tabs[(index-1).coerceAtLeast(0).coerceAtMost(tabs.lastIndex)].id
-            },onNew={newTab()},onBack={overview=false})
+                val index=tabs.indexOf(tab)
+                if (index >= 0) {
+                    rememberClosed(tab)
+                    tabs.removeAt(index)
+                    if(tabs.isEmpty())newTab()
+                    else if(activeTabId==tab.id)activeTabId=tabs[(index-1).coerceAtLeast(0).coerceAtMost(tabs.lastIndex)].id
+                }
+            }, onNew={newTab()}, onBack={overview=false},
+            onCloseAll={
+                tabs.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+                tabs.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+                tabs.clear()
+                newTab()
+            },
+            onReopen=::reopenLatest, canReopen=canReopenTab,
+        )
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
-            key(tab.id) {Browser(tab,onTabs={overview=true},onNewTab={newTab()})}
+            key(tab.id, tab.permissionRevision) {
+                Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
+                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest)
+            }
         }
     }
-    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit) {
+    private data class SiteDownloadRequest(
+        val consent: BrowserSiteDownloadConsent,
+        val source: BrowserMediaOption,
+        val title: String,
+    )
+
+    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
+        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
         val requested=tab.initialUrl
+        val focusManager = LocalFocusManager.current
         var menu by remember {mutableStateOf(false)}
+        var chooseSearchEngine by remember { mutableStateOf(false) }
+        var chooseHome by remember { mutableStateOf(false) }
+        var linkActions by remember { mutableStateOf<String?>(null) }
+        val mobileUA = remember { BrowserNavigationUxPolicy.mobileUserAgent(WebSettings.getDefaultUserAgent(this)) }
+        val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
+        var privacyNotice by remember { mutableStateOf(false) }
+        var popupSettings by remember { mutableStateOf(false) }
+        var pendingPopup by remember { mutableStateOf<BrowserPopupOffer?>(null) }
+        val privateSupported = remember { supportsPrivateBrowser() }
+        var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
+        var mediaWaiting by remember { mutableStateOf<BrowserMediaPermission?>(null) }
+        var committedOrigin by remember { mutableStateOf<String?>(null) }
+        var permissionNavigation by remember { mutableLongStateOf(0L) }
+        var locationConsent by remember { mutableStateOf<BrowserLocationRequest?>(null) }
+        var locationWaiting by remember { mutableStateOf<BrowserLocationRequest?>(null) }
+        var locationRuntimeInFlight by remember { mutableStateOf(false) }
+
+        fun finishLocation(pending: BrowserLocationRequest, allow: Boolean) {
+            val foreground = web?.isShown == true && !tab.home &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            val verified = BrowserLocationPolicy.trustedOrigin(
+                pending.originalOrigin, committedOrigin, web?.url.orEmpty(), foreground,
+            )
+            pending.finish(allow && BrowserLocationPolicy.canGrant(
+                pending.verifiedOrigin, pending.navigation, verified, permissionNavigation, foreground,
+            ))
+        }
+        fun cancelLocation(hiddenByWebView: Boolean = false) {
+            val pending = locationConsent ?: locationWaiting
+            locationConsent = null
+            locationWaiting = null
+            if (hiddenByWebView) pending?.hide() else pending?.finish(false)
+        }
+        val locationRuntimePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            locationRuntimeInFlight = false
+            val pending = locationWaiting
+            locationWaiting = null
+            if (pending != null) finishLocation(pending, granted)
+        }
+        DisposableEffect(lifecycle) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) cancelLocation()
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+        fun resolveMediaRequest(allow: Boolean, pending: BrowserMediaPermission) {
+            val currentOrigin = BrowserPrivacyPolicy.secureOrigin(web?.url.orEmpty())
+            val stillOnPage = pending.navigation == permissionNavigation &&
+                committedOrigin == pending.origin && currentOrigin == pending.origin && web?.isShown == true
+            if (allow && stillOnPage) pending.request.grant(pending.resources) else pending.request.deny()
+        }
+        val mediaRuntimePermissions = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions(),
+        ) {
+            val pending = mediaWaiting
+            mediaWaiting = null
+            if (pending != null) {
+                val allGranted = pending.androidPermissions?.all { permission ->
+                    checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } == true
+                resolveMediaRequest(allGranted, pending)
+            }
+        }
+        var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
         var protectionReady by remember {mutableStateOf(false)}
         var protectionError by remember {mutableStateOf("")}
@@ -155,9 +341,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         var restoreScroll by remember {mutableStateOf(!tab.saved.isEmpty)}
         var title by remember { mutableStateOf("") }
         var progress by remember { mutableIntStateOf(0) }
+        var manuallyStopped by remember { mutableStateOf(false) }
+        var pageLoading by remember { mutableStateOf(false) }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
         var preparingSiteDownload by remember {mutableStateOf(false)}
+        var siteDownloadRequest by remember { mutableStateOf<SiteDownloadRequest?>(null) }
+        var sitePromptSeen by remember { mutableStateOf(false) }
+        var siteDownloadJob by remember { mutableStateOf<Job?>(null) }
         val downloadStore=remember {DownloadStore(applicationContext)}
         val scope=rememberCoroutineScope()
         val keyboardVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
@@ -210,9 +401,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             val visible=sourceOptions.values.filter {
                 now-it.receivedAt in 0..60000 && BrowserMediaOption.eligible(it)
             }
-            candidates=BrowserMediaResults.combine(main,visible).filter {
-                Regex("""\b\d{2,4}p\b""").containsMatchIn(it.quality)
-            }
+            candidates=BrowserMediaResults.combine(main,visible)
         }
         fun discoverHls() {
             if(!discoveryRequested)return
@@ -260,36 +449,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(item==null)observed.remove(frame)
                         else if(observed.size<20 || observed.containsKey(frame))observed[frame]=item
                     },
-                    onDownload = { source,downloadTitle ->
-                        if(pendingOffer==null && !submitting && !preparingSiteDownload) {
-                            preparingSiteDownload=true
-                            val generation=discoveryGeneration
-                            scope.launch {
+                    // A WebMessage is page data and cannot authorize native network activity.
+                    onDownload = { source, downloadTitle ->
+                        val page = url?.takeIf { validatedBrowserPage(it) != null }
+                        if (page != null && isShown && !tab.home && !sitePromptSeen &&
+                            pendingOffer == null && !submitting && !preparingSiteDownload) {
+                            sitePromptSeen = true
                             fullscreen.hide()
-                            try {
-                                val provided=mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
-                                if(provided.keys.none {it.equals("Referer",true)})provided["Referer"]=source.page
-                                provided["User-Agent"]=settings.userAgentString
-                                val headers=DownloadSessionHeaders.resolve(applicationContext,source.url,provided)
-                                // Prefer variants read by the page's authenticated fetch/XHR.
-                                // Inspect over HTTP only when the page has not exposed them yet.
-                                val captured=sourceOptions.values.firstOrNull {
-                                    it.frame==source.frame && it.masterUrl==source.url && it.quality==source.quality
-                                }
-                                val selected=captured ?: withTimeoutOrNull(8000) {
-                                    BrowserHlsDiscovery.inspect(source,headers)
-                                }.orEmpty().firstOrNull {it.quality==source.quality}
-                                if(generation!=discoveryGeneration)return@launch
-                                if(selected!=null)offer(selected.url,settings.userAgentString,null,
-                                    "application/vnd.apple.mpegurl",downloadTitle.ifBlank {title},source.page)
-                                else {
-                                    error="Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
-                                    discoveryRequested=true;discoverHls();updateCandidates();showMedia=true
-                                }
-                            } catch(c:CancellationException){throw c}
-                            catch(_:Exception){if(generation==discoveryGeneration)error="Não foi possível preparar o download. Tente novamente."}
-                            finally {preparingSiteDownload=false}
-                            }
+                            siteDownloadRequest = SiteDownloadRequest(
+                                BrowserSiteDownloadConsent(page, discoveryGeneration), source, downloadTitle,
+                            )
                         }
                     },
                     onOption = { item ->
@@ -301,6 +470,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 previous.quality else item.quality,
                             masterUrl=item.masterUrl.ifBlank {previous?.masterUrl.orEmpty()},
                             estimatedBytes=item.estimatedBytes ?: previous?.estimatedBytes,
+                            disposition=item.disposition.ifBlank {previous?.disposition.orEmpty()},
+                            origin=previous?.origin?.takeIf { it in setOf("attachment","response-media") &&
+                                item.origin !in setOf("attachment","response-media") } ?: item.origin,
                         )
                         discoverHls()
                         if(showMedia)updateCandidates()
@@ -324,20 +496,32 @@ class DownloadBrowserActivity: ComponentActivity() {
                     )
                 }
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
+                settings.setGeolocationEnabled(true)
                 settings.allowFileAccess=false; settings.allowContentAccess=false
                 // Respect the mobile viewport without zooming the whole page out when
                 // a player/popover temporarily reports wider overflow content.
-                settings.useWideViewPort=true; settings.loadWithOverviewMode=false
+                settings.useWideViewPort=true; settings.loadWithOverviewMode=tab.desktopMode
                 settings.textZoom=100
                 settings.setSupportZoom(true);settings.builtInZoomControls=true;settings.displayZoomControls=false
                 // Some sites serve a broken embedded-WebView experience when they
                 // see Android's `; wv` / `Version/4.0` markers. Keep WebView's
                 // current Chromium version, but present it as the ReiVex browser.
-                settings.userAgentString=settings.userAgentString
-                    .replace("; wv", "")
-                    .replace("Version/4.0 ", "")
+                settings.userAgentString=if (tab.desktopMode) desktopUA ?: mobileUA else mobileUA
+                setOnLongClickListener {
+                    // Leave stock selection untouched for text, images, and unknown hit types.
+                    // SRC_IMAGE_ANCHOR_TYPE may expose the image URL instead of the anchor, so it is not consumed.
+                    val hit = hitTestResult
+                    val target = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE)
+                        BrowserNavigationUxPolicy.linkTarget(hit.extra) else null
+                    if (target == null || tab.home || !isShown) false
+                    else {
+                        linkActions = target
+                        true
+                    }
+                }
                 settings.setSupportMultipleWindows(true)
-                settings.mixedContentMode=WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                if (Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this,true)
                 webViewClient=object: WebViewClient() {
@@ -353,12 +537,35 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        pendingPopup = null
+                        siteDownloadRequest = null
+                        sitePromptSeen = false
+                        siteDownloadJob?.cancel()
+                        siteDownloadJob = null
+                        preparingSiteDownload = false
+                        linkActions = null
+                        permissionNavigation++
+                        committedOrigin = null
+                        cancelLocation()
+                        mediaPermission?.request?.deny()
+                        mediaPermission = null
+                        mediaWaiting?.request?.deny()
+                        mediaWaiting = null
                         discoveryGeneration++;discoveryRequested=false
                         hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
+                        manuallyStopped=false
+                        pageLoading=true
                         progress=1
-                        if(!tab.home)address=url;tab.url=url;observed.clear();sourceOptions.clear();mediaRequests.clear();error=""
+                        if(!tab.home)address=url
+                        if (BrowserAdBlock.host(tab.url) != BrowserAdBlock.host(url)) tab.favicon = null
+                        tab.url=url;observed.clear();sourceOptions.clear();mediaRequests.clear();error=""
+                    }
+                    override fun onPageCommitVisible(view: WebView, url: String) {
+                        if (view.url == url) committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
                     }
                     override fun onPageFinished(view: WebView,url: String) {
+                        if (manuallyStopped || url != view.url) return
+                        pageLoading=false
                         if(!tab.home)address=url
                         progress=100
                         tab.url=url;title=view.title.orEmpty();tab.title=title.ifBlank {BrowserAdBlock.host(url)}
@@ -370,14 +577,51 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(restoreScroll) {restoreScroll=false;view.post {view.scrollTo(tab.scrollX,tab.scrollY)}}
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
-                        if(request.isForMainFrame) {progress=100;error="Não foi possível carregar a página: "+failure.description}
+                        if(request.isForMainFrame && !manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
                     }
 
                 }
                 webChromeClient=object: WebChromeClient() {
+                    override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                        val foreground = this@apply.isShown && !tab.home &&
+                            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                        val verified = BrowserLocationPolicy.trustedOrigin(origin, committedOrigin, this@apply.url.orEmpty(), foreground)
+                        if (verified == null || locationConsent != null || locationRuntimeInFlight ||
+                            mediaPermission != null || mediaWaiting != null || pendingPopup != null) {
+                            callback.invoke(origin, false, false)
+                            return
+                        }
+                        locationConsent = BrowserLocationRequest(origin, verified, permissionNavigation, callback)
+                    }
+                    override fun onGeolocationPermissionsHidePrompt() { cancelLocation(hiddenByWebView = true) }
+
+                    override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                        // This WebView callback does not identify the initiating origin/frame.
+                        // A displayed HTTPS URL alone cannot authorize passing a file to that caller.
+                        callback.onReceiveValue(null)
+                        return true
+                    }
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        val origin = BrowserPrivacyPolicy.secureOrigin(request.origin.toString())
+                        val top = BrowserPrivacyPolicy.secureOrigin(this@apply.url.orEmpty())
+                        if (origin == null || origin != committedOrigin || origin != top || !this@apply.isShown ||
+                            mediaPermission != null || mediaWaiting != null ||
+                            locationConsent != null || locationRuntimeInFlight) {
+                            request.deny()
+                            return
+                        }
+                        val pending = BrowserMediaPermission(request, origin, permissionNavigation)
+                        if (pending.androidPermissions == null) request.deny() else mediaPermission = pending
+                    }
+                    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                        if (mediaPermission?.request === request) mediaPermission = null
+                        if (mediaWaiting?.request === request) mediaWaiting = null
+                    }
                     override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
                         if (!tab.home && icon != null) {
                             val pageUrl = view.url.orEmpty()
+                            if (pageUrl != tab.url) return
+                            tab.favicon = Bitmap.createScaledBitmap(icon, 24, 24, true)
                             scope.launch(Dispatchers.IO) {
                                 startPageStore.saveFavicon(pageUrl, icon)
                             }
@@ -385,7 +629,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onShowCustomView(view:android.view.View,callback:CustomViewCallback) {fullscreen.show(view,callback)}
                     override fun onHideCustomView() {fullscreen.hide()}
-                    override fun onProgressChanged(view: WebView,n: Int) { progress=n }
+                    override fun onProgressChanged(view: WebView,n: Int) { if (!manuallyStopped) progress=n }
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         if(!isUserGesture) return false
@@ -401,6 +645,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         popup.settings.javaScriptEnabled=true
                         popup.settings.domStorageEnabled=true
                         popup.settings.allowFileAccess=false;popup.settings.allowContentAccess=false
+                        popup.settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        if (Build.VERSION.SDK_INT >= 26) popup.settings.safeBrowsingEnabled = true
                         popup.webViewClient=object: WebViewClient() {
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
                                 if(BrowserAdBlock.blocked(r,tab.url))
@@ -413,10 +659,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     // Unknown cross-site popups are usually ad redirects. Only
                                     // let a popup navigate the tab when filtering is disabled
                                     // or the destination belongs to the current site.
-                                    if(BrowserAdBlock.mode=="off" ||
-                                        BrowserAdBlock.related(view.url.orEmpty(),target) ||
-                                        BrowserVerificationPolicy.isVerificationResource(target,tab.url)) {
-                                        view.loadUrl(target,mapOf("Referer" to view.url.orEmpty()))
+                                    val sourcePage = view.url.orEmpty()
+                                    val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
+                                    val destinationOrigin = BrowserPrivacyPolicy.secureOrigin(target)
+                                    if(BrowserAdBlock.related(sourcePage,target) ||
+                                        BrowserVerificationPolicy.isVerificationResource(target,tab.url) ||
+                                        (sourceOrigin != null && sourceOrigin in popupSites && destinationOrigin != null)) {
+                                        view.loadUrl(target,mapOf("Referer" to sourcePage))
+                                    } else if (sourceOrigin != null && destinationOrigin != null && pendingPopup == null) {
+                                        pendingPopup = BrowserPopupOffer(sourcePage, sourceOrigin, target, destinationOrigin)
                                     }
                                 }
                                 closePopup(); return true
@@ -437,7 +688,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun submitHomeSearch() {
             val query=homeSearch.trim()
             if(query.isBlank())return
-            val destination=BrowserAddress.resolve(query)
+            val destination=BrowserAddress.resolve(query, searchEngine)
             if(destination==null)error="Endereço inválido"
             else {
                 error=""
@@ -473,7 +724,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 protectionReady=true
                 if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
                     if(tab.url.isNotBlank()) {
-                        val destination=BrowserAddress.resolve(tab.url)
+                        val destination=validatedBrowserPage(tab.url)
                         if(destination!=null) {tab.home=false;browser.loadUrl(destination)}
                         else error="Endereço inválido"
                     }
@@ -500,6 +751,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            cancelLocation()
+            mediaPermission?.request?.deny()
+            mediaWaiting?.request?.deny()
+            mediaPermission = null
+            mediaWaiting = null
             fullscreen.hide()
             tab.saved=Bundle();browser.saveState(tab.saved)
             tab.scrollX=browser.scrollX;tab.scrollY=browser.scrollY
@@ -509,6 +765,48 @@ class DownloadBrowserActivity: ComponentActivity() {
             browser.destroy();web=null
             mediaRequests.clear();pendingOffer=null
         }}
+        fun confirmSiteDownload(request: SiteDownloadRequest) {
+            fun current(): Boolean = request.consent.stillOnPage(
+                browser.url, discoveryGeneration, !tab.home && browser.isShown &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            )
+            if (!current() || pendingOffer != null || submitting || preparingSiteDownload) return
+            preparingSiteDownload = true
+            siteDownloadJob = scope.launch {
+                try {
+                    if (!current()) return@launch
+                    val source = request.source
+                    // Prefer variants the normal WebView already saw; no extra request for these.
+                    val captured = sourceOptions.values.firstOrNull {
+                        it.frame == source.frame && it.masterUrl == source.url && it.quality == source.quality
+                    }
+                    val selected = captured ?: run {
+                        val provided = mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
+                        if (provided.keys.none { it.equals("Referer", true) }) provided["Referer"] = source.page
+                        provided["User-Agent"] = browser.settings.userAgentString
+                        val headers = DownloadSessionHeaders.resolve(applicationContext, source.url, provided)
+                        withTimeoutOrNull(8000) { BrowserHlsDiscovery.inspect(source, headers) }
+                            .orEmpty().firstOrNull { it.quality == source.quality }
+                    }
+                    if (!current() || pendingOffer != null) return@launch
+                    if (selected != null) offer(selected.url, browser.settings.userAgentString, null,
+                        "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page)
+                    else {
+                        error = "Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
+                        discoveryRequested = true
+                        discoverHls()
+                        updateCandidates()
+                        showMedia = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (current()) error = "Não foi possível preparar o download. Tente novamente."
+                } finally {
+                    if (request.consent.navigation == discoveryGeneration) preparingSiteDownload = false
+                }
+            }
+        }
         fun captureTab() {
             if(browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
@@ -523,6 +821,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
                 pendingOffer!=null -> { if(!submitting)pendingOffer=null }
+                siteDownloadRequest != null -> { siteDownloadRequest = null }
                 showMedia -> showMedia=false
                 browser.canGoBack() -> browser.goBack()
                 else -> finish()
@@ -532,41 +831,211 @@ class DownloadBrowserActivity: ComponentActivity() {
             DownloadSettingsScreen {showSettings=false}
             return
         }
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val library = browsingLibrary
+        if (library != null) {
+            BrowserLibraryScreen(
+                section = library,
+                favoriteStore = startPageStore.takeIf { library == BrowserLibrarySection.FAVORITES },
+                onFavoritesChanged = { favorites = startPageStore.favorites() },
+                entries = if (library == BrowserLibrarySection.HISTORY) recents else favorites,
+                onBack = { browsingLibrary = null },
+                onOpen = { url ->
+                    validatedBrowserPage(url)?.let { destination ->
+                        browsingLibrary = null
+                        error = ""
+                        address = destination
+                        tab.home = false
+                        browser.onResume()
+                        browser.loadUrl(destination)
+                    }
+                },
+                onRemove = { link ->
+                    if (library == BrowserLibrarySection.HISTORY) {
+                        startPageStore.removeRecent(link.url)
+                        recents = startPageStore.recents()
+                    } else {
+                        startPageStore.toggleFavorite(link)
+                        favorites = startPageStore.favorites()
+                    }
+                },
+                onEdit = { old, url, title ->
+                    startPageStore.updateFavorite(old.url, url, title).also { updated ->
+                        if (updated) favorites = startPageStore.favorites()
+                    }
+                },
+                onClearHistory = { earliest ->
+                    if (earliest == null) startPageStore.clearRecents() else startPageStore.clearRecentsSince(earliest)
+                    recents = startPageStore.recents()
+                },
+            )
+            return
+        }
+        val activeLink = linkActions
+        if (activeLink != null) AlertDialog(
+            onDismissRequest = { linkActions = null },
+            title = { Text("Opções do link") },
+            text = {
+                Column {
+                    Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }) { Text("Abrir em nova guia") }
+                    TextButton(onClick = {
+                        linkActions = null
+                        offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
+                    }) { Text("Revisar download do link") }
+                    TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }) { Text("Copiar link") }
+                    TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }) { Text("Compartilhar link") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { linkActions = null }) { Text("Fechar") } },
+        )
+        if (chooseHome) {
+            BrowserHomePreferencesDialog(browserHomeUrl, onDismiss = { chooseHome = false }) { value ->
+                updateBrowserHome(value)
+                chooseHome = false
+            }
+        }
+        if (privacyNotice) AlertDialog(
+            onDismissRequest = { privacyNotice = false },
+            title = { Text("Sessão privada indisponível") },
+            text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
+            confirmButton = { TextButton(onClick = { privacyNotice = false }) { Text("Fechar") } },
+        )
+        siteDownloadRequest?.let { request ->
+            AlertDialog(
+                onDismissRequest = { siteDownloadRequest = null },
+                title = { Text("Consultar opção de download?") },
+                text = { Text("Esta página sugeriu uma fonte em ${Uri.parse(request.source.url).host.orEmpty()}. " +
+                    "O ReiVex só vai consultar a fonte se você confirmar. O arquivo ainda não será baixado.") },
+                confirmButton = { TextButton(onClick = {
+                    siteDownloadRequest = null
+                    confirmSiteDownload(request)
+                }) { Text("Consultar fonte") } },
+                dismissButton = { TextButton(onClick = { siteDownloadRequest = null }) { Text("Cancelar") } },
+            )
+        }
+        val popup = pendingPopup
+        if (popup != null) AlertDialog(
+            onDismissRequest = { pendingPopup = null },
+            title = { Text("Pop-up bloqueado") },
+            text = { Text("${popup.sourceOrigin} solicitou abrir ${popup.targetOrigin}. Abrir este endereço?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPopup = null
+                    if (browser.url == popup.sourcePage) browser.loadUrl(popup.target)
+                }) { Text("Abrir uma vez") }
+            },
+            dismissButton = { TextButton(onClick = { pendingPopup = null }) { Text("Não abrir") } },
+        )
+        val location = locationConsent
+        if (location != null) AlertDialog(
+            onDismissRequest = { cancelLocation() },
+            title = { Text("Compartilhar localização aproximada?") },
+            text = { Text("${location.verifiedOrigin} pediu acesso à sua localização aproximada. O ReiVex não salva essa autorização.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (locationConsent === location) {
+                        locationConsent = null
+                        val permission = Manifest.permission.ACCESS_COARSE_LOCATION
+                        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            finishLocation(location, true)
+                        } else {
+                            locationWaiting = location
+                            locationRuntimeInFlight = true
+                            locationRuntimePermission.launch(permission)
+                        }
+                    }
+                }) { Text("Permitir nesta página") }
+            },
+            dismissButton = { TextButton(onClick = { cancelLocation() }) { Text("Negar") } },
+        )
+        val permission = mediaPermission
+        if (permission != null) AlertDialog(
+            onDismissRequest = { mediaPermission = null; resolveMediaRequest(false, permission) },
+            title = { Text("Permitir ${permission.description}?") },
+            text = { Text("${permission.origin} pediu acesso. A autorização é para esta solicitação; o Android também pode pedir permissão.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    mediaPermission = null
+                    val needed = permission.androidPermissions.orEmpty().filter {
+                        checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    }
+                    if (needed.isEmpty()) resolveMediaRequest(true, permission)
+                    else {
+                        mediaWaiting = permission
+                        mediaRuntimePermissions.launch(needed.toTypedArray())
+                    }
+                }) { Text("Permitir desta vez") }
+            },
+            dismissButton = { TextButton(onClick = { mediaPermission = null; resolveMediaRequest(false, permission) }) { Text("Negar") } },
+        )
+        if (popupSettings) {
+            val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
+            BrowserSitePopupSettings(
+                current = site, allowed = popupSites, onClose = { popupSettings = false },
+                onResetPage = {
+                    popupSettings = false
+                    tab.permissionRevision++
+                },
+                onChange = { origin, allow ->
+                    savePopupSitePreferences(if (allow) (popupSites + origin).take(100).toSet() else popupSites - origin)
+                },
+            )
+        }
+        if (chooseSearchEngine) AlertDialog(
+            onDismissRequest = { chooseSearchEngine = false },
+            title = { Text("Mecanismo de pesquisa") },
+            text = {
+                Column {
+                    BrowserSearchEngine.entries.forEach { engine ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = engine == searchEngine, onClick = {
+                                searchEngine = engine
+                                searchPreferences.edit().putString("search_engine", engine.id).apply()
+                                chooseSearchEngine = false
+                            })
+                            Text(engine.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooseSearchEngine = false }) { Text("Fechar") } },
+        )
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp).height(58.dp),
-                    shape = CircleShape,
-                    color = Color(0xFF111214),
-                    border = BorderStroke(1.dp, Color(0xFF55585E)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Row(
-                        Modifier.fillMaxSize().background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(Color(0xFF101113), Color(0xFF151619), Color(0xFF101113))
-                            )
-                        ).padding(start = 13.dp, end = 5.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Language, "Endereço da web",
-                            modifier = Modifier.size(24.dp), tint = Color.White)
-                        Spacer(Modifier.width(13.dp))
+                        val httpsLoaded = !tab.home && committedOrigin != null &&
+                            committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank()
+                        Icon(
+                            if (httpsLoaded) Icons.Filled.Lock else Icons.Filled.Language,
+                            contentDescription = if (httpsLoaded) "Página HTTPS" else "Endereço da web",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(10.dp))
                         BasicTextField(
                             value = address,
                             onValueChange = { address = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = Color.White, fontSize = 15.sp
-                            ),
-                            cursorBrush = SolidColor(Color.White),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                             keyboardActions = KeyboardActions(onGo = {
-                                val destination = BrowserAddress.resolve(address)
+                                val destination = BrowserAddress.resolve(address, searchEngine)
                                 if (destination == null) error = "Endereço inválido"
                                 else {
                                     error = ""
                                     tab.home = false
+                                    focusManager.clearFocus()
                                     browser.onResume()
                                     browser.loadUrl(destination)
                                 }
@@ -574,19 +1043,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                             decorationBox = { inner ->
                                 Box(contentAlignment = Alignment.CenterStart) {
                                     if (address.isBlank()) Text(
-                                        "Endereço ou pesquisa na web",
-                                        color = Color(0xFFCED0D4),
-                                        fontSize = 14.sp,
+                                        "Endereço ou pesquisa",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                     )
                                     inner()
                                 }
                             },
                         )
-                        Box(Modifier.width(1.dp).height(29.dp).background(Color(0xFF55585E)))
                         IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
                             if (tab.home) {
-                                startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))
+                                startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                                 return@IconButton
                             }
                         discoveryGeneration++
@@ -618,13 +1086,45 @@ class DownloadBrowserActivity: ComponentActivity() {
                             } },2600)
                         }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download,"Downloads e vídeos",tint=Color.White) }
+                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar vídeos na página") }
                         Box {
                             IconButton(onClick={menu=true}) {
-                                Icon(Icons.Filled.MoreVert,"Menu do navegador",tint=Color.White)
+                                Icon(Icons.Filled.MoreVert,"Menu do navegador")
                             }
                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                                DropdownMenuItem(text={Text("Nova guia")},onClick={menu=false;captureTab();onNewTab()})
+                                BrowserMenuLabel("Navegação")
+                                DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
+                                    onClick={menu=false;captureTab();onNewTab()})
+                                DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
+                                    menu=false
+                                    if (privateSupported) privateOpen = true else privacyNotice = true
+                                })
+                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir última guia")},onClick={menu=false;captureTab();onReopenTab()})
+                                DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                                DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                                HorizontalDivider()
+                                BrowserMenuLabel("Preferências")
+                                DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
+                                DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
+                                DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                                DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                                DropdownMenuItem(
+                                    text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
+                                    onClick={
+                                        menu=false
+                                        restoreNormalTabs = !restoreNormalTabs
+                                        val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
+                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected")
+                                        editor.apply()
+                                    },
+                                )
+                                if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
+                                    menu=false;captureTab();tab.home=true;address="";browser.onPause()
+                                })
+                                if (!tab.home) {
+                                    HorizontalDivider()
+                                    BrowserMenuLabel("Página atual")
+                                }
                                 if (!tab.home && tab.url.startsWith("http")) {
                                     val saved = favorites.any { it.url == tab.url }
                                     DropdownMenuItem(
@@ -638,26 +1138,57 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         },
                                     )
                                 }
-                                DropdownMenuItem(text={Text("Downloads")},onClick={menu=false;startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))})
-                                DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
-                                if (!tab.home) DropdownMenuItem(text={Text("Recarregar")},onClick={menu=false;error="";browser.reload()})
+                                if (!tab.home && desktopUA != null) DropdownMenuItem(
+                                    text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
+                                    onClick={
+                                        menu=false
+                                        val wasLoading = pageLoading
+                                        tab.desktopMode = !tab.desktopMode
+                                        browser.settings.loadWithOverviewMode = tab.desktopMode
+                                        browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
+                                        if (!tab.home && !wasLoading && browser.url != null) browser.reload()
+                                    },
+                                )
+                                if (!tab.home) {
+                                    DropdownMenuItem(
+                                        text = { Text("Abrir Downloads") },
+                                        onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
+                                    )
+                                    validatedBrowserPage(tab.url)?.let { url ->
+                                        DropdownMenuItem(text={Text("Copiar endereço")},onClick={
+                                            menu=false
+                                            copyWebAddress(url)
+                                        })
+                                        DropdownMenuItem(text={Text("Compartilhar página")},onClick={
+                                            menu=false
+                                            shareWebAddress(url)
+                                        })
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                if(progress in 1..99 && !tab.home) LinearProgressIndicator(progress={progress/100f},modifier=Modifier.fillMaxWidth())
-                if(error.isNotBlank()) Text(error,Modifier.padding(8.dp),color=MaterialTheme.colorScheme.error)
+                Box(Modifier.fillMaxWidth().height(4.dp)) {
+                    if (progress in 1..99 && !tab.home) LinearProgressIndicator(
+                        progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (error.isNotBlank()) Text(
+                    error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                )
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator()
                 } else if(tab.home) BrowserStartPage(
                     search = homeSearch,
                     onSearchChange = { homeSearch = it },
-                    onSearch = { submitHomeSearch() },
+                    onSearch = { submitHomeSearch(); focusManager.clearFocus() },
                     recents = recents,
                     favorites = favorites,
                     onOpen = { url ->
-                        val destination = BrowserAddress.resolve(url)
+                        val destination = validatedBrowserPage(url)
                         if (destination != null) {
                             error = ""
                             homeSearch = ""
@@ -681,7 +1212,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
-                if(!keyboardVisible) {
+                if (!keyboardVisible) {
+                    HorizontalDivider()
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement=Arrangement.SpaceEvenly,
@@ -699,7 +1231,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Icons.Filled.ArrowBack,
                                 "Voltar página",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         IconButton(
@@ -711,18 +1242,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Icons.Filled.ArrowForward,
                                 "Avançar página",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         IconButton(
-                            onClick={captureTab();tab.home=true;address="";browser.onPause()},
+                            onClick={
+                                captureTab()
+                                val home = browserHomeUrl
+                                if (home == null) {
+                                    tab.home=true;address="";browser.onPause()
+                                } else {
+                                    tab.home=false;error="";address=home;browser.onResume()
+                                    if (browser.url != home) browser.loadUrl(home)
+                                }
+                            },
                             modifier=Modifier.size(48.dp),
                         ){
                             Icon(
                                 Icons.Outlined.Home,
                                 "Início do navegador",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         Surface(
@@ -730,32 +1268,41 @@ class DownloadBrowserActivity: ComponentActivity() {
                             modifier=Modifier.size(48.dp),
                             shape=CircleShape,
                             color=MaterialTheme.colorScheme.background,
-                            contentColor=Color.White,
+                            contentColor=MaterialTheme.colorScheme.onSurface,
                         ){
                             Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                                 Surface(
-                                    modifier=Modifier.size(24.dp),
-                                    shape=RoundedCornerShape(6.dp),
+                                    modifier=Modifier.size(32.dp),
+                                    shape=RoundedCornerShape(8.dp),
                                     color=MaterialTheme.colorScheme.background,
-                                    contentColor=Color.White,
-                                    border=BorderStroke(1.5.dp,Color.White),
+                                    contentColor=MaterialTheme.colorScheme.onSurface,
+                                    border=BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 ){
                                     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                                        Text("${tabs.size}",style=MaterialTheme.typography.labelSmall.copy(fontSize=9.sp))
+                                        Text(if (tabs.size > 99) "99+" else "${tabs.size}", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
                         }
                         IconButton(
-                            onClick={startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))},
-                            modifier=Modifier.size(48.dp),
-                        ){
-                            Icon(
-                                Icons.Filled.Download,
-                                "Downloads",
-                                modifier=Modifier.size(24.dp),
-                                tint=Color.White,
-                            )
+                            onClick = {
+                                if (tab.home) {
+                                    startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+                                } else if (pageLoading) {
+                                    manuallyStopped = true
+                                    browser.stopLoading()
+                                    pageLoading = false
+                                    progress = 0
+                                } else {
+                                    error = ""
+                                    browser.reload()
+                                }
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            val icon = if (tab.home) Icons.Filled.Download else if (pageLoading) Icons.Filled.Close else Icons.Filled.Refresh
+                            val label = if (tab.home) "Downloads" else if (pageLoading) "Parar carregamento" else "Atualizar página"
+                            Icon(icon, label)
                         }
                     }
                 }
@@ -763,25 +1310,71 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         val offer=pendingOffer
         if(offer!=null) key(offer.url,offer.filename) {
-            DownloadDialog(
+            var choosingReplacement by remember { mutableStateOf(false) }
+            var replacementChoice by remember { mutableStateOf<DownloadItem?>(null) }
+            var eligibleTasks by remember { mutableStateOf<List<DownloadItem>?>(null) }
+            var listError by remember { mutableStateOf(false) }
+            LaunchedEffect(choosingReplacement) {
+                if(choosingReplacement) {
+                    eligibleTasks=null
+                    listError=false
+                    try {
+                        eligibleTasks=withContext(Dispatchers.IO) {
+                            downloadStore.all().filter { BrowserLinkRenewalPolicy.canReplace(it.state) }
+                                .sortedByDescending { it.name.equals(offer.filename,true) }
+                        }
+                    } catch(c: CancellationException) { throw c }
+                    catch(_: Exception) { listError=true }
+                }
+            }
+            if(choosingReplacement) AlertDialog(
+                onDismissRequest={choosingReplacement=false},
+                title={Text("Escolher download existente")},
+                text={
+                    val ready=eligibleTasks
+                    when {
+                        listError -> Text("Não foi possível carregar os downloads.")
+                        ready==null -> CircularProgressIndicator()
+                        ready.isEmpty() -> Text("Nenhum download pausado ou com falha.")
+                        else -> LazyColumn(Modifier.heightIn(max=300.dp)) {
+                            items(ready,key={it.id}) { task ->
+                                TextButton(onClick={
+                                    replacementChoice=task
+                                    choosingReplacement=false
+                                },modifier=Modifier.fillMaxWidth()) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text(task.name,maxLines=2)
+                                        Text(DownloadState.labels[task.state].orEmpty(),
+                                            style=MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton={TextButton(onClick={choosingReplacement=false}){Text("Voltar")}},
+            ) else key(replacementChoice?.id) { DownloadDialog(
                 initialUrl=offer.url,
                 initialHeaders=offer.headers,
                 initialTitle=offer.title,
                 initialName=offer.filename,
-                editing=null,
+                editing=replacementChoice,
+                replaceWithInitialSource=replacementChoice!=null,
+                onChooseExisting=if(replacementChoice!=null) null else ({ choosingReplacement=true }),
                 busy=submitting,
                 submissionError=offerError,
                 onDismiss={ if(!submitting){pendingOffer=null;offerError=""} },
-                onSubmit={url,name,destination,_,_,headers,autoName,detected ->
+                onSubmit={url,name,destination,hash,hashType,headers,autoName,detected ->
                     if(!submitting) {
                         submitting=true
                         offerError=""
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    downloadStore.enqueue(
+                                    val task=replacementChoice
+                                    if(task==null) downloadStore.enqueue(
                                         url=url,name=name,destination=destination,
-                                        expectedHash="",hashType="SHA-256",headers=headers,
+                                        expectedHash=hash,hashType=hashType,headers=headers,
                                         automaticName=autoName,
                                         playerCapture=offer.capture?.evidence()?.takeIf {
                                             it.optString("url")==url
@@ -789,6 +1382,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         hlsHint=offer.hlsHint && url==offer.url,
                                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
                                     )
+                                    else downloadStore.updateSource(task.id,url,headers,hash,hashType,destination,
+                                        newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task)
                                     DownloadSnapshots.refresh(applicationContext)
                                 }
                                 DownloadScheduling.schedule(applicationContext)
@@ -796,7 +1391,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 pendingOffer=null
                                 Toast.makeText(this@DownloadBrowserActivity,
-                                    "Download adicionado à fila",Toast.LENGTH_SHORT).show()
+                                    if(replacementChoice==null) "Download adicionado à fila" else "Link atualizado na mesma tarefa",Toast.LENGTH_SHORT).show()
                             } catch(e: Exception) {
                                 offerError=e.message ?: "Não foi possível iniciar este download"
                             } finally { submitting=false }
@@ -806,31 +1401,34 @@ class DownloadBrowserActivity: ComponentActivity() {
                 hlsHint=offer.hlsHint,
                 initialKnownSize=offer.browserLength,
                 initialEstimatedSize=offer.providerEstimatedSize,
-            )
+                automaticSizeProbe=false,
+            ) }
         }
         if(showMedia) AlertDialog(
             onDismissRequest={showMedia=false},
-            title={Text("Fontes e qualidades disponíveis")},
+            title={Text("Downloads detectados")},
             text={
                 if(candidates.isEmpty()) {
                     if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
                         Spacer(Modifier.width(12.dp))
                         Text("Buscando qualidades disponíveis…")
-                    } else Text("Não foi possível identificar as resoluções. Toque novamente no botão de download para tentar outra consulta.")
+                    } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
                 } else LazyColumn {
                     items(candidates,key={it.url}) { item ->
                         val supported=true // DASH VOD now uses Media3 MP4 export when supported
                         val formatLabel=when(item.format) {
                             "hls" -> "HLS"
                             "dash" -> "DASH"
+                            "audio" -> "Áudio"
+                            "file" -> "Arquivo"
                             else -> "Vídeo"
                         }
                         TextButton(
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null &&
+                                if(item.capture==null && !item.confirmedResponse && item.format!="file" &&
                                     DownloadSourceSelection.clearlyPage(item.url)) {
                                     // Follow the page inside the authorized WebView,
                                     // then rediscover the actual media used by the player.
@@ -839,11 +1437,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         "Página intermediária: abra o player para encontrar o arquivo",
                                         Toast.LENGTH_LONG).show()
                                 } else {
-                                    offer(item.url,browser.settings.userAgentString,null,
+                                    offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
                                         when(item.format) {
                                             "hls" -> "application/vnd.apple.mpegurl"
                                             "dash" -> "application/dash+xml"
-                                            else -> null
+                                            else -> item.mimeHint.takeIf {it.isNotBlank()}
                                         },
                                         title,item.page,item.capture,
                                         providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
@@ -855,13 +1453,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val mediaKind=DownloadSourceSelection.kind(item.url)
                                 val sourceLabel=when {
                                     item.capture!=null -> "Player confirmado"
+                                    item.confirmedResponse -> "Identificado na resposta"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                     mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
                                         "Página intermediária"
                                     else -> "Fonte encontrada"
                                 }
-                                Text("${item.quality} • $formatLabel • $sourceLabel",
+                                val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
+                                Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
                                     maxLines=2)
+                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                    val displayName=DownloadResourceIdentity.bestName(
+                                        item.disposition.takeIf {it.isNotBlank()}, item.url,
+                                        item.mimeHint.takeIf {it.isNotBlank()},
+                                    ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
+                                    if(displayName.isNotBlank()) Text(displayName, maxLines=1,
+                                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        style=MaterialTheme.typography.bodySmall)
+                                }
                                 if(!supported) Text(
                                     if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
                                     else "DASH ainda não é compatível com o downloader",
@@ -942,4 +1551,14 @@ class DownloadBrowserActivity: ComponentActivity() {
             return listOf(".mp4",".mkv",".webm",".m4v",".mov",".avi",".ts",".m2ts",".flv",".wmv",".3gp",".m3u8",".mpd").any {path.endsWith(it)}
         }
     }
+}
+
+@Composable
+private fun BrowserMenuLabel(title: String) {
+    Text(
+        title,
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

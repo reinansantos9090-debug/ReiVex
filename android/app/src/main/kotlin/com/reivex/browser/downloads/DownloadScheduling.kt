@@ -25,7 +25,24 @@ object DownloadScheduling {
         WorkManager.getInstance(context).cancelUniqueWork("reivex.native-downloads").result.get()
         schedule(context)
     }
-    suspend fun schedule(context: Context, userInitiated: Boolean = true) {
+    suspend fun schedule(context: Context, userInitiated: Boolean = true, ensureSuccessor: Boolean = false) {
+        val store = DownloadStore(context)
+        store.ready()
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val manager = WorkManager.getInstance(context)
+            store.all().filter { it.state in DownloadState.pending }.forEach { item ->
+                val at = item.json.optLong("earliestStart")
+                if (at > now) {
+                    val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
+                        .setInputData(workDataOf("id" to item.id, "at" to at))
+                        .setInitialDelay(at - now, TimeUnit.MILLISECONDS)
+                        .build()
+                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$at", ExistingWorkPolicy.KEEP, wake)
+                        .result.get()
+                }
+            }
+        }
         val wifi=ReiVexPreferences(context).getPreference("downloads.wifi_only","false")=="true"
         var uidt=hasUserJob(context)
         if(Build.VERSION.SDK_INT>=34 && userInitiated && !uidt) {
@@ -42,7 +59,7 @@ object DownloadScheduling {
         // A successor closes the enqueue-versus-runner-finish race. A KEEP-only queue can
         // strand a new download when a previous worker is just returning success.
         WorkManager.getInstance(context).enqueueUniqueWork("reivex.native-downloads",
-            if(userInitiated) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,request)
+            if(userInitiated || ensureSuccessor) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,request)
     }
 
     // The active small icon is a monochrome version of the official ReiVex R.
@@ -246,6 +263,30 @@ class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWo
         } catch(cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { Result.retry() }
         finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
+    }
+}
+
+@androidx.annotation.Keep
+class DownloadScheduledWake(context: Context, parameters: WorkerParameters): CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        return try {
+            val id = inputData.getString("id") ?: return Result.success()
+            val at = inputData.getLong("at", -1L)
+            val item = withContext(Dispatchers.IO) {
+                DownloadStore(applicationContext).get(id)
+            } ?: return Result.success()
+            if (item.state !in DownloadState.pending || item.json.optLong("earliestStart") != at) {
+                return Result.success()
+            }
+            // A manual system clock change can make Android's elapsed-time wake early.
+            if (System.currentTimeMillis() < at) return Result.retry()
+            DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
     }
 }
 

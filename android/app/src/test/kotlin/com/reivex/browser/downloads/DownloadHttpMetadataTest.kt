@@ -17,9 +17,10 @@ class DownloadHttpMetadataTest {
                         socket.soTimeout=8000
                         val reader=socket.getInputStream().bufferedReader()
                         val request=reader.readLine().orEmpty()
-                        var line=reader.readLine()
-                        while(!line.isNullOrEmpty())line=reader.readLine()
-                        val response=reply(request)
+                        val range=generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }
+                            .toList().firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                            ?.substringAfter(':')?.trim()
+                        val response=reply(request + (range?.let { "|$it" } ?: ""))
                         socket.getOutputStream().write(response.toByteArray(Charsets.ISO_8859_1))
                         socket.getOutputStream().flush()
                     }
@@ -32,11 +33,21 @@ class DownloadHttpMetadataTest {
 
     @Test fun headRejectedThenRangeReturnsExactSizeAndFriendlyName() {
         withServer(listOf(
-            { _ -> "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
-            { _ -> "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/146800640\r\n" +
+            { req ->
+                assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-"))
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            },
+            { req ->
+                assertTrue(req.startsWith("HEAD ") && '|' !in req)
+                "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            },
+            { req ->
+                assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-0"))
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/146800640\r\n" +
                 "Content-Length: 1\r\nContent-Type: video/mp4\r\n" +
                 "Content-Disposition: attachment; filename*=UTF-8''Solo%20Leveling%20-%20Episodio%2001.mp4\r\n" +
-                "Connection: close\r\n\r\nX" },
+                "Connection: close\r\n\r\nX"
+            },
         )) {url ->
             val result=runBlocking {DownloadSizeProbe.inspect(url,emptyMap())}
             assertEquals(146800640L,result.bytes)
@@ -47,10 +58,20 @@ class DownloadHttpMetadataTest {
 
     @Test fun rejectingHeadAndRangeFallsBackToPlainGetWithoutDownloadingBody() {
         withServer(listOf(
-            { _ -> "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
-            { _ -> "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
             { req ->
-                assertTrue(req.startsWith("GET "))
+                assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-"))
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            },
+            { req ->
+                assertTrue(req.startsWith("HEAD ") && '|' !in req)
+                "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            },
+            { req ->
+                assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-0"))
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            },
+            { req ->
+                assertTrue(req.startsWith("GET ") && '|' !in req)
                 "HTTP/1.1 200 OK\r\nContent-Length: 146800640\r\nContent-Type: video/mp4\r\n" +
                     "Content-Disposition: attachment; filename=\"Episodio 01.mp4\"\r\nConnection: close\r\n\r\n"
             },
