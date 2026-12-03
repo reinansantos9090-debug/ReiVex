@@ -39,6 +39,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+          # Persist Gradle dependencies and task outputs on this repository's PRs.
+          # Forks may restore but never write caches. A PR cache stays in its merge ref.
+          cache-read-only: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || (github.event_name != 'pull_request' && github.ref_name != github.event.repository.default_branch) }}
+
+      # Robolectric fetches these public SDKs into Maven's local repository, not Gradle's.
+      - name: Cache Robolectric Android SDKs
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: reivex-robolectric-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/app/build.gradle.kts') }}
 
       - name: Select ReiVex APK signing mode
         id: signing_mode
