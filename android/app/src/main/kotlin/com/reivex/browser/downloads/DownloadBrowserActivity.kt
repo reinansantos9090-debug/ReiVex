@@ -1404,11 +1404,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         .fromSharedMetadata(item.quality)?.bytes,
                                     responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
                             },
-                                        title,item.page,item.capture,
-                                        providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
-                                            .fromSharedMetadata(item.quality)?.bytes)
-                                }
-                            },
                         ) {
                             Column(Modifier.fillMaxWidth()) {
                                 val mediaKind=DownloadSourceSelection.kind(item.url)
