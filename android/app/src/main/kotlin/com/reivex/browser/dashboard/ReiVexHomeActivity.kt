@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
@@ -81,6 +82,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     BROWSER("Navegador", Icons.Filled.Language),
     FILES("Arquivos", Icons.Filled.FolderOpen),
     TRANSFER("Fila", Icons.Filled.Speed),
+    SCHEDULED("Agendados", Icons.Filled.Schedule),
     BATCH("Importar links", Icons.Filled.PlaylistAdd),
     INTEGRITY("Integridade", Icons.Filled.Verified),
     LINK_CHECK("Checar link", Icons.Filled.Link),
@@ -108,8 +110,11 @@ private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOA
 internal fun visibleDownloadRoute(route: Destination): Destination =
     if (route in retiredRoutes) Destination.HOME else route
 
-internal fun selectedPrimaryRoute(route: Destination): Destination = when (visibleDownloadRoute(route)) {
-    Destination.HOME, Destination.DOWNLOADS -> Destination.DOWNLOADS
+internal fun selectedPrimaryRoute(route: Destination): Destination? = when (visibleDownloadRoute(route)) {
+    // The overview is not the Downloads tab. Keeping the tab unselected here
+    // exposes its actual open action to accessibility services.
+    Destination.HOME -> null
+    Destination.DOWNLOADS -> Destination.DOWNLOADS
     Destination.BROWSER, Destination.FILES, Destination.TRANSFER -> route
     else -> Destination.MORE
 }
@@ -117,7 +122,7 @@ internal fun selectedPrimaryRoute(route: Destination): Destination = when (visib
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
-        Destination.ACTIVITY, Destination.TRANSFER, Destination.BATCH, Destination.INTEGRITY,
+        Destination.ACTIVITY, Destination.TRANSFER, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
         Destination.LINK_CHECK, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
         else -> Destination.HOME
     }
@@ -140,7 +145,7 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
             Destination.BROWSER -> openBrowser()
             Destination.FILES -> openFiles()
             else -> {
-                toolParent = if (next in setOf(Destination.TRANSFER, Destination.ACTIVITY, Destination.BATCH,
+                toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
                         Destination.INTEGRITY, Destination.LINK_CHECK, Destination.SETTINGS)) destination else null
                 savedDestination = next
             }
@@ -172,6 +177,7 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
                                 Destination.HOME -> DownloadFocusHub(go = ::route)
                                 Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
                                 Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
+                                Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
                                 Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                                 Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
                                 Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
@@ -241,6 +247,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
     title = "Ferramentas",
     subtitle = "Cada tarefa abre em sua própria tela",
     tools = listOf(
+        Destination.SCHEDULED to "Consulte os próximos downloads agendados",
         Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
         Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",

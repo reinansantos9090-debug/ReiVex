@@ -14,6 +14,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
@@ -34,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
+import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -44,7 +49,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class SettingsPage { OVERVIEW, DOWNLOADS, STORAGE, PRIVACY, ABOUT }
+private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
+    OVERVIEW,
+    TRANSFERS(DownloadSettingsPage.TRANSFERS),
+    NETWORK(DownloadSettingsPage.NETWORK),
+    DESTINATION(DownloadSettingsPage.DESTINATION),
+    LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
+    BROWSER(DownloadSettingsPage.BROWSER),
+    STORAGE, PRIVACY, ABOUT,
+}
 
 @Composable
 internal fun PlatformSettingsScreen(
@@ -56,8 +69,7 @@ internal fun PlatformSettingsScreen(
     val overviewScroll = rememberScrollState()
     fun back() { if (page == SettingsPage.OVERVIEW) onBack() else page = SettingsPage.OVERVIEW }
     BackHandler(enabled = page != SettingsPage.OVERVIEW) { back() }
-    when (page) {
-        SettingsPage.DOWNLOADS -> DownloadSettingsScreen(onBack = ::back)
+    when (val destination = page) {
         SettingsPage.STORAGE -> StorageSettings(::back)
         SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
         SettingsPage.ABOUT -> AboutSettings(::back)
@@ -65,12 +77,31 @@ internal fun PlatformSettingsScreen(
             val context = LocalContext.current
             var failure by rememberSaveable { mutableStateOf<String?>(null) }
             SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
-                VexSectionLabel("Transferências e navegação")
-                SettingsRow(Icons.Filled.Download, "Downloads e navegador", "Pastas, transferências, filtros e perfis de download.") {
-                    page = SettingsPage.DOWNLOADS
+                fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
+                fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
+                VexSectionLabel("Downloads")
+                SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
+                    page = SettingsPage.TRANSFERS
                 }
+                SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
+                    page = SettingsPage.NETWORK
+                }
+                SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
+                    page = SettingsPage.DESTINATION
+                }
+                SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
+                    page = SettingsPage.LINK_PROFILE
+                }
+                VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
+                    page = SettingsPage.BROWSER
+                }
+                SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
+                    page = SettingsPage.PRIVACY
+                }
+                SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
+                VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
                 SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
-                VexSectionLabel("Dados e dispositivo", modifier = Modifier.padding(top = 16.dp))
                 SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
                     val uri = Uri.parse("package:${context.packageName}")
                     val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -83,16 +114,12 @@ internal fun PlatformSettingsScreen(
                 SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
                     page = SettingsPage.STORAGE
                 }
-                SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
-                    page = SettingsPage.PRIVACY
-                }
-                SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
-                VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
                 SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
                     page = SettingsPage.ABOUT
                 }
             }
         }
+        else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
     }
 }
 

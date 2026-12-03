@@ -101,7 +101,7 @@ private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
 }
 
 @Composable
-internal fun TransferCenterScreen(onBack: () -> Unit) {
+internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
     val store = remember(app) { DownloadStore(app) }
@@ -109,8 +109,15 @@ internal fun TransferCenterScreen(onBack: () -> Unit) {
     val snapshot by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var retryClock by remember { mutableLongStateOf(0L) }
     val view = remember(snapshot, retryClock) { queueView(snapshot, System.currentTimeMillis()) }
-    LaunchedEffect(view.nextActionAt, retryClock) {
-        view.nextActionAt?.let { at ->
+    val scheduledRows = remember(view, scheduledOnly) {
+        if (!scheduledOnly) emptyList() else view.entries.mapNotNull { entry ->
+            scheduledTransferStart(entry.item.state, entry.item.json.optLong("earliestStart"), view.sampledAt)
+                ?.let { at -> at to entry }
+        }.sortedBy { it.first }
+    }
+    val nextChange = listOfNotNull(view.nextActionAt, scheduledRows.firstOrNull()?.first).minOrNull()
+    LaunchedEffect(nextChange, retryClock) {
+        nextChange?.let { at ->
             // Only the nearest control becoming available needs a UI wake. No storage read.
             delay((at - System.currentTimeMillis()).coerceAtLeast(1L))
             retryClock = System.currentTimeMillis()
@@ -206,12 +213,12 @@ internal fun TransferCenterScreen(onBack: () -> Unit) {
     BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Central da fila",
+        VexScreenHeader(if (scheduledOnly) "Downloads agendados" else "Central da fila",
             onBack = if (busy) null else onBack) {
             IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
                 Icon(Icons.Default.Refresh, "Atualizar fila")
             }
-            Box {
+            if (!scheduledOnly) Box {
                 IconButton(onClick = { showMenu = true }, enabled = loaded && !loadFailed && !loading && !busy) {
                     Icon(Icons.Default.MoreVert, "Ações em lote")
                 }
@@ -251,13 +258,24 @@ internal fun TransferCenterScreen(onBack: () -> Unit) {
             }
             if (loaded) {
                 item("summary") {
-                    TransferQueueSummary(context, view, filter, change = { filter = it })
+                    if (scheduledOnly) {
+                        VexSectionLabel("Próximos horários",
+                            "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.")
+                    } else {
+                        TransferQueueSummary(context, view, filter, change = { filter = it })
+                    }
                 }
-                val rows = view.entries.filter { filter == null || it.bucket == filter }
+                val rows = if (scheduledOnly) scheduledRows.map { it.second }
+                    else view.entries.filter { filter == null || it.bucket == filter }
                 if (rows.isEmpty()) item("empty") {
-                    VexEmptyState(if (filter == null) "Nenhum download na fila" else "Nenhum item neste estado",
-                        if (filter == null) "Downloads concluídos e cancelados ficam no histórico de Downloads."
-                        else "Selecione outro filtro para ver mais itens.")
+                    if (scheduledOnly) {
+                        VexEmptyState("Nenhum download agendado",
+                            "Para definir ou alterar um horário, abra o menu do item em Downloads e escolha Agendar início.")
+                    } else {
+                        VexEmptyState(if (filter == null) "Nenhum download na fila" else "Nenhum item neste estado",
+                            if (filter == null) "Downloads concluídos e cancelados ficam no histórico de Downloads."
+                            else "Selecione outro filtro para ver mais itens.")
+                    }
                 }
                 items(rows, key = { "transfer:${it.item.id}" }) { entry ->
                     TransferQueueCard(context, entry, view.sampledAt, loaded && !loadFailed && !loading && !busy) { action ->

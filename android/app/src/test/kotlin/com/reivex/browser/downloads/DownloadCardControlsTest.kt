@@ -1,0 +1,39 @@
+package com.reivex.browser.downloads
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DownloadCardControlsTest {
+    @Test
+    fun `primary action keeps the existing download commands for each state`() {
+        assertEquals(DownloadCardAction.OPEN, downloadCardAction("COMPLETE"))
+        (DownloadState.pending - "SAVING").forEach { state ->
+            assertEquals(DownloadCardAction.PAUSE, downloadCardAction(state))
+        }
+        assertEquals(DownloadCardAction.RESUME, downloadCardAction("PAUSED"))
+        assertEquals(DownloadCardAction.RESUME, downloadCardAction("ERROR"))
+        assertEquals(DownloadCardAction.RESTART, downloadCardAction("CORRUPT"))
+        assertNull(downloadCardAction("CANCELLED"))
+        assertNull(downloadCardAction("SAVING"))
+        assertNull(downloadCardAction("UNKNOWN"))
+    }
+
+    @Test
+    fun `active transfer with measured data draws a determinate bar`() {
+        assertEquals(DownloadCardProgress.Fraction(0f), downloadCardProgress("DOWNLOADING", 0))
+        assertEquals(DownloadCardProgress.Fraction(0.42f), downloadCardProgress("DOWNLOADING", 42))
+        assertEquals(DownloadCardProgress.Fraction(0.92f), downloadCardProgress("PAUSED", 92))
+    }
+
+    @Test
+    fun `unknown transfer length is indeterminate only while processing`() {
+        assertEquals(DownloadCardProgress.Indeterminate, downloadCardProgress("DOWNLOADING", null))
+        assertEquals(DownloadCardProgress.Indeterminate, downloadCardProgress("DOWNLOADING", 100))
+        assertEquals(DownloadCardProgress.Indeterminate, downloadCardProgress("VERIFYING", null))
+        assertEquals(DownloadCardProgress.Indeterminate, downloadCardProgress("SAVING", 100))
+        assertEquals(DownloadCardProgress.Hidden, downloadCardProgress("PAUSED", null))
+        assertEquals(DownloadCardProgress.Hidden, downloadCardProgress("WAITING", 45))
+        assertEquals(DownloadCardProgress.Hidden, downloadCardProgress("COMPLETE", 100))
+    }
+}

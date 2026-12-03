@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -451,6 +450,7 @@ onBack: (() -> Unit)? = null) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (initialized && visible.isEmpty()) item {
                     VexEmptyState(
@@ -461,78 +461,40 @@ onBack: (() -> Unit)? = null) {
                 }
                 items(visible, key = { it.id }) { item ->
                     var menu by remember(item.id) { mutableStateOf(false) }
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                                // This is a general-purpose download manager, not an
-                                // episode-only list. Show the same exact filename as
-                                // the notification, including its real extension.
-                                Text(item.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val received=Formatter.formatFileSize(context,item.bytes)
-                                val displayTotal=downloadDisplaySize(item)
-                                val hlsCount=item.json.optInt("hlsCount")
-                                val total=if(displayTotal!=null) {
-                                    (if(displayTotal.exact)"" else "≈ ")+
-                                        Formatter.formatFileSize(context,if(displayTotal.exact)displayTotal.bytes
-                                            else DownloadSizeIntelligence.roundedForDisplay(displayTotal.bytes))
-                                } else "tamanho a confirmar"
-                                val parts=if(item.total<=0 && hlsCount>0)
-                                    " • ${item.json.optInt("hlsIndex")} / $hlsCount partes"
-                                else ""
-                                val subtitle=when {
-                                    item.state=="QUEUED" && item.bytes==0L -> "Na fila • $total"
-                                    item.state=="WAITING" && item.bytes==0L -> "0 B • $total"
-                                    else -> "$received / $total$parts"
+                    val name = item.name
+                    val state = item.state
+                    val mime = item.mime
+                    val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
+                    val primary = downloadCardAction(state)
+                    val percent = downloadPercent(item)
+                    val progress = remember(state, percent) { downloadCardProgress(state, percent) }
+                    DownloadFileCard(
+                        name = name,
+                        category = fileCategory,
+                        progress = progress,
+                        primaryAction = if (primary == null) null else ({
+                            when (primary) {
+                                DownloadCardAction.OPEN -> DownloadCardPrimaryAction(onClick = { useCompletedFile(item, false) }) {
+                                    Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
+                                        contentDescription = "Abrir arquivo concluído", modifier = Modifier.size(24.dp))
                                 }
-                                val rate = item.json.optLong("speed").takeIf { item.state == "DOWNLOADING" && it > 0 }
-                                val eta = rate?.takeIf { item.total > item.bytes }?.let { speed ->
-                                    val seconds = (item.total - item.bytes) / speed
-                                    android.text.format.DateUtils.formatElapsedTime(seconds)
-                                }
-                                val progressLabel = if (rate == null) subtitle else "$subtitle • ${Formatter.formatFileSize(context, rate)}/s"
-                                Text(progressLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val earliest = item.json.optLong("earliestStart")
-                                if (earliest > System.currentTimeMillis() && item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
-                                    val date = java.util.Date(earliest)
-                                    Text("Não antes de ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
-                                        style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (item.json.optInt("priority") > 0 && item.state in setOf("QUEUED", "WAITING", "PAUSED"))
-                                    Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
-                                if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val stateLabel = DownloadState.labels[item.state].orEmpty()
-                                val stateDetail = item.json.optString("message")
-                                    .takeIf { item.state in setOf("ERROR", "CORRUPT", "PAUSED", "WAITING", "CANCELLED") }
-                                    .orEmpty().ifBlank { stateLabel }
-                                if (stateDetail.isNotBlank() && !(item.state == "QUEUED" && item.bytes == 0L)) {
-                                    Text(stateDetail, style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                                }
-                            }
-                            when {
-                                item.state == "COMPLETE" -> IconButton(onClick = { useCompletedFile(item, false) }) {
-                                    Icon(painterResource(R.drawable.ic_reivex_download_complete_circle), "Abrir arquivo concluído",
-                                        modifier = Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                item.state in DownloadState.pending && item.state != "SAVING" -> IconButton(onClick = { action(item, "pause") }) {
+                                DownloadCardAction.PAUSE -> DownloadCardPrimaryAction(onClick = { action(item, "pause") }) {
                                     Icon(Icons.Filled.Pause, "Pausar download")
                                 }
-                                item.state in setOf("PAUSED", "ERROR") -> IconButton(onClick = { action(item, "resume") }) {
+                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }) {
                                     Icon(Icons.Filled.PlayArrow, "Retomar download")
                                 }
-                                item.state == "CORRUPT" -> IconButton(onClick = { action(item, "restart") }) {
+                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }) {
                                     Icon(Icons.Filled.Refresh, "Baixar novamente")
                                 }
                             }
-                            if (item.state !in setOf("SAVING", "CANCELLED")) Box {
-                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${item.name}") }
+                        }),
+                        menu = if (state == "SAVING" || state == "CANCELLED") null else ({
+                            Box {
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
-                                        DropdownMenuItem(text = { Text("Definir início mais cedo") },
+                                        DropdownMenuItem(text = { Text("Agendar início") },
                                             onClick = { menu = false; pickEarliest(item) })
                                         if (item.json.optLong("earliestStart") > System.currentTimeMillis())
                                             DropdownMenuItem(text = { Text("Remover agendamento") },
@@ -578,15 +540,60 @@ onBack: (() -> Unit)? = null) {
                                     if(item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
                                 }
                             }
+                        }),
+                    ) {
+                        val stateLabel = DownloadState.labels[state] ?: state
+                        val stateColor = when (state) {
+                            "ERROR", "CORRUPT" -> MaterialTheme.colorScheme.error
+                            "DOWNLOADING" -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
                         }
-                        val percent = downloadPercent(item)
-                        if (item.state in setOf("DOWNLOADING", "PAUSED") && percent != null && percent in 0..99) {
-                            LinearProgressIndicator(progress = { percent.coerceIn(0, 100) / 100f },
-                                modifier = Modifier.fillMaxWidth())
-                        } else if (item.state in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        val percentLabel = percent?.takeIf { progress is DownloadCardProgress.Fraction }
+                        Text(
+                            text = if (percentLabel != null) "$stateLabel · $percentLabel%" else stateLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = stateColor,
+                        )
+
+                        val received = Formatter.formatFileSize(context, item.bytes)
+                        val displayTotal = downloadDisplaySize(item)
+                        val hlsCount = item.json.optInt("hlsCount")
+                        val total = if (displayTotal != null) {
+                            (if (displayTotal.exact) "" else "≈ ") +
+                                Formatter.formatFileSize(context, if (displayTotal.exact) displayTotal.bytes
+                                    else DownloadSizeIntelligence.roundedForDisplay(displayTotal.bytes))
+                        } else "tamanho a confirmar"
+                        val parts = if (item.total <= 0 && hlsCount > 0)
+                            " · ${item.json.optInt("hlsIndex")} / $hlsCount partes" else ""
+                        val metadata = when {
+                            state == "COMPLETE" && item.bytes > 0L -> received
+                            state == "COMPLETE" || (state == "QUEUED" && item.bytes == 0L) -> total
+                            else -> "$received / $total$parts"
                         }
-                        HorizontalDivider(Modifier.padding(top = 8.dp))
+                        val rate = item.json.optLong("speed").takeIf { state == "DOWNLOADING" && it > 0 }
+                        val eta = rate?.takeIf { item.total > item.bytes }?.let { speed ->
+                            android.text.format.DateUtils.formatElapsedTime((item.total - item.bytes) / speed)
+                        }
+                        val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
+                        Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val earliest = item.json.optLong("earliestStart")
+                        val canSchedule = state == "QUEUED" || state == "WAITING" || state == "PAUSED"
+                        if (earliest > System.currentTimeMillis() && canSchedule) {
+                            val date = java.util.Date(earliest)
+                            Text("Não antes de ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (item.json.optInt("priority") > 0 && canSchedule)
+                            Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
+                        if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val reason = item.json.optString("message")
+                            .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
+                            .orEmpty()
+                        if (reason.isNotBlank() && reason != stateLabel) {
+                            Text(reason, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                        }
                     }
                 }
             }
@@ -788,6 +795,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
         LazyColumn(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "tools") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -860,43 +868,45 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
             }
             if (initialized) items(visible, key = { "file:${it.item.id}" }) { file ->
                 var menu by remember { mutableStateOf(false) }
-                ListItem(
-                    headlineContent = { Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        val size = file.bytes?.let { Formatter.formatFileSize(context, it) } ?: "Tamanho não registrado"
-                        Text(listOfNotNull(file.category.label, size, file.location).joinToString(" · "))
-                    },
-                    trailingContent = {
-                        Row {
-                            IconButton(onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
+                DownloadFileCard(
+                    name = file.name,
+                    category = file.category,
+                    primaryAction = {
+                        DownloadCardPrimaryAction(
+                            onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
                                 launchCompletedFile(context, file.item, false)
-                            } }, enabled = busyId == null) {
-                                Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
-                                    contentDescription = "Abrir arquivo", modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.primary)
+                            } },
+                            enabled = busyId == null,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
+                                contentDescription = "Abrir arquivo", modifier = Modifier.size(24.dp))
+                        }
+                    },
+                    menu = {
+                        Box {
+                            IconButton(onClick = { menu = true }, enabled = busyId == null) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
                             }
-                            Box {
-                                IconButton(onClick = { menu = true }, enabled = busyId == null) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
-                                }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Compartilhar arquivo") },
-                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
-                                        onClick = {
-                                            menu = false
-                                            perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
-                                        })
-                                    DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Compartilhar arquivo") },
+                                    leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                    onClick = {
                                         menu = false
-                                        confirmRemovalId = file.item.id
+                                        perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
                                     })
-                                }
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                    menu = false
+                                    confirmRemovalId = file.item.id
+                                })
                             }
                         }
                     },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                )
-                HorizontalDivider()
+                ) {
+                    Text("Concluído", style = MaterialTheme.typography.labelLarge)
+                    val size = file.bytes?.let { Formatter.formatFileSize(context, it) } ?: "Tamanho não registrado"
+                    Text(listOfNotNull(file.category.label, size, file.location).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

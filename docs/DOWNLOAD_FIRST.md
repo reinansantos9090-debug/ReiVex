@@ -58,3 +58,18 @@ Os testes de **Checar link** usam HTTP local com respostas controladas para
 verificar que a consulta não manda credenciais, não segue redirecionamentos e
 não presume retomada quando o servidor ignora o intervalo. Isso não mede
 desempenho em redes reais nem substitui a validação no Galaxy A15.
+
+## Cartões, configurações e agendamentos
+
+- [Cartão de fila do Download Navi](https://github.com/TachibanaGeneralLaboratories/download-navi/blob/master/app/src/main/res/layout/item_download_list_queue.xml)
+  e [item do AB Download Manager para Android](https://github.com/amir1376/ab-download-manager/blob/master/android/app/src/main/kotlin/com/abdownloadmanager/android/pages/home/RenderDownloadItem.kt):
+  o ReiVex usa cartões Compose próprios, com ícones por tipo, status, progresso
+  quando aplicável, ação principal e menu. Não carrega miniaturas externas.
+- [Categorias do Download Navi](https://github.com/TachibanaGeneralLaboratories/download-navi/blob/master/app/src/main/java/com/tachibana/downloader/ui/settings/SettingsFragment.java)
+  e [preferências de rede do Seal](https://github.com/JunkFood02/Seal/blob/main/app/src/main/java/com/junkfood/seal/ui/page/settings/network/NetworkPreferences.kt):
+  agrupamos opções existentes por tarefa em telas distintas, mantendo os
+  mesmos valores, armazenamento e controles. Nenhum código ou asset foi copiado.
+- **Agendados** tem tela própria e mostra, por horário, os downloads com
+  início futuro definido pelo usuário. Não mistura retentativas automáticas
+  com agendamentos e não muda as condições de rede ou a lógica de execução.
+  O horário pode ser alterado no menu do item em Downloads.

@@ -27,11 +27,13 @@ MARKERS = {
     "ferramentas": ("Ferramentas", "Controles e utilitários de download"),
     "arquivos": ("Downloads concluídos", "Nenhum arquivo concluído"),
     "fila": ("Central da fila",),
+    "agendados": ("Downloads agendados", "Próximos horários"),
     "integridade": ("Integridade", "Verificar integridade", "Verificar arquivo"),
     "link": ("Checar link", "Diagnóstico do link", "Verificar link"),
     "lote": ("Downloads em lote", "Abrir TXT", "Revisar lote"),
     "atividades": ("Buscar atividade", "Nenhuma atividade"),
-    "configuracoes": ("Transferências e navegação", "Downloads e navegador", "Armazenamento"),
+    "configuracoes": ("Configurações", "Fila e transferências", "Pasta padrão"),
+    "rede": ("Somente redes sem medição", "Limite global de velocidade"),
 }
 
 
@@ -244,11 +246,16 @@ def profile(out, name, *, small, reduced):
         (9, "Checar link", "link"),
         (10, "Atividades", "atividades"),
         (11, "Configurações", "configuracoes"),
+        (12, "Agendados", "agendados"),
     ):
         tap(label)
         capture_screen(folder, number, route, HOME)
         if route == "configuracoes":
             verify_no_retired_entries()
+            tap("Rede e limites")
+            capture_screen(folder, 13, "rede", HOME)
+            back()
+            wait_screen("configuracoes", HOME)
         back()
         wait_screen("ferramentas", HOME)
     return_to_home()

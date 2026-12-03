@@ -20,6 +20,17 @@ class TransferCenterPolicyTest {
         assertNull(TransferBucket.from("CANCELLED", 0))
     }
 
+    @Test fun schedulesListOnlyFutureUserSchedulesForItemsStillInTheQueue() {
+        for (state in listOf("QUEUED", "WAITING", "PAUSED")) {
+            assertEquals(300L, scheduledTransferStart(state, 300, 100))
+            assertNull(scheduledTransferStart(state, 100, 100))
+            assertNull(scheduledTransferStart(state, 0, 100))
+        }
+        for (state in listOf("ERROR", "CORRUPT", "COMPLETE", "CANCELLED", "DOWNLOADING", "VERIFYING", "SAVING")) {
+            assertNull(scheduledTransferStart(state, 300, 100))
+        }
+    }
+
     @Test fun protectsPriorAutomaticRetryDeadlinesWithoutBlockingOrdinaryErrors() {
         assertEquals(300L, transferRetryGuardUntil("PAUSED", 300L, -1))
         assertEquals(300L, transferRetryGuardUntil("ERROR", 300L, 429))

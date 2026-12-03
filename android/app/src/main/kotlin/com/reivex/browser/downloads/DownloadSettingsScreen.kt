@@ -1,18 +1,28 @@
 package com.reivex.browser.downloads
 
 import android.content.ActivityNotFoundException
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -20,221 +30,498 @@ import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-@OptIn(ExperimentalLayoutApi::class)
+internal enum class DownloadSettingsPage(val title: String, val summary: String) {
+    TRANSFERS("Fila e transferências", "Downloads simultâneos, novas tentativas, partes e buffer."),
+    NETWORK("Rede e limites", "Conexões sem medição e limite global de velocidade."),
+    DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
+    LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
+    BROWSER("Bloqueio de anúncios", "Nível de proteção e atualização das listas do navegador."),
+}
+
+/** Entry from the browser's own menu; download preferences live in central Settings. */
 @Composable
-fun DownloadSettingsScreen(onBack: ()->Unit) {
-    val context=LocalContext.current
-    val scope=rememberCoroutineScope()
-    val store=remember { DownloadStore(context) }
-    val prefs=remember { ReiVexPreferences(context) }
-    var adMode by remember {mutableStateOf("balanced")}
-    var filterStatus by remember {mutableStateOf(BrowserAdBlock.status)}
-    var filterBusy by remember {mutableStateOf(false)}
-    var adPicker by remember {mutableStateOf(false)}
-    var parallel by remember { mutableIntStateOf(2) }
-    var buffer by remember { mutableIntStateOf(256) }
-    var connections by remember { mutableIntStateOf(4) }
-    var rate by remember { mutableStateOf("0") }
-    var retryLimit by remember { mutableStateOf("0") }
-    var wifi by remember { mutableStateOf(false) }
+fun DownloadSettingsScreen(onBack: () -> Unit) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        DownloadSettingsScreen(DownloadSettingsPage.BROWSER, onBack)
+    }
+}
+
+@Composable
+internal fun DownloadSettingsScreen(page: DownloadSettingsPage, onBack: () -> Unit) {
+    when (page) {
+        DownloadSettingsPage.TRANSFERS, DownloadSettingsPage.NETWORK -> TransferSettings(page, onBack)
+        DownloadSettingsPage.DESTINATION -> DestinationSettings(onBack)
+        DownloadSettingsPage.LINK_PROFILE -> LinkProfileSettings(onBack)
+        DownloadSettingsPage.BROWSER -> BrowserFilterSettings(onBack)
+    }
+}
+
+@Composable
+private fun DownloadSettingsLayout(
+    page: DownloadSettingsPage,
+    onBack: () -> Unit,
+    busy: Boolean = false,
+    error: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        VexScreenHeader(page.title, page.summary, onBack)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Column(
+            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            content()
+        }
+    }
+}
+
+private data class DownloadChoice(
+    val name: String,
+    val explanation: String,
+    val icon: ImageVector,
+    val key: String,
+    val default: String,
+    val choices: List<Pair<String, String>>,
+) {
+    fun label(value: String): String = choices.firstOrNull { it.first == value }?.second ?: value
+}
+
+private val parallelOption = DownloadChoice(
+    "Downloads simultâneos", "Máximo de arquivos em transferência ao mesmo tempo.",
+    Icons.Filled.Queue, "downloads.parallel", "2", (1..4).map { it.toString() to it.toString() },
+)
+private val retriesOption = DownloadChoice(
+    "Novas tentativas automáticas", "Vale só para falhas temporárias. Retomar manualmente reinicia a contagem.",
+    Icons.Filled.Refresh, DOWNLOAD_RETRY_LIMIT, "0",
+    listOf("0" to "Sem limite", "3" to "3 tentativas", "5" to "5 tentativas", "10" to "10 tentativas"),
+)
+private val connectionsOption = DownloadChoice(
+    "Partes por download", "O ReiVex usa uma conexão quando o servidor não aceita faixas de bytes com segurança. A alteração vale na próxima transferência ou retomada.",
+    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map { it.toString() to it.toString() },
+)
+private val bufferOption = DownloadChoice(
+    "Buffer de transferência", "Buffers maiores reduzem operações de escrita, mas usam mais memória.",
+    Icons.Filled.Memory, "downloads.buffer_kb", "256", listOf(64, 128, 256, 512).map { it.toString() to "$it KB" },
+)
+private val speedOption = DownloadChoice(
+    "Limite global de velocidade", "Compartilhado entre downloads diretos, segmentados e HLS. Não se aplica à conversão adaptativa do Android.",
+    Icons.Filled.Speed, DOWNLOAD_GLOBAL_RATE, "0",
+    listOf("0" to "Sem limite", "256" to "256 KiB/s", "1024" to "1.024 KiB/s", "4096" to "4.096 KiB/s"),
+)
+private val transferChoices = listOf(parallelOption, retriesOption, connectionsOption, bufferOption)
+private val networkChoices = listOf(speedOption)
+private const val UNMETERED_ONLY = "downloads.wifi_only"
+
+@Composable
+private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val prefs = remember(app) { ReiVexPreferences(app) }
+    val scope = rememberCoroutineScope()
+    val network = page == DownloadSettingsPage.NETWORK
+    val options = if (network) networkChoices else transferChoices
+    var values by remember(page) { mutableStateOf(emptyMap<String, String>()) }
+    var selected by remember(page) { mutableStateOf<DownloadChoice?>(null) }
+    var loading by remember(page) { mutableStateOf(true) }
+    var saving by remember(page) { mutableStateOf(false) }
+    var unmetered by remember(page) { mutableStateOf(false) }
+    var failure by remember(page) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(prefs, page) {
+        try {
+            values = withContext(Dispatchers.IO) { options.associate { it.key to prefs.getPreference(it.key, it.default) } }
+            if (network) unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure = "Não foi possível carregar as preferências."
+        } finally { loading = false }
+    }
+
+    fun save(key: String, value: String) {
+        if (loading || saving) return
+        saving = true
+        failure = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.setPreference(key, value)
+                    if (key == UNMETERED_ONLY) {
+                        try {
+                            DownloadScheduling.reconfigure(app)
+                            true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else true
+                }
+                if (key == UNMETERED_ONLY) {
+                    unmetered = value == "true"
+                    if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
+                } else values = values + (key to value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = "Não foi possível salvar a preferência."
+            } finally { saving = false }
+        }
+    }
+
+    val enabled = !loading && !saving
+    DownloadSettingsLayout(page, onBack, !enabled, failure) {
+        if (network) {
+            VexSectionLabel("Conexão")
+            ListItem(
+                headlineContent = { Text("Somente redes sem medição") },
+                supportingContent = { Text("Use conexões como Wi-Fi quando o Android as classificar como não medidas.") },
+                leadingContent = { Icon(Icons.Filled.Wifi, null) },
+                trailingContent = {
+                    Switch(checked = unmetered, onCheckedChange = null, enabled = enabled)
+                },
+                modifier = Modifier.fillMaxWidth().toggleable(
+                    value = unmetered,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = { save(UNMETERED_ONLY, it.toString()) },
+                ),
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
+            HorizontalDivider()
+            VexSectionLabel("Velocidade")
+        } else VexSectionLabel("Fila e retentativas")
+        options.forEachIndexed { index, option ->
+            if (!network && index == 2) VexSectionLabel("Desempenho")
+            DownloadSettingRow(option, values[option.key], enabled) { selected = option }
+            HorizontalDivider()
+        }
+    }
+    selected?.let { option ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text(option.name) },
+            text = {
+                Column(Modifier.heightIn(max = 370.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
+                    Text(option.explanation, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                    option.choices.forEach { (id, label) ->
+                        val active = (values[option.key] ?: option.default) == id
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .selectable(selected = active, role = Role.RadioButton, enabled = enabled) {
+                                    selected = null
+                                    if (!active) save(option.key, id)
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = active, onClick = null)
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selected = null }) { Text("Fechar") } },
+        )
+    }
+}
+
+@Composable
+private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(value.name) },
+        supportingContent = {
+            current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.primary) }
+                ?: Text("Valor ainda não carregado")
+        },
+        leadingContent = { Icon(value.icon, null) },
+        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    )
+}
+
+@Composable
+private fun DestinationSettings(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val prefs = remember(app) { ReiVexPreferences(app) }
+    var value by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var changing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(app) {
+        try {
+            value = prefs.getPreference(DOWNLOAD_DEFAULT_DESTINATION, "")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Não foi possível carregar a pasta configurada."
+        } finally { loading = false }
+    }
+    LaunchedEffect(value) {
+        if (value.isBlank()) {
+            name = null
+        } else {
+            name = withContext(Dispatchers.IO) { downloadTreeName(app, value) }
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            changing = true
+            error = null
+            try {
+                val folder = uri.toString()
+                withContext(NonCancellable + Dispatchers.IO) {
+                    persistDownloadTree(app, uri)
+                    prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, folder)
+                }
+                value = folder
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível salvar essa pasta. Escolha uma pasta gravável."
+            } finally { changing = false }
+        }
+    }
+
+    DownloadSettingsLayout(DownloadSettingsPage.DESTINATION, onBack, loading || changing, error) {
+        VexSectionLabel(
+            "Local de armazenamento",
+            when {
+                loading -> "Carregando…"
+                value.isBlank() -> "Downloads/ReiVex"
+                else -> name ?: "Pasta selecionada"
+            },
+        )
+        Text(
+            "A pasta padrão vale para novos downloads. Você pode escolher outro local antes de iniciar.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            enabled = !loading && !changing,
+            onClick = {
+                try { folderPicker.launch(selectedDownloadTree(app, value)) }
+                catch (_: ActivityNotFoundException) { error = "O seletor de pastas do Android não está disponível." }
+            },
+        ) { Text("Escolher pasta padrão") }
+        if (value.isNotBlank()) TextButton(
+            enabled = !loading && !changing,
+            onClick = {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    changing = true
+                    error = null
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) { prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, "") }
+                        value = ""
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = "Não foi possível restaurar a pasta padrão."
+                    } finally { changing = false }
+                }
+            },
+        ) { Text("Usar Downloads/ReiVex") }
+    }
+}
+
+private val adLevels = listOf(
+    Triple("off", "Desativado", "Não bloqueia anúncios com as listas do ReiVex."),
+    Triple("balanced", "Equilibrado (padrão)", "Bloqueia anúncios e banners, priorizando a compatibilidade com os sites."),
+    Triple("advanced", "Avançado", "Acrescenta regras contra rastreamento e outros incômodos. Alguns sites podem ser afetados."),
+)
+
+@Composable
+private fun BrowserFilterSettings(onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val prefs = remember(app) { ReiVexPreferences(app) }
+    var mode by remember { mutableStateOf("balanced") }
+    var status by remember { mutableStateOf(BrowserAdBlock.status) }
+    var loaded by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(app) {
+        try {
+            mode = prefs.getPreference("browser.ad_mode", "balanced")
+            loaded = true
+            status = BrowserAdBlock.prepare(app)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Não foi possível carregar os filtros."
+        } finally { refreshing = false }
+    }
+
+    // The browser checks the effective ad mode when it resumes. Let the
+    // preference write finish first so that a rapid Back can't race that check.
+    BackHandler(enabled = saving) { }
+    DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
+        VexSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            adLevels.forEach { (id, label, description) ->
+                val active = mode == id
+                ListItem(
+                    headlineContent = { Text(label) },
+                    supportingContent = { Text(description) },
+                    leadingContent = { RadioButton(selected = active, onClick = null, enabled = loaded && !saving) },
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                    modifier = Modifier.fillMaxWidth().selectable(
+                        selected = active, enabled = loaded && !saving, role = Role.RadioButton,
+                    ) {
+                        if (!active) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            saving = true
+                            error = null
+                            try {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    prefs.setPreference("browser.ad_mode", id)
+                                    BrowserAdBlock.mode = id
+                                }
+                                mode = id
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = "Não foi possível salvar o nível de proteção."
+                            } finally { saving = false }
+                        }
+                    },
+                )
+                HorizontalDivider()
+            }
+        }
+        VexSectionLabel("Listas de filtros", status)
+        val diagnostic = BrowserAdBlock.diagnostic
+        if (diagnostic.isNotBlank()) Text(
+            "Diagnóstico do motor nativo: $diagnostic",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            enabled = !refreshing,
+            onClick = { scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                refreshing = true
+                error = null
+                try { status = BrowserAdBlock.refresh(app) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { error = "Não foi possível atualizar. As listas salvas continuam ativas." }
+                finally { refreshing = false }
+            } },
+        ) { Text(if (refreshing) "Atualizando…" else "Atualizar filtros") }
+    }
+}
+
+@Composable
+private fun LinkProfileSettings(onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val store = remember(app) { DownloadStore(app) }
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var cookie by remember { mutableStateOf("") }
     var referer by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(true) }
-    var defaultFolder by remember { mutableStateOf("") }
-    var defaultFolderName by remember { mutableStateOf("") }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) scope.launch {
-            busy = true
-            try {
-                withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
-                prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, uri.toString())
-                defaultFolder = uri.toString()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                message = "Não foi possível salvar esta pasta. Escolha uma pasta gravável."
-            } finally { busy = false }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    DownloadSettingsLayout(DownloadSettingsPage.LINK_PROFILE, onBack, busy, error) {
+        VexSectionLabel("Endereço do arquivo")
+        Text(
+            "As credenciais ficam cifradas e valem somente para este endereço. Salvar também aplica as novas credenciais a downloads pausados ou com falha desse mesmo link.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(url, { url = it }, label = { Text("Link do arquivo") },
+            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedButton(enabled = !busy && url.isNotBlank(), onClick = {
+            val address = url.trim()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                busy = true
+                error = null
+                feedback = null
+                try {
+                    val saved = withContext(Dispatchers.IO) { store.profile(address) }
+                    user = saved.optString("user")
+                    password = saved.optString("password")
+                    cookie = saved.optString("cookie")
+                    referer = saved.optString("referer")
+                    feedback = "Opções carregadas."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    error = "Não foi possível carregar as opções do link."
+                } finally { busy = false }
+            }
+        }) { Text("Carregar opções do link") }
+        HorizontalDivider()
+        VexSectionLabel("Credenciais e cabeçalhos")
+        OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
+            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(password, { password = it }, label = { Text("Senha") },
+            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie da sessão") },
+            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(referer, { referer = it }, label = { Text("Referer, se exigido") },
+            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        TextButton(enabled = !busy, onClick = { user = ""; password = ""; cookie = ""; referer = "" }) {
+            Text("Limpar campos")
         }
-    }
-    LaunchedEffect(defaultFolder) {
-        defaultFolderName = withContext(Dispatchers.IO) { downloadTreeName(context, defaultFolder) }.orEmpty()
-    }
-    LaunchedEffect(Unit) {
-        try { withContext(Dispatchers.IO) {
-            store.ready(); adMode=prefs.getPreference("browser.ad_mode","balanced") ?: "balanced"; parallel=prefs.getPreference("downloads.parallel","2")?.toIntOrNull() ?: 2
-            buffer=prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256
-            connections=prefs.getPreference("downloads.connections","4")?.toIntOrNull() ?: 4
-            rate=prefs.getPreference(DOWNLOAD_GLOBAL_RATE,"0").orEmpty()
-            retryLimit=prefs.getPreference(DOWNLOAD_RETRY_LIMIT,"0").orEmpty()
-            wifi=prefs.getPreference("downloads.wifi_only","false")=="true"
-            defaultFolder=prefs.getPreference(DOWNLOAD_DEFAULT_DESTINATION,"").orEmpty()
-        } } catch(_: Exception) { message="Não foi possível carregar as configurações" } finally { busy=false }
-    }
-    fun save(key: String,value: String) { scope.launch { try { withContext(Dispatchers.IO) { prefs.setPreference(key,value); if(key=="downloads.wifi_only")DownloadScheduling.reconfigure(context) } } catch(_: Exception) { message="Não foi possível salvar" } } }
-    if(adPicker) {
-        Column(Modifier.fillMaxSize()) {
-            VexScreenHeader("Bloquear anúncios", "Escolha um nível de proteção.", onBack = { adPicker = false })
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-            listOf(
-                Triple("off","Desativado","Permite anúncios e links externos."),
-                Triple("balanced","Equilibrado (recomendado)","Bloqueia anúncios e banners com listas amplas e atualizadas, priorizando a compatibilidade."),
-                Triple("advanced","Avançado","Acrescenta filtros de rastreamento, incômodos e regras avançadas. Alguns sites podem ser afetados.")
-            ).forEach { (value,label,description) ->
-                TextButton(enabled=!busy,onClick={adMode=value;BrowserAdBlock.mode=value;save("browser.ad_mode",value)}) {
-                    RadioButton(selected=adMode==value,onClick=null)
-                    Column(Modifier.weight(1f).padding(12.dp)) {
-                        Text(label,color=MaterialTheme.colorScheme.onSurface)
-                        Text(description,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            Text(filterStatus,Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium)
-            if(BrowserAdBlock.diagnostic.isNotBlank())
-                Text("Diagnóstico do motor nativo: "+BrowserAdBlock.diagnostic,
-                    Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.bodyMedium)
-            TextButton(enabled=!filterBusy,onClick={scope.launch {
-                filterBusy=true
-                try {filterStatus=BrowserAdBlock.refresh(context)}
-                catch(c:CancellationException){throw c}
-                catch(_:Exception){filterStatus="Não foi possível atualizar. As listas salvas continuam ativas."}
-                finally {filterBusy=false}
-            }}) {Icon(Icons.Filled.Refresh,null);Text(if(filterBusy)"Atualizando…" else "Atualizar filtros")}
-            Text("Os anúncios são bloqueados silenciosamente. Ao mudar o modo, recarregue a página.",
-                Modifier.padding(bottom = 24.dp),style=MaterialTheme.typography.bodyMedium)
-            }
-        }
-        LaunchedEffect(Unit) {
-            try {filterStatus=BrowserAdBlock.prepare(context)}
-            catch(c:CancellationException){throw c}
-            catch(_:Exception){filterStatus="Não foi possível carregar os filtros"}
-        }
-        androidx.activity.compose.BackHandler {adPicker=false}
-        return
-    }
-    Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Gerenciador de downloads", "Armazenamento, rede e opções de transferência.", onBack = onBack)
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DownloadSection("Navegador")
-            TextButton(enabled=!busy,onClick={adPicker=true}) {
-                Icon(Icons.Filled.Shield,null,Modifier.padding(end=16.dp).size(22.dp))
-                Text("Bloquear anúncios",Modifier.weight(1f))
-                Text(when(adMode) {"off"->"Desativado";"advanced"->"Avançado";else->"Equilibrado"})
-            }
-            DownloadSection("Armazenamento")
-            Text("Pasta padrão: " + if (defaultFolder.isBlank()) "Downloads/ReiVex"
-                else defaultFolderName.ifBlank { "Pasta selecionada" })
-            Text("A pasta vale para novos downloads. Você pode escolher outra antes de iniciar.",
-                style=MaterialTheme.typography.bodyMedium)
-            TextButton(enabled = !busy, onClick = {
-                try { folderPicker.launch(selectedDownloadTree(context, defaultFolder)) }
-                catch (_: ActivityNotFoundException) { message = "O seletor de pastas do Android não está disponível." }
-            }) { Text("Escolher pasta padrão") }
-            if (defaultFolder.isNotBlank()) TextButton(enabled = !busy, onClick = {
-                scope.launch {
-                    busy = true
-                    try {
-                        prefs.setPreference(DOWNLOAD_DEFAULT_DESTINATION, "")
-                        defaultFolder = ""
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        message = "Não foi possível restaurar a pasta padrão."
-                    } finally { busy = false }
-                }
-            }) { Text("Usar Downloads/ReiVex") }
-            DownloadSection("Fila e rede")
-            DownloadOption("Downloads simultâneos",Icons.Filled.Queue)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { (1..4).forEach { n -> FilterChip(selected=parallel==n,onClick={ parallel=n; save("downloads.parallel",n.toString()) },label={ Text("$n") },enabled=!busy) } }
-            Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Filled.Wifi,null,Modifier.padding(end=16.dp).size(22.dp)); Text("Somente Wi-Fi",Modifier.weight(1f)); Switch(wifi,{ wifi=it; save("downloads.wifi_only",it.toString()) },enabled=!busy) }
-            DownloadOption("Limite global (KiB/s)", Icons.Filled.Speed)
-            listOf("0" to "Sem limite", "256" to "256", "1024" to "1024", "4096" to "4096").chunked(2).forEach { options ->
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    options.forEach { (value, label) ->
-                        FilterChip(selected=rate==value, onClick={ rate=value; save(DOWNLOAD_GLOBAL_RATE,value) },
-                            label={ Text(label) }, enabled=!busy)
-                    }
-                }
-            }
-            Text("Compartilhado entre downloads diretos, segmentados e HLS baixado pelo ReiVex. Não se aplica à conversão adaptativa do Android.",
-                style=MaterialTheme.typography.bodyMedium)
-            DownloadOption("Novas tentativas automáticas", Icons.Filled.Refresh)
-            listOf("0" to "Sem limite", "3" to "3", "5" to "5", "10" to "10").chunked(2).forEach { options ->
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    options.forEach { (value, label) ->
-                        FilterChip(selected=retryLimit==value, onClick={ retryLimit=value; save(DOWNLOAD_RETRY_LIMIT,value) },
-                            label={ Text(label) }, enabled=!busy)
-                    }
-                }
-            }
-            Text("Só para falhas temporárias. Retomar reinicia a contagem.", style=MaterialTheme.typography.bodyMedium)
-            DownloadSection("Desempenho avançado")
-            DownloadOption("Número de partes",Icons.Filled.CallSplit)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(1,2,4,8,16).forEach { n -> FilterChip(selected=connections==n,onClick={ connections=n; save("downloads.connections",n.toString()) },label={ Text("$n") },enabled=!busy) } }
-            Text("Mais conexões podem ajudar em servidores que aceitam faixas de bytes. O ReiVex usa uma conexão quando isso não é seguro. Alterações valem na próxima transferência ou retomada.",style=MaterialTheme.typography.bodyMedium)
-            DownloadOption("Buffer de transferência",Icons.Filled.Memory)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(64,128,256,512).forEach { n -> FilterChip(selected=buffer==n,onClick={ buffer=n; save("downloads.buffer_kb",n.toString()) },label={ Text("$n KB") },enabled=!busy) } }
-            Text("Buffers maiores reduzem operações de escrita, mas usam mais memória. A velocidade também depende da rede e do servidor.",style=MaterialTheme.typography.bodyMedium)
-            DownloadSection("Opções por link")
-            Text("As credenciais são específicas do link informado, armazenadas de forma cifrada. Salve antes de adicionar o download; para um download existente, pause e salve aqui para aplicá-los.",style=MaterialTheme.typography.bodyMedium)
-            DownloadOption("Link do arquivo",Icons.Filled.Link)
-            OutlinedTextField(url,{ url=it },label={ Text("Link do arquivo") },modifier=Modifier.fillMaxWidth())
-            TextButton(enabled=!busy && url.isNotBlank(),onClick={ scope.launch {
-                busy=true
-                try { val p=withContext(Dispatchers.IO) { store.profile(url.trim()) }; user=p.optString("user"); password=p.optString("password"); cookie=p.optString("cookie"); referer=p.optString("referer"); message="Opções carregadas" }
-                catch(_: Exception) { message="Não foi possível carregar este link" } finally { busy=false }
-            } }) { Icon(Icons.Filled.FolderOpen,null,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Carregar opções do link") }
-            DownloadSection("Autenticação")
-            DownloadOption("Usuário",Icons.Filled.Person)
-            OutlinedTextField(user,{user=it},label={Text("Usuário HTTP Basic")},modifier=Modifier.fillMaxWidth())
-            DownloadOption("Senha",Icons.Filled.Password)
-            OutlinedTextField(password,{password=it},label={Text("Senha")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-            DownloadOption("Cookie da sessão",Icons.Filled.Cookie)
-            OutlinedTextField(cookie,{cookie=it},label={Text("Cookie da sessão autorizada")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-            DownloadOption("Referer",Icons.Filled.Public)
-            OutlinedTextField(referer,{referer=it},label={Text("Referer, se exigido")},modifier=Modifier.fillMaxWidth())
-            TextButton(onClick={user="";password="";cookie="";referer=""}) { Icon(Icons.Filled.LockReset,null,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Limpar autenticação") }
-            Button(enabled=!busy && url.isNotBlank(),onClick={ scope.launch {
-                busy=true
-                try { withContext(Dispatchers.IO) {
-                    val data=JSONObject().put("user",user).put("password",password).put("cookie",cookie).put("referer",referer)
-                    store.saveProfile(url.trim(),data)
-                    store.all().filter { it.state in setOf("ERROR","PAUSED") }.forEach { item ->
-                        if(runCatching { store.secret(item).getString("url")==url.trim() }.getOrDefault(false)) {
-                            val old=store.secret(item).optJSONObject("headers") ?: JSONObject()
-                            val headers=old.keys().asSequence().filter {it.lowercase() !in setOf("authorization","cookie","referer")}.associateWith {old.getString(it)}+downloadProfileHeaders(data)
-                            store.updateSource(item.id,url.trim(),headers,"","SHA-256",item.json.optString("destination"))
+        Button(enabled = !busy && url.isNotBlank(), onClick = {
+            val address = url.trim()
+            val profile = JSONObject().put("user", user).put("password", password)
+                .put("cookie", cookie).put("referer", referer)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                busy = true
+                error = null
+                feedback = null
+                try {
+                    val updated = withContext(NonCancellable + Dispatchers.IO) {
+                        store.saveProfile(address, profile)
+                        val headersToSave = downloadProfileHeaders(profile)
+                        var partialFailure = false
+                        store.all().filter { it.state in setOf("ERROR", "PAUSED") }.forEach { item ->
+                            try {
+                                val source = store.secret(item)
+                                if (source.getString("url") == address) {
+                                    val previous = source.optJSONObject("headers") ?: JSONObject()
+                                    val headers = previous.keys().asSequence()
+                                        .filter { it.lowercase() !in setOf("authorization", "cookie", "referer") }
+                                        .associateWith { previous.getString(it) } + headersToSave
+                                    // Applying authentication must not erase a configured checksum.
+                                    store.updateSource(
+                                        item.id, address, headers, item.json.optString("expectedHash"),
+                                        item.json.optString("hashType", "SHA-256"), item.json.optString("destination"),
+                                    )
+                                }
+                            } catch (_: Exception) { partialFailure = true }
                         }
+                        runCatching { DownloadScheduling.schedule(app) }.isSuccess && !partialFailure
                     }
-                }; DownloadScheduling.schedule(context); message="Opções salvas" }
-                catch(e: Exception) { message=e.message ?: "Não foi possível salvar" } finally { busy=false }
-            } }) { Icon(Icons.Filled.Save,null,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Salvar opções do link") }
-            if(message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(24.dp))
+                    feedback = if (updated) "Opções salvas." else
+                        "Perfil salvo. Alguns downloads podem precisar ser retomados manualmente."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    error = "Não foi possível salvar. Confira o endereço e as opções do link."
+                } finally { busy = false }
+            }
+        }) { Text("Salvar opções do link") }
+        feedback?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-    }
-}
-
-@Composable
-private fun DownloadSection(title: String) {
-    HorizontalDivider(Modifier.padding(top = 12.dp))
-    VexSectionLabel(title, modifier = Modifier.padding(top = 4.dp))
-}
-
-@Composable
-private fun DownloadOption(title: String,icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-        Icon(icon,null,Modifier.size(22.dp));Text(title,style=MaterialTheme.typography.bodyLarge)
     }
 }
 

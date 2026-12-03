@@ -21,6 +21,13 @@ internal enum class TransferBucket(val label: String) {
     }
 }
 
+/** User-set start, not a retry deadline. Paused items retain their schedule. */
+internal fun scheduledTransferStart(state: String, earliestStart: Long, now: Long): Long? =
+    when (state) {
+        "QUEUED", "WAITING", "PAUSED" -> earliestStart.takeIf { it > now && it > 0L }
+        else -> null
+    }
+
 internal enum class TransferQueueAction(val command: String, val label: String, val bulkLabel: String) {
     PAUSE("pause", "Pausar", "Pausar fila"),
     RESUME("resume", "Retomar", "Retomar pausados"),
