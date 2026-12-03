@@ -33,7 +33,7 @@ internal fun BrowserSitePopupSettings(
                 }
                 if (allowed.isEmpty()) Text("Nenhuma exceção salva.")
                 if (current != null) TextButton(onClick = onResetPage) { Text("Encerrar acessos desta página") }
-                Text("Câmera e microfone exigem confirmação. Localização, arquivos e notificações do site não são concedidos aqui.")
+                Text("Câmera, microfone e localização aproximada exigem confirmação. Envio de arquivos e notificações de sites não estão disponíveis no navegador integrado.")
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Fechar") } },

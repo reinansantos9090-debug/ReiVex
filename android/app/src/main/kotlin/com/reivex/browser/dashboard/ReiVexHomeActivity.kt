@@ -45,6 +45,7 @@ import com.reivex.browser.R
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityRepository
 import com.reivex.browser.activity.ActivityScreen
+import com.reivex.browser.portability.DashboardLayoutPreferences
 import com.reivex.browser.github.GithubScreen
 import com.reivex.browser.github.GithubDashboardCountsDialog
 import com.reivex.browser.github.rememberGithubDashboardCountsCardState
@@ -257,17 +258,11 @@ private data class CardData(
 @Composable
 private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     val context = LocalContext.current
-    val prefs = remember(context) {
-        context.applicationContext.getSharedPreferences("reivex_dashboard", android.content.Context.MODE_PRIVATE)
-    }
-    var layout by remember(prefs) {
-        mutableStateOf(DashboardLayout.decode(
-            prefs.getString("order", "").orEmpty(), prefs.getString("hidden", "").orEmpty(),
-        ))
-    }
+    val prefs = remember(context) { DashboardLayoutPreferences(context) }
+    var layout by remember(prefs) { mutableStateOf(prefs.read()) }
     fun update(next: DashboardLayout) {
         layout = next
-        prefs.edit().putString("order", next.encodeOrder()).putString("hidden", next.encodeHidden()).apply()
+        prefs.save(next)
     }
     var selected by rememberSaveable { mutableStateOf<DashboardCard?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -278,7 +273,7 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     val activities by remember(context) { ActivityRepository.get(context).observe().catch { emit(emptyList()) } }
         .collectAsStateWithLifecycle(initialValue = null)
     val releases = remember(context) { ReleaseRepository.get(context) }
-    val sources by releases.state.collectAsStateWithLifecycle()
+    val sources by releases.resolvedState.collectAsStateWithLifecycle()
     LaunchedEffect(releases) { runCatching { releases.load() } }
     var downloadDataReady by remember { mutableStateOf(false) }
     LaunchedEffect(context) {

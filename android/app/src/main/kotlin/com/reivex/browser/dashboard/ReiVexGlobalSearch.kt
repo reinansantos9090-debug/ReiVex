@@ -47,6 +47,8 @@ internal fun ReiVexGlobalSearch(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf("Todos") }
+    var showGithubSearch by rememberSaveable { mutableStateOf(false) }
+    if (showGithubSearch) PublicGithubSearchDialog { showGithubSearch = false }
     BackHandler(onBack = onBack)
     LaunchedEffect(query, store) {
         hits = emptyList()
@@ -104,8 +106,11 @@ internal fun ReiVexGlobalSearch(
         Text("Pesquisa global", style = MaterialTheme.typography.headlineSmall)
         OutlinedTextField(value = query, onValueChange = { query = it.take(200); category = "Todos" },
             modifier = Modifier.fillMaxWidth(), label = { Text("Projetos, tarefas, favoritos e arquivos") }, singleLine = true)
-        Text("Consulta somente dados locais. Para conteúdo remoto, abra o GitHub.")
-        TextButton(onClick = onGitHub) { Text("Abrir GitHub") }
+        Text("A busca acima fica no aparelho. A pesquisa pública do GitHub é separada.")
+        Row {
+            TextButton(onClick = { showGithubSearch = true }) { Text("Pesquisar no GitHub") }
+            TextButton(onClick = onGitHub) { Text("Abrir GitHub") }
+        }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
         if (categories.size > 1) {

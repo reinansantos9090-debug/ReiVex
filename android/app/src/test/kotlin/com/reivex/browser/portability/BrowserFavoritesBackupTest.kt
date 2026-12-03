@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class BrowserFavoritesBackupTest {
     @Test fun exportsOnlySanitizedDeduplicatedOrigins() {
         val sites = BrowserFavoritesBackup.originsFromFavorites(listOf(

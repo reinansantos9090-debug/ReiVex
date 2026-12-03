@@ -220,6 +220,39 @@ class DownloadBrowserActivity: ComponentActivity() {
         var mediaWaiting by remember { mutableStateOf<BrowserMediaPermission?>(null) }
         var committedOrigin by remember { mutableStateOf<String?>(null) }
         var permissionNavigation by remember { mutableLongStateOf(0L) }
+        var locationConsent by remember { mutableStateOf<BrowserLocationRequest?>(null) }
+        var locationWaiting by remember { mutableStateOf<BrowserLocationRequest?>(null) }
+        var locationRuntimeInFlight by remember { mutableStateOf(false) }
+
+        fun finishLocation(pending: BrowserLocationRequest, allow: Boolean) {
+            val foreground = web?.isShown == true && !tab.home &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            val verified = BrowserLocationPolicy.trustedOrigin(
+                pending.originalOrigin, committedOrigin, web?.url.orEmpty(), foreground,
+            )
+            pending.finish(allow && BrowserLocationPolicy.canGrant(
+                pending.verifiedOrigin, pending.navigation, verified, permissionNavigation, foreground,
+            ))
+        }
+        fun cancelLocation(hiddenByWebView: Boolean = false) {
+            val pending = locationConsent ?: locationWaiting
+            locationConsent = null
+            locationWaiting = null
+            if (hiddenByWebView) pending?.hide() else pending?.finish(false)
+        }
+        val locationRuntimePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            locationRuntimeInFlight = false
+            val pending = locationWaiting
+            locationWaiting = null
+            if (pending != null) finishLocation(pending, granted)
+        }
+        DisposableEffect(lifecycle) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) cancelLocation()
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
         fun resolveMediaRequest(allow: Boolean, pending: BrowserMediaPermission) {
             val currentOrigin = BrowserPrivacyPolicy.secureOrigin(web?.url.orEmpty())
             val stillOnPage = pending.navigation == permissionNavigation &&
@@ -424,6 +457,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     )
                 }
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
+                settings.setGeolocationEnabled(true)
                 settings.allowFileAccess=false; settings.allowContentAccess=false
                 // Respect the mobile viewport without zooming the whole page out when
                 // a player/popover temporarily reports wider overflow content.
@@ -456,6 +490,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         pendingPopup = null
                         permissionNavigation++
                         committedOrigin = null
+                        cancelLocation()
                         mediaPermission?.request?.deny()
                         mediaPermission = null
                         mediaWaiting?.request?.deny()
@@ -491,11 +526,31 @@ class DownloadBrowserActivity: ComponentActivity() {
 
                 }
                 webChromeClient=object: WebChromeClient() {
+                    override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                        val foreground = this@apply.isShown && !tab.home &&
+                            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                        val verified = BrowserLocationPolicy.trustedOrigin(origin, committedOrigin, this@apply.url.orEmpty(), foreground)
+                        if (verified == null || locationConsent != null || locationRuntimeInFlight ||
+                            mediaPermission != null || mediaWaiting != null || pendingPopup != null) {
+                            callback.invoke(origin, false, false)
+                            return
+                        }
+                        locationConsent = BrowserLocationRequest(origin, verified, permissionNavigation, callback)
+                    }
+                    override fun onGeolocationPermissionsHidePrompt() { cancelLocation(hiddenByWebView = true) }
+
+                    override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                        // This WebView callback does not identify the initiating origin/frame.
+                        // A displayed HTTPS URL alone cannot authorize passing a file to that caller.
+                        callback.onReceiveValue(null)
+                        return true
+                    }
                     override fun onPermissionRequest(request: PermissionRequest) {
                         val origin = BrowserPrivacyPolicy.secureOrigin(request.origin.toString())
                         val top = BrowserPrivacyPolicy.secureOrigin(this@apply.url.orEmpty())
                         if (origin == null || origin != committedOrigin || origin != top || !this@apply.isShown ||
-                            mediaPermission != null || mediaWaiting != null) {
+                            mediaPermission != null || mediaWaiting != null ||
+                            locationConsent != null || locationRuntimeInFlight) {
                             request.deny()
                             return
                         }
@@ -638,6 +693,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            cancelLocation()
             mediaPermission?.request?.deny()
             mediaWaiting?.request?.deny()
             mediaPermission = null
@@ -729,6 +785,28 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }) { Text("Abrir uma vez") }
             },
             dismissButton = { TextButton(onClick = { pendingPopup = null }) { Text("Não abrir") } },
+        )
+        val location = locationConsent
+        if (location != null) AlertDialog(
+            onDismissRequest = { cancelLocation() },
+            title = { Text("Compartilhar localização aproximada?") },
+            text = { Text("${location.verifiedOrigin} pediu acesso à sua localização aproximada. O ReiVex não salva essa autorização.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (locationConsent === location) {
+                        locationConsent = null
+                        val permission = Manifest.permission.ACCESS_COARSE_LOCATION
+                        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            finishLocation(location, true)
+                        } else {
+                            locationWaiting = location
+                            locationRuntimeInFlight = true
+                            locationRuntimePermission.launch(permission)
+                        }
+                    }
+                }) { Text("Permitir nesta página") }
+            },
+            dismissButton = { TextButton(onClick = { cancelLocation() }) { Text("Negar") } },
         )
         val permission = mediaPermission
         if (permission != null) AlertDialog(

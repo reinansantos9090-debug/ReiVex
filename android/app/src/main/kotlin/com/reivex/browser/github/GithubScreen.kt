@@ -45,6 +45,8 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import org.json.JSONObject
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 
 private enum class GithubList(val title: String, val envelope: String? = null) {
     INSTALLATIONS("Instalações", "installations"),
@@ -76,6 +78,7 @@ private data class GithubView(
     val items: List<GithubItem>,
     val next: (suspend () -> GithubView)? = null,
     val actions: List<GithubItem> = emptyList(),
+    val readMark: GithubReadMark? = null,
 )
 
 private data class GithubField(val name: String, val label: String, val max: Int, val optional: Boolean = false)
@@ -101,10 +104,15 @@ fun GithubScreen(
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val api = remember { GithubApi() }
+    val publicDisk = remember(context.applicationContext) { GithubPublicCacheDisk(context) }
+    val publicReads = remember(api, publicDisk) { GithubPublicReadCache(api, publicDisk) }
+    val publicScopes = remember(publicReads) { mutableMapOf<String, GithubPublicScope>() }
     val id = clientId.trim()
     val session = remember(context.applicationContext, id) { GithubSession(context, id, api) }
     val scope = rememberCoroutineScope()
     var account by remember(session) { mutableStateOf<GithubAccount?>(null) }
+    var publicMode by remember(session) { mutableStateOf(false) }
+    var accountReady by remember(session) { mutableStateOf(false) }
     var stack by remember(session) { mutableStateOf(emptyList<GithubView>()) }
     var deviceCode by remember(session) { mutableStateOf<GithubDeviceCode?>(null) }
     val repoPrefs = remember(context) { context.applicationContext.getSharedPreferences("reivex_github_public", 0) }
@@ -131,6 +139,7 @@ fun GithubScreen(
     val isBusy = busy != null
 
     fun reset() {
+        publicScopes.clear()
         stack = emptyList()
         linked = emptyList()
         compare = null
@@ -154,7 +163,7 @@ fun GithubScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is GithubFailure && e.status == 401 && account != null) {
+                if (e is GithubFailure && e.status == 401 && account != null && !publicMode) {
                     try {
                         session.disconnect()
                         account = null
@@ -182,7 +191,9 @@ fun GithubScreen(
 
     fun push(view: GithubView) { stack = stack + view }
 
-    suspend fun token(): String? = if (account != null) session.token() else null
+    fun authenticated(): Boolean = account != null && !publicMode
+    suspend fun token(): String? = if (authenticated()) session.token() else null
+    fun scopeFor(repo: GithubRepo?): GithubPublicScope? = repo?.let { publicScopes[it.fullName.lowercase()] }
 
     fun launchWeb(url: String) {
         val safe = GithubUrls.web(url) ?: return
@@ -194,7 +205,7 @@ fun GithubScreen(
     fun paginated(url: HttpUrl): HttpUrl =
         url.newBuilder().setQueryParameter("per_page", "20").build()
 
-    fun describeFile(value: JSONObject): GithubItem {
+    fun describeFile(value: JSONObject, stamp: GithubReadMark?): GithubItem {
         val patch = value.optString("patch").takeIf { !value.isNull("patch") && it.isNotBlank() }
         val summary = "${value.optString("status")} · +${value.optInt("additions")} / −${value.optInt("deletions")}"
         return GithubItem(value.optString("filename"), summary) {
@@ -207,7 +218,8 @@ fun GithubScreen(
                     if (clipped == null) append("O GitHub não disponibilizou o patch. O arquivo pode ser binário ou grande.")
                     else append("O GitHub pode limitar o patch retornado.\n\n").append(clipped)
                     if (clipped != patch) append("\n\nPrévia limitada no ReiVex.")
-                }, value.optString("blob_url"), unwrapped = true))
+                }, value.optString("blob_url"), unwrapped = true)),
+                readMark = stamp,
             ))
         }
     }
@@ -217,7 +229,8 @@ fun GithubScreen(
     lateinit var list: suspend (HttpUrl, GithubList, GithubRepo?) -> GithubView
     lateinit var openRepo: suspend (GithubRepo) -> Unit
     list = { url, kind, repo ->
-        val page = api.page(url, token(), kind.envelope)
+        val read = publicReads.page(url, token(), scopeFor(repo), kind.envelope)
+        val page = read.value
         GithubView(
             kind.title,
             page.items.filterNot { kind == GithubList.ISSUES && it.has("pull_request") }.map { value ->
@@ -242,7 +255,7 @@ fun GithubScreen(
                             run { openRepo(selected) }
                         }
                     }
-                    GithubList.FILES -> describeFile(value)
+                    GithubList.FILES -> describeFile(value, read.mark)
                     GithubList.BRANCHES -> {
                         val name = value.getString("name")
                         GithubItem(name, value.optJSONObject("commit")?.optString("sha").orEmpty()) {
@@ -263,12 +276,13 @@ fun GithubScreen(
                         ) {
                             checkNotNull(repo)
                             run {
-                                val full = api.json(repo.endpoint("commits", sha), token())
+                                val saved = publicReads.json(repo.endpoint("commits", sha), token(), scopeFor(repo))
+                                val full = saved.value
                                 push(GithubView("Commit ${sha.take(12)}",
                                     listOf(GithubItem(sha,
                                         full.optJSONObject("commit")?.optString("message").orEmpty(), web),
                                         GithubItem("Arquivos", "A lista do GitHub pode estar incompleta.")) +
-                                        full.arrayObjects("files").map(::describeFile)))
+                                        full.arrayObjects("files").map { describeFile(it, saved.mark) }, readMark = saved.mark))
                             }
                         }
                     }
@@ -298,7 +312,7 @@ fun GithubScreen(
                                     }
                                 }
                             }
-                            if (account != null) {
+                            if (authenticated()) {
                                 actions += GithubItem("Adicionar comentário") {
                                     confirm(GithubEdit("Adicionar comentário", repo.endpoint("issues", n, "comments"),
                                         "POST", JSONObject(), "body", repo, "#$number"))
@@ -345,7 +359,7 @@ fun GithubScreen(
                             push(GithubView(title,
                                 listOf(GithubItem("$state · $login",
                                     value.optString("body").takeIf { !value.isNull("body") }.orEmpty(), web)),
-                                actions = actions))
+                                actions = actions, readMark = read.mark))
                         }
                     }
                     GithubList.RELEASES -> GithubItem(
@@ -368,7 +382,7 @@ fun GithubScreen(
                             value.optString("started_at"), value.optString("completed_at"))
                             .filter { it.isNotBlank() && it != "null" }.joinToString(" · ")
                         val jobId = value.getLong("id")
-                        val showLog: (() -> Unit)? = if (account != null) {
+                        val showLog: (() -> Unit)? = if (authenticated()) {
                             {
                                 run {
                                     val preview = api.jobLog(checkNotNull(repo), jobId, session.token())
@@ -386,7 +400,7 @@ fun GithubScreen(
                         val state = value.optString("state")
                         val path = value.optString("path")
                         val workflowName = value.optString("name")
-                        val validate: (() -> Unit)? = if (account != null && state == "active" &&
+                        val validate: (() -> Unit)? = if (authenticated() && state == "active" &&
                             Regex("""[.]github/workflows/[A-Za-z0-9_.-]+[.]ya?ml""").matches(path)) {
                             {
                                 val selected = checkNotNull(repo)
@@ -418,15 +432,19 @@ fun GithubScreen(
                 }
             },
             page.next?.let { next -> suspend { list(next, kind, repo) } },
+            readMark = read.mark,
         )
     }
 
     openRepo = { requested ->
-        val value = api.json(requested.endpoint(), token())
+        val bearer = token()
+        val read = publicReads.repository(requested, requested.endpoint(), bearer)
+        val value = read.value
         val repo = GithubRepo.parse(value.getString("full_name")) ?: requested
-        if (account == null && value.optBoolean("private")) {
+        if (bearer == null && value.optBoolean("private", true)) {
             throw GithubFailure(403, "Conecte sua conta para consultar repositórios privados.")
         }
+        if (bearer == null) GithubPublicScope.from(requested, value)?.let { publicScopes[repo.fullName.lowercase()] = it }
         val branch = value.optString("default_branch")
         val web = value.optString("html_url")
         fun item(label: String, category: GithubList, path: String, vararg query: Pair<String, String>) =
@@ -466,11 +484,11 @@ fun GithubScreen(
                 stack = emptyList()
             },
         )
-        if (account != null) choices += GithubItem("Criar issue") {
+        if (authenticated()) choices += GithubItem("Criar issue") {
             confirm(GithubEdit("Criar issue", repo.endpoint("issues"), "POST",
                 JSONObject(), "title", repo, "nova issue"))
         }
-        if (account != null) choices += GithubItem("Criar pull request") {
+        if (authenticated()) choices += GithubItem("Criar pull request") {
             confirm(GithubEdit("Criar pull request", repo.endpoint("pulls"), "POST", JSONObject(),
                 repo = repo, subject = "nova pull request",
                 form = listOf(GithubField("title", "Título", 256),
@@ -481,16 +499,18 @@ fun GithubScreen(
         }
         push(GithubView(repo.fullName,
             listOf(GithubItem(
-                if (account == null) "Consulta pública" else "Consulta autenticada",
+                if (authenticated()) "Consulta autenticada (sem cache)" else "Consulta pública",
                 value.optString("description").takeIf { !value.isNull("description") }.orEmpty(),
                 web
             )) + choices,
+            readMark = read.mark,
         ))
     }
 
     LaunchedEffect(session) {
         try { account = session.storedAccount() } catch (e: CancellationException) { throw e }
         catch (e: Exception) { report(e) }
+        finally { accountReady = true }
     }
     BackHandler(stack.isNotEmpty() || isBusy) { back() }
 
@@ -515,10 +535,19 @@ fun GithubScreen(
                 if (shown == null) {
                     item {
                         val user = account
-                        Text(if (user == null) "Sem conta · leitura pública" else "Conta: @${user.login}")
+                        Text(when {
+                            !accountReady -> "Lendo sessão…"
+                            user == null -> "Sem conta · leitura pública"
+                            publicMode -> "Modo público · conta @${user.login} não usada"
+                            else -> "Conta: @${user.login}"
+                        })
+                        Text("A consulta offline mostra, por até 7 dias, apenas dados lidos no modo público.")
+                        if (accountReady) TextButton(enabled = !isBusy, onClick = {
+                            run { publicDisk.clear(); publicScopes.clear() }
+                        }) { Text("Limpar cache público") }
                         if (user == null) {
                             if (id.matches(Regex("[A-Za-z0-9_]{4,128}"))) {
-                                Button(enabled = !isBusy, onClick = {
+                                Button(enabled = accountReady && !isBusy, onClick = {
                                     run {
                                         val code = api.start(id)
                                         deviceCode = code
@@ -530,8 +559,12 @@ fun GithubScreen(
                                 Text("Conexão indisponível neste APK: falta configurar o Client ID público da GitHub App.")
                             }
                         } else {
+                            TextButton(enabled = !isBusy, onClick = {
+                                publicMode = !publicMode
+                                reset()
+                            }) { Text(if (publicMode) "Voltar à conta" else "Consultar em modo público") }
                             Row {
-                                TextButton(enabled = !isBusy, onClick = {
+                                TextButton(enabled = !isBusy && !publicMode, onClick = {
                                     run {
                                         push(list(paginated(GithubUrls.api("user", "installations")), GithubList.INSTALLATIONS, null))
                                     }
@@ -547,14 +580,14 @@ fun GithubScreen(
                         OutlinedTextField(value = manual, onValueChange = { manual = it.take(140) },
                             label = { Text("Repositório (dono/nome)") }, singleLine = true,
                             modifier = Modifier.fillMaxWidth())
-                        Button(enabled = !isBusy && GithubRepo.parse(manual) != null, onClick = {
+                        Button(enabled = accountReady && !isBusy && GithubRepo.parse(manual) != null, onClick = {
                             GithubRepo.parse(manual)?.let { selected -> run { openRepo(selected) } }
                         }) { Text("Abrir repositório") }
                     }
                     if (publicLinks.isNotEmpty()) item { Text("Repositórios públicos salvos") }
                     items(publicLinks) { repo ->
                         Row {
-                            TextButton(enabled = !isBusy, onClick = { run { openRepo(repo) } },
+                            TextButton(enabled = accountReady && !isBusy, onClick = { run { openRepo(repo) } },
                                 modifier = Modifier.weight(1f)) { Text(repo.fullName) }
                             TextButton(enabled = !isBusy, onClick = { updatePublic(repo, false) }) { Text("Remover") }
                         }
@@ -564,6 +597,15 @@ fun GithubScreen(
                         GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }), isBusy, ::launchWeb)
                     }
                 } else {
+                    shown.readMark?.let { stamp ->
+                        item("github-read-mark") {
+                            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                .format(Date(stamp.checkedAt))
+                            Text(if (stamp.offline) "Cópia pública salva em $date · pode estar desatualizada"
+                                else "Consulta pública em $date",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     if (shown.items.isEmpty()) item {
                         Text(if (shown.next == null) "Nenhum item disponível." else "Nenhum item nesta página.")
                     }
@@ -575,7 +617,8 @@ fun GithubScreen(
                                 run {
                                     val following = next()
                                     stack = stack.dropLast(1) + shown.copy(
-                                        items = shown.items + following.items, next = following.next
+                                        items = shown.items + following.items, next = following.next,
+                                        readMark = shown.readMark?.combine(following.readMark) ?: following.readMark
                                     )
                                 }
                             }) { Text("Carregar mais") }
@@ -602,10 +645,12 @@ fun GithubScreen(
                     val head = compareHead.trim()
                     compare = null
                     run {
-                        val comparison = api.json(repo.endpoint("compare", "$base...$head"), token())
+                        val read = publicReads.json(repo.endpoint("compare", "$base...$head"), token(), scopeFor(repo))
+                        val comparison = read.value
                         val coverage = "${comparison.optInt("total_commits")} commits informados. O GitHub pode limitar arquivos e patches."
                         push(GithubView("Comparação", listOf(GithubItem("$base…$head", coverage,
-                            comparison.optString("html_url"))) + comparison.arrayObjects("files").map(::describeFile)))
+                            comparison.optString("html_url"))) + comparison.arrayObjects("files").map { describeFile(it, read.mark) },
+                            readMark = read.mark))
                     }
                 }) { Text("Comparar") }
             },
@@ -638,7 +683,7 @@ fun GithubScreen(
             confirmButton = {
                 val fields = GithubWriteFields.payload(change.fields,
                     change.form.map { it.name to it.optional }, form)
-                TextButton(enabled = account != null && fields != null && (change.input == null || input.isNotBlank()), onClick = {
+                TextButton(enabled = authenticated() && fields != null && (change.input == null || input.isNotBlank()), onClick = {
                     val validated = checkNotNull(fields)
                     change.input?.let { validated.put(it, input.trim()) }
                     edit = null
@@ -660,7 +705,7 @@ fun GithubScreen(
         confirmButton = {
             TextButton(onClick = {
                 disconnect = false
-                run { session.disconnect(); account = null; reset() }
+                run { session.disconnect(); account = null; publicMode = false; reset() }
             }) { Text("Desconectar") }
         },
         dismissButton = { TextButton(onClick = { disconnect = false }) { Text("Cancelar") } },

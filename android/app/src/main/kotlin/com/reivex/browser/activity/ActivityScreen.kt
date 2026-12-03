@@ -10,8 +10,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reivex.browser.activity.monitoring.MonitorDialog
+import com.reivex.browser.activity.monitoring.PublicActivityMonitor
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -25,6 +28,7 @@ fun ActivityScreen(onBack: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf<ActivityKind?>(null) }
     var onlyUnread by rememberSaveable { mutableStateOf(false) }
     var newestFirst by rememberSaveable { mutableStateOf(true) }
+    var showMonitor by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var showRecording by rememberSaveable { mutableStateOf(false) }
     var pendingKinds by remember { mutableStateOf<Set<ActivityKind>?>(null) }
@@ -50,6 +54,7 @@ fun ActivityScreen(onBack: () -> Unit) {
             }
         }
         Text("Atividades", style = MaterialTheme.typography.headlineMedium)
+        TextButton({ showMonitor = true }) { Text("Acompanhar GitHub") }
         OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Buscar atividade") }, singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {
@@ -87,6 +92,8 @@ fun ActivityScreen(onBack: () -> Unit) {
         }
     }
 
+    if (showMonitor) MonitorDialog(ActivityKind.GITHUB in enabledKinds) { showMonitor = false }
+
     if (showRecording) AlertDialog(
         onDismissRequest = { showRecording = false; pendingKinds = null },
         title = { Text("O que registrar") },
@@ -108,8 +115,17 @@ fun ActivityScreen(onBack: () -> Unit) {
         confirmButton = { TextButton({
             val chosen = pendingKinds ?: enabledKinds
             scope.launch {
-                if (repository.setRecording(chosen)) { showRecording = false; pendingKinds = null }
-                else error = true
+                try {
+                    val githubChanged = (ActivityKind.GITHUB in chosen) !=
+                        (ActivityKind.GITHUB in repository.enabledKinds.value)
+                    if (githubChanged) PublicActivityMonitor.get(context).discardBaselines()
+                    if (repository.setRecording(chosen)) { showRecording = false; pendingKinds = null }
+                    else error = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    error = true
+                }
             }
         }) { Text("Salvar") } },
         dismissButton = { TextButton({ showRecording = false; pendingKinds = null }) { Text("Cancelar") } },

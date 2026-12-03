@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class BrowserFavoritesBackupRepositoryTest {
     @Test fun importPersistsWithoutChangingFavoriteDetailsHistoryOrOtherPreferences() {
         val app = RuntimeEnvironment.getApplication()

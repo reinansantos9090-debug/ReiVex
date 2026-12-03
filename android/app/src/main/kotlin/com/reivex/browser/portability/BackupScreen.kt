@@ -37,20 +37,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class BackupDestination { PROJECTS, FAVORITES, DASHBOARD }
+
 @Composable
 fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
-    var favorites by rememberSaveable { mutableStateOf(false) }
-    if (favorites) {
-        BackHandler { favorites = false }
-        BrowserFavoritesBackupScreen(onBack = { favorites = false })
-    } else {
-        ProjectsBackupScreen(source, onBack, onFavorites = { favorites = true })
+    var screen by rememberSaveable { mutableStateOf(BackupDestination.PROJECTS) }
+    fun back() { screen = BackupDestination.PROJECTS }
+    BackHandler(enabled = screen != BackupDestination.PROJECTS) { back() }
+    when (screen) {
+        BackupDestination.FAVORITES -> BrowserFavoritesBackupScreen(onBack = ::back)
+        BackupDestination.DASHBOARD -> DashboardSettingsBackupScreen(onBack = ::back)
+        BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack,
+            onFavorites = { screen = BackupDestination.FAVORITES },
+            onDashboard = { screen = BackupDestination.DASHBOARD })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectsBackupScreen(source: PortableBackupSource, onBack: () -> Unit, onFavorites: () -> Unit) {
+private fun ProjectsBackupScreen(
+    source: PortableBackupSource,
+    onBack: () -> Unit,
+    onFavorites: () -> Unit,
+    onDashboard: () -> Unit,
+) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val scope = rememberCoroutineScope()
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -147,6 +157,7 @@ private fun ProjectsBackupScreen(source: PortableBackupSource, onBack: () -> Uni
             Text("Escolha onde salvar. Os arquivos não são criptografados e podem conter seus projetos e suas notas.")
             Text(source.scopeDescription)
             TextButton(onClick = onFavorites, enabled = !busy) { Text("Backup de favoritos do navegador") }
+            TextButton(onClick = onDashboard, enabled = !busy) { Text("Backup do layout do painel") }
             Text("Links de navegação são reduzidos ao endereço do site; parâmetros e permissões não são copiados.")
             Text("Não inclui cookies, credenciais do app, downloads, navegação privada nem permissões de arquivos.")
             Button(onClick = { backup.launch("reivex-backup.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {

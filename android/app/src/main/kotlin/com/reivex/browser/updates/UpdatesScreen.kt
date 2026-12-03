@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reivex.browser.projects.Project
+import com.reivex.browser.projects.ProjectsStore
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -27,7 +29,11 @@ import kotlinx.coroutines.launch
 fun UpdatesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val repository = remember(context) { ReleaseRepository.get(context) }
-    val statuses by repository.state.collectAsStateWithLifecycle()
+    val statuses by repository.resolvedState.collectAsStateWithLifecycle()
+    val savedStatuses by repository.state.collectAsStateWithLifecycle()
+    val projectStore = remember(context) { ProjectsStore.get(context) }
+    val localProjects by projectStore.loadedProjects.collectAsStateWithLifecycle()
+    val projectsFailed by projectStore.loadFailed.collectAsStateWithLifecycle()
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
@@ -80,13 +86,20 @@ fun UpdatesScreen(onBack: () -> Unit) {
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp)) {
-            if (loaded && statuses.isEmpty()) item { Text("Adicione uma origem para acompanhar as releases de um projeto.") }
+            if (loaded && savedStatuses.isEmpty()) item { Text("Adicione uma origem para acompanhar as releases de um projeto.") }
             items(statuses, key = { it.source.id }) { status ->
                 val source = status.source
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(source.project, style = MaterialTheme.typography.titleLarge)
                         Text(source.repository)
+                        when (status.projectLinkState) {
+                            ProjectLinkState.MANUAL -> Text("Origem manual")
+                            ProjectLinkState.LINKED -> Text("Projeto vinculado")
+                            ProjectLinkState.LOADING -> Text("Lendo vínculo com o projeto…")
+                            ProjectLinkState.MISSING -> Text("Projeto vinculado não encontrado. Edite a origem para desvincular ou escolher outro.")
+                            ProjectLinkState.UNAVAILABLE -> Text("Não foi possível conferir o vínculo com o projeto local.")
+                        }
                         Text("Versão conhecida: ${source.knownTag.ifBlank { "não informada" }}")
                         if (status.lastAttempt > 0)
                             Text("Última tentativa: ${DateFormat.getDateTimeInstance().format(Date(status.lastAttempt))}")
@@ -121,11 +134,11 @@ fun UpdatesScreen(onBack: () -> Unit) {
     }
 
     editing?.let { id ->
-        val previous = statuses.firstOrNull { it.source.id == id }?.source
-        key(id) {
-            ReleaseSourceEditor(previous, busy, { editing = null }) { project, slug, tag, prerelease ->
+        val previous = savedStatuses.firstOrNull { it.source.id == id }?.source
+        if (id.isEmpty() || previous != null) key(id) {
+            ReleaseSourceEditor(previous, localProjects, projectsFailed, busy, { editing = null }) { project, slug, tag, prerelease, projectId ->
                 runOperation {
-                    val source = repository.saveSource(project, slug, tag, prerelease, previous?.id)
+                    val source = repository.saveSource(project, slug, tag, prerelease, previous?.id, projectId)
                     editing = null
                     repository.sync(source.id)
                 }
@@ -176,7 +189,11 @@ fun UpdatesScreen(onBack: () -> Unit) {
         )
         if (confirmInstallation) AlertDialog(
             onDismissRequest = { confirmInstallation = false }, title = { Text("Confirma que já instalou esta versão?") },
-            text = { Text("O ReiVex não instala nem verifica o APK. Esta ação atualiza a versão conhecida para ${release.tag}.") },
+            text = { Text(
+                if (source.projectId == null)
+                    "O ReiVex não instala nem verifica o APK. Esta ação atualiza a versão conhecida para ${release.tag}."
+                else "O ReiVex não instala nem verifica o APK. Esta ação registra sua confirmação sem alterar a versão do projeto."
+            ) },
             confirmButton = { TextButton({
                 confirmInstallation = false
                 runOperation { repository.confirmInstalled(source.id, release.id) }
@@ -188,10 +205,13 @@ fun UpdatesScreen(onBack: () -> Unit) {
 
 @Composable
 private fun ReleaseSourceEditor(
-    previous: ReleaseSource?, busy: Boolean, onDismiss: () -> Unit,
-    onSave: (String, String, String, Boolean) -> Unit,
+    previous: ReleaseSource?, projects: List<Project>?, projectsFailed: Boolean, busy: Boolean, onDismiss: () -> Unit,
+    onSave: (String, String, String, Boolean, String?) -> Unit,
 ) {
     var project by rememberSaveable { mutableStateOf(previous?.project.orEmpty()) }
+    var projectId by rememberSaveable { mutableStateOf(previous?.projectId) }
+    var showProjects by remember { mutableStateOf(false) }
+    val selected = projects?.firstOrNull { it.id == projectId }
     var slug by rememberSaveable { mutableStateOf(previous?.repository.orEmpty()) }
     var tag by rememberSaveable { mutableStateOf(previous?.knownTag.orEmpty()) }
     var prerelease by rememberSaveable { mutableStateOf(previous?.includePrerelease ?: false) }
@@ -200,9 +220,18 @@ private fun ReleaseSourceEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Informe um repositório público no GitHub. Por exemplo: dono/repositório.")
-                OutlinedTextField(project, { project = it }, label = { Text("Projeto") }, singleLine = true)
+                TextButton(onClick = { showProjects = true }) {
+                    Text(selected?.name ?: if (projectId == null) "Vincular projeto local (opcional)" else "Alterar vínculo do projeto")
+                }
+                if (projectId == null) {
+                    OutlinedTextField(project, { project = it }, label = { Text("Nome do projeto") }, singleLine = true)
+                    OutlinedTextField(tag, { tag = it }, label = { Text("Versão conhecida (opcional)") }, singleLine = true)
+                } else if (selected != null) {
+                    Text("Versão em Projetos: ${selected.version.ifBlank { "não informada" }}")
+                } else {
+                    Text(if (projects == null && !projectsFailed) "Lendo projetos…" else "Vínculo indisponível. Selecione outro projeto ou escolha origem manual.")
+                }
                 OutlinedTextField(slug, { slug = it }, label = { Text("dono/repositório") }, singleLine = true)
-                OutlinedTextField(tag, { tag = it }, label = { Text("Versão conhecida (opcional)") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Checkbox(prerelease, { prerelease = it })
                     Text("Incluir pré-releases")
@@ -211,11 +240,47 @@ private fun ReleaseSourceEditor(
             }
         },
         confirmButton = {
-            TextButton({ onSave(project, slug, tag, prerelease) },
-                enabled = !busy && project.isNotBlank() && project.length <= 100 && ReleaseSource.validRepo(slug.trim()) && tag.length <= 200) {
+            TextButton({ onSave(project, slug, tag, prerelease, projectId) },
+                enabled = !busy && (if (projectId == null) project.isNotBlank() && project.length <= 100 else selected != null) &&
+                    ReleaseSource.validRepo(slug.trim()) && tag.length <= 200) {
                 Text("Salvar")
             }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
     )
+    if (showProjects) {
+        AlertDialog(
+            onDismissRequest = { showProjects = false }, title = { Text("Origem e projeto") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (projectsFailed) item { Text("Não foi possível ler os projetos locais.") }
+                    else if (projects == null) item { Text("Lendo projetos locais…") }
+                    else if (projects.isEmpty()) item { Text("Nenhum projeto cadastrado.") }
+                    items(projects.orEmpty(), key = Project::id) { local ->
+                        TextButton(onClick = {
+                            projectId = local.id
+                            project = local.name.take(100)
+                            if (slug.isBlank()) extractGitHubRepository(local.repository)?.let { slug = it }
+                            showProjects = false
+                        }) {
+                            Text(buildString {
+                                append(local.name)
+                                if (local.category.isNotBlank()) append(" · ${local.category}")
+                                if (local.archived) append(" · Arquivado")
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({
+                selected?.let { local ->
+                    project = local.name.take(100)
+                    tag = local.version.take(200)
+                }
+                projectId = null
+                showProjects = false
+            }) { Text("Usar origem manual") } },
+            dismissButton = { TextButton({ showProjects = false }) { Text("Voltar") } },
+        )
+    }
 }

@@ -20,7 +20,20 @@ do Android Keystore em armazenamento privado excluído do backup. Quando a
 GitHub App emite tokens expirantes, a sessão usa refresh do Device Flow sem
 segredo. Desconectar apaga a chave e o arquivo local; para revogação remota,
 acesse Settings → Applications → Authorized GitHub Apps no próprio GitHub.
-Não há cache offline do conteúdo de repositórios. Somente vínculos públicos escolhidos pelo usuário são persistidos, sem tokens; vínculos privados são temporários. O projeto pode encaminhar sua URL GitHub para consulta no próprio módulo. Não conceda a terceiros o código de autorização.
+Os vínculos públicos escolhidos pelo usuário ficam salvos; vínculos privados
+são temporários. O projeto pode encaminhar sua URL GitHub para consulta no
+módulo. Não conceda a terceiros o código de autorização.
+
+Para ler offline, consulte antes o repositório, a lista ou a comparação em
+modo público. Mesmo com conta conectada, é possível trocar para esse modo sem
+enviar o token. O ReiVex reaproveita até 30 respostas públicas recentes, de até
+192 kB cada, em armazenamento excluído do backup, e revalida com ETag quando
+oferecido pelo GitHub. Se não houver conexão, só exibe cópias com até 7 dias,
+identificadas com a data da última verificação. O cache pode ser apagado no
+módulo. Não aparecem offline páginas nunca consultadas, respostas grandes que
+não couberam, dados de Actions, dados privados ou dados de sessão autenticada.
+Se o GitHub informar que o repositório não está mais acessível publicamente,
+o ReiVex descarta as cópias.
 
 As listas paginadas mostram próximas páginas quando apresentadas pelo GitHub.
 Compare aceita branches, tags e hashes e exibe o diff unificado quando disponível;

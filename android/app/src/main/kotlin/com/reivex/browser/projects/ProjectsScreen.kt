@@ -216,6 +216,9 @@ fun ProjectsScreen(
                     else if (entries == null) CircularProgressIndicator(Modifier.padding(8.dp))
                     if (entries != null && filtered.isEmpty()) Text("Nenhum item encontrado.")
                 }
+                com.reivex.browser.github.GithubRepo.projectLink(current.repository)?.let { repository ->
+                    item(key = "public-github:${repository.fullName}") { ProjectGithubPreview(repository) }
+                }
                 items(filtered, key = ProjectEntry::id) { entry ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {

@@ -48,6 +48,9 @@ internal data class GithubRepo(val owner: String, val name: String) {
 }
 
 internal data class GithubPage(val items: List<JSONObject>, val next: HttpUrl?)
+internal data class GithubPublicResponse(
+    val notModified: Boolean, val body: String, val link: String?, val etag: String?,
+)
 internal data class GithubDeviceCode(val code: String, val userCode: String, val interval: Long, val deadline: Long) {
     val verificationUrl = "https://github.com/login/device"
 }
@@ -109,7 +112,7 @@ internal data class GithubLogPreview(val text: String, val truncated: Boolean) {
 
 internal class GithubApi(builder: OkHttpClient.Builder = OkHttpClient.Builder()) {
     private data class Payload(
-        val code: Int, val body: String, val link: String?, val location: String?, val truncated: Boolean
+        val code: Int, val body: String, val link: String?, val location: String?, val truncated: Boolean, val etag: String?
     )
     private val http = builder
         .followRedirects(false)
@@ -180,6 +183,11 @@ internal class GithubApi(builder: OkHttpClient.Builder = OkHttpClient.Builder())
         return json
     }
 
+    suspend fun publicCacheGet(url: HttpUrl, etag: String?): GithubPublicResponse {
+        val response = rest(url, token = null, etag = etag)
+        return GithubPublicResponse(response.code == 304, response.body, response.link, response.etag)
+    }
+
     suspend fun json(url: HttpUrl, token: String?): JSONObject = JSONObject(rest(url, token).body)
 
     suspend fun page(url: HttpUrl, token: String?, envelope: String? = null): GithubPage {
@@ -223,12 +231,13 @@ internal class GithubApi(builder: OkHttpClient.Builder = OkHttpClient.Builder())
     }
 
     private suspend fun rest(
-        url: HttpUrl, token: String?, method: String = "GET", fields: JSONObject? = null
+        url: HttpUrl, token: String?, method: String = "GET", fields: JSONObject? = null, etag: String? = null
     ): Payload {
         val request = apiRequest(url, token).method(method, fields?.toString()?.toRequestBody("application/json".toMediaType()))
+            .apply { if (etag != null && method == "GET" && token == null) header("If-None-Match", etag) }
             .build()
         return send(request).also {
-            if (it.code !in 200..299) throw GithubFailure(it.code, when (it.code) {
+            if (it.code !in 200..299 && !(it.code == 304 && etag != null)) throw GithubFailure(it.code, when (it.code) {
                 401 -> "O GitHub não aceitou esta sessão. Conecte a conta novamente."
                 403 -> "Acesso negado ou limite do GitHub atingido. Confira as permissões e tente mais tarde."
                 404 -> "Não encontrado ou sem permissão de acesso."
@@ -258,7 +267,7 @@ internal class GithubApi(builder: OkHttpClient.Builder = OkHttpClient.Builder())
                             throw GithubFailure(it.code, "Resposta grande demais. Abra o item no GitHub.")
                         }
                         val contents = if (overLimit) checkNotNull(body).source().readUtf8(max) else body?.string().orEmpty()
-                        Payload(it.code, contents, it.header("Link"), it.header("Location"), overLimit)
+                        Payload(it.code, contents, it.header("Link"), it.header("Location"), overLimit, it.header("ETag"))
                     }
                     continuation.resume(payload)
                 } catch (e: Exception) {
