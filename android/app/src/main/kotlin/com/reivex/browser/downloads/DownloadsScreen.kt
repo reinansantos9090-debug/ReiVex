@@ -1068,21 +1068,23 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             val target = plan.url
             delay(200)
             val probeHeaders=originalHeaders.filterKeys {
-                it.lowercase() !in setOf("cookie","referer","authorization")
+                it.lowercase() !in setOf("cookie","referer") &&
+                    (!it.equals("Authorization",true) || (user.isBlank() && target==initialUrl.trim()))
             }.toMutableMap()
             if(cookie.isNotBlank())probeHeaders["Cookie"]=cookie.trim()
             if(referer.isNotBlank())probeHeaders["Referer"]=referer.trim()
             if(user.isNotBlank())probeHeaders["Authorization"]="Basic "+
                 android.util.Base64.encodeToString("$user:$password".toByteArray(),android.util.Base64.NO_WRAP)
-            // Direct and segmented media probes may need a metadata fallback
-            // after a CDN rejects HEAD or Range. Keep the UI alive long enough
-            // to use those cross-provider strategies instead of prematurely
-            // converting a slow response into an unavailable-size result.
+            // Browser HLS has its own short, cancellable preview. Keep the
+            // extended metadata fallbacks for other sources.
             val inspected=withTimeoutOrNull(20_000) {
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders)
-                if(plan.headersOnly)
-                    DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders)
-                else DownloadSizeProbe.inspect(target,sessionHeaders,initialHls)
+                when {
+                    fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
+                        BrowserHlsSize.inspect(target,sessionHeaders)
+                    plan.headersOnly -> DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders)
+                    else -> DownloadSizeProbe.inspect(target,sessionHeaders,initialHls)
+                }
             } ?: DownloadSizeProbe.Result.Unknown
             // The probe may fail even though the source app supplied an estimated
             // size. Keep useful evidence; never turn an estimate into Content-Length.
@@ -1300,6 +1302,10 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         val sizeMessage=when(sizeResult?.source) {
                             "signed-http-401" -> "O servidor exige autenticação. Abra novamente o vídeo e capture o link."
                             "signed-http-403" -> "O servidor recusou o link; ele pode ter expirado. Gere um link novo na página."
+                            "hls-preview-timeout" -> "A estimativa do vídeo demorou. Você ainda pode iniciar o download."
+                            "hls-preview-live" -> "Transmissão ao vivo sem tamanho final."
+                            "hls-preview-missing" -> "O link do vídeo não está mais disponível."
+                            "hls-preview-unavailable" -> "Não foi possível estimar o tamanho deste vídeo."
                             else -> "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,

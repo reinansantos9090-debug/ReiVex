@@ -209,3 +209,7 @@ abrem a revisão de download e não são seguidos pelo seletor. Um endereço
 sem extensão ainda pode ser oferecido quando a resposta original do
 navegador comprova que é mídia ou anexo. O endereço da página atual
 continua aberto para a captura do arquivo real.
+
+### Estimativa automática de HLS no navegador
+
+O editor dá até seis segundos à prévia HLS cancelável. Lê as playlists antes de consultar fragmentos, resolve caminhos relativos pelo endereço final após redirecionamentos e usa duração × taxa declarada ou metadados de até três fragmentos, sem ler seus corpos. A medida é aproximada, não é um limite para baixar e não altera a qualidade escolhida. Se não houver dados suficientes, se o link for recusado ou se for uma transmissão ao vivo, o editor distingue essas situações sem enfileirar nada automaticamente. O download confirmado também resolve caminhos relativos pela resposta final da playlist.

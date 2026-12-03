@@ -98,7 +98,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         }
     }
     internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, limiter: DownloadChunkPacer): Boolean {
-        suspend fun fetch(link: String,max: Int,span:ByteSpan?=null): ByteArray =
+        suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
             withContext(Dispatchers.IO) {
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
@@ -122,12 +122,14 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     require(span==null || result.size.toLong()==span.length) {
                         "Faixa HLS incompleta"
                     }
+                    onEffectiveUrl?.invoke(c.url.toString())
                     result
                 }
             } finally {c.disconnect()}
         }
         try {
-            var manifest=url; var text=String(fetch(manifest,2*1024*1024),Charsets.UTF_8)
+            var manifest=url
+            var text=String(fetch(url,2*1024*1024,onEffectiveUrl={ manifest=it }),Charsets.UTF_8)
             var depth=0
             while(text.contains("#EXT-X-STREAM-INF:")) {
                 require(depth++<4) {"Playlists aninhadas demais"}
@@ -188,7 +190,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         return true
                     } finally {converted.delete()}
                 }
-                manifest=chosen.second; text=String(fetch(manifest,2*1024*1024),Charsets.UTF_8)
+                text=String(fetch(chosen.second,2*1024*1024,onEffectiveUrl={ manifest=it }),Charsets.UTF_8)
             }
             val playlist=parse(text,manifest)
             val fingerprint=DownloadStore.digest(text.toByteArray())
