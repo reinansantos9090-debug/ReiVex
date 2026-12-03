@@ -43,8 +43,11 @@ class DownloadQueueRecoveryTest {
     @Test fun workerWillNotClaimADownloadBeforeTheServerDeadlineEvenWithoutLocalBackoff() {
         val until = System.currentTimeMillis() + 60_000
         val (store,id) = seed("QUEUED",until,503)
+        val queued = checkNotNull(store.get(id))
+        assertFalse(downloadQueueEligible(queued.json, until - 1))
         assertNull(store.claimPending(id, until - 1))
         assertEquals("QUEUED",store.get(id)?.state)
+        assertTrue(downloadQueueEligible(queued.json, until))
         assertEquals("DOWNLOADING",store.claimPending(id, until)?.state)
     }
 }

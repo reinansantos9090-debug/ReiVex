@@ -65,6 +65,16 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
+private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
+    row.optString("state"), row.optLong("nextAttempt"), row.optInt("lastHttpStatus"),
+    row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
+)
+
+/** Use the same eligibility for the runner's candidate scan and transaction. */
+internal fun downloadQueueEligible(row: JSONObject, now: Long): Boolean =
+    row.optString("state") in DownloadState.pending &&
+        downloadEligible(row.optLong("earliestStart"), maxOf(row.optLong("nextAttempt"),serverRetryDeadline(row)), now)
+
 /** Queue records live in ReiVex's private download database. */
 class DownloadStore(context: Context) {
     private val context = context.applicationContext
@@ -237,8 +247,7 @@ class DownloadStore(context: Context) {
     internal fun claimPending(id: String, now: Long): DownloadItem? {
         var claimed = false
         val item = mutate(id) {
-            if (it.optString("state") in DownloadState.pending &&
-                downloadEligible(it.optLong("earliestStart"), maxOf(it.optLong("nextAttempt"),serverRetryDeadline(it)), now)) {
+            if (downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
@@ -267,11 +276,6 @@ class DownloadStore(context: Context) {
             if (rateKiB == 0) it.remove(DOWNLOAD_ITEM_RATE) else it.put(DOWNLOAD_ITEM_RATE, rateKiB)
         }
     }
-
-    private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
-        row.optString("state"), row.optLong("nextAttempt"), row.optInt("lastHttpStatus"),
-        row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
-    )
 
     private fun checkServerRetryDeadline(row: JSONObject) {
         if (serverRetryDeadline(row) > System.currentTimeMillis()) throw DownloadRetryWait()

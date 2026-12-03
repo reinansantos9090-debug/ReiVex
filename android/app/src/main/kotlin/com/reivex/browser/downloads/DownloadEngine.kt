@@ -45,7 +45,8 @@ class DownloadEngine(private val context: Context) {
                         onProgress("Aguardando Wi-Fi");delay(1000);continue
                     }
                     val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
-                    jobs.filter { it.id !in active && it.state in DownloadState.pending && downloadEligible(it.json.optLong("earliestStart"), it.json.optLong("nextAttempt"), System.currentTimeMillis()) }
+                    val queueTime = System.currentTimeMillis()
+                    jobs.filter { it.id !in active && downloadQueueEligible(it.json, queueTime) }
                         .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
                             active[item.id]=launch { transfer(item.id) }
                         }
@@ -53,10 +54,7 @@ class DownloadEngine(private val context: Context) {
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
-                    if(active.isEmpty() && jobs.none {
-                        it.state in DownloadState.pending &&
-                            downloadEligible(it.json.optLong("earliestStart"), it.json.optLong("nextAttempt"), System.currentTimeMillis())
-                    }) break
+                    if(active.isEmpty() && jobs.none { downloadQueueEligible(it.json,queueTime) }) break
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
                     delay(1000)
                 }
