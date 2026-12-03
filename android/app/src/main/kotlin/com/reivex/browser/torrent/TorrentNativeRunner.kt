@@ -29,6 +29,7 @@ internal object TorrentNativeRunner {
         staging: File,
         metadataCache: File,
         options: TorrentOptions,
+        startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -49,7 +50,7 @@ internal object TorrentNativeRunner {
         settings.setBoolean(settings_pack.bool_types.ssrf_mitigation.swigValue(),true)
         val session = SessionManager()
         try {
-            session.start(SessionParams(settings))
+            startSession(session, SessionParams(settings))
             // jlibtorrent 2.1 starts the native session paused. Resuming only
             // the torrent cannot start hashing existing pieces or announcing.
             session.resume()

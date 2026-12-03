@@ -209,7 +209,9 @@ internal class TorrentQueue private constructor(private val app: Context) {
         return try {
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
-                    File(dir,"metadata"),readOptions()) { progress ->
+                    File(dir,"metadata"),readOptions(),
+                    startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
+                ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->
                         if (item.phase==TorrentPhase.DOWNLOADING)
