@@ -101,10 +101,6 @@ class DownloadBrowserActivity: ComponentActivity() {
     private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
         BrowserTab(url, headers).apply { desktopMode = desktop }
 
-    override fun onResume() {
-        super.onResume()
-        loadPagePreferences()
-    }
     private var browserHomeUrl by mutableStateOf<String?>(null)
 
     private fun updateBrowserHome(address: String?) {
@@ -1646,7 +1642,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         )
     }
     override fun onPause() { web?.onPause(); super.onPause() }
-    override fun onResume() { super.onResume(); web?.onResume() }
+    override fun onResume() {
+        super.onResume()
+        loadPagePreferences()
+        web?.onResume()
+    }
     override fun onDestroy() {
         if(WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
             WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST))
