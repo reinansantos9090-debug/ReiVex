@@ -426,6 +426,10 @@ onBack: (() -> Unit)? = null) {
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
                     DropdownMenuItem(
+                        text = { Text("Torrents") },
+                        onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
+                    )
+                    DropdownMenuItem(
                         text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
                         leadingIcon = { Icon(Icons.Filled.Search, null) },
                         onClick = { queueMenu = false; showSearch = !showSearch; if (!showSearch) nameQuery = "" },

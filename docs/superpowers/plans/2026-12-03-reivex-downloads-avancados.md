@@ -124,3 +124,10 @@ entre downloads independentes.
   ao armazenamento privado e não reutiliza o perfil. O provedor pode
   adiar a remoção física. Sem suporte a perfis, a sessão não abre o
   navegador normal como substituto.
+
+### Torrents
+
+- **Downloads → ⋮ → Torrents**: abra um arquivo .torrent, cole um magnet ou toque em um link magnet no navegador normal. A confirmação vem antes da conexão P2P.
+- **Configurações → Downloads → Torrents**: limites de download e envio, DHT. As regras de rede e carregamento vêm dos Downloads. O motor nativo funciona a partir do Android 8; a exigência de Android do restante do aplicativo não mudou.
+- Fila P2P separada da HTTP, com progresso, pausa e retomada. Dados parciais ficam no espaço privado do app. Após a verificação nativa, use **Salvar arquivos em uma pasta**; mantenha espaço disponível para a cópia. Pode haver upload durante o download, e o motor encerra a sessão ao concluir. Sem web seeds, encaminhamento de portas ou qualquer mudança nas opções do YouTube.
+- Motor: [FrostWire jlibtorrent 2.1.3.0](https://github.com/frostwire/frostwire-jlibtorrent/releases/tag/release%2F2.1.3.0), versão fixa com repositório Maven limitado a esse módulo. A dependência nativa aumenta o tamanho do APK. Participantes e rastreadores podem ver o IP da conexão.

@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import android.content.Intent
+import com.reivex.browser.torrent.TorrentActivity
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -564,6 +565,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
+                        if (request.url.scheme.equals("magnet", true)) {
+                            if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url)) {
+                                startActivity(Intent(this@DownloadBrowserActivity, TorrentActivity::class.java).apply {
+                                    action = Intent.ACTION_VIEW
+                                    data = request.url
+                                })
+                            }
+                            return true
+                        }
                         if(request.url.scheme !in setOf("http","https")) { return true }
                         if(BrowserAdBlock.blocked(request,tab.url))return true
                         return false

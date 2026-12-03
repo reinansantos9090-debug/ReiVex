@@ -2,6 +2,7 @@ package com.reivex.browser.settings
 
 import android.Manifest
 import android.content.Intent
+import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -91,6 +92,9 @@ internal fun PlatformSettingsScreen(
                     fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
                     fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
                     VexSectionLabel("Downloads")
+                    SettingsRow(Icons.Filled.Download, "Torrents", "Limites de transferência e descoberta de pares.") {
+                        context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+                    }
                     SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
                         page = SettingsPage.TRANSFERS
                     }

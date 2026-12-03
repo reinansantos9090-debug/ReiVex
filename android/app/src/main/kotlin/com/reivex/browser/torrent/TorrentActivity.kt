@@ -1,0 +1,190 @@
+package com.reivex.browser.torrent
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.format.Formatter
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+class TorrentActivity : ComponentActivity() {
+    companion object { const val EXTRA_SETTINGS = "com.reivex.browser.torrent.SETTINGS" }
+    private var incoming by mutableStateOf<Uri?>(null)
+    private var settings by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        accept(intent)
+        setContent {
+            ReiVexComposeTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                        VexScreenHeader(if (settings) "Configurações de torrent" else "Torrents", onBack = ::finish) {
+                            if (Build.VERSION.SDK_INT >= 26 && !settings) TextButton(onClick = { settings=true }) {
+                                Text("Configurações")
+                            }
+                        }
+                        if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
+                        else {
+                            val queue=remember { TorrentQueue.get(applicationContext) }
+                            if (settings) TorrentSettings(queue)
+                            else TorrentList(queue,incoming) { incoming=null }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        accept(intent)
+    }
+
+    private fun accept(intent: Intent) {
+        settings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
+        if (intent.action != Intent.ACTION_VIEW) return
+        val uri=intent.data ?: return
+        incoming=uri.takeIf {
+            it.scheme.equals("magnet",true) && it.toString().length <= MAX_TORRENT_MAGNET_CHARS ||
+                it.scheme == "content" && intent.type == "application/x-bittorrent"
+        }
+        intent.data=null
+    }
+}
+
+@Composable
+private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
+    val context=LocalContext.current
+    val jobs by queue.jobs.collectAsStateWithLifecycle()
+    val scope=rememberCoroutineScope()
+    var magnet by remember { mutableStateOf("") }
+    var pendingMagnet by remember { mutableStateOf<String?>(null) }
+    var pendingFile by remember { mutableStateOf<Uri?>(null) }
+    var exportId by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun perform(failure: String, work: suspend () -> Unit) {
+        if (busy) return
+        busy=true; error=null
+        scope.launch {
+            try { work() }
+            catch (e:CancellationException) { throw e }
+            catch (_:Exception) { error=failure }
+            finally { busy=false }
+        }
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pendingFile=it }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val id=exportId; exportId=null
+        if (uri!=null && id!=null) perform("Não foi possível salvar na pasta escolhida.") { queue.export(id,uri) }
+    }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download, mas não continua enviando após concluir.")
+            OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
+                label={Text("Link magnet")},singleLine=true,enabled=!busy)
+            TextButton(enabled=!busy && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
+            TextButton(enabled=!busy,onClick={
+                runCatching { open.launch(arrayOf("application/x-bittorrent","application/octet-stream")) }
+                    .onFailure { error="Não foi possível abrir o seletor de arquivos." }
+            }) { Text("Abrir arquivo .torrent") }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+        }
+        items(jobs,key={it.id}) { job ->
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Text(job.title,style=MaterialTheme.typography.titleMedium)
+                    Text(when(job.phase) {
+                        TorrentPhase.QUEUED -> "Na fila"
+                        TorrentPhase.DOWNLOADING -> "Baixando"
+                        TorrentPhase.PAUSED -> "Pausado"
+                        TorrentPhase.READY -> "Concluído, pronto para salvar"
+                        TorrentPhase.SAVED -> "Salvo"
+                        TorrentPhase.ERROR -> "Falha na transferência"
+                    })
+                    if (job.total > 0L) {
+                        LinearProgressIndicator(progress={ (job.downloaded.toDouble()/job.total).coerceIn(0.0,1.0).toFloat() },
+                            modifier=Modifier.fillMaxWidth())
+                        Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total))
+                    }
+                    if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s")
+                    if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
+                    when(job.phase) {
+                        TorrentPhase.QUEUED,TorrentPhase.DOWNLOADING -> TextButton(enabled=!busy,onClick={
+                            perform("Não foi possível pausar.") {queue.pause(job.id)}
+                        }){Text("Pausar")}
+                        TorrentPhase.PAUSED,TorrentPhase.ERROR -> TextButton(enabled=!busy,onClick={
+                            perform("Não foi possível retomar.") {queue.resume(job.id)}
+                        }){Text("Retomar")}
+                        TorrentPhase.READY -> TextButton(enabled=!busy,onClick={
+                            exportId=job.id
+                            runCatching { export.launch(null) }.onFailure { exportId=null;error="Não foi possível abrir o seletor de pastas." }
+                        }){Text("Salvar arquivos em uma pasta")}
+                        TorrentPhase.SAVED -> Unit
+                    }
+                }
+            }
+        }
+    }
+    val link=incoming?.takeIf { it.scheme.equals("magnet",true) }?.toString() ?: pendingMagnet
+    val document=incoming?.takeIf { it.scheme=="content" } ?: pendingFile
+    if (link!=null || document!=null) {
+        fun dismiss() { pendingMagnet=null;pendingFile=null;onDismiss() }
+        AlertDialog(onDismissRequest=::dismiss,title={Text("Adicionar torrent?")},
+            text={Text("A transferência usa P2P. Ao confirmar, você permite que o motor se conecte aos participantes e possa enviar partes do arquivo.")},
+            dismissButton={TextButton(onClick=::dismiss){Text("Cancelar")}},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                dismiss()
+                perform("Não foi possível adicionar. Confira o magnet ou o arquivo .torrent.") {
+                    if (link!=null) {queue.enqueueMagnet(link);magnet=""}
+                    else document?.let {queue.enqueueDocument(it)}
+                }
+            }){Text("Adicionar")}})
+    }
+}
+
+@Composable
+private fun TorrentSettings(queue: TorrentQueue) {
+    var options by remember { mutableStateOf(queue.readOptions()) }
+    fun save(value:TorrentOptions) {queue.saveOptions(value);options=value}
+    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        Text("Vale para a próxima transferência ou retomada. Rede sem medição e carregamento usam as preferências gerais de Downloads.")
+        TorrentRateChoice("Limite de download",options.maxDownloadKiB,listOf(0,256,1024,4096,8192,16384)) { save(options.copy(maxDownloadKiB=it)) }
+        TorrentRateChoice("Limite de envio durante o download",options.maxUploadKiB,listOf(16,32,64,128,256)) { save(options.copy(maxUploadKiB=it)) }
+        ListItem(headlineContent={Text("Descobrir pares por DHT")},supportingContent={Text("Pode encontrar pares sem rastreador. Não oculta seu IP.")},
+            trailingContent={Switch(checked=options.dht,onCheckedChange={save(options.copy(dht=it))})})
+    }
+}
+
+@Composable
+private fun TorrentRateChoice(label:String, current:Int, values:List<Int>, select:(Int)->Unit) {
+    var open by remember { mutableStateOf(false) }
+    fun text(value:Int) = if (value==0) "Sem limite" else "$value KiB/s"
+    Column {
+        Text(label,style=MaterialTheme.typography.titleMedium)
+        Box {
+            OutlinedButton(onClick={open=true}) {Text(text(current))}
+            DropdownMenu(expanded=open,onDismissRequest={open=false}) {
+                values.forEach { rate -> DropdownMenuItem(text={Text(text(rate))},onClick={open=false;select(rate)}) }
+            }
+        }
+    }
+}
