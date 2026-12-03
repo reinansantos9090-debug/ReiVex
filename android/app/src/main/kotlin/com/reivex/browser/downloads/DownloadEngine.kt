@@ -99,6 +99,7 @@ class DownloadEngine(private val context: Context) {
             }
             phase=DownloadFailureMessage.Phase.CONNECTION
             var resume=offset
+            val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
             val sourcePath=android.net.Uri.parse(secret.getString("url")).path.orEmpty()
             val hls=item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true)
@@ -127,7 +128,7 @@ class DownloadEngine(private val context: Context) {
                 verifyAndSave(id,target); return
             }
             connection=DownloadHttp.connect(sourceUrl,requestHeaders,resume,validator,
-                preferInitialRange=(resume==0L),closeAfterResponse=true,
+                preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(resume==0L),
                 allowMediaHttpDowngrade=true,
                 redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
@@ -235,7 +236,7 @@ class DownloadEngine(private val context: Context) {
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
             val prefs=ReiVexPreferences(context)
-            val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS))
+            val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             if(connections>1 && newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
                 connection.getHeaderField("Accept-Ranges").equals("bytes",true) &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&

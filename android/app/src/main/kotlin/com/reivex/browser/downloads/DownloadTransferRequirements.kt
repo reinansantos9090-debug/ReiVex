@@ -29,3 +29,7 @@ internal fun meetsDownloadSplitThreshold(totalBytes: Long, preference: String?):
     val mib = preference?.takeIf { it in downloadMinimumSplitChoices }?.toInt() ?: 4
     return totalBytes >= mib * 1024L * 1024L
 }
+
+/** Explicit per-file compatibility mode begins with a plain GET, not a speculative range. */
+internal fun preferNewDownloadRange(offset: Long, connectionOverride: Int): Boolean =
+    offset == 0L && connectionOverride != 1

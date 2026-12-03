@@ -315,7 +315,7 @@ onBack: (() -> Unit)? = null) {
             title = { Text("Conexões deste download") },
             text = {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text("Vale no próximo início ou retomada de arquivo HTTP. O servidor precisa aceitar a divisão; 1 conexão é útil se o servidor rejeita partes.")
+                    Text("Vale no próximo início ou retomada de arquivo HTTP. O servidor precisa aceitar a divisão. A opção 1 começa sem pedir uma faixa e ainda permite retomar quando o servidor confirmar a mesma versão.")
                     (listOf(0) + downloadConnectionChoices).forEach { value ->
                         Row(verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clickable { choice = value }) {

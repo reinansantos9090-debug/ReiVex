@@ -103,3 +103,8 @@ entre downloads independentes.
   custo alto. O padrão continua 4 MiB; é possível escolher 16, 32 ou
   64 MiB. O ajuste não força segmentação se o servidor não demonstrar
   suporte, nem substitui uma política de velocidade.
+
+- A seleção explícita de **1 conexão** por arquivo começa com um GET
+  simples. O comportamento geral permanece igual, e a opção não muda a
+  validação da faixa em uma retomada. Os testes HTTP em loopback
+  conferem os cabeçalhos nos dois caminhos: início e retomada.
