@@ -14,7 +14,7 @@ que for entregue. O roteiro no dispositivo não é pré-requisito para continuar
 | 5–6 | Projetos utilizáveis, vários projetos | SQLite local, CRUD, tarefas, notas, filtros e testes de migração/portabilidade. |
 | 7 | Integração GitHub | Leitura pública funciona sem conta. O login, a leitura privada e escritas precisam de GitHub App real autorizada no Device Flow. |
 | 8–10 | Repositórios, commits e PRs | Rotas oficiais, paginação, visualização e testes de escopo; dados privados não entram no cache local. |
-| 11 | Administração de issues | Operações explícitas, permissão e confirmação. Testar escritas remotas com repositório de teste e conta autorizada. |
+| 11 | Administração de issues | Operações explícitas, permissão e confirmação. Issues públicas podem ser vinculadas aos links de projetos. Testar escritas remotas com repositório de teste e conta autorizada. |
 | 12 | Comparação de código | Compare oficial, diff unificado e indicação de conteúdo omitido ou cortado. |
 | 13 | GitHub Actions | Consulta execução/checks e logs limitados, disparo confirmado só com configuração/permissão. Nenhuma execução de produção é usada como teste. |
 | 14 | Atividades reais | Eventos dos módulos e monitor público opcional, com referência inicial silenciosa e amostragem. |

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.BuildConfig
 import com.reivex.browser.R
+import com.reivex.browser.projects.ProjectsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -138,6 +141,8 @@ fun GithubScreen(
     var input by remember { mutableStateOf("") }
     var form by remember { mutableStateOf(emptyMap<String, String>()) }
     var disconnect by remember { mutableStateOf(false) }
+    var issueToLink by remember(session) { mutableStateOf<Pair<GithubRepo, Int>?>(null) }
+    var projectNotice by remember(session) { mutableStateOf<String?>(null) }
     val isBusy = busy != null
 
     fun reset() {
@@ -146,6 +151,8 @@ fun GithubScreen(
         linked = emptyList()
         compare = null
         edit = null
+        issueToLink = null
+        projectNotice = null
     }
 
     fun report(e: Exception) {
@@ -314,6 +321,17 @@ fun GithubScreen(
                                     }
                                 }
                             }
+                            if (!isPull && number > 0 && read.mark?.offline == false) {
+                                actions += GithubItem("Vincular a projeto local") {
+                                    projectNotice = null
+                                    issueToLink = repo to number
+                                }
+                            }
+                            val assignees = if (isPull) emptyList() else value.arrayObjects("assignees")
+                                .take(10).map { it.optString("login") }.filter { it.isNotBlank() }
+                            val details = if (isPull) "$state · $login" else
+                                "$state · $login · " + if (assignees.isEmpty()) "Sem responsável" else
+                                    assignees.joinToString { "@$it" }
                             if (authenticated()) {
                                 actions += GithubItem("Adicionar comentário") {
                                     confirm(GithubEdit("Adicionar comentário", repo.endpoint("issues", n, "comments"),
@@ -359,7 +377,7 @@ fun GithubScreen(
                                 }
                             }
                             push(GithubView(title,
-                                listOf(GithubItem("$state · $login",
+                                listOf(GithubItem(details,
                                     value.optString("body").takeIf { !value.isNull("body") }.orEmpty(), web)),
                                 actions = actions, readMark = read.mark))
                         }
@@ -631,6 +649,66 @@ fun GithubScreen(
         }
     }
 
+    issueToLink?.let { (repo, number) ->
+        val store = remember(context.applicationContext) { ProjectsStore.get(context) }
+        val projects by store.loadedProjects.collectAsState()
+        val failed by store.loadFailed.collectAsState()
+        var query by remember(repo, number) { mutableStateOf("") }
+        var selected by remember(repo, number) { mutableStateOf<String?>(null) }
+        val active = remember(projects, query) {
+            projects.orEmpty().filter { !it.archived && it.name.contains(query.trim(), ignoreCase = true) }
+        }
+        AlertDialog(
+            onDismissRequest = { issueToLink = null },
+            title = { Text("Vincular issue #$number") },
+            text = {
+                Column {
+                    Text("Salva apenas o link público de ${repo.fullName}. Não altera nada no GitHub.")
+                    if (failed) {
+                        Text("Não foi possível carregar os projetos.")
+                        TextButton(onClick = { scope.launch { store.refresh() } }) { Text("Tentar novamente") }
+                    } else if (projects == null) {
+                        Text("Carregando projetos…")
+                    } else {
+                        OutlinedTextField(query, { query = it.take(120); selected = null },
+                            label = { Text("Buscar projeto ativo") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth())
+                        if (active.isEmpty()) Text("Nenhum projeto ativo encontrado.")
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                            items(active, key = { it.id }) { project ->
+                                TextButton(onClick = { selected = project.id }) {
+                                    Text(if (selected == project.id) "Selecionado: ${project.name}" else project.name)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !isBusy && !failed && active.any { it.id == selected }, onClick = {
+                    val projectId = selected ?: return@TextButton
+                    issueToLink = null
+                    run {
+                        projectNotice = try {
+                            if (store.linkGithubIssue(projectId, repo, number)) "Issue vinculada em Projetos, na seção de links."
+                            else "Esse projeto já tem o link da issue."
+                        } catch (_: IllegalArgumentException) {
+                            "O projeto não está mais ativo. Selecione outro projeto."
+                        }
+                    }
+                }) { Text("Vincular") }
+            },
+            dismissButton = { TextButton(onClick = { issueToLink = null }) { Text("Cancelar") } },
+        )
+    }
+    projectNotice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { projectNotice = null },
+            title = { Text("Vínculo local") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { projectNotice = null }) { Text("Fechar") } },
+        )
+    }
     compare?.let { repo ->
         AlertDialog(
             onDismissRequest = { compare = null },

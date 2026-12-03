@@ -2,6 +2,7 @@ package com.reivex.browser.projects
 
 import com.reivex.browser.activity.ActivityKind
 import com.reivex.browser.activity.LocalActivityLog
+import com.reivex.browser.github.GithubRepo
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -261,6 +262,22 @@ internal class ProjectsDatabase(context: Context) : SQLiteOpenHelper(context, NA
         } }
     }
 
+    /** The caller supplies an explicitly selected public issue. Store a link, never issue content. */
+    fun linkGithubIssue(projectId: String, repo: GithubRepo, number: Int): Boolean {
+        require(number > 0 && GithubRepo.parse(repo.fullName) != null)
+        require(readableDatabase.rawQuery("SELECT 1 FROM project WHERE id = ? AND archived = 0",
+            arrayOf(projectId)).use { it.moveToFirst() })
+        val fullName = repo.fullName.lowercase(Locale.ROOT)
+        val url = "https://github.com/$fullName/issues/$number"
+        val exists = readableDatabase.rawQuery(
+            "SELECT 1 FROM project_entry WHERE project_id = ? AND kind = 'LINK' AND rtrim(url, '/') = ? COLLATE NOCASE LIMIT 1",
+            arrayOf(projectId, url),
+        ).use { it.moveToFirst() }
+        if (exists) return false
+        save(ProjectEntry(projectId = projectId, kind = EntryKind.LINK, title = "Issue $fullName #$number", url = url))
+        return true
+    }
+
     fun snapshot(): ProjectsBackup = transaction { ProjectsBackup(projects(), entries(), filters()) }
 
     fun updateBackup(transform: (ProjectsBackup) -> ProjectsBackup) = transaction {
@@ -406,6 +423,18 @@ class ProjectsStore private constructor(context: Context) {
         }
         if (title != null) LocalActivityLog.record(app, ActivityKind.PROJECT, title)
     }
+    internal suspend fun linkGithubIssue(projectId: String, repo: GithubRepo, number: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val added = db.linkGithubIssue(projectId, repo, number)
+                if (added) {
+                    publish()
+                    LocalActivityLog.record(app, ActivityKind.PROJECT, "Issue vinculada a um projeto")
+                }
+                added
+            }
+        }
+
     suspend fun save(filter: SavedProjectFilter) = change { db.save(filter) }
     suspend fun deleteFilter(id: String) = change { db.deleteFilter(id) }
 

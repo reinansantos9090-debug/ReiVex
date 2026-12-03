@@ -52,8 +52,12 @@ Execuções manuais exigem um workflow ativo, um gatilho workflow_dispatch
 detectado na branch padrão, ref escolhida, inputs (se necessários) e confirmação.
 Layouts YAML fora da pré-verificação conservadora ficam disponíveis no próprio
 GitHub. O GitHub ainda valida permissões, ref e inputs e pode recusar a execução.
-A organização de issues por projeto ainda não está disponível. Não há conta de
-teste embutida nem verificação end-to-end sem uma App autorizada.
+Na consulta pública online de uma issue, use **Vincular a projeto local** para
+guardar o endereço em um projeto ativo. O vínculo aparece com os links do
+projeto, inclusive offline. Ele não altera o GitHub, não armazena título,
+descrição ou responsáveis e não é oferecido em leituras autenticadas. Remova
+o vínculo nos links do projeto. Não há conta de teste embutida nem verificação
+end-to-end das operações autenticadas sem uma App autorizada.
 
 - [Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
 - [Refresh do token de usuário](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
