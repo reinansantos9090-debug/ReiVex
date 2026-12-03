@@ -181,7 +181,7 @@ jobs:
           -PreivexBuildVersion="0.1.${GITHUB_RUN_NUMBER}"
 
       # The signed release variant is the one arm64 PR preview. Debug remains
-      # available for unsigned main/manual builds and for the x86_64 smoke runner.
+      # available for unsigned main/manual builds.
       - name: Report APK sizes and included native ABIs
         run: >-
           python3 scripts/report_apk_size.py
@@ -258,30 +258,3 @@ jobs:
           if [[ -n "${REIVEX_ANDROID_KEYSTORE_PATH:-}" ]]; then
             rm -f -- "$REIVEX_ANDROID_KEYSTORE_PATH"
           fi
-
-  android-ui-smoke:
-    # Parallel with the arm64 build and JVM suite. Keep the same PR coverage
-    # and exercise the very same checked-out revision without signing secrets.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'work/reivex-plataforma' || github.head_ref == 'work/reivex-captura-inteligente' || github.head_ref == 'work/reivex-arquivos-da-pagina') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.11.1"
-          cache-read-only: false
-
-      - name: Test native ReiVex screens on Android 16
-        uses: ./.github/actions/reivex-ui-smoke

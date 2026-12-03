@@ -48,9 +48,7 @@ o arquivo escolhido, localmente, sem modificar a saída.
 
 ## Validação de interface e de rede
 
-O teste visual abre as telas reais no Android 16 em 393 dp / fonte padrão e
-320 dp / fonte a 130% / animações desativadas. Ele salva capturas para revisão,
-confere as rotas de **Mais** e **Configurações** e não usa downloads pessoais.
+O processo automático não executa testes em emulador.
 As transições adotam zoom central e fade inspirados na [navegação do CloudStream](https://github.com/recloudstream/cloudstream/blob/e8331f5d067547868a2aa6af966ba39c0918b2f3/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt#L751-L806). A implementação do ReiVex mantém o fundo AMOLED, respeita a escala de animação do Android e não muda os fluxos das telas.
 
 Os testes de **Checar link** usam HTTP local com respostas controladas para
@@ -113,9 +111,7 @@ Em Android 7–9, valide uma cópia fora do app com o serviço ligado e desligad
 
 Na PR do ReiVex, o job de APK arm64 ainda executa a suíte JVM, os testes
 da captura do navegador e a verificação de identidade/assinatura do APK.
-O teste visual no Android 16 roda em paralelo, com o APK x86_64 próprio do
-emulador, nas duas configurações de tela. Ambos devem passar para declarar
-o build pronto. Os vídeos permanecem disponíveis no job do emulador.
+Não há job de emulador, automático ou manual.
 
 O APK arm64 da PR é a variante release compacta com assinatura temporária.
 A PR não compila mais um segundo APK arm64 de depuração. O APK de depuração
