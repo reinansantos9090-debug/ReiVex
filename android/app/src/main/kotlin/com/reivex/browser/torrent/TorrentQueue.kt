@@ -40,6 +40,8 @@ internal class TorrentQueue private constructor(private val app: Context) {
     private val lock = Mutex()
     private val lockTransfers = Mutex()
     private val lockExports = Mutex()
+    private val taskLocks = Array(32) { Mutex() }
+    private fun taskLock(id: String) = taskLocks[id.hashCode() and 31]
     private val root get() = File(app.noBackupFilesDir,"reivex-torrents")
     private fun folder(id:String): File {
         require(id.matches(Regex("[0-9a-f-]{36}")))
@@ -175,60 +177,78 @@ internal class TorrentQueue private constructor(private val app: Context) {
         if (runnable) scheduleOrMarkError(id)
     }
 
-    internal suspend fun transfer(id:String, onProgress: (TorrentJob)->Unit): Boolean =
-        lockTransfers.withLock {
-            var started = false
-            change(id) {
-                if (it.phase in setOf(TorrentPhase.QUEUED, TorrentPhase.DOWNLOADING)) {
-                    started = true
-                    it.copy(phase=TorrentPhase.DOWNLOADING,error="")
-                } else it
-            }
-            if (!started) return@withLock false
-            val dir=folder(id)
-            try {
-                val verified=withTimeoutOrNull(8*60_000L) {
-                    TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
-                        File(dir,"metadata"),readOptions()) { progress ->
-                        // Native progress is in memory; don't write preferences every second.
-                        change(id, persist=false) { item ->
-                            if (item.phase==TorrentPhase.DOWNLOADING)
-                                item.copy(downloaded=progress.done,total=progress.total,rate=progress.rate)
-                            else item
-                        }
-                        records.value.firstOrNull { it.id==id && it.phase==TorrentPhase.DOWNLOADING }?.let(onProgress)
+    suspend fun remove(id: String) = withContext(Dispatchers.IO) {
+        pause(id)
+        taskLock(id).withLock {
+            lockExports.withLock {
+                lock.withLock state@{
+                    if (records.value.none { it.id == id }) return@state
+                    val directory = folder(id)
+                    if (directory.exists() && !directory.deleteRecursively()) {
+                        throw IOException("Não foi possível liberar os arquivos temporários.")
                     }
+                    saveJobs(records.value.filterNot { it.id == id })
                 }
-                if (verified == null) {
-                    change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
-                    return@withLock true
-                }
-                val list=JSONArray(verified.files.map { JSONObject().put("path",it.path).put("length",it.length) })
-                File(dir,"files").writeText(list.toString())
-                val total=verified.files.sumOf { it.length }
-                change(id) {
-                    if (it.phase==TorrentPhase.DOWNLOADING) it.copy(
-                        phase=TorrentPhase.READY,
-                        title=verified.title.filterNot(Char::isISOControl).ifBlank { it.title },
-                        downloaded=total,total=total,rate=0,
-                    ) else it
-                }
-                false
-            } catch (cancelled: CancellationException) {
-                withContext(NonCancellable) {
-                    change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
-                }
-                throw cancelled
-            } catch (_: Exception) {
-                change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
-                    it.copy(phase=TorrentPhase.ERROR,rate=0,error="Confira o arquivo, a conexão e se há pares disponíveis.") else it }
-                false
-            } catch (_: LinkageError) {
-                change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
-                    it.copy(phase=TorrentPhase.ERROR,rate=0,error="O motor nativo não está disponível neste aparelho.") else it }
-                false
             }
         }
+    }
+
+    internal suspend fun transfer(id: String, onProgress: (TorrentJob) -> Unit): Boolean =
+        lockTransfers.withLock { taskLock(id).withLock { transferLocked(id, onProgress) } }
+
+    private suspend fun transferLocked(id: String, onProgress: (TorrentJob) -> Unit): Boolean {
+        var started = false
+        change(id) {
+            if (it.phase in setOf(TorrentPhase.QUEUED, TorrentPhase.DOWNLOADING)) {
+                started = true
+                it.copy(phase=TorrentPhase.DOWNLOADING,error="")
+            } else it
+        }
+        if (!started) return false
+        val dir=folder(id)
+        return try {
+            val verified=withTimeoutOrNull(8*60_000L) {
+                TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
+                    File(dir,"metadata"),readOptions()) { progress ->
+                    // Native progress is in memory; don't write preferences every second.
+                    change(id, persist=false) { item ->
+                        if (item.phase==TorrentPhase.DOWNLOADING)
+                            item.copy(downloaded=progress.done,total=progress.total,rate=progress.rate)
+                        else item
+                    }
+                    records.value.firstOrNull { it.id==id && it.phase==TorrentPhase.DOWNLOADING }?.let(onProgress)
+                }
+            }
+            if (verified == null) {
+                change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
+                return true
+            }
+            val list=JSONArray(verified.files.map { JSONObject().put("path",it.path).put("length",it.length) })
+            File(dir,"files").writeText(list.toString())
+            val total=verified.files.sumOf { it.length }
+            change(id) {
+                if (it.phase==TorrentPhase.DOWNLOADING) it.copy(
+                    phase=TorrentPhase.READY,
+                    title=verified.title.filterNot(Char::isISOControl).ifBlank { it.title },
+                    downloaded=total,total=total,rate=0,
+                ) else it
+            }
+            false
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
+            }
+            throw cancelled
+        } catch (_: Exception) {
+            change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
+                it.copy(phase=TorrentPhase.ERROR,rate=0,error="Confira o arquivo, a conexão e se há pares disponíveis.") else it }
+            false
+        } catch (_: LinkageError) {
+            change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
+                it.copy(phase=TorrentPhase.ERROR,rate=0,error="O motor nativo não está disponível neste aparelho.") else it }
+            false
+        }
+    }
 
     suspend fun export(id:String, destination:Uri) = withContext(Dispatchers.IO) {
         lockExports.withLock { exportLocked(id, destination) }

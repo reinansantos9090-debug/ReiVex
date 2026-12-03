@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ class TorrentActivity : ComponentActivity() {
     companion object { const val EXTRA_SETTINGS = "com.reivex.browser.torrent.SETTINGS" }
     private var incoming by mutableStateOf<Uri?>(null)
     private var settings by mutableStateOf(false)
+    private var openedFromSettings = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,7 +37,10 @@ class TorrentActivity : ComponentActivity() {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        VexScreenHeader(if (settings) "Configurações de torrent" else "Torrents", onBack = ::finish) {
+                        BackHandler(enabled = settings && !openedFromSettings) { settings = false }
+                        VexScreenHeader(if (settings) "Configurações de torrent" else "Torrents", onBack = {
+                            if (settings && !openedFromSettings) settings = false else finish()
+                        }) {
                             if (Build.VERSION.SDK_INT >= 26 && !settings) TextButton(onClick = { settings=true }) {
                                 Text("Configurações")
                             }
@@ -58,7 +63,8 @@ class TorrentActivity : ComponentActivity() {
     }
 
     private fun accept(intent: Intent) {
-        settings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
+        openedFromSettings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
+        settings = openedFromSettings
         if (intent.action != Intent.ACTION_VIEW) return
         val uri=intent.data ?: return
         incoming=uri.takeIf {
@@ -78,6 +84,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<TorrentJob?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -140,9 +147,27 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                         }){Text("Salvar arquivos em uma pasta")}
                         TorrentPhase.SAVED -> Unit
                     }
+                    if (job.phase !in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)) {
+                        TextButton(enabled = !busy, onClick = { removing = job }) {
+                            Text(if (job.phase == TorrentPhase.SAVED) "Remover do histórico" else "Remover torrent")
+                        }
+                    }
                 }
             }
         }
+    }
+    removing?.let { job ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remover torrent?") },
+            text = { Text(if (job.phase == TorrentPhase.SAVED) "O arquivo salvo na pasta escolhida será mantido."
+                else "Os dados temporários deste torrent serão apagados.") },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancelar") } },
+            confirmButton = { TextButton(onClick = {
+                removing = null
+                perform("Não foi possível remover o torrent.") { queue.remove(job.id) }
+            }) { Text("Remover") } },
+        )
     }
     val link=incoming?.takeIf { it.scheme.equals("magnet",true) }?.toString() ?: pendingMagnet
     val document=incoming?.takeIf { it.scheme=="content" } ?: pendingFile

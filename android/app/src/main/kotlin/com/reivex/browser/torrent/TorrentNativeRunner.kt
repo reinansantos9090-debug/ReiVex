@@ -50,6 +50,9 @@ internal object TorrentNativeRunner {
         val session = SessionManager()
         try {
             session.start(SessionParams(settings))
+            // jlibtorrent 2.1 starts the native session paused. Resuming only
+            // the torrent cannot start hashing existing pieces or announcing.
+            session.resume()
             val bytes = when {
                 magnet == null -> source.readBytes()
                 metadataCache.isFile -> metadataCache.readBytes()
