@@ -27,7 +27,9 @@ import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -1376,76 +1378,103 @@ class DownloadBrowserActivity: ComponentActivity() {
                 fromBrowser=true,
             ) }
         }
-        if(showMedia) AlertDialog(
-            onDismissRequest={showMedia=false},
-            title={Text("Downloads detectados")},
-            text={
-                if(candidates.isEmpty()) {
-                    if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text("Buscando qualidades disponíveis…")
-                    } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
-                } else LazyColumn {
-                    items(candidates,key={it.url}) { item ->
-                        val supported=true // DASH VOD now uses Media3 MP4 export when supported
-                        val formatLabel=when(item.format) {
-                            "hls" -> "HLS"
-                            "dash" -> "DASH"
-                            "audio" -> "Áudio"
-                            "file" -> "Arquivo"
-                            else -> "Vídeo"
-                        }
-                        TextButton(
-                            enabled=supported,
-                            onClick={
-                                showMedia=false
-                                offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
-                                    when(item.format) {
-                                        "hls" -> "application/vnd.apple.mpegurl"
-                                        "dash" -> "application/dash+xml"
-                                        else -> item.mimeHint.takeIf {it.isNotBlank()}
-                                    },
-                                    title,item.page,item.capture,
-                                    providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
-                                        .fromSharedMetadata(item.quality)?.bytes,
-                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
-                            },
+        if(showMedia) {
+            var requestedFilter by remember { mutableStateOf(BrowserFileFilter.ALL) }
+            val totalByFilter = remember(candidates) {
+                BrowserFileFilter.entries.associateWith { filter ->
+                    candidates.count { filter.accepts(it.format) }
+                }
+            }
+            val presentFilters = BrowserFileFilter.entries.filter {
+                it != BrowserFileFilter.ALL && totalByFilter.getValue(it) > 0
+            }
+            val activeFilter = requestedFilter.takeIf { it in presentFilters } ?: BrowserFileFilter.ALL
+            val visible = remember(candidates, activeFilter) { candidates.filter { activeFilter.accepts(it.format) } }
+            AlertDialog(
+                onDismissRequest={showMedia=false},
+                title={Text("Downloads detectados")},
+                text={
+                    if(candidates.isEmpty()) {
+                        if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Buscando qualidades disponíveis…")
+                        } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
+                    } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (presentFilters.size > 1) Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                val mediaKind=DownloadSourceSelection.kind(item.url)
-                                val sourceLabel=when {
-                                    item.capture!=null -> "Player confirmado"
-                                    item.confirmedResponse -> "Identificado na resposta"
-                                    item.format=="audio" -> "Fonte de áudio"
-                                    item.format=="file" -> "Link de arquivo"
-                                    mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
-                                    else -> "Fonte encontrada"
-                                }
-                                val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
-                                Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
-                                    maxLines=2)
-                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
-                                    val displayName=DownloadResourceIdentity.bestName(
-                                        item.disposition.takeIf {it.isNotBlank()}, item.url,
-                                        item.mimeHint.takeIf {it.isNotBlank()},
-                                    ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
-                                    if(displayName.isNotBlank()) Text(displayName, maxLines=1,
-                                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        style=MaterialTheme.typography.bodySmall)
-                                }
-                                if(!supported) Text(
-                                    if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
-                                    else "DASH ainda não é compatível com o downloader",
-                                    style=MaterialTheme.typography.bodySmall,
+                            (listOf(BrowserFileFilter.ALL) + presentFilters).forEach { filter ->
+                                FilterChip(
+                                    selected = activeFilter == filter,
+                                    onClick = { requestedFilter = filter },
+                                    label = { Text("${filter.label} (${totalByFilter.getValue(filter)})") },
                                 )
                             }
                         }
+                        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                            items(visible,key={it.url}) { item ->
+                                val supported=true // DASH VOD now uses Media3 MP4 export when supported
+                                val formatLabel=when(item.format) {
+                                    "hls" -> "HLS"
+                                    "dash" -> "DASH"
+                                    "audio" -> "Áudio"
+                                    "file" -> "Arquivo"
+                                    else -> "Vídeo"
+                                }
+                                TextButton(
+                                    enabled=supported,
+                                    onClick={
+                                        showMedia=false
+                                        offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
+                                            when(item.format) {
+                                                "hls" -> "application/vnd.apple.mpegurl"
+                                                "dash" -> "application/dash+xml"
+                                                else -> item.mimeHint.takeIf {it.isNotBlank()}
+                                            },
+                                            title,item.page,item.capture,
+                                            providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
+                                                .fromSharedMetadata(item.quality)?.bytes,
+                                            responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
+                                    },
+                                ) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        val mediaKind=DownloadSourceSelection.kind(item.url)
+                                        val sourceLabel=when {
+                                            item.capture!=null -> "Player confirmado"
+                                            item.confirmedResponse -> "Identificado na resposta"
+                                            item.format=="audio" -> "Fonte de áudio"
+                                            item.format=="file" -> "Link de arquivo"
+                                            mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
+                                            else -> "Fonte encontrada"
+                                        }
+                                        val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
+                                        Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
+                                            maxLines=2)
+                                        if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                            val displayName=DownloadResourceIdentity.bestName(
+                                                item.disposition.takeIf {it.isNotBlank()}, item.url,
+                                                item.mimeHint.takeIf {it.isNotBlank()},
+                                            ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
+                                            if(displayName.isNotBlank()) Text(displayName, maxLines=1,
+                                                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                style=MaterialTheme.typography.bodySmall)
+                                        }
+                                        if(!supported) Text(
+                                            if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
+                                            else "DASH ainda não é compatível com o downloader",
+                                            style=MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-            },
-            confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
-        )
+                },
+                confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+            )
+        }
     }
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,

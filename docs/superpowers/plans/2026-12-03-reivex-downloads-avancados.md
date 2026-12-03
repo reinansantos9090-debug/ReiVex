@@ -65,3 +65,7 @@ cabeçalhos, em vez de emitir automaticamente uma segunda solicitação que
 pode consumir um link de uso único. A proteção de links assinados reconhece
 nomes de parâmetros codificados e evita consultas extras quando a lista de
 parâmetros excede o limite de inspeção. O endereço original não é alterado.
+
+Quando a página mistura vídeos, áudios e arquivos, a lista de detecção
+oferece filtros locais com contagem e mantém a opção de ver todos. A
+seleção não muda a descoberta, o endereço do arquivo ou a confirmação.
