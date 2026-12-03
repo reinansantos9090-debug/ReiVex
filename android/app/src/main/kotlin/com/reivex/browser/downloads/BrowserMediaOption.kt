@@ -66,7 +66,9 @@ internal data class BrowserMediaOption(
                             value.mimeHint.contains("mpegurl") ||
                             value.mimeHint.contains("dash+xml")))) &&
                 value.quality.none { it == '\r' || it == '\n' || it.isISOControl() } &&
-                !PlayerMediaCandidate.advertisementUrl(value.url)
+                BrowserDownloadTargetPolicy.allows(value.url, value.mimeHint, value.disposition,
+                    responseObserved = value.origin in setOf("attachment", "response-media"),
+                    declaredAudio = value.origin == "source-audio")
         }.getOrDefault(false)
     }
 }
@@ -83,6 +85,7 @@ internal data class BrowserDownloadChoice(
     val mimeHint: String = "",
     val disposition: String = "",
     val confirmedResponse: Boolean = false,
+    val declaredAudio: Boolean = false,
 )
 
 internal object BrowserMediaResults {
@@ -101,6 +104,7 @@ internal object BrowserMediaResults {
                 option.mimeHint.ifBlank { previous?.mimeHint.orEmpty() },
                 option.disposition.ifBlank { previous?.disposition.orEmpty() },
                 option.origin in setOf("attachment", "response-media") || previous?.confirmedResponse == true,
+                option.origin == "source-audio" || previous?.declaredAudio == true,
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -116,6 +120,7 @@ internal object BrowserMediaResults {
                 mimeHint = previous?.mimeHint.orEmpty(),
                 disposition = previous?.disposition.orEmpty(),
                 confirmedResponse = previous?.confirmedResponse == true,
+                declaredAudio = previous?.declaredAudio == true,
             )
         }
         // A master selects among these variants; it is not another resolution.

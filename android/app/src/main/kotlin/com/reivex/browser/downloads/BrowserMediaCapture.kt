@@ -49,7 +49,8 @@ internal object BrowserMediaCapture {
   let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0;
   const manifests=new Map(),masters=new Map(),emittedOptions=new Map(),directMedia=new Map();
   const badUrl=raw=>{try{const u=new URL(raw,location.href),d=/(?:^|[\/_.-])(\d{2,4})x(\d{2,4})(?=[\/_. -]|${'$'})/i.exec(u.pathname);
-    return !/^https?:${'$'}/.test(u.protocol)||/(^|\.)(doubleclick\.net|googlesyndication\.com|adnxs\.com|adsterra\.com|popads\.net)${'$'}/.test(u.hostname)||/(?:^|\/)(ads?|advert(isement)?s?|banners?|preroll)(?:\/|[_.-]|${'$'})/i.test(u.pathname)||(d&&Number(d[1])/Number(d[2])>4);
+    const landing=/(?:^|\/)(?:pre)?landers?(?:\/|$)/i.test(u.pathname)&&/\.(?:php|aspx|jsp|html?)$/i.test(u.pathname);
+    return landing||!/^https?:${'$'}/.test(u.protocol)||/(^|\.)(doubleclick\.net|googlesyndication\.com|adnxs\.com|adsterra\.com|popads\.net)${'$'}/.test(u.hostname)||/(?:^|\/)(ads?|advert(isement)?s?|banners?|preroll)(?:\/|[_.-]|${'$'})/i.test(u.pathname)||(d&&Number(d[1])/Number(d[2])>4);
   }catch(e){return true}};
   const transportFragment=url=>/\.(?:m4s|cmfa|cmfv|cmft|cmf)$/i.test(url.pathname);
   const cleanMime=value=>String(value||'').split(';',1)[0].trim().toLowerCase();

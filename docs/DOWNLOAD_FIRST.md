@@ -203,3 +203,9 @@ continua disponível para confirmação. Nenhum download é incluído automatica
 Pop-ups bloqueados não mostram diálogo nem trocam a página. As exceções em
 **Permissões de sites** continuam disponíveis; janelas sem interação e os
 destinos já bloqueados pelo filtro continuam bloqueados.
+
+Páginas de anúncio e intermediários HTML sem indício real de arquivo não
+abrem a revisão de download e não são seguidos pelo seletor. Um endereço
+sem extensão ainda pode ser oferecido quando a resposta original do
+navegador comprova que é mídia ou anexo. O endereço da página atual
+continua aberto para a captura do arquivo real.

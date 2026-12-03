@@ -193,3 +193,18 @@ test('explicit scan excludes navigation, hidden links, ads and media fragments',
   p.win.__reiScanPlayers(true);
   assert.equal(p.messages.some(m=>urls.some(u=>u.url===m.url)),false);
 });
+
+test('does not offer an advertising landing page even when it is marked download or labelled video',async()=>{
+  const url='https://ads-fixture.example/landers/campaign/index.php?video=1';
+  const p=page(url,{'content-type':'video/mp4'},url,{noVideo:true});
+  p.listeners.DOMContentLoaded[0]();
+  await p.win.fetch(url);
+  assert.equal(p.messages.some(m=>m.url===url),false);
+});
+
+test('a real extensionless media response remains eligible',async()=>{
+  const url='https://media.example/stream.php?token=a%2Bb';
+  const p=page(url,{'content-type':'video/mp4'},null,{noVideo:true});
+  await p.win.fetch(url);
+  assert.equal(p.messages.find(m=>m.url===url)?.origin,'response-media');
+});

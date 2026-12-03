@@ -651,7 +651,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         popup.setDownloadListener { url,ua,cd,mime,length ->
                             if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,
                                 type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
-                                offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0})
+                                offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0},responseObserved=true)
                             }
                             closePopup()
                         }
@@ -659,7 +659,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 }
                 setDownloadListener { url,ua,cd,mime,length ->
-                    offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0})
+                    offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
             }
         }
@@ -1393,21 +1393,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null && !item.confirmedResponse && item.format !in setOf("file", "audio") &&
-                                    DownloadSourceSelection.clearlyPage(item.url)) {
-                                    // Follow the page inside the authorized WebView,
-                                    // then rediscover the actual media used by the player.
-                                    browser.loadUrl(item.url)
-                                    Toast.makeText(this@DownloadBrowserActivity,
-                                        "Página intermediária: abra o player para encontrar o arquivo",
-                                        Toast.LENGTH_LONG).show()
-                                } else {
-                                    offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
-                                        when(item.format) {
-                                            "hls" -> "application/vnd.apple.mpegurl"
-                                            "dash" -> "application/dash+xml"
-                                            else -> item.mimeHint.takeIf {it.isNotBlank()}
-                                        },
+                                offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
+                                    when(item.format) {
+                                        "hls" -> "application/vnd.apple.mpegurl"
+                                        "dash" -> "application/dash+xml"
+                                        else -> item.mimeHint.takeIf {it.isNotBlank()}
+                                    },
+                                    title,item.page,item.capture,
+                                    providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
+                                        .fromSharedMetadata(item.quality)?.bytes,
+                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
+                            },
                                         title,item.page,item.capture,
                                         providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
                                             .fromSharedMetadata(item.quality)?.bytes)
@@ -1422,8 +1418,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     item.format=="audio" -> "Fonte de áudio"
                                     item.format=="file" -> "Link de arquivo"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
-                                    mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
-                                        "Página intermediária"
                                     else -> "Fonte encontrada"
                                 }
                                 val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
@@ -1453,8 +1447,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,
-        providerEstimatedSize:Long?=null) {
-        if(!url.startsWith("https://") && !url.startsWith("http://")) return
+        providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false) {
+        if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) return
         CookieManager.getInstance().flush()
         val headers=Bundle().apply {
             CookieManager.getInstance().getCookie(url)?.let {putString("Cookie",it)}

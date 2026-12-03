@@ -1,0 +1,28 @@
+package com.reivex.browser.downloads
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class BrowserDownloadTargetPolicyTest {
+    @Test fun landingPageIsNeverPromotedByAFileNameOrMediaHint() {
+        val url = "https://ads-fixture.example/landers/campaign/index.php?video=1"
+        assertFalse(BrowserDownloadTargetPolicy.allows(url, "video/mp4"))
+        assertFalse(BrowserDownloadTargetPolicy.allows(url, "video/mp4", responseObserved = true))
+        assertFalse(BrowserDownloadTargetPolicy.allows(url, "video/mp4", playerConfirmed = true))
+    }
+
+    @Test fun anHtmlWrapperDoesNotBecomeAnMp4FromItsQueryOrDomHint() {
+        assertFalse(BrowserDownloadTargetPolicy.allows("https://site.example/embed/4?name=movie.mp4", "video/mp4"))
+        assertFalse(BrowserDownloadTargetPolicy.allows("https://site.example/index.php?video=1", "video/mp4"))
+        assertFalse(BrowserDownloadTargetPolicy.allows("https://site.example/file.mp4", "text/html", responseObserved = true))
+    }
+
+    @Test fun evidenceOfAnActualFilePreservesPhpAndOpaqueEndpoints() {
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://site.example/index.php?sig=a%2Bb", "video/mp4", responseObserved = true))
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://site.example/watch/episode.mp4"))
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://site.example/download", "application/zip",
+            "attachment; filename=pack.zip", responseObserved = true))
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://cdn.example/secure?token=a%2Bb", "audio/mpeg",
+            responseObserved = true))
+    }
+}
