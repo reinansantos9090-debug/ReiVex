@@ -32,6 +32,9 @@
       <grant-uri-permission android:pathPrefix="/completed/" />
     </provider>
     <service
+        android:name="com.reivex.browser.downloads.SmartDownloadLegacyService"
+        android:exported="false" />
+    <service
         android:name="com.reivex.browser.downloads.DownloadTransferJob"
         android:exported="true"
         android:permission="android.permission.BIND_JOB_SERVICE" />

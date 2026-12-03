@@ -72,3 +72,38 @@ desempenho em redes reais nem substitui a validação no Galaxy A15.
   início futuro definido pelo usuário. Não mistura retentativas automáticas
   com agendamentos e não muda as condições de rede ou a lógica de execução.
   O horário pode ser alterado no menu do item em Downloads.
+
+### Download inteligente (links copiados)
+
+Abra **Mais → Configurações → Download inteligente**. A detecção é opcional,
+filtra arquivos conhecidos por padrão e permite incluir links sem extensão
+ou ignorar extensões específicas. O filtro local preserva a assinatura da
+URL e não envia requisições. O botão **Revisar download** usa o mesmo
+editor e a mesma fila do gerenciador. A fila só muda após confirmar.
+
+- **Android 7–9:** com **Notificações e atalho** habilitado, um serviço em
+  primeiro plano com aviso visível detecta links copiados em outros apps e
+  oferece a revisão. Não reinicia após ser encerrado até o próximo uso.
+- **Android 10+:** conforme a [regra oficial da área de transferência](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data),
+  não há leitura silenciosa fora de foco, nem com serviço em primeiro plano.
+  Volte ao Início ou toque no atalho opcional da notificação para conferir a
+  cópia. Também dá para usar **Compartilhar → ReiVex** direto de outro app.
+- Com notificações permitidas há um aviso separado para um link detectado.
+  Nenhum deles exibe a URL nem seu token na tela de bloqueio.
+
+Dados sensíveis sinalizados pelo Android, itens não textuais, múltiplos itens,
+texto misturado e URLs com campos de usuário/senha não geram sugestão.
+O texto copiado não é registrado nem salvo nas preferências. Quando há
+aviso para revisar, a URL fica somente no destino do aviso até a ação do
+usuário, sem expor o conteúdo no título ou texto da notificação.
+
+A [referência de comportamento do 1DM](https://www.apps2sd.info/idmp/faq?id=4)
+distingue o Download Inteligente (área de transferência) da captura do
+navegador e da segmentação da transferência. Nenhum código do 1DM está
+nesta implementação, e a captura existente do navegador não é alterada.
+
+Para validar no Android 16, copie um ZIP controlado em outro app; confirme
+que não há detecção fora do ReiVex, depois toque no atalho e confirme que
+o editor abre sem criar uma transferência sozinho. Teste recusar a
+permissão de notificações, ignorar a sugestão e a rota de compartilhamento.
+Em Android 7–9, valide uma cópia fora do app com o serviço ligado e desligado.

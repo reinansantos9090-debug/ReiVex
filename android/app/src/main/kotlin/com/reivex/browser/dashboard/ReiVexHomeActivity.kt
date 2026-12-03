@@ -1,5 +1,6 @@
 package com.reivex.browser.dashboard
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -40,6 +41,9 @@ import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.downloads.SmartDownloadClipboard
+import com.reivex.browser.downloads.SmartDownloadSuggestion
+import com.reivex.browser.downloads.SmartDownloadNotifications
 import com.reivex.browser.downloads.DownloadBatchScreen
 import com.reivex.browser.downloads.DownloadIntegrityScreen
 import com.reivex.browser.downloads.DownloadLinkCheckScreen
@@ -51,8 +55,75 @@ import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 
 class ReiVexHomeActivity : ComponentActivity() {
+    private val smartClipboard by lazy { SmartDownloadClipboard(applicationContext) }
+    private var copiedDownload by mutableStateOf<String?>(null)
+    private var clipboardShortcut by mutableIntStateOf(0)
+
+    private var listeningForCopy = false
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener { updateCopiedDownload() }
+
+    private fun stopClipboardObserver() {
+        if (listeningForCopy) smartClipboard.removeListener(clipboardListener)
+        listeningForCopy = false
+    }
+
+    private fun updateCopiedDownload() {
+        copiedDownload = smartClipboard.suggestion(hasFocus = hasWindowFocus())
+        copiedDownload?.let { SmartDownloadNotifications.offer(this, it) }
+    }
+
+    private fun smartDownloadSettingsChanged() {
+        SmartDownloadNotifications.sync(this)
+        stopClipboardObserver()
+        if (hasWindowFocus() && smartClipboard.isEnabled()) {
+            smartClipboard.addListener(clipboardListener)
+            listeningForCopy = true
+        }
+        updateCopiedDownload()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            if (!listeningForCopy && smartClipboard.isEnabled()) {
+                smartClipboard.addListener(clipboardListener)
+                listeningForCopy = true
+            }
+            updateCopiedDownload()
+        } else {
+            stopClipboardObserver()
+            copiedDownload = null
+        }
+    }
+
+    override fun onDestroy() {
+        stopClipboardObserver()
+        super.onDestroy()
+    }
+
+    private fun handleCopiedDownload(openEditor: Boolean) {
+        val url = copiedDownload ?: return
+        smartClipboard.handled(url)
+        SmartDownloadNotifications.clearOffer(this)
+        copiedDownload = null
+        if (openEditor) {
+            startReiVexPane(this, Intent(this, DownloadsActivity::class.java).putExtra("downloadUrl", url))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == SmartDownloadNotifications.ACTION_CHECK_CLIPBOARD) {
+            clipboardShortcut++
+            updateCopiedDownload()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.action == SmartDownloadNotifications.ACTION_CHECK_CLIPBOARD) clipboardShortcut++
+        SmartDownloadNotifications.sync(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -60,6 +131,11 @@ class ReiVexHomeActivity : ComponentActivity() {
         setContent {
             ReiVexComposeTheme {
                 ReiVexShell(
+                    copiedDownload = copiedDownload,
+                    clipboardShortcut = clipboardShortcut,
+                    reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
+                    ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
+                    onSmartDownloadChange = ::smartDownloadSettingsChanged,
                     openDownloads = { startReiVexPane(this, Intent(this, DownloadsActivity::class.java)) },
                     openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
                     openFiles = {
@@ -127,11 +203,26 @@ private val primaryRoutes = listOf(Destination.DOWNLOADS, Destination.BROWSER, D
     Destination.FILES, Destination.MORE)
 
 @Composable
-private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, openFiles: () -> Unit) {
+private fun ReiVexShell(
+    openDownloads: () -> Unit,
+    openBrowser: () -> Unit,
+    openFiles: () -> Unit,
+    copiedDownload: String?,
+    clipboardShortcut: Int,
+    reviewCopiedDownload: () -> Unit,
+    ignoreCopiedDownload: () -> Unit,
+    onSmartDownloadChange: () -> Unit,
+) {
     var savedDestination by rememberSaveable { mutableStateOf(Destination.HOME) }
     val destination = visibleDownloadRoute(savedDestination)
     var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
     val holder = rememberSaveableStateHolder()
+    LaunchedEffect(clipboardShortcut) {
+        if (clipboardShortcut != 0) {
+            savedDestination = Destination.HOME
+            toolParent = null
+        }
+    }
 
     fun route(requested: Destination) {
         val next = visibleDownloadRoute(requested)
@@ -159,7 +250,12 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
                 ReiVexPageTransition(destination, label = "ReiVex page", modifier = modifier) { page ->
                     holder.SaveableStateProvider(page.name) {
                         when (page) {
-                            Destination.HOME -> DownloadFocusHub(go = ::route)
+                            Destination.HOME -> Column(Modifier.fillMaxSize()) {
+                                copiedDownload?.let { url ->
+                                    SmartDownloadSuggestion(url, reviewCopiedDownload, ignoreCopiedDownload)
+                                }
+                                Box(Modifier.weight(1f)) { DownloadFocusHub(go = ::route) }
+                            }
                             Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
                             Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
                             Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
@@ -171,6 +267,7 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
                             Destination.SETTINGS -> PlatformSettingsScreen(
                                 onBack = ::goBack, onActivity = { route(Destination.ACTIVITY) },
                                 onBackup = { route(Destination.BACKUP) },
+                                onSmartDownloadChange = onSmartDownloadChange,
                             )
                             else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
                         }
