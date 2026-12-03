@@ -9,8 +9,16 @@ class DashboardLayoutTest {
     private val ids = DashboardCard.entries
 
     @Test fun restoresKnownUniqueCardsAndAddsNewDefaults() {
-        assertEquals(listOf(DashboardCard.PROJECTS, DashboardCard.DOWNLOADS, DashboardCard.ACTIVITY, DashboardCard.UPDATES),
+        assertEquals(listOf(DashboardCard.PROJECTS, DashboardCard.DOWNLOADS, DashboardCard.ACTIVITY, DashboardCard.UPDATES, DashboardCard.GITHUB_COUNTS),
             DashboardLayout.decode("projects,bad,projects", "").order)
+    }
+
+    @Test fun publicGithubCardDoesNotChangeSavedLayoutOfOtherCards() {
+        val restored = DashboardLayout.decode("updates,activity,projects,downloads", "activity,projects")
+        assertEquals("updates,activity,projects,downloads,github_counts", restored.encodeOrder())
+        assertEquals("activity,projects", restored.encodeHidden())
+        assertTrue(restored.isVisible(DashboardCard.GITHUB_COUNTS))
+        assertEquals("activity,projects,github_counts", restored.toggle(DashboardCard.GITHUB_COUNTS).encodeHidden())
     }
 
     @Test fun hidesWithoutRemovingOrderAndSupportsRestore() {

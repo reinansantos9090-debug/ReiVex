@@ -46,6 +46,8 @@ import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityRepository
 import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.github.GithubScreen
+import com.reivex.browser.github.GithubDashboardCountsDialog
+import com.reivex.browser.github.rememberGithubDashboardCountsCardState
 import com.reivex.browser.updates.ReleaseRepository
 import com.reivex.browser.updates.UpdatesScreen
 import com.reivex.browser.updates.TagRelation
@@ -248,6 +250,8 @@ private data class CardData(
     val details: String,
     val icon: ImageVector,
     val destination: Destination,
+    val actionLabel: String = "Abrir",
+    val action: (() -> Unit)? = null,
 )
 
 @Composable
@@ -287,6 +291,8 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     val speed = downloads.asSequence().filter { it.state == "DOWNLOADING" }
         .sumOf { it.json.optLong("speed", 0L).coerceIn(0L, 8_000_000_000L) }
     val speedLabel = if (speed > 0L) Formatter.formatShortFileSize(context, speed) + "/s" else "Sem medição de velocidade"
+    val githubCounts = rememberGithubDashboardCountsCardState()
+    var showGithubCounts by rememberSaveable { mutableStateOf(false) }
     val rows = mapOf(
         DashboardCard.DOWNLOADS to CardData(
             DashboardCard.DOWNLOADS, "Downloads",
@@ -315,6 +321,11 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
                 else -> "${sources.count { source -> source.releases.any { compareReleaseTag(it.tag, source.source.knownTag) == TagRelation.NEWER } }} fonte(s) com nova versão"
             }, "Consulte as fontes e a última verificação no módulo.",
             Destination.UPDATES.icon, Destination.UPDATES,
+        ),
+        DashboardCard.GITHUB_COUNTS to CardData(
+            DashboardCard.GITHUB_COUNTS, "GitHub público", githubCounts.summary, githubCounts.details,
+            Destination.GITHUB.icon, Destination.GITHUB,
+            actionLabel = "Consultar", action = { showGithubCounts = true },
         ),
     )
     val picked = selected?.takeIf(layout::isVisible)?.let(rows::get)
@@ -360,8 +371,11 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(data.title, style = MaterialTheme.typography.titleMedium)
                             Text(data.summary, color = Color(0xFFDDD9EB))
+                            if (id == DashboardCard.GITHUB_COUNTS) {
+                                Text(data.details, style = MaterialTheme.typography.bodySmall, color = Color(0xFFA9AEC1))
+                            }
                         }
-                        TextButton(onClick = { go(data.destination) }) { Text("Abrir") }
+                        TextButton(onClick = { data.action?.invoke() ?: go(data.destination) }) { Text(data.actionLabel) }
                     }
                 }
             }
@@ -379,6 +393,7 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
             DashboardDetail(picked, Modifier.width(285.dp).fillMaxHeight(), go)
         }
     }
+    if (showGithubCounts) GithubDashboardCountsDialog(githubCounts) { showGithubCounts = false }
     if (editing) {
         AlertDialog(
             onDismissRequest = { editing = false },
@@ -418,8 +433,8 @@ private fun DashboardDetail(item: CardData?, modifier: Modifier, go: (Destinatio
                 Text(item.summary)
                 Text(item.details, color = Color(0xFFA9AEC1))
                 HorizontalDivider(color = Color(0xFF242839))
-                TextButton(onClick = { go(item.destination) }) {
-                    Text("Abrir ${item.title}")
+                TextButton(onClick = { item.action?.invoke() ?: go(item.destination) }) {
+                    Text(if (item.action != null) item.actionLabel else "Abrir ${item.title}")
                 }
             }
         }

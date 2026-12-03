@@ -4,7 +4,8 @@ internal enum class DashboardCard(val id: String) {
     DOWNLOADS("downloads"),
     PROJECTS("projects"),
     ACTIVITY("activity"),
-    UPDATES("updates")
+    UPDATES("updates"),
+    GITHUB_COUNTS("github_counts")
 }
 
 internal data class DashboardLayout(

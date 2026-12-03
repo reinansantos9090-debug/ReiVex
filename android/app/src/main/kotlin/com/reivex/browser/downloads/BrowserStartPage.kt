@@ -83,7 +83,32 @@ internal class BrowserStartPageStore(context: Context) {
     }
 
     fun recents(): List<BrowserStartLink> = read("recents")
-    fun favorites(): List<BrowserStartLink> = read("favorites")
+    fun favorites(): List<BrowserStartLink> = synchronized(favoritesLock) { read("favorites") }
+
+    // All favorites writers use the process-wide lock; this may run from Settings
+    // while a Browser activity also has an instance of this store.
+    fun backupFavorites(): List<BrowserStartLink> = synchronized(favoritesLock) {
+        decodeFavorites(JSONArray(prefs.getString("favorites", "[]")))
+    }
+
+    fun importFavorites(buildAdditions: (List<BrowserStartLink>) -> List<BrowserStartLink>): Int = synchronized(favoritesLock) {
+        val old = prefs.getString("favorites", null)
+        val raw = JSONArray(old ?: "[]")
+        val baseline = decodeFavorites(raw)
+        val additions = buildAdditions(baseline)
+        if (additions.isEmpty()) return@synchronized 0
+        check(baseline.size + additions.size <= BROWSER_FAVORITE_LIMIT)
+        additions.forEach { raw.put(linkJson(it)) }
+        if (!prefs.edit().putString("favorites", raw.toString()).commit()) {
+            // A failed commit can still have changed this process's memory copy.
+            // Restore it to the prior value before releasing the writer lock.
+            val rollback = prefs.edit()
+            if (old == null) rollback.remove("favorites") else rollback.putString("favorites", old)
+            rollback.apply()
+            error("Could not persist imported favorites")
+        }
+        additions.size
+    }
 
     fun recordVisit(url: String, title: String, visitedAtMillis: Long = System.currentTimeMillis()) {
         if (!isWebUrl(url)) return
@@ -95,25 +120,29 @@ internal class BrowserStartPageStore(context: Context) {
 
     fun toggleFavorite(link: BrowserStartLink) {
         if (!isWebUrl(link.url)) return
-        val current = favorites()
-        val removing = current.any { it.url == link.url }
-        val result = if (removing) {
-            current.filterNot { it.url == link.url }
-        } else {
-            listOf(link.copy(title = link.title.trim().ifEmpty { Uri.parse(link.url).host.orEmpty() })) +
-                current
+        val removing = synchronized(favoritesLock) {
+            val current = favorites()
+            val exists = current.any { it.url == link.url }
+            val result = if (exists) {
+                current.filterNot { it.url == link.url }
+            } else {
+                listOf(link.copy(title = link.title.trim().ifEmpty { Uri.parse(link.url).host.orEmpty() })) + current
+            }
+            write("favorites", result.take(BROWSER_FAVORITE_LIMIT))
+            exists
         }
-        write("favorites", result.take(40))
         LocalActivityLog.record(app, ActivityKind.BROWSER, if (removing) "Favorito removido" else "Favorito adicionado")
     }
 
     fun updateFavorite(oldUrl: String, newUrl: String, title: String): Boolean {
         val target = validatedBrowserPage(newUrl.trim()) ?: return false
-        val entries = favorites()
-        if (entries.none { it.url == oldUrl } || entries.any { it.url != oldUrl && it.url == target }) return false
-        val name = title.trim().ifBlank { Uri.parse(target).host.orEmpty() }.take(160)
-        write("favorites", entries.map { if (it.url == oldUrl) BrowserStartLink(target, name) else it })
-        return true
+        return synchronized(favoritesLock) {
+            val entries = favorites()
+            if (entries.none { it.url == oldUrl } || entries.any { it.url != oldUrl && it.url == target }) return@synchronized false
+            val name = title.trim().ifBlank { Uri.parse(target).host.orEmpty() }.take(160)
+            write("favorites", entries.map { if (it.url == oldUrl) BrowserStartLink(target, name) else it })
+            true
+        }
     }
 
     fun clearRecentsSince(earliest: Long) =
@@ -127,8 +156,16 @@ internal class BrowserStartPageStore(context: Context) {
 
     private fun isWebUrl(url: String): Boolean = validatedBrowserPage(url) != null
 
-    private fun read(key: String): List<BrowserStartLink> = runCatching {
-        val array = JSONArray(prefs.getString(key, "[]"))
+    private fun read(key: String): List<BrowserStartLink> = runCatching { readLinks(key) }.getOrDefault(emptyList())
+
+    private fun decodeFavorites(array: JSONArray): List<BrowserStartLink> = readLinks(array).also {
+        // Do not silently treat malformed local rows as empty or overwrite them.
+        check(it.size == array.length())
+    }
+
+    private fun readLinks(key: String) = readLinks(JSONArray(prefs.getString(key, "[]")))
+
+    private fun readLinks(array: JSONArray): List<BrowserStartLink> =
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val url = item.optString("url")
@@ -138,16 +175,19 @@ internal class BrowserStartPageStore(context: Context) {
                 visitedAtMillis = item.optLong("visitedAt", -1).takeIf { it >= 0 },
             )
         }
-    }.getOrDefault(emptyList())
 
     private fun write(key: String, entries: List<BrowserStartLink>) {
         val json = JSONArray()
-        entries.forEach { link ->
-            val item = JSONObject().put("url", link.url).put("title", link.title)
-            link.visitedAtMillis?.let { item.put("visitedAt", it) }
-            json.put(item)
-        }
+        entries.forEach { json.put(linkJson(it)) }
         prefs.edit().putString(key, json.toString()).apply()
+    }
+
+    private fun linkJson(link: BrowserStartLink) = JSONObject().put("url", link.url).put("title", link.title).also { item ->
+        link.visitedAtMillis?.let { item.put("visitedAt", it) }
+    }
+
+    private companion object {
+        val favoritesLock = Any()
     }
 }
 

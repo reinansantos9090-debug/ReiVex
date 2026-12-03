@@ -37,9 +37,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
+    var favorites by rememberSaveable { mutableStateOf(false) }
+    if (favorites) {
+        BackHandler { favorites = false }
+        BrowserFavoritesBackupScreen(onBack = { favorites = false })
+    } else {
+        ProjectsBackupScreen(source, onBack, onFavorites = { favorites = true })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectsBackupScreen(source: PortableBackupSource, onBack: () -> Unit, onFavorites: () -> Unit) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val scope = rememberCoroutineScope()
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,6 +146,7 @@ fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
         ) {
             Text("Escolha onde salvar. Os arquivos não são criptografados e podem conter seus projetos e suas notas.")
             Text(source.scopeDescription)
+            TextButton(onClick = onFavorites, enabled = !busy) { Text("Backup de favoritos do navegador") }
             Text("Links de navegação são reduzidos ao endereço do site; parâmetros e permissões não são copiados.")
             Text("Não inclui cookies, credenciais do app, downloads, navegação privada nem permissões de arquivos.")
             Button(onClick = { backup.launch("reivex-backup.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
