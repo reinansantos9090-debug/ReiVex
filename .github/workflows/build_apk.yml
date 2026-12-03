@@ -137,6 +137,9 @@ jobs:
           --tests 'com.reivex.browser.dashboard.*'
           --tests com.reivex.browser.downloads.BrowserP0SecurityPolicyTest
           --tests com.reivex.browser.downloads.BrowserLocationPolicyTest
+          --tests com.reivex.browser.downloads.BrowserFavoriteFoldersTest
+          --tests com.reivex.browser.downloads.BrowserNavigationUxPolicyTest
+          --tests com.reivex.browser.downloads.DownloadCategoryTest
           --tests com.reivex.browser.downloads.DownloadQueuePolicyTest
           --tests 'com.reivex.browser.github.*'
           --tests 'com.reivex.browser.activity.*'

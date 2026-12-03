@@ -47,8 +47,10 @@ import org.json.JSONObject
 
 /** Local-only navigation list; there are no built-in/advertised shortcut sites. */
 internal data class BrowserStartLink(
-    val url: String, val title: String, val visitedAtMillis: Long? = null,
+    val url: String, val title: String, val visitedAtMillis: Long? = null, val folderId: String? = null,
 )
+
+internal data class BrowserFavoriteFolder(val id: String, val name: String)
 
 internal class BrowserStartPageStore(context: Context) {
     private val app = context.applicationContext
@@ -110,6 +112,63 @@ internal class BrowserStartPageStore(context: Context) {
         additions.size
     }
 
+    fun favoriteFolders(): List<BrowserFavoriteFolder> = synchronized(favoritesLock) {
+        runCatching { decodeFolders() }.getOrDefault(emptyList())
+    }
+
+    fun createFavoriteFolder(input: String): BrowserFavoriteFolder? = synchronized(favoritesLock) {
+        val name = folderName(input) ?: return@synchronized null
+        val folders = runCatching { decodeFolders() }.getOrNull() ?: return@synchronized null
+        if (folders.size >= 40 || folders.any { it.name.equals(name, ignoreCase = true) }) return@synchronized null
+        val folder = BrowserFavoriteFolder(java.util.UUID.randomUUID().toString(), name)
+        prefs.edit().putString(FOLDER_KEY, encodeFolders(folders + folder)).apply()
+        folder
+    }
+
+    fun renameFavoriteFolder(id: String, input: String): Boolean = synchronized(favoritesLock) {
+        val name = folderName(input) ?: return@synchronized false
+        val folders = runCatching { decodeFolders() }.getOrNull() ?: return@synchronized false
+        if (folders.none { it.id == id } || folders.any { it.id != id && it.name.equals(name, ignoreCase = true) })
+            return@synchronized false
+        prefs.edit().putString(FOLDER_KEY, encodeFolders(folders.map { if (it.id == id) it.copy(name = name) else it })).apply()
+        true
+    }
+
+    fun deleteFavoriteFolder(id: String): Boolean = synchronized(favoritesLock) {
+        val folders = runCatching { decodeFolders() }.getOrNull() ?: return@synchronized false
+        if (folders.none { it.id == id }) return@synchronized false
+        val entries = runCatching { decodeFavorites(JSONArray(prefs.getString("favorites", "[]"))) }.getOrNull()
+            ?: return@synchronized false
+        prefs.edit().putString(FOLDER_KEY, encodeFolders(folders.filterNot { it.id == id }))
+            .putString("favorites", encodeLinks(entries.map { if (it.folderId == id) it.copy(folderId = null) else it })).apply()
+        true
+    }
+
+    fun moveFavorite(url: String, folderId: String?): Boolean = synchronized(favoritesLock) {
+        if (folderId != null && !runCatching { decodeFolders().any { it.id == folderId } }.getOrDefault(false))
+            return@synchronized false
+        val entries = runCatching { decodeFavorites(JSONArray(prefs.getString("favorites", "[]"))) }.getOrNull()
+            ?: return@synchronized false
+        if (entries.none { it.url == url }) return@synchronized false
+        write("favorites", entries.map { if (it.url == url) it.copy(folderId = folderId) else it })
+        true
+    }
+
+    private fun folderName(input: String): String? =
+        input.trim().takeIf { it.length in 1..64 && it.none(Char::isISOControl) }
+
+    private fun decodeFolders(): List<BrowserFavoriteFolder> {
+        val array = JSONArray(prefs.getString(FOLDER_KEY, "[]"))
+        return (0 until array.length()).map { index ->
+            val row = array.getJSONObject(index)
+            BrowserFavoriteFolder(row.getString("id"), row.getString("name"))
+        }
+    }
+
+    private fun encodeFolders(folders: List<BrowserFavoriteFolder>): String = JSONArray().apply {
+        folders.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
+    }.toString()
+
     fun recordVisit(url: String, title: String, visitedAtMillis: Long = System.currentTimeMillis()) {
         if (!isWebUrl(url)) return
         val cleanTitle = title.trim().ifEmpty { Uri.parse(url).host.orEmpty() }.take(160)
@@ -140,7 +199,7 @@ internal class BrowserStartPageStore(context: Context) {
             val entries = favorites()
             if (entries.none { it.url == oldUrl } || entries.any { it.url != oldUrl && it.url == target }) return@synchronized false
             val name = title.trim().ifBlank { Uri.parse(target).host.orEmpty() }.take(160)
-            write("favorites", entries.map { if (it.url == oldUrl) BrowserStartLink(target, name) else it })
+            write("favorites", entries.map { if (it.url == oldUrl) it.copy(url = target, title = name) else it })
             true
         }
     }
@@ -173,20 +232,24 @@ internal class BrowserStartPageStore(context: Context) {
                 url = url,
                 title = item.optString("title").ifBlank { Uri.parse(url).host.orEmpty() },
                 visitedAtMillis = item.optLong("visitedAt", -1).takeIf { it >= 0 },
+                folderId = item.optString("folderId", "").ifBlank { null },
             )
         }
 
-    private fun write(key: String, entries: List<BrowserStartLink>) {
-        val json = JSONArray()
-        entries.forEach { json.put(linkJson(it)) }
-        prefs.edit().putString(key, json.toString()).apply()
-    }
+    private fun write(key: String, entries: List<BrowserStartLink>) =
+        prefs.edit().putString(key, encodeLinks(entries)).apply()
+
+    private fun encodeLinks(entries: List<BrowserStartLink>): String = JSONArray().apply {
+        entries.forEach { put(linkJson(it)) }
+    }.toString()
 
     private fun linkJson(link: BrowserStartLink) = JSONObject().put("url", link.url).put("title", link.title).also { item ->
         link.visitedAtMillis?.let { item.put("visitedAt", it) }
+        link.folderId?.let { item.put("folderId", it) }
     }
 
     private companion object {
+        const val FOLDER_KEY = "favorite_folders"
         val favoritesLock = Any()
     }
 }

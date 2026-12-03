@@ -16,7 +16,9 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.BuildConfig
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -35,6 +37,11 @@ internal fun PlatformSettingsScreen(
         return
     }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var browserControl by remember { mutableStateOf<BrowserDataControl?>(null) }
+    var clearingBrowser by remember { mutableStateOf(false) }
+    var browserMessage by remember { mutableStateOf<String?>(null) }
+    var showPrivacy by remember { mutableStateOf(false) }
     val links = LocalUriHandler.current
     val rows by DownloadSnapshots.items.collectAsState()
     val completedBytes = rows.filter { it.state == "COMPLETE" }.sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) }
@@ -68,6 +75,40 @@ internal fun PlatformSettingsScreen(
         confirmButton = { TextButton(onClick = { clear = false; cleanRequest++ }) { Text("Limpar ícones") } },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancelar") } },
     )
+    if (showPrivacy) AlertDialog(
+        onDismissRequest = { showPrivacy = false },
+        title = { Text("Como o ReiVex trata os dados") },
+        text = {
+            Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Seus projetos, tarefas e a fila ficam neste aparelho. Não há conta própria do ReiVex nem sincronização automática entre aparelhos.")
+                Text("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
+                Text("GitHub e atualizações consultam as APIs oficiais. O cache de consultas é público e temporário; sessões GitHub e credenciais não fazem parte do backup.")
+                Text("Os arquivos de backup não são criptografados. Escolha onde guardá-los e evite compartilhar arquivos com projetos ou notas privadas.")
+            }
+        },
+        confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("Fechar") } },
+    )
+    browserControl?.let { control ->
+        AlertDialog(
+            onDismissRequest = { if (!clearingBrowser) browserControl = null },
+            title = { Text("Limpar: ${control.label}?") },
+            text = { Text(control.effect + " Seus projetos, arquivos baixados e favoritos não são apagados por esta ação.") },
+            confirmButton = { TextButton(enabled = !clearingBrowser, onClick = {
+                if (!clearingBrowser) {
+                    clearingBrowser = true
+                    browserMessage = null
+                    scope.launch {
+                        try { browserMessage = clearBrowserData(context, control) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { browserMessage = "Não foi possível limpar esses dados neste aparelho." }
+                        finally { clearingBrowser = false; browserControl = null }
+                    }
+                }
+            }) { Text("Confirmar limpeza") } },
+            dismissButton = { TextButton(enabled = !clearingBrowser, onClick = { browserControl = null }) { Text("Cancelar") } },
+        )
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -91,11 +132,19 @@ internal fun PlatformSettingsScreen(
         Text("Arquivos dos bancos locais: " + Formatter.formatFileSize(context, databaseBytes))
         Text("Ícones locais do navegador: " + Formatter.formatFileSize(context, faviconBytes))
         TextButton(onClick = { clear = true }) { Text("Limpar somente ícones do navegador") }
+        Text("Privacidade do navegador", style = MaterialTheme.typography.titleMedium)
+        BrowserDataControl.entries.forEach { control ->
+            TextButton(onClick = { browserControl = control }, enabled = !clearingBrowser) {
+                Text("Limpar: ${control.label}")
+            }
+        }
+        browserMessage?.let { Text(it) }
         Text("Sobre o ReiVex", style = MaterialTheme.typography.titleMedium)
         Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
         Text("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
         TextButton(onClick = { links.openUri("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
         TextButton(onClick = { links.openUri("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
+        TextButton(onClick = { showPrivacy = true }) { Text("Como o ReiVex trata os dados") }
         if (failure != null) Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
     }
 }

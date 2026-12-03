@@ -4,10 +4,10 @@ Esta branch é a única linha de implementação aprovada para P0, P1 e P2. Não
 
 ## P0: primeira validação
 
-- Início adaptativo com dados locais reais, cartões configuráveis e rotas para os módulos entregues. Intents de navegador e Downloads continuam nas Activities existentes.
+- Início adaptativo com dados locais reais, cartões configuráveis, atalhos selecionáveis e rotas para os módulos entregues. Intents de navegador e Downloads continuam nas Activities existentes.
 - Projetos, tarefas, notas, documentos e links usam banco SQLite separado e não recriam o banco de Downloads.
-- Downloads: pasta via SAF com concessão persistente, hash opcional no diálogo, velocidade/tempo estimado quando medidos, ações em arquivos concluídos e histórico sem exclusão implícita do arquivo.
-- Navegador: buscas configuráveis, abas/reabertura, favoritos e histórico, sem substituir o motor de transferência.
+- Downloads: pasta via SAF com concessão persistente, hash opcional no diálogo, velocidade/tempo estimado quando medidos, ações em arquivos concluídos e histórico sem exclusão implícita do arquivo. A biblioteca permite filtrar categorias reais, pesquisar pelo nome e mostrar cancelados, sem alterar a fila padrão.
+- Navegador: buscas configuráveis, abas/reabertura, favoritos com pastas, histórico, página inicial HTTPS opcional, modo desktop por aba e ações de link por toque longo onde o WebView identifica a âncora sem ambiguidade. O motor de transferência não é substituído.
 - As cores da plataforma seguem o fundo escuro e o roxo da referência; no celular não se comprimem painéis de desktop.
 - O Node fixture do HLS agora fornece as APIs de DOM necessárias. As etapas do APK e testes focados validam o commit do candidato; não equivalem a instalação no Galaxy A15.
 - A PR #21 continua sendo uma linha anterior independente. Não foi mesclada, duplicada em bloco ou considerada parte da main.
@@ -37,3 +37,5 @@ As verificações no A15, assinatura estável e GitHub App real devem constar se
 Para validação em dispositivo, veja o [roteiro Galaxy A15](A15_TEST_PLAN.md). O registro de atividades oferece opt-out por categoria, sem apagar os eventos já existentes.
 
 O backup de preferências cobre, em arquivo separado, apenas a ordem e a visibilidade dos cartões do Dashboard. A prévia é validada contra a configuração ainda atual antes de gravar.
+
+Consulte também a [matriz de aceitação](ACCEPTANCE_MATRIX.md) e a [documentação de privacidade](PRIVACY.md). Configurações separa a limpeza de cookies, armazenamento de sites e cache WebView.

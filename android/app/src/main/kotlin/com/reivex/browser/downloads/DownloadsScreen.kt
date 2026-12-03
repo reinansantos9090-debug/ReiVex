@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -162,6 +163,12 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
     var queueMenu by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var newestFirst by remember { mutableStateOf(false) }
+    var categoryName by rememberSaveable { mutableStateOf("") }
+    val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+    var showCategoryMenu by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var nameQuery by rememberSaveable { mutableStateOf("") }
+    var includeCancelled by rememberSaveable { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var add by remember { mutableStateOf(false) }
@@ -270,6 +277,10 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                 }
                 DropdownMenu(expanded=queueMenu,onDismissRequest={queueMenu=false}) {
                     DropdownMenuItem(text={Text("Adicionar download")},leadingIcon={Icon(Icons.Filled.Add,null)},onClick={queueMenu=false;add=true})
+                    DropdownMenuItem(text={Text(if (showSearch) "Fechar busca" else "Buscar por nome")},
+                        onClick={ queueMenu=false; showSearch=!showSearch; if (!showSearch) nameQuery="" })
+                    DropdownMenuItem(text={Text(if (includeCancelled) "Ocultar cancelados" else "Mostrar cancelados no histórico")},
+                        onClick={ queueMenu=false; includeCancelled=!includeCancelled; if (includeCancelled) selectedTab=0 })
                     DropdownMenuItem(text={Text(if(newestFirst)"Mais antigos primeiro" else "Mais recentes primeiro")},leadingIcon={Icon(Icons.Filled.SwapVert,null)},onClick={newestFirst=!newestFirst;queueMenu=false})
                 }
             }
@@ -279,8 +290,48 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
             modifier = Modifier.padding(horizontal = 16.dp),
             style = MaterialTheme.typography.bodySmall,
         )
-        val allDownloads=items.filter {it.state!="CANCELLED"}
-        val activeDownloads=allDownloads.filter {it.state!="COMPLETE"}
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                TextButton(onClick = { showCategoryMenu = true }) {
+                    Text(category?.label ?: "Todas as categorias")
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = "Filtrar por categoria")
+                }
+                DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
+                        categoryName = ""; showCategoryMenu = false
+                    })
+                    DownloadCategory.entries.forEach { entry ->
+                        DropdownMenuItem(text = { Text(entry.label) }, onClick = {
+                            categoryName = entry.name; showCategoryMenu = false
+                        })
+                    }
+                }
+            }
+            if (includeCancelled) Text("Inclui cancelados",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (showSearch) OutlinedTextField(
+            value = nameQuery,
+            onValueChange = { nameQuery = it.take(200) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            label = { Text("Buscar pelo nome do arquivo") },
+            singleLine = true,
+            trailingIcon = {
+                if (nameQuery.isNotBlank()) IconButton(onClick = { nameQuery = "" }) {
+                    Icon(Icons.Filled.Close, "Limpar busca")
+                }
+            },
+        )
+        val allDownloads = remember(items, category, nameQuery, includeCancelled) {
+            items.filter { item ->
+                if (category == null && nameQuery.isBlank()) includeCancelled || item.state != "CANCELLED"
+                else downloadLibraryMatches(item.state, item.mime, item.name, category, nameQuery, includeCancelled)
+            }
+        }
+        val activeDownloads=allDownloads.filter {it.state !in setOf("COMPLETE","CANCELLED")}
         val completedDownloads=allDownloads.filter {it.state=="COMPLETE"}
         TabRow(selectedTabIndex=selectedTab) {
             listOf(
@@ -304,6 +355,12 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                     2 -> completedDownloads
                     else -> allDownloads
                 }.let { rows -> if(newestFirst)rows else rows.reversed() }
+                if (initialized && visibleDownloads.isEmpty()) item {
+                    Text(if (category != null || nameQuery.isNotBlank()) "Nenhum download corresponde aos filtros."
+                        else "Nenhum download nesta lista.",
+                        modifier = Modifier.padding(vertical = 24.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 items(visibleDownloads,key={it.id}) { item ->
                 var menu by remember(item.id) {mutableStateOf(false)}
                 Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable {menu=true}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -345,7 +402,7 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                             Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
                         if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if(item.state in setOf("ERROR","CORRUPT","PAUSED","WAITING")) Text(item.json.optString("message").ifBlank {DownloadState.labels[item.state].orEmpty()},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
+                        if(item.state in setOf("ERROR","CORRUPT","PAUSED","WAITING","CANCELLED")) Text(item.json.optString("message").ifBlank {DownloadState.labels[item.state].orEmpty()},style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
                     }
                     Box(Modifier.padding(start=16.dp)) {
                         val percent=downloadPercent(item)
@@ -385,7 +442,7 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                             if(item.state in DownloadState.pending && item.state!="SAVING") DropdownMenuItem(text={Text("Pausar")},leadingIcon={Icon(Icons.Filled.Pause,null)},onClick={menu=false;action(item,"pause")})
                             if(item.state in setOf("PAUSED","ERROR")) DropdownMenuItem(text={Text("Retomar")},leadingIcon={Icon(Icons.Filled.PlayArrow,null)},onClick={menu=false;action(item,"resume")})
                             if(item.state=="CORRUPT") DropdownMenuItem(text={Text("Baixar novamente")},onClick={menu=false;action(item,"restart")})
-                            if(item.state !in setOf("SAVING", "COMPLETE")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
+                            if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
                             if (item.state == "COMPLETE") {
                                 DropdownMenuItem(text = { Text("Abrir arquivo") }, onClick = { menu = false; useCompletedFile(item, false) })
                                 DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })

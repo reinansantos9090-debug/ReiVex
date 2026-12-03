@@ -5,6 +5,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
+// Exercise the Android JSON implementation, not the mockable SDK stubs.
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35])
 class ReleaseProjectLinkTest {
     @Test fun legacyManualSourceAndCacheRemainIntact() {
         val old = JSONObject("""{

@@ -255,6 +255,17 @@ private data class CardData(
     val action: (() -> Unit)? = null,
 )
 
+private fun DashboardShortcut.target(): Destination = when (this) {
+    DashboardShortcut.DOWNLOADS -> Destination.DOWNLOADS
+    DashboardShortcut.BROWSER -> Destination.BROWSER
+    DashboardShortcut.PROJECTS -> Destination.PROJECTS
+    DashboardShortcut.GITHUB -> Destination.GITHUB
+    DashboardShortcut.ACTIVITY -> Destination.ACTIVITY
+    DashboardShortcut.UPDATES -> Destination.UPDATES
+    DashboardShortcut.SETTINGS -> Destination.SETTINGS
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     val context = LocalContext.current
@@ -263,6 +274,14 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
     fun update(next: DashboardLayout) {
         layout = next
         prefs.save(next)
+    }
+    val shortcutsPrefs = remember(context) { context.getSharedPreferences("reivex_dashboard_shortcuts", 0) }
+    var shortcuts by remember(shortcutsPrefs) {
+        mutableStateOf(DashboardShortcuts.decode(shortcutsPrefs.getString("visible", null)))
+    }
+    fun updateShortcuts(next: DashboardShortcuts) {
+        shortcuts = next
+        shortcutsPrefs.edit().putString("visible", next.encode()).apply()
     }
     var selected by rememberSaveable { mutableStateOf<DashboardCard?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -339,9 +358,21 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
                 }
             }
             item("controls") {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = { editing = true }) { Text("Personalizar painel") }
                     OutlinedButton(onClick = { go(Destination.SEARCH) }) { Text("Buscar") }
+                }
+            }
+            if (shortcuts.visible.isNotEmpty()) item("shortcuts") {
+                Column {
+                    Text("Atalhos", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        shortcuts.visible.forEach { shortcut ->
+                            val target = shortcut.target()
+                            AssistChip(onClick = { go(target) }, label = { Text(target.label) },
+                                leadingIcon = { Icon(target.icon, contentDescription = null, modifier = Modifier.size(16.dp)) })
+                        }
+                    }
                 }
             }
             items(layout.order.filter(layout::isVisible), key = { it.id }) { id ->
@@ -410,7 +441,19 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
                             }
                         }
                     }
-                    TextButton(onClick = { update(DashboardLayout.decode("", "")) }) { Text("Restaurar padrão") }
+                    HorizontalDivider()
+                    Text("Atalhos", style = MaterialTheme.typography.titleSmall)
+                    DashboardShortcut.entries.forEach { shortcut ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = shortcut in shortcuts.visible,
+                                onCheckedChange = { updateShortcuts(shortcuts.toggle(shortcut)) })
+                            Text(shortcut.target().label)
+                        }
+                    }
+                    TextButton(onClick = {
+                        update(DashboardLayout.decode("", ""))
+                        updateShortcuts(DashboardShortcuts.decode(null))
+                    }) { Text("Restaurar padrão") }
                 }
             },
             confirmButton = { TextButton(onClick = { editing = false }) { Text("Concluir") } },

@@ -35,6 +35,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var title by mutableStateOf("Nova guia")
     var url by mutableStateOf(initialUrl)
     var home by mutableStateOf(initialUrl.isBlank())
+    var desktopMode by mutableStateOf(false)
     var preview by mutableStateOf<Bitmap?>(null)
     var favicon by mutableStateOf<Bitmap?>(null)
     var permissionRevision by mutableIntStateOf(0)

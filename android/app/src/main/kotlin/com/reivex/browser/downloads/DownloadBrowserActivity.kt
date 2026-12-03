@@ -80,6 +80,32 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val searchPreferences by lazy { getSharedPreferences("reivex.browser_navigation", MODE_PRIVATE) }
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var restoreNormalTabs by mutableStateOf(false)
+    private var browserHomeUrl by mutableStateOf<String?>(null)
+
+    private fun updateBrowserHome(address: String?) {
+        browserHomeUrl = address
+        val editor = searchPreferences.edit()
+        if (address == null) editor.remove("browser_home_url") else editor.putString("browser_home_url", address)
+        editor.apply()
+    }
+
+    private fun copyWebAddress(url: String) {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val clip = android.content.ClipData.newPlainText("Endereço da web", url)
+        if (Build.VERSION.SDK_INT >= 33 && ('?' in url || '#' in url)) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        clipboard?.setPrimaryClip(clip)
+    }
+
+    private fun shareWebAddress(url: String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }, null))
+    }
     private var privateOpen by mutableStateOf(false)
     private var popupSites by mutableStateOf<Set<String>>(emptySet())
 
@@ -99,6 +125,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onCreate(savedInstanceState); accept(intent)
         searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
         restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
+        browserHomeUrl = searchPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = searchPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
         val diskTabs = if (savedInstanceState == null && restoreNormalTabs && requested.isBlank())
             runCatching { JSONArray(searchPreferences.getString("normal_tabs", "[]")) }.getOrNull()
@@ -109,7 +136,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         restored.take(24).forEach { url ->
             tabs.add(BrowserTab(BrowserPrivacyPolicy.restorableAddress(url, false).orEmpty()))
         }
-        if(tabs.isEmpty())tabs.add(BrowserTab(requested,sourceHeaders))
+        if (tabs.isEmpty()) {
+            tabs.add(if (requested.isNotBlank()) BrowserTab(requested, sourceHeaders) else BrowserTab(browserHomeUrl.orEmpty()))
+        }
         val selected = savedInstanceState?.getInt("browser.selected")
             ?: if (diskTabs != null) searchPreferences.getInt("normal_tab_selected", 0) else 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
@@ -164,7 +193,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
-        fun newTab(url:String="", headers:Map<String,String> = emptyMap()) {
+        fun newTab(url:String=browserHomeUrl.orEmpty(), headers:Map<String,String> = emptyMap()) {
             val tab=BrowserTab(url,headers)
             tabs.add(tab);activeTabId=tab.id;overview=false
         }
@@ -205,13 +234,21 @@ class DownloadBrowserActivity: ComponentActivity() {
             onReopen=::reopenLatest, canReopen=canReopenTab,
         )
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
-            key(tab.id, tab.permissionRevision) {Browser(tab,onTabs={overview=true},onNewTab={newTab()},onReopenTab=::reopenLatest)}
+            key(tab.id, tab.permissionRevision) {
+                Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
+                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest)
+            }
         }
     }
-    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,onReopenTab:()->Unit) {
+    @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
+        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
         val requested=tab.initialUrl
         var menu by remember {mutableStateOf(false)}
         var chooseSearchEngine by remember { mutableStateOf(false) }
+        var chooseHome by remember { mutableStateOf(false) }
+        var linkActions by remember { mutableStateOf<String?>(null) }
+        val mobileUA = remember { BrowserNavigationUxPolicy.mobileUserAgent(WebSettings.getDefaultUserAgent(this)) }
+        val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
         var privacyNotice by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
         var pendingPopup by remember { mutableStateOf<BrowserPopupOffer?>(null) }
@@ -461,15 +498,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                 settings.allowFileAccess=false; settings.allowContentAccess=false
                 // Respect the mobile viewport without zooming the whole page out when
                 // a player/popover temporarily reports wider overflow content.
-                settings.useWideViewPort=true; settings.loadWithOverviewMode=false
+                settings.useWideViewPort=true; settings.loadWithOverviewMode=tab.desktopMode
                 settings.textZoom=100
                 settings.setSupportZoom(true);settings.builtInZoomControls=true;settings.displayZoomControls=false
                 // Some sites serve a broken embedded-WebView experience when they
                 // see Android's `; wv` / `Version/4.0` markers. Keep WebView's
                 // current Chromium version, but present it as the ReiVex browser.
-                settings.userAgentString=settings.userAgentString
-                    .replace("; wv", "")
-                    .replace("Version/4.0 ", "")
+                settings.userAgentString=if (tab.desktopMode) desktopUA ?: mobileUA else mobileUA
+                setOnLongClickListener {
+                    // Leave stock selection untouched for text, images, and unknown hit types.
+                    // SRC_IMAGE_ANCHOR_TYPE may expose the image URL instead of the anchor, so it is not consumed.
+                    val hit = hitTestResult
+                    val target = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE)
+                        BrowserNavigationUxPolicy.linkTarget(hit.extra) else null
+                    if (target == null || tab.home || !isShown) false
+                    else {
+                        linkActions = target
+                        true
+                    }
+                }
                 settings.setSupportMultipleWindows(true)
                 settings.mixedContentMode=WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 CookieManager.getInstance().setAcceptCookie(true)
@@ -488,6 +535,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         pendingPopup = null
+                        linkActions = null
                         permissionNavigation++
                         committedOrigin = null
                         cancelLocation()
@@ -734,6 +782,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (library != null) {
             BrowserLibraryScreen(
                 section = library,
+                favoriteStore = startPageStore.takeIf { library == BrowserLibrarySection.FAVORITES },
+                onFavoritesChanged = { favorites = startPageStore.favorites() },
                 entries = if (library == BrowserLibrarySection.HISTORY) recents else favorites,
                 onBack = { browsingLibrary = null },
                 onOpen = { url ->
@@ -766,6 +816,26 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
             )
             return
+        }
+        val activeLink = linkActions
+        if (activeLink != null) AlertDialog(
+            onDismissRequest = { linkActions = null },
+            title = { Text("Opções do link") },
+            text = {
+                Column {
+                    Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }) { Text("Abrir em nova guia") }
+                    TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }) { Text("Copiar link") }
+                    TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }) { Text("Compartilhar link") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { linkActions = null }) { Text("Fechar") } },
+        )
+        if (chooseHome) {
+            BrowserHomePreferencesDialog(browserHomeUrl, onDismiss = { chooseHome = false }) { value ->
+                updateBrowserHome(value)
+                chooseHome = false
+            }
         }
         if (privacyNotice) AlertDialog(
             onDismissRequest = { privacyNotice = false },
@@ -969,6 +1039,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 DropdownMenuItem(text={Text("Downloads")},onClick={menu=false;startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))})
                                 DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
                                 DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
+                                DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                                if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
+                                    menu=false;captureTab();tab.home=true;address="";browser.onPause()
+                                })
+                                if (desktopUA != null) DropdownMenuItem(
+                                    text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
+                                    onClick={
+                                        menu=false
+                                        val wasLoading = pageLoading
+                                        tab.desktopMode = !tab.desktopMode
+                                        browser.settings.loadWithOverviewMode = tab.desktopMode
+                                        browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
+                                        if (!tab.home && !wasLoading && browser.url != null) browser.reload()
+                                    },
+                                )
                                 DropdownMenuItem(text={Text("Sessão privada")},onClick={
                                     menu=false
                                     if (privateSupported) privateOpen = true else privacyNotice = true
@@ -1006,15 +1091,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     validatedBrowserPage(tab.url)?.let { url ->
                                         DropdownMenuItem(text={Text("Copiar endereço")},onClick={
                                             menu=false
-                                            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Endereço da web", url))
+                                            copyWebAddress(url)
                                         })
                                         DropdownMenuItem(text={Text("Compartilhar página")},onClick={
                                             menu=false
-                                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, url)
-                                            }, null))
+                                            shareWebAddress(url)
                                         })
                                     }
                                 }
@@ -1092,7 +1173,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                             )
                         }
                         IconButton(
-                            onClick={captureTab();tab.home=true;address="";browser.onPause()},
+                            onClick={
+                                captureTab()
+                                val home = browserHomeUrl
+                                if (home == null) {
+                                    tab.home=true;address="";browser.onPause()
+                                } else {
+                                    tab.home=false;error="";address=home;browser.onResume()
+                                    if (browser.url != home) browser.loadUrl(home)
+                                }
+                            },
                             modifier=Modifier.size(48.dp),
                         ){
                             Icon(
