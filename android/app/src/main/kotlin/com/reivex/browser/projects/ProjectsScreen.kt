@@ -152,8 +152,8 @@ fun ProjectsScreen(
         }
     }
 
-    Scaffold(modifier = Modifier.fillMaxSize(), snackbarHost = { SnackbarHost(snackbar) },
-        containerColor = MaterialTheme.colorScheme.background, contentWindowInsets = WindowInsets(0)) { inner ->
+    Scaffold(modifier = Modifier.fillMaxSize().imePadding(), snackbarHost = { SnackbarHost(snackbar) },
+        containerColor = MaterialTheme.colorScheme.background, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
             if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
             when (val activeEditor = editor) {

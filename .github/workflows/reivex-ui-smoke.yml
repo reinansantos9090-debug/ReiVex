@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle -p android --no-daemon :app:assembleDebug -PreivexQaX86=true
+          gradle -p android --no-daemon --no-parallel --max-workers=2 :app:assembleDebug -PreivexQaX86=true
           python3 - <<'PY'
           from zipfile import ZipFile
 

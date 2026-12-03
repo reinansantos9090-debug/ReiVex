@@ -24,7 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -574,6 +575,9 @@ fun GithubScreen(
         catch (e: Exception) { report(e) }
         finally { accountReady = true }
     }
+    LaunchedEffect(projectRepository) {
+        if (projectRepository != null && stack.isEmpty()) showAccount = false
+    }
     BackHandler(stack.isNotEmpty() || showAccount || isBusy || edit != null || compare != null || issueToLink != null) {
         back()
     }
@@ -667,7 +671,7 @@ fun GithubScreen(
                                 readMark = read.mark, subtitle = comparisonRepo.fullName))
                         }
                     }, modifier = Modifier.fillMaxWidth()) { Text("Comparar") }
-                    TextButton(onClick = if (isBusy) ({ busy?.cancel() }) else ::back, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { if (isBusy) busy?.cancel() else back() }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (isBusy) "Cancelar solicitação" else "Cancelar")
                     }
                 }
@@ -682,7 +686,7 @@ fun GithubScreen(
                 val active = remember(projects, query) {
                     projects.orEmpty().filter { !it.archived && it.name.contains(query.trim(), ignoreCase = true) }
                 }
-                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item("intro") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -710,21 +714,19 @@ fun GithubScreen(
                             }
                         }
                     }
-                    item("confirm") {
-                        Button(enabled = !isBusy && !failed && active.any { it.id == selected }, onClick = {
-                            val projectId = selected ?: return@Button
-                            run {
-                                projectNotice = try {
-                                    if (store.linkGithubIssue(projectId, repo, number)) "Issue vinculada em Projetos, na seção de links."
-                                    else "Esse projeto já tem o link da issue."
-                                } catch (_: IllegalArgumentException) {
-                                    "O projeto não está mais ativo. Selecione outro projeto."
-                                }
-                                issueToLink = null
-                            }
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Vincular") }
-                    }
                 }
+                Button(enabled = !isBusy && !failed && active.any { it.id == selected }, onClick = {
+                    val projectId = selected ?: return@Button
+                    run {
+                        projectNotice = try {
+                            if (store.linkGithubIssue(projectId, repo, number)) "Issue vinculada em Projetos, na seção de links."
+                            else "Esse projeto já tem o link da issue."
+                        } catch (_: IllegalArgumentException) {
+                            "O projeto não está mais ativo. Selecione outro projeto."
+                        }
+                        issueToLink = null
+                    }
+                }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { Text("Vincular") }
             }
             shown != null -> {
                 LazyColumn(state = shown.scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
@@ -899,7 +901,7 @@ private fun GithubRow(item: GithubItem, busy: Boolean, open: (String) -> Unit) {
                         if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp),
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.primary)
                 }
             }

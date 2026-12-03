@@ -26,7 +26,7 @@ MARKERS = {
     "navegador": ("ReiVex", "Favoritos", "Recentes", "Pesquisar ou digitar endereço", "Pesquisar ou inserir URL"),
     "projetos": ("Novo projeto", "Pesquisar projetos", "Buscar projetos", "Nenhum projeto"),
     "ferramentas": ("Ferramentas",),
-    "github": ("Conectar conta", "Repositório (dono/nome)", "Repositórios públicos", "Conexão indisponível"),
+    "github": ("Conta e conexão", "Abrir repositório", "Repositório (dono/nome)"),
     "atividades": ("Buscar atividade", "Acompanhar GitHub", "Nenhuma atividade"),
     "atualizacoes": ("Adicionar origem", "Verificar agora", "Origens monitoradas", "Nenhuma origem"),
     "configuracoes": ("Armazenamento", "Privacidade e segurança", "Sobre o ReiVex"),
@@ -50,7 +50,14 @@ def normalized(value):
 
 
 def labels(node):
-    return tuple(normalized(node.get(attr, "")) for attr in ("text", "content-desc"))
+    raw = (node.get(attr, "") for attr in ("text", "content-desc"))
+    values = set()
+    for value in raw:
+        values.add(normalized(value))
+        # Android may expose a Compose ListItem's headline and supporting text
+        # as a merged accessibility label. The actionable name is its headline.
+        values.add(normalized(re.split(r",\s+|\n", value, maxsplit=1)[0]))
+    return values
 
 
 def belongs_to_app(node):
@@ -156,17 +163,9 @@ def back():
     shell("input", "keyevent", "KEYCODE_BACK")
 
 
-def return_to_home(*, from_tool=False):
+def return_to_home():
     back()
-    root, _ = wait_for_window(
-        lambda tree: active_component() == HOME and
-        (has_marker(tree, MARKERS["inicio"]) or (from_tool and has_marker(tree, MARKERS["ferramentas"]))),
-        "Android Back to Início or Ferramentas",
-    )
-    if from_tool and not has_marker(root, MARKERS["inicio"]):
-        back()
-        wait_screen("inicio", HOME)
-
+    wait_screen("inicio", HOME)
 
 @contextlib.contextmanager
 def record_motion(folder):
@@ -238,10 +237,9 @@ def profile(out, name, *, small, reduced):
     ):
         tap(label)
         capture_screen(folder, number, route, HOME)
-        return_to_home(from_tool=True)
-        if number < 8:
-            tap("Mais", bottom_bar=True)
-            wait_screen("ferramentas", HOME)
+        back()
+        wait_screen("ferramentas", HOME)
+    return_to_home()
 
 
 def main():
