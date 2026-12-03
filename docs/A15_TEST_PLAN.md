@@ -27,6 +27,7 @@ a mesma assinatura confiável ou um aparelho/perfil de teste com os dados do cen
 | P1 | Atividades, filtros, registro por categoria e limpeza | Mudanças reais, sem spam de progresso ou dados de sessão privada |
 | P1 | GitHub App em instalação de teste, desconexão e offline | Acesso limitado às permissões aprovadas; nenhuma escrita sem confirmação |
 | P1 | Vincular uma issue pública a um projeto ativo duas vezes | Um único link local, visível offline, removível sem alterar o GitHub |
+| P1 | Abrir armazenamento e limpar somente o cache ou ícones | Números atualizam sem apagar downloads, favoritos ou projetos; falha de medição aparece como indisponível |
 | P1 | Releases públicas, notificação permitida/negada, erro de rede | Cache sinalizado, atualização identificada, nenhuma instalação automática |
 | P2 | Projetos, tarefas/anotações e busca global sem rede | Dados locais acessíveis, links abrem no lugar correto |
 | P2 | Backup válido, inválido e restauração com conflitos | Prévia antes de gravar; v1 preserva atalhos, v2 restaura a seleção; sem tokens no arquivo |

@@ -45,3 +45,9 @@ no mesmo segmento da URL. O teste de metadados HTTP cobre agora cada etapa
 real de fallback sem baixar o corpo. Os testes do gráfico de commits usam
 o JSON do Android no Robolectric; o teste de migração mantém a API 28 e
 fecha o banco sem assumir que SQLiteOpenHelper implementa AutoCloseable.
+
+O painel de armazenamento consulta o [StorageStatsManager do Android](https://developer.android.com/reference/android/app/usage/StorageStatsManager)
+apenas para o próprio aplicativo (API 26+), fora da thread da interface.
+Não soma duas vezes o cache nem vasculha pastas compartilhadas. Downloads
+registrados são uma medida separada; o total não inventa o tamanho de backups
+fora do app nem uma leitura exclusiva do cache WebView.

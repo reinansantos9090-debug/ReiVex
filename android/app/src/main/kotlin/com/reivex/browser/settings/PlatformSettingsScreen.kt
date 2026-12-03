@@ -44,21 +44,30 @@ internal fun PlatformSettingsScreen(
     var showPrivacy by remember { mutableStateOf(false) }
     val links = LocalUriHandler.current
     val rows by DownloadSnapshots.items.collectAsState()
-    val completedBytes = rows.filter { it.state == "COMPLETE" }.sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) }
+    val completedBytes = remember(rows) {
+        rows.asSequence().filter { it.state == "COMPLETE" }
+            .sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) }
+    }
+    var storageUsage by remember { mutableStateOf<PlatformStorageUsage?>(null) }
+    var storageLoading by remember { mutableStateOf(true) }
     val faviconDir = remember(context) { File(context.filesDir, "browser-favicons") }
     var faviconBytes by remember { mutableLongStateOf(0L) }
     var databaseBytes by remember { mutableLongStateOf(0L) }
     var refresh by remember { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) } }
     LaunchedEffect(context, refresh) {
+        storageLoading = true
         val usage = withContext(Dispatchers.IO) {
             val icons = faviconDir.listFiles().orEmpty().filter { it.isFile && it.extension == "png" }.sumOf { it.length() }
             val databases = context.databaseList().sumOf { context.getDatabasePath(it).length() }
-            icons to databases
+            Triple(icons, databases, readOwnStorageUsage(context))
         }
         faviconBytes = usage.first
         databaseBytes = usage.second
+        storageUsage = usage.third
+        storageLoading = false
     }
     var cleanRequest by remember { mutableIntStateOf(0) }
     LaunchedEffect(cleanRequest) {
@@ -102,7 +111,7 @@ internal fun PlatformSettingsScreen(
                         try { browserMessage = clearBrowserData(context, control) }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { browserMessage = "Não foi possível limpar esses dados neste aparelho." }
-                        finally { clearingBrowser = false; browserControl = null }
+                        finally { clearingBrowser = false; browserControl = null; refresh++ }
                     }
                 }
             }) { Text("Confirmar limpeza") } },
@@ -128,7 +137,21 @@ internal fun PlatformSettingsScreen(
             runCatching { context.startActivity(intent) }.onFailure { failure = "Não foi possível abrir o Android." }
         }
         Text("Armazenamento", style = MaterialTheme.typography.titleMedium)
-        Text("Arquivos concluídos registrados: " + Formatter.formatFileSize(context, completedBytes))
+        val usage = storageUsage
+        when {
+            storageLoading -> Text("Calculando espaço ocupado…")
+            usage != null -> {
+                Text("Espaço do app neste volume: " + Formatter.formatFileSize(context, usage.total))
+                Text("Aplicativo instalado: " + Formatter.formatFileSize(context, usage.app))
+                Text("Dados locais sem cache: " + Formatter.formatFileSize(context, usage.dataWithoutCache))
+                Text("Cache total do app: " + Formatter.formatFileSize(context, usage.cache))
+            }
+            else -> Text("O Android não disponibilizou o total de armazenamento neste aparelho.")
+        }
+        Text("Tamanho registrado dos downloads concluídos: " + Formatter.formatFileSize(context, completedBytes))
+        Text("Backups ficam no local escolhido na exportação; o ReiVex não mede arquivos fora dele.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = !storageLoading, onClick = { refresh++ }) { Text("Atualizar medição") }
         Text("Arquivos dos bancos locais: " + Formatter.formatFileSize(context, databaseBytes))
         Text("Ícones locais do navegador: " + Formatter.formatFileSize(context, faviconBytes))
         TextButton(onClick = { clear = true }) { Text("Limpar somente ícones do navegador") }
