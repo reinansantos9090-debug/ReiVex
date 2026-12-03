@@ -1305,6 +1305,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "hls-preview-live" -> "Transmissão ao vivo sem tamanho final."
                             "hls-preview-missing" -> "O link do vídeo não está mais disponível."
                             "hls-preview-unavailable" -> "Não foi possível estimar o tamanho deste vídeo."
+                            "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
                             else -> "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,

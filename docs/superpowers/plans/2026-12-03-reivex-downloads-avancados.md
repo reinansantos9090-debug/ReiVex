@@ -59,3 +59,9 @@ inclui uma última passagem quando um controle chega após o carregamento
 inicial. Nada é clicado, consultado na rede ou enfileirado automaticamente.
 A varredura manual continua necessária para links sem rótulo ou que
 ainda não ficaram visíveis.
+
+O editor informa quando um servidor rejeita a consulta de tamanho por
+cabeçalhos, em vez de emitir automaticamente uma segunda solicitação que
+pode consumir um link de uso único. A proteção de links assinados reconhece
+nomes de parâmetros codificados e evita consultas extras quando a lista de
+parâmetros excede o limite de inspeção. O endereço original não é alterado.

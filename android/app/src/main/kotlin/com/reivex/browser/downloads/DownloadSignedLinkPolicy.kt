@@ -18,11 +18,18 @@ internal object DownloadSignedLinkPolicy {
         "x-amz-expires","x-goog-signature","x-goog-expires",
         "hdntl","hdnts","policy","__token__","awsaccesskeyid"
     )
+    private const val MAX_QUERY_FIELDS = 100
+
     fun avoidPrefetch(url:String):Boolean {
-        val query=runCatching{URI(url).rawQuery}.getOrNull() ?: return false
-        if(query.length>16_384)return true
-        return query.split('&').take(100).any {part ->
-            val key=part.substringBefore('=').lowercase(Locale.ROOT)
+        val uri = runCatching { URI(url) }.getOrNull() ?: return true
+        val query = uri.rawQuery ?: return false
+        if (query.length > 16_384) return true
+        val fields = query.split('&', limit = MAX_QUERY_FIELDS + 1)
+        if (fields.size > MAX_QUERY_FIELDS) return true
+        return fields.any { field ->
+            val key = runCatching {
+                URLDecoder.decode(field.substringBefore('='), StandardCharsets.UTF_8.name()).lowercase(Locale.ROOT)
+            }.getOrNull() ?: return true
             key in signatureKeys
         }
     }
@@ -38,7 +45,9 @@ internal object DownloadSignedLinkPolicy {
         if(!uri.scheme.equals("https",true) || uri.host.isNullOrBlank())return@runCatching false
         val raw=uri.rawQuery ?: return@runCatching false
         if(raw.length>16_384)return@runCatching false
-        val values=raw.split('&').take(100).mapNotNull { part ->
+        val fields=raw.split('&', limit=MAX_QUERY_FIELDS+1)
+        if(fields.size>MAX_QUERY_FIELDS)return@runCatching false
+        val values=fields.mapNotNull { part ->
             val separator=part.indexOf('=')
             if(separator<=0)return@mapNotNull null
             val key=URLDecoder.decode(part.substring(0,separator),StandardCharsets.UTF_8.name())

@@ -12,6 +12,15 @@ class DownloadSignedLinkPolicyTest {
         assertTrue(DownloadSignedLinkPolicy.avoidPrefetch(
             "https://cdn.example/media?token=opaque"))
     }
+    @Test fun conservativelyAvoidsPrefetchWhenTheSignatureIsEncodedOrBeyondTheScanLimit() {
+        assertTrue(DownloadSignedLinkPolicy.avoidPrefetch(
+            "https://media.example/asset?%73%69gnature=opaque"))
+        assertTrue(DownloadSignedLinkPolicy.avoidPrefetch(
+            "https://media.example/asset?" + (1..101).joinToString("&") { "x$it=1" }))
+        assertFalse(DownloadSignedLinkPolicy.avoidPrefetch(
+            "https://media.example/asset?%71uality=720&name=a%2Bb"))
+    }
+
     @Test fun allowsSafeMetadataPreviewForOrdinaryUrls() {
         assertFalse(DownloadSignedLinkPolicy.avoidPrefetch(
             "https://example.org/downloads/movie.mp4?quality=720"))
