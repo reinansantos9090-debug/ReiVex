@@ -29,3 +29,20 @@ Referências de produto (sem reutilizar o código):
   controles de fila e tamanho de parte ajustável. Não equivale ao mesmo motor no ReiVex.
 - [Gopeed](https://github.com/GopeedLab/gopeed#-introduction):
   recuperação após interrupção e metadados separados da criação da tarefa.
+
+## Medição local e tamanho das partes HTTP
+
+O experimento manual `python3 scripts/benchmark_http_range_wave.py` compara
+quatro conexões, 32 MiB em memória, arquivos conferidos por SHA-256 e três
+amostras por cenário. Com 80 ms de espera artificial antes de cada resposta,
+1/2/4 MiB usaram respectivamente 32/16/8 requisições; medianas locais:
+0,691/0,367/0,206 s. Sem espera, as medianas foram 0,065/0,081/0,047 s;
+não houve ganho consistente em todos os tamanhos. Não é uma medição no
+Android: não inclui rádio, escrita em armazenamento, TLS, servidor real
+ou concorrência com outros apps.
+
+Mantivemos 1 MiB como padrão e oferecemos até 2/4 MiB apenas em **Downloads
+→ Fila e transferências → Conexões avançadas**. A opção preserva o limite
+anterior de 16 MiB de payload por onda de **uma** transferência e usa 1 MiB
+com limite de velocidade ativo. A validação de faixa, o registro de dados
+confirmados e a política de retentativa continuam valendo.

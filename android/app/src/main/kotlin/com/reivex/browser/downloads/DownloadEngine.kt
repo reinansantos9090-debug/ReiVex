@@ -239,7 +239,8 @@ class DownloadEngine(private val context: Context) {
                 connection.disconnect(); connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,pacer,expectedResource=knownResource)
+                        resume,total,newValidator,connections,pacer,expectedResource=knownResource,
+                        partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1")
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }

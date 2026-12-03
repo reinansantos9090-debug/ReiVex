@@ -123,6 +123,12 @@ private val connectionsOption = DownloadChoice(
         it.toString() to if (it == 1) "1 conexão" else "Até $it conexões"
     },
 )
+private val partSizeOption = DownloadChoice(
+    "Tamanho das partes HTTP",
+    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. Com limite de velocidade ativo, o ReiVex mantém partes de 1 MiB. O ajuste vale para o próximo início ou retomada.",
+    Icons.Filled.CallSplit, DOWNLOAD_HTTP_PART_MIB, "1",
+    downloadHttpPartChoices.map { it to if (it == "1") "1 MiB (padrão)" else "Até $it MiB" },
+)
 private val bufferOption = DownloadChoice(
     "Buffer da conexão única", "Área de leitura por transferência HTTP em conexão única. Valores maiores podem reduzir operações de E/S, mas usam mais memória e não garantem mais velocidade.",
     Icons.Filled.Memory, "downloads.buffer_kb", "256", listOf(64, 128, 256, 512).map { it.toString() to "$it KiB" },
@@ -140,7 +146,7 @@ private enum class TransferSection(
     val options: List<DownloadChoice>,
 ) {
     CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
-        Icons.Filled.CallSplit, listOf(connectionsOption, bufferOption)),
+        Icons.Filled.CallSplit, listOf(connectionsOption, partSizeOption, bufferOption)),
     RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
         Icons.Filled.Schedule, listOf(retriesOption, retryDelayOption)),
 }

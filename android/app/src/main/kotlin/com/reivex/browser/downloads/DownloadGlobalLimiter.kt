@@ -15,6 +15,7 @@ internal fun readDownloadRetryLimit(value: String?): Int =
     (value?.toIntOrNull() ?: 0).takeIf { it in 1..10 } ?: 0
 
 internal interface DownloadChunkPacer {
+    val rateLimited: Boolean get() = false
     fun readSize(remaining: Int): Int
     suspend fun consume(bytes: Int)
 }
@@ -32,7 +33,8 @@ internal class DownloadGlobalLimiter(private val elapsedMillis: () -> Long) : Do
         epoch++
     }
 
-    override fun readSize(remaining: Int): Int = if (limit > 0L) minOf(64 * 1024, remaining) else remaining
+    override val rateLimited: Boolean get() = limit > 0L
+    override fun readSize(remaining: Int): Int = if (rateLimited) minOf(64 * 1024, remaining) else remaining
 
     internal data class Slot(val epoch: Long, val finishMillis: Long)
     @Synchronized internal fun reserve(bytes: Int): Slot? {
@@ -62,6 +64,7 @@ internal class DownloadCombinedPacer(
     private val global: DownloadGlobalLimiter,
     private val item: DownloadGlobalLimiter,
 ) : DownloadChunkPacer {
+    override val rateLimited: Boolean get() = global.rateLimited || item.rateLimited
     override fun readSize(remaining: Int): Int = item.readSize(global.readSize(remaining))
 
     internal data class Reservation(val global: DownloadGlobalLimiter.Slot?, val item: DownloadGlobalLimiter.Slot?)

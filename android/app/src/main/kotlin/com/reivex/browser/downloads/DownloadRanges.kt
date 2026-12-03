@@ -1,21 +1,21 @@
 package com.reivex.browser.downloads
 
 import kotlinx.coroutines.*
-import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
-    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer, expectedResource: String? = null): Boolean = coroutineScope {
+    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer, expectedResource: String? = null, partPreference: String = "1"): Boolean = coroutineScope {
         var position=start
         target.open().use { out ->
             out.setLength(start);out.seek(start)
             while(position<total) {
                 ensureActive(); if(store.get(id)?.state!="DOWNLOADING")return@coroutineScope false
                 val time=android.os.SystemClock.elapsedRealtime(); val beginning=position
-                val ranges=(0 until connections).map { beginning+it*1024L*1024 }.filter {it<total}.map { it to minOf(total-1,it+1024*1024-1) }
-                val parts=ranges.map { (offset,end) -> async(Dispatchers.IO) {
+                val ranges = downloadSegmentWave(beginning,total,connections,partPreference,limiter.rateLimited)
+                val parts=ranges.map { range -> async(Dispatchers.IO) {
+                    val offset=range.first
+                    val end=range.last
                     val c=DownloadHttp.connect(url,headers,offset,validator,end,allowMediaHttpDowngrade=true,
                         redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
                     try {
