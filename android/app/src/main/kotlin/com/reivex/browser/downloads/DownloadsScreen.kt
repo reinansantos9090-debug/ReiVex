@@ -695,7 +695,7 @@ onBack: (() -> Unit)? = null) {
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
-                    else store.updateSource(editing.id,url,combined,expected,algorithm,dest)
+                    else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
                 add=false; edit=null
