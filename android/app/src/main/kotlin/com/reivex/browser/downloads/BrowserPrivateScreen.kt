@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.components.VexScreenHeader
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -165,15 +166,14 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
         if (browser != null && browser.canGoBack()) browser.goBack() else onClose()
     }
 
-    Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Sessão privada", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            VexScreenHeader(title = "Sessão privada") {
                 TextButton(onClick = onClose) { Text("Encerrar") }
             }
             Text(
                 "Não usa os logins nem grava histórico do ReiVex. Cookies e JavaScript ficam desligados: alguns sites não funcionam. Sites e redes ainda podem identificar sua visita.",
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall,
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium,
             )
             if (browser != null) {
                 OutlinedTextField(
@@ -181,7 +181,7 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                     label = { Text("Endereço HTTPS ou pesquisa") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onGo = { submit() }),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(onClick = { browser.goBack() }, enabled = canBack) { Text("Voltar") }

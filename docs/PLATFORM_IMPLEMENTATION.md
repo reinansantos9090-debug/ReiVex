@@ -7,8 +7,8 @@ Esta branch é a única linha de implementação aprovada para P0, P1 e P2. Não
 - Início adaptativo com dados locais reais, cartões configuráveis, atalhos selecionáveis e rotas para os módulos entregues. Intents de navegador e Downloads continuam nas Activities existentes.
 - Projetos, tarefas, notas, documentos e links usam banco SQLite separado e não recriam o banco de Downloads.
 - Downloads: pasta via SAF com concessão persistente, hash opcional no diálogo, velocidade/tempo estimado quando medidos, ações em arquivos concluídos e histórico sem exclusão implícita do arquivo. A biblioteca permite filtrar categorias reais, pesquisar pelo nome e mostrar cancelados, sem alterar a fila padrão.
-- Navegador: buscas configuráveis, abas/reabertura, favoritos com pastas, histórico, página inicial HTTPS opcional, modo desktop por aba e ações de link por toque longo onde o WebView identifica a âncora sem ambiguidade. O motor de transferência não é substituído.
-- As cores da plataforma seguem o fundo escuro e o roxo da referência; no celular não se comprimem painéis de desktop.
+- Navegador: buscas configuráveis, abas/reabertura, favoritos com pastas e ícones quando conhecidos, histórico, página inicial HTTPS opcional, modo desktop por aba e ações de link por toque longo onde o WebView identifica a âncora sem ambiguidade. O motor de transferência não é substituído.
+- O [redesign AMOLED](AMOLED_REDESIGN.md) usa preto com destaque azul, preservando os dados do painel e as telas completas.
 - O Node fixture do HLS agora fornece as APIs de DOM necessárias. O workflow testa a suíte JVM Android e gera os APKs do commit candidato; não equivalem a instalação no Galaxy A15.
 - A PR #21 continua sendo uma linha anterior independente. Não foi mesclada, duplicada em bloco ou considerada parte da main.
 
@@ -51,3 +51,7 @@ apenas para o próprio aplicativo (API 26+), fora da thread da interface.
 Não soma duas vezes o cache nem vasculha pastas compartilhadas. Downloads
 registrados são uma medida separada; o total não inventa o tamanho de backups
 fora do app nem uma leitura exclusiva do cache WebView.
+
+Na biblioteca de favoritos e na página inicial, o ícone vem apenas do cache
+local já preenchido pelo WebView normal. As leituras rodam fora da interface
+com concorrência limitada, sem consulta externa nem dados da sessão privada.

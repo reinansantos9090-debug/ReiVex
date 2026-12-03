@@ -6,19 +6,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,13 +29,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.downloads.BrowserStartPageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -91,30 +88,24 @@ fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
     }
 
     BackHandler(enabled = busy || pending != null) { if (!busy) pending = null }
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text("Backup de favoritos") },
-            navigationIcon = { TextButton(onClick = onBack, enabled = !busy) { Text("Voltar") } },
-        )
-    }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Salve um arquivo JSON com os sites dos favoritos do navegador normal. O arquivo não é criptografado.")
-            Text("Só o endereço principal de cada site é salvo. Caminhos, parâmetros, títulos, histórico, sessões privadas, cookies e configurações ficam de fora.")
-            Text("A importação só adiciona sites. Os favoritos existentes ficam intactos.")
-            Button(
-                onClick = { exportFile.launch("reivex-favoritos.json") },
-                enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            ) { Text("Salvar favoritos em arquivo") }
-            Button(
-                onClick = { importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            ) { Text("Abrir arquivo e ver prévia") }
-            if (busy) Text("Processando…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    PortableBackupPage(title = "Favoritos do navegador", onBack = onBack, busy = busy) {
+        VexSectionLabel("Backup de favoritos")
+        Text("Salve um arquivo JSON com os sites dos favoritos do navegador normal. O arquivo não é criptografado.")
+        Text("Só o endereço principal de cada site é salvo. Caminhos, parâmetros, títulos, histórico, sessões privadas, cookies e configurações ficam de fora.")
+        Text("A importação só adiciona sites. Os favoritos existentes ficam intactos.")
+        Button(
+            onClick = { exportFile.launch("reivex-favoritos.json") },
+            enabled = !busy, modifier = Modifier.fillMaxWidth(),
+        ) { Text("Salvar favoritos em arquivo") }
+        OutlinedButton(
+            onClick = { importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+            enabled = !busy, modifier = Modifier.fillMaxWidth(),
+        ) { Text("Abrir arquivo e ver prévia") }
+        if (busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Processando…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
+        message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 
     pending?.let { preview ->

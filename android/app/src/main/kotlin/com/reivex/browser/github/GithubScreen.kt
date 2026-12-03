@@ -6,20 +6,29 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -29,11 +38,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontFamily
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -42,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.BuildConfig
 import com.reivex.browser.R
 import com.reivex.browser.projects.ProjectsStore
+import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -83,7 +98,12 @@ private data class GithubView(
     val next: (suspend () -> GithubView)? = null,
     val actions: List<GithubItem> = emptyList(),
     val readMark: GithubReadMark? = null,
+    val subtitle: String? = null,
+    val sections: List<GithubSection> = emptyList(),
+    val scrollState: LazyListState = LazyListState(),
 )
+
+private data class GithubSection(val title: String, val items: List<GithubItem>)
 
 private data class GithubField(val name: String, val label: String, val max: Int, val optional: Boolean = false)
 
@@ -141,6 +161,9 @@ fun GithubScreen(
     var input by remember { mutableStateOf("") }
     var form by remember { mutableStateOf(emptyMap<String, String>()) }
     var disconnect by remember { mutableStateOf(false) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
+    val overviewScroll = rememberLazyListState()
+    val accountScroll = rememberLazyListState()
     var issueToLink by remember(session) { mutableStateOf<Pair<GithubRepo, Int>?>(null) }
     var projectNotice by remember(session) { mutableStateOf<String?>(null) }
     val isBusy = busy != null
@@ -195,7 +218,14 @@ fun GithubScreen(
     fun back() {
         if (isBusy) return
         error = null
-        if (stack.isEmpty()) onBack() else stack = stack.dropLast(1)
+        when {
+            edit != null -> { edit = null; input = ""; form = emptyMap() }
+            compare != null -> compare = null
+            issueToLink != null -> issueToLink = null
+            stack.isNotEmpty() -> stack = stack.dropLast(1)
+            showAccount -> showAccount = false
+            else -> onBack()
+        }
     }
 
     fun push(view: GithubView) { stack = stack + view }
@@ -453,6 +483,7 @@ fun GithubScreen(
             },
             page.next?.let { next -> suspend { list(next, kind, repo) } },
             readMark = read.mark,
+            subtitle = repo?.fullName,
         )
     }
 
@@ -474,21 +505,29 @@ fun GithubScreen(
                 }.build()
                 run { push(list(url, category, repo)) }
             }
+        val sections = listOf(
+            GithubSection("Código", listOf(
+                item("Commits · $branch", GithubList.COMMITS, "commits", "sha" to branch),
+                item("Branches", GithubList.BRANCHES, "branches"),
+                GithubItem("Comparar refs", "Branches, tags ou hashes") {
+                    compareBase = branch
+                    compareHead = ""
+                    compare = repo
+                },
+            )),
+            GithubSection("Colaboração", listOf(
+                item("Pull requests abertas", GithubList.PULLS, "pulls", "state" to "open"),
+                item("Pull requests fechadas", GithubList.PULLS, "pulls", "state" to "closed"),
+                item("Issues abertas", GithubList.ISSUES, "issues", "state" to "open"),
+                item("Issues fechadas", GithubList.ISSUES, "issues", "state" to "closed"),
+            )),
+            GithubSection("Entregas e automação", listOf(
+                item("Releases", GithubList.RELEASES, "releases"),
+                item("Execuções do Actions", GithubList.RUNS, "actions/runs"),
+                item("Fluxos do Actions", GithubList.WORKFLOWS, "actions/workflows"),
+            )),
+        )
         val choices = mutableListOf(
-            item("Commits · $branch", GithubList.COMMITS, "commits", "sha" to branch),
-            item("Branches", GithubList.BRANCHES, "branches"),
-            item("Pull requests abertas", GithubList.PULLS, "pulls", "state" to "open"),
-            item("Pull requests fechadas", GithubList.PULLS, "pulls", "state" to "closed"),
-            item("Issues abertas", GithubList.ISSUES, "issues", "state" to "open"),
-            item("Issues fechadas", GithubList.ISSUES, "issues", "state" to "closed"),
-            item("Releases", GithubList.RELEASES, "releases"),
-            item("Execuções do Actions", GithubList.RUNS, "actions/runs"),
-            item("Fluxos do Actions", GithubList.WORKFLOWS, "actions/workflows"),
-            GithubItem("Comparar refs", "Branches, tags ou hashes") {
-                compareBase = branch
-                compareHead = ""
-                compare = repo
-            },
             GithubItem(when {
                 value.optBoolean("private", true) -> if (repo in linked) "Desvincular da sessão" else "Vincular nesta sessão"
                 publicLinks.any { it.fullName.equals(repo.fullName, ignoreCase = true) } -> "Remover vínculo público"
@@ -522,8 +561,11 @@ fun GithubScreen(
                 if (authenticated()) "Consulta autenticada (sem cache)" else "Consulta pública",
                 value.optString("description").takeIf { !value.isNull("description") }.orEmpty(),
                 web
-            )) + choices,
+            )),
+            actions = choices,
             readMark = read.mark,
+            subtitle = branch.takeIf(String::isNotBlank)?.let { "Branch padrão: $it" },
+            sections = sections,
         ))
     }
 
@@ -532,252 +574,292 @@ fun GithubScreen(
         catch (e: Exception) { report(e) }
         finally { accountReady = true }
     }
-    BackHandler(stack.isNotEmpty() || isBusy) { back() }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = ::back, enabled = !isBusy) { Text("Voltar") }
-                Text(stack.lastOrNull()?.title ?: "GitHub", style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(top = 10.dp))
-            }
-            if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            deviceCode?.let { code ->
-                Text("Abra o GitHub e digite este código para autorizar. Não compartilhe o código.")
-                SelectionContainer { Text(code.userCode, style = MaterialTheme.typography.headlineSmall) }
-                TextButton(onClick = { launchWeb(code.verificationUrl) }) { Text("Abrir github.com/login/device") }
-            }
-            if (isBusy) TextButton(onClick = { busy?.cancel() }) { Text("Cancelar solicitação") }
-
-            val shown = stack.lastOrNull()
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (shown == null) {
-                    item {
-                        val user = account
-                        Text(when {
-                            !accountReady -> "Lendo sessão…"
-                            user == null -> "Sem conta · leitura pública"
-                            publicMode -> "Modo público · conta @${user.login} não usada"
-                            else -> "Conta: @${user.login}"
-                        })
-                        Text("A consulta offline mostra, por até 7 dias, apenas dados lidos no modo público.")
-                        if (accountReady) TextButton(enabled = !isBusy, onClick = {
-                            run { publicDisk.clear(); publicScopes.clear() }
-                        }) { Text("Limpar cache público") }
-                        if (user == null) {
-                            if (id.isNotEmpty()) {
-                                Button(enabled = accountReady && !isBusy, onClick = {
-                                    run {
-                                        val code = api.start(id)
-                                        deviceCode = code
-                                        account = session.login(code)
-                                        reset()
-                                    }
-                                }) { Text("Conectar conta GitHub") }
-                            } else {
-                                Text("Conexão indisponível neste APK: falta configurar o Client ID público da GitHub App.")
-                            }
-                        } else {
-                            TextButton(enabled = !isBusy, onClick = {
-                                publicMode = !publicMode
-                                reset()
-                            }) { Text(if (publicMode) "Voltar à conta" else "Consultar em modo público") }
-                            Row {
-                                TextButton(enabled = !isBusy && !publicMode, onClick = {
-                                    run {
-                                        push(list(paginated(GithubUrls.api("user", "installations")), GithubList.INSTALLATIONS, null))
-                                    }
-                                }) { Text("Instalações") }
-                                TextButton(enabled = !isBusy, onClick = { disconnect = true }) { Text("Desconectar") }
-                            }
-                        }
-                        if (user == null && error != null && id.isNotEmpty()) TextButton(
-                            enabled = !isBusy, onClick = { disconnect = true }
-                        ) { Text("Limpar sessão neste aparelho") }
-                    }
-                    item {
-                        OutlinedTextField(value = manual, onValueChange = { manual = it.take(140) },
-                            label = { Text("Repositório (dono/nome)") }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth())
-                        Button(enabled = accountReady && !isBusy && GithubRepo.parse(manual) != null, onClick = {
-                            GithubRepo.parse(manual)?.let { selected -> run { openRepo(selected) } }
-                        }) { Text("Abrir repositório") }
-                    }
-                    if (publicLinks.isNotEmpty()) item { Text("Repositórios públicos salvos") }
-                    items(publicLinks) { repo ->
-                        Row {
-                            TextButton(enabled = accountReady && !isBusy, onClick = { run { openRepo(repo) } },
-                                modifier = Modifier.weight(1f)) { Text(repo.fullName) }
-                            TextButton(enabled = !isBusy, onClick = { updatePublic(repo, false) }) { Text("Remover") }
-                        }
-                    }
-                    if (linked.isNotEmpty()) item { Text("Vinculados nesta sessão") }
-                    items(linked) { repo ->
-                        GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }), isBusy, ::launchWeb)
-                    }
-                } else {
-                    shown.readMark?.let { stamp ->
-                        item("github-read-mark") {
-                            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                                .format(Date(stamp.checkedAt))
-                            Text(if (stamp.offline) "Cópia pública salva em $date · pode estar desatualizada"
-                                else "Consulta pública em $date",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    if (shown.items.isEmpty()) item {
-                        Text(if (shown.next == null) "Nenhum item disponível." else "Nenhum item nesta página.")
-                    }
-                    items(shown.items) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
-                    items(shown.actions) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
-                    shown.next?.let { next ->
-                        item {
-                            Button(enabled = !isBusy, onClick = {
-                                run {
-                                    val following = next()
-                                    stack = stack.dropLast(1) + shown.copy(
-                                        items = shown.items + following.items, next = following.next,
-                                        readMark = shown.readMark?.combine(following.readMark) ?: following.readMark
-                                    )
-                                }
-                            }) { Text("Carregar mais") }
-                        }
-                    }
-                }
-            }
-        }
+    BackHandler(stack.isNotEmpty() || showAccount || isBusy || edit != null || compare != null || issueToLink != null) {
+        back()
     }
 
-    issueToLink?.let { (repo, number) ->
-        val store = remember(context.applicationContext) { ProjectsStore.get(context) }
-        val projects by store.loadedProjects.collectAsState()
-        val failed by store.loadFailed.collectAsState()
-        var query by remember(repo, number) { mutableStateOf("") }
-        var selected by remember(repo, number) { mutableStateOf<String?>(null) }
-        val active = remember(projects, query) {
-            projects.orEmpty().filter { !it.archived && it.name.contains(query.trim(), ignoreCase = true) }
-        }
-        AlertDialog(
-            onDismissRequest = { issueToLink = null },
-            title = { Text("Vincular issue #$number") },
-            text = {
-                Column {
-                    Text("Salva apenas o link público de ${repo.fullName}. Não altera nada no GitHub.")
-                    if (failed) {
-                        Text("Não foi possível carregar os projetos.")
-                        TextButton(onClick = { scope.launch { store.refresh() } }) { Text("Tentar novamente") }
-                    } else if (projects == null) {
-                        Text("Carregando projetos…")
-                    } else {
-                        OutlinedTextField(query, { query = it.take(120); selected = null },
-                            label = { Text("Buscar projeto ativo") }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth())
-                        if (active.isEmpty()) Text("Nenhum projeto ativo encontrado.")
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                            items(active, key = { it.id }) { project ->
-                                TextButton(onClick = { selected = project.id }) {
-                                    Text(if (selected == project.id) "Selecionado: ${project.name}" else project.name)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !isBusy && !failed && active.any { it.id == selected }, onClick = {
-                    val projectId = selected ?: return@TextButton
-                    issueToLink = null
-                    run {
-                        projectNotice = try {
-                            if (store.linkGithubIssue(projectId, repo, number)) "Issue vinculada em Projetos, na seção de links."
-                            else "Esse projeto já tem o link da issue."
-                        } catch (_: IllegalArgumentException) {
-                            "O projeto não está mais ativo. Selecione outro projeto."
-                        }
-                    }
-                }) { Text("Vincular") }
-            },
-            dismissButton = { TextButton(onClick = { issueToLink = null }) { Text("Cancelar") } },
-        )
+    val shown = stack.lastOrNull()
+    val change = edit
+    val comparisonRepo = compare
+    val issue = issueToLink
+    val accountLabel = when {
+        !accountReady -> "Lendo sessão…"
+        account == null -> "Sem conta · leitura pública"
+        publicMode -> "Modo público · conta @${account?.login} não usada"
+        else -> "Conta: @${account?.login}"
     }
-    projectNotice?.let { message ->
-        AlertDialog(
-            onDismissRequest = { projectNotice = null },
-            title = { Text("Vínculo local") },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { projectNotice = null }) { Text("Fechar") } },
-        )
+    val title = when {
+        change != null -> change.title
+        comparisonRepo != null -> "Comparar referências"
+        issue != null -> "Vincular issue #${issue.second}"
+        shown != null -> shown.title
+        showAccount -> "Conta GitHub"
+        else -> "GitHub"
     }
-    compare?.let { repo ->
-        AlertDialog(
-            onDismissRequest = { compare = null },
-            title = { Text("Comparar · ${repo.fullName}") },
-            text = {
-                Column {
-                    OutlinedTextField(compareBase, { compareBase = it.take(255) }, label = { Text("Ref base") }, singleLine = true)
-                    OutlinedTextField(compareHead, { compareHead = it.take(255) }, label = { Text("Ref para comparar") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = compareBase.isNotBlank() && compareHead.isNotBlank(), onClick = {
-                    val base = compareBase.trim()
-                    val head = compareHead.trim()
-                    compare = null
-                    run {
-                        val read = publicReads.json(repo.endpoint("compare", "$base...$head"), token(), scopeFor(repo))
-                        val comparison = read.value
-                        val coverage = "${comparison.optInt("total_commits")} commits informados. O GitHub pode limitar arquivos e patches."
-                        push(GithubView("Comparação", listOf(GithubItem("$base…$head", coverage,
-                            comparison.optString("html_url"))) + comparison.arrayObjects("files").map { describeFile(it, read.mark) },
-                            readMark = read.mark))
-                    }
-                }) { Text("Comparar") }
-            },
-            dismissButton = { TextButton(onClick = { compare = null }) { Text("Cancelar") } },
-        )
+    val subtitle = when {
+        change != null -> change.repo.fullName
+        comparisonRepo != null -> comparisonRepo.fullName
+        issue != null -> issue.first.fullName
+        shown != null -> shown.subtitle
+        showAccount -> "Conexão e dados locais"
+        else -> "Repositórios e desenvolvimento"
     }
-    edit?.let { change ->
-        AlertDialog(
-            onDismissRequest = { edit = null },
-            title = { Text(change.title) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("@${account?.login} · ${change.repo.fullName} · ${change.subject}")
-                    Text(change.note)
+    Column(Modifier.fillMaxSize().imePadding()) {
+        VexScreenHeader(title, subtitle, onBack = ::back)
+        if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        when {
+            change != null -> {
+                GithubForm {
+                    GithubFeedback(error)
+                    VexSectionLabel("Revisar e confirmar", "@${account?.login} · ${change.subject}")
+                    Text(change.note, style = MaterialTheme.typography.bodyLarge)
                     change.input?.let {
                         OutlinedTextField(input, { input = it.take(if (change.input == "title") 256 else 8000) },
+                            modifier = Modifier.fillMaxWidth(), singleLine = change.input == "title",
                             label = { Text(if (change.input == "title") "Novo título" else "Texto") })
                     }
                     change.form.forEach { field ->
                         OutlinedTextField(form[field.name].orEmpty(),
                             { form = form + (field.name to it.take(field.max)) },
-                            label = { Text(field.label) },
+                            modifier = Modifier.fillMaxWidth(), label = { Text(field.label) },
                             singleLine = field.name !in setOf("body", "inputs"))
                     }
                     if (form["inputs"]?.isNotBlank() == true && GithubWriteFields.inputs(form["inputs"].orEmpty()) == null) {
                         Text("Inputs precisam ser um objeto JSON com valores simples.", color = MaterialTheme.colorScheme.error)
                     }
+                    val fields = GithubWriteFields.payload(change.fields, change.form.map { it.name to it.optional }, form)
+                    Button(enabled = !isBusy && authenticated() && fields != null &&
+                        (change.input == null || input.isNotBlank()), onClick = {
+                        val validated = checkNotNull(fields)
+                        change.input?.let { validated.put(it, input.trim()) }
+                        run {
+                            api.change(change.target, session.token(), change.method, validated)
+                            edit = null
+                            input = ""
+                            form = emptyMap()
+                            LocalActivityLog.record(context, ActivityKind.GITHUB, "GitHub confirmou: " + change.title)
+                            stack = emptyList()
+                            push(GithubView("Alteração enviada", listOf(GithubItem(change.title, change.repo.fullName))))
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Confirmar envio") }
+                    TextButton(enabled = !isBusy, onClick = ::back, modifier = Modifier.fillMaxWidth()) { Text("Cancelar") }
                 }
-            },
-            confirmButton = {
-                val fields = GithubWriteFields.payload(change.fields,
-                    change.form.map { it.name to it.optional }, form)
-                TextButton(enabled = authenticated() && fields != null && (change.input == null || input.isNotBlank()), onClick = {
-                    val validated = checkNotNull(fields)
-                    change.input?.let { validated.put(it, input.trim()) }
-                    edit = null
-                    run {
-                        api.change(change.target, session.token(), change.method, validated)
-                        LocalActivityLog.record(context, ActivityKind.GITHUB, "GitHub confirmou: " + change.title)
-                        stack = emptyList()
-                        push(GithubView("Alteração enviada", listOf(GithubItem(change.title, change.repo.fullName))))
+            }
+            comparisonRepo != null -> {
+                GithubForm {
+                    GithubFeedback(error)
+                    VexSectionLabel("Branches, tags ou hashes", "Escolha a referência base e a que deseja comparar.")
+                    OutlinedTextField(compareBase, { compareBase = it.take(255) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Ref base") }, singleLine = true)
+                    OutlinedTextField(compareHead, { compareHead = it.take(255) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Ref para comparar") }, singleLine = true)
+                    Button(enabled = !isBusy && compareBase.isNotBlank() && compareHead.isNotBlank(), onClick = {
+                        val base = compareBase.trim()
+                        val head = compareHead.trim()
+                        run {
+                            val read = publicReads.json(comparisonRepo.endpoint("compare", "$base...$head"),
+                                token(), scopeFor(comparisonRepo))
+                            val comparison = read.value
+                            val coverage = "${comparison.optInt("total_commits")} commits informados. O GitHub pode limitar arquivos e patches."
+                            compare = null
+                            push(GithubView("Comparação", listOf(GithubItem("$base…$head", coverage,
+                                comparison.optString("html_url"))) + comparison.arrayObjects("files").map { describeFile(it, read.mark) },
+                                readMark = read.mark, subtitle = comparisonRepo.fullName))
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Comparar") }
+                    TextButton(onClick = if (isBusy) ({ busy?.cancel() }) else ::back, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isBusy) "Cancelar solicitação" else "Cancelar")
                     }
-                }) { Text("Confirmar envio") }
-            },
-            dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancelar") } },
-        )
+                }
+            }
+            issue != null -> {
+                val (repo, number) = issue
+                val store = remember(context.applicationContext) { ProjectsStore.get(context) }
+                val projects by store.loadedProjects.collectAsStateWithLifecycle()
+                val failed by store.loadFailed.collectAsStateWithLifecycle()
+                var query by remember(repo, number) { mutableStateOf("") }
+                var selected by remember(repo, number) { mutableStateOf<String?>(null) }
+                val active = remember(projects, query) {
+                    projects.orEmpty().filter { !it.archived && it.name.contains(query.trim(), ignoreCase = true) }
+                }
+                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item("intro") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GithubFeedback(error)
+                            VexSectionLabel("Projetos ativos", "Vincula apenas o link público. Não altera o GitHub.")
+                            if (!failed && projects != null) OutlinedTextField(query, { query = it.take(120); selected = null },
+                                label = { Text("Buscar projeto ativo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (failed) item("error") {
+                        VexEmptyState("Projetos indisponíveis", "Não foi possível carregar os projetos.", action = {
+                            TextButton(onClick = { scope.launch { store.refresh() } }) { Text("Tentar novamente") }
+                        })
+                    } else if (projects == null) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    else if (active.isEmpty()) item("empty") {
+                        VexEmptyState("Nenhum projeto ativo encontrado", "Ajuste a pesquisa ou crie um projeto para vincular a issue.")
+                    }
+                    items(active, key = { "project:${it.id}" }) { project ->
+                        Surface(onClick = { selected = project.id }, enabled = !isBusy, modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                            Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RadioButton(selected = selected == project.id, onClick = null)
+                                Text(project.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    item("confirm") {
+                        Button(enabled = !isBusy && !failed && active.any { it.id == selected }, onClick = {
+                            val projectId = selected ?: return@Button
+                            run {
+                                projectNotice = try {
+                                    if (store.linkGithubIssue(projectId, repo, number)) "Issue vinculada em Projetos, na seção de links."
+                                    else "Esse projeto já tem o link da issue."
+                                } catch (_: IllegalArgumentException) {
+                                    "O projeto não está mais ativo. Selecione outro projeto."
+                                }
+                                issueToLink = null
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Vincular") }
+                    }
+                }
+            }
+            shown != null -> {
+                LazyColumn(state = shown.scrollState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (error != null || projectNotice != null || isBusy) item("feedback") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GithubFeedback(error)
+                            projectNotice?.let { notice ->
+                                VexSectionLabel("Vínculo local", notice)
+                                TextButton(onClick = { projectNotice = null }) { Text("Fechar aviso") }
+                            }
+                            if (isBusy) TextButton(onClick = { busy?.cancel() }) { Text("Cancelar solicitação") }
+                        }
+                    }
+                    shown.readMark?.let { stamp ->
+                        item("github-read-mark") {
+                            val date = remember(stamp.checkedAt) { DateFormat.getDateTimeInstance(DateFormat.SHORT,
+                                DateFormat.SHORT).format(Date(stamp.checkedAt)) }
+                            Text(if (stamp.offline) "Cópia pública salva em $date · pode estar desatualizada"
+                                else "Consulta pública em $date",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (shown.items.isEmpty() && shown.sections.isEmpty()) item("empty") {
+                        VexEmptyState("Nenhum item disponível", if (shown.next == null) "Não há resultados para esta consulta."
+                            else "Você pode carregar a página seguinte.")
+                    }
+                    items(shown.items) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
+                    shown.sections.forEach { section ->
+                        item("group:${section.title}") { VexSectionLabel(section.title) }
+                        items(section.items) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
+                    }
+                    if (shown.actions.isNotEmpty()) item("actions") { VexSectionLabel("Ações") }
+                    items(shown.actions) { entry -> GithubRow(entry, isBusy, ::launchWeb) }
+                    shown.next?.let { next ->
+                        item("next") {
+                            OutlinedButton(enabled = !isBusy, onClick = {
+                                run {
+                                    val following = next()
+                                    stack = stack.dropLast(1) + shown.copy(
+                                        items = shown.items + following.items, next = following.next,
+                                        readMark = shown.readMark?.combine(following.readMark) ?: following.readMark)
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Carregar mais") }
+                        }
+                    }
+                }
+            }
+            showAccount -> {
+                LazyColumn(state = accountScroll, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item("account") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GithubFeedback(error)
+                            VexSectionLabel("Conexão", accountLabel)
+                            deviceCode?.let { code ->
+                                Text("Abra o GitHub e digite este código para autorizar. Não compartilhe o código.")
+                                SelectionContainer { Text(code.userCode, style = MaterialTheme.typography.headlineSmall) }
+                                TextButton(onClick = { launchWeb(code.verificationUrl) }) { Text("Abrir github.com/login/device") }
+                            }
+                            if (isBusy) TextButton(onClick = { busy?.cancel() }) { Text("Cancelar solicitação") }
+                            if (account == null) {
+                                if (id.isNotEmpty()) {
+                                    Button(enabled = accountReady && !isBusy, onClick = {
+                                        run {
+                                            val code = api.start(id)
+                                            deviceCode = code
+                                            account = session.login(code)
+                                            reset()
+                                        }
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("Conectar conta GitHub") }
+                                } else {
+                                    Text("Conexão indisponível neste APK: falta configurar o Client ID público da GitHub App.")
+                                }
+                                if (error != null && id.isNotEmpty()) TextButton(enabled = !isBusy,
+                                    onClick = { disconnect = true }) { Text("Limpar sessão neste aparelho") }
+                            } else {
+                                GithubRow(GithubItem(if (publicMode) "Voltar à conta" else "Consultar em modo público") {
+                                    publicMode = !publicMode
+                                    reset()
+                                }, isBusy, ::launchWeb)
+                                if (!publicMode) GithubRow(GithubItem("Instalações", "Repositórios com acesso autorizado") {
+                                    run { push(list(paginated(GithubUrls.api("user", "installations")), GithubList.INSTALLATIONS, null)) }
+                                }, isBusy, ::launchWeb)
+                                TextButton(enabled = !isBusy, onClick = { disconnect = true }) { Text("Desconectar") }
+                            }
+                        }
+                    }
+                    item("public-cache") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider()
+                            VexSectionLabel("Cache público", "A consulta offline usa apenas leituras públicas guardadas por até 7 dias.")
+                            TextButton(enabled = accountReady && !isBusy, onClick = {
+                                run { publicDisk.clear(); publicScopes.clear() }
+                            }) { Text("Limpar cache público") }
+                        }
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(state = overviewScroll, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item("open") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GithubFeedback(error)
+                            if (isBusy) TextButton(onClick = { busy?.cancel() }) { Text("Cancelar solicitação") }
+                            GithubRow(GithubItem("Conta e conexão", accountLabel) { showAccount = true }, isBusy, ::launchWeb)
+                            VexSectionLabel("Abrir repositório", "Digite o proprietário e o nome.")
+                            OutlinedTextField(manual, { manual = it.take(140) }, label = { Text("Repositório (dono/nome)") },
+                                singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = accountReady && !isBusy && GithubRepo.parse(manual) != null, onClick = {
+                                GithubRepo.parse(manual)?.let { selected -> run { openRepo(selected) } }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Abrir repositório") }
+                        }
+                    }
+                    item("public-links") { VexSectionLabel("Repositórios públicos salvos") }
+                    if (publicLinks.isEmpty()) item("empty-public") {
+                        VexEmptyState("Nenhum repositório público salvo", "Abra um repositório público e salve o vínculo nas ações.")
+                    }
+                    items(publicLinks, key = { "public:${it.fullName}" }) { repo ->
+                        Column {
+                            GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }),
+                                isBusy || !accountReady, ::launchWeb)
+                            TextButton(enabled = !isBusy, onClick = { updatePublic(repo, false) }) { Text("Remover vínculo") }
+                        }
+                    }
+                    if (linked.isNotEmpty()) item("private-links") { VexSectionLabel("Vinculados nesta sessão") }
+                    items(linked, key = { "session:${it.fullName}" }) { repo ->
+                        GithubRow(GithubItem(repo.fullName, action = { run { openRepo(repo) } }), isBusy, ::launchWeb)
+                    }
+                }
+            }
+        }
     }
+
     if (disconnect) AlertDialog(
         onDismissRequest = { disconnect = false },
         title = { Text("Desconectar neste aparelho?") },
@@ -793,19 +875,50 @@ fun GithubScreen(
 }
 
 @Composable
+private fun GithubForm(content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+}
+
+@Composable
+private fun GithubFeedback(error: String?) {
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge)
+}
+
+@Composable
 private fun GithubRow(item: GithubItem, busy: Boolean, open: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        if (item.action != null) TextButton(enabled = !busy, onClick = item.action) { Text(item.title) }
-        else Text(item.title, style = MaterialTheme.typography.titleSmall)
-        if (item.subtitle.isNotBlank()) {
-            if (item.unwrapped) {
-                SelectionContainer {
-                    Text(item.subtitle, modifier = Modifier.horizontalScroll(rememberScrollState()))
+    val web = item.url?.let(GithubUrls::web)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (item.action != null) {
+            Surface(onClick = item.action, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                Row(Modifier.heightIn(min = 56.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(item.title, style = MaterialTheme.typography.titleMedium)
+                        if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary)
                 }
-            } else Text(item.subtitle)
+            }
+        } else {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium)
+                    if (item.subtitle.isNotBlank()) {
+                        if (item.unwrapped) {
+                            SelectionContainer {
+                                Text(item.subtitle, modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                            }
+                        } else Text(item.subtitle, style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
-        val web = item.url?.let(GithubUrls::web)
         if (web != null) TextButton(enabled = !busy, onClick = { open(web) }) { Text("Abrir no GitHub") }
-        HorizontalDivider()
     }
 }

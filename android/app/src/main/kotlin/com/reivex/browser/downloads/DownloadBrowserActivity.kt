@@ -41,14 +41,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import org.json.JSONArray
@@ -240,9 +239,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
     }
+    private data class SiteDownloadRequest(
+        val consent: BrowserSiteDownloadConsent,
+        val source: BrowserMediaOption,
+        val title: String,
+    )
+
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
         onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
         val requested=tab.initialUrl
+        val focusManager = LocalFocusManager.current
         var menu by remember {mutableStateOf(false)}
         var chooseSearchEngine by remember { mutableStateOf(false) }
         var chooseHome by remember { mutableStateOf(false) }
@@ -328,6 +334,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
         var preparingSiteDownload by remember {mutableStateOf(false)}
+        var siteDownloadRequest by remember { mutableStateOf<SiteDownloadRequest?>(null) }
+        var sitePromptSeen by remember { mutableStateOf(false) }
+        var siteDownloadJob by remember { mutableStateOf<Job?>(null) }
         val downloadStore=remember {DownloadStore(applicationContext)}
         val scope=rememberCoroutineScope()
         val keyboardVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
@@ -430,36 +439,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(item==null)observed.remove(frame)
                         else if(observed.size<20 || observed.containsKey(frame))observed[frame]=item
                     },
-                    onDownload = { source,downloadTitle ->
-                        if(pendingOffer==null && !submitting && !preparingSiteDownload) {
-                            preparingSiteDownload=true
-                            val generation=discoveryGeneration
-                            scope.launch {
+                    // A WebMessage is page data and cannot authorize native network activity.
+                    onDownload = { source, downloadTitle ->
+                        val page = url?.takeIf { validatedBrowserPage(it) != null }
+                        if (page != null && isShown && !tab.home && !sitePromptSeen &&
+                            pendingOffer == null && !submitting && !preparingSiteDownload) {
+                            sitePromptSeen = true
                             fullscreen.hide()
-                            try {
-                                val provided=mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
-                                if(provided.keys.none {it.equals("Referer",true)})provided["Referer"]=source.page
-                                provided["User-Agent"]=settings.userAgentString
-                                val headers=DownloadSessionHeaders.resolve(applicationContext,source.url,provided)
-                                // Prefer variants read by the page's authenticated fetch/XHR.
-                                // Inspect over HTTP only when the page has not exposed them yet.
-                                val captured=sourceOptions.values.firstOrNull {
-                                    it.frame==source.frame && it.masterUrl==source.url && it.quality==source.quality
-                                }
-                                val selected=captured ?: withTimeoutOrNull(8000) {
-                                    BrowserHlsDiscovery.inspect(source,headers)
-                                }.orEmpty().firstOrNull {it.quality==source.quality}
-                                if(generation!=discoveryGeneration)return@launch
-                                if(selected!=null)offer(selected.url,settings.userAgentString,null,
-                                    "application/vnd.apple.mpegurl",downloadTitle.ifBlank {title},source.page)
-                                else {
-                                    error="Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
-                                    discoveryRequested=true;discoverHls();updateCandidates();showMedia=true
-                                }
-                            } catch(c:CancellationException){throw c}
-                            catch(_:Exception){if(generation==discoveryGeneration)error="Não foi possível preparar o download. Tente novamente."}
-                            finally {preparingSiteDownload=false}
-                            }
+                            siteDownloadRequest = SiteDownloadRequest(
+                                BrowserSiteDownloadConsent(page, discoveryGeneration), source, downloadTitle,
+                            )
                         }
                     },
                     onOption = { item ->
@@ -518,7 +507,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 }
                 settings.setSupportMultipleWindows(true)
-                settings.mixedContentMode=WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                if (Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this,true)
                 webViewClient=object: WebViewClient() {
@@ -535,6 +525,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         pendingPopup = null
+                        siteDownloadRequest = null
+                        sitePromptSeen = false
+                        siteDownloadJob?.cancel()
+                        siteDownloadJob = null
+                        preparingSiteDownload = false
                         linkActions = null
                         permissionNavigation++
                         committedOrigin = null
@@ -637,6 +632,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         popup.settings.javaScriptEnabled=true
                         popup.settings.domStorageEnabled=true
                         popup.settings.allowFileAccess=false;popup.settings.allowContentAccess=false
+                        popup.settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        if (Build.VERSION.SDK_INT >= 26) popup.settings.safeBrowsingEnabled = true
                         popup.webViewClient=object: WebViewClient() {
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
                                 if(BrowserAdBlock.blocked(r,tab.url))
@@ -755,6 +752,48 @@ class DownloadBrowserActivity: ComponentActivity() {
             browser.destroy();web=null
             mediaRequests.clear();pendingOffer=null
         }}
+        fun confirmSiteDownload(request: SiteDownloadRequest) {
+            fun current(): Boolean = request.consent.stillOnPage(
+                browser.url, discoveryGeneration, !tab.home && browser.isShown &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            )
+            if (!current() || pendingOffer != null || submitting || preparingSiteDownload) return
+            preparingSiteDownload = true
+            siteDownloadJob = scope.launch {
+                try {
+                    if (!current()) return@launch
+                    val source = request.source
+                    // Prefer variants the normal WebView already saw; no extra request for these.
+                    val captured = sourceOptions.values.firstOrNull {
+                        it.frame == source.frame && it.masterUrl == source.url && it.quality == source.quality
+                    }
+                    val selected = captured ?: run {
+                        val provided = mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
+                        if (provided.keys.none { it.equals("Referer", true) }) provided["Referer"] = source.page
+                        provided["User-Agent"] = browser.settings.userAgentString
+                        val headers = DownloadSessionHeaders.resolve(applicationContext, source.url, provided)
+                        withTimeoutOrNull(8000) { BrowserHlsDiscovery.inspect(source, headers) }
+                            .orEmpty().firstOrNull { it.quality == source.quality }
+                    }
+                    if (!current() || pendingOffer != null) return@launch
+                    if (selected != null) offer(selected.url, browser.settings.userAgentString, null,
+                        "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page)
+                    else {
+                        error = "Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
+                        discoveryRequested = true
+                        discoverHls()
+                        updateCandidates()
+                        showMedia = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (current()) error = "Não foi possível preparar o download. Tente novamente."
+                } finally {
+                    if (request.consent.navigation == discoveryGeneration) preparingSiteDownload = false
+                }
+            }
+        }
         fun captureTab() {
             if(browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
@@ -769,6 +808,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
                 pendingOffer!=null -> { if(!submitting)pendingOffer=null }
+                siteDownloadRequest != null -> { siteDownloadRequest = null }
                 showMedia -> showMedia=false
                 browser.canGoBack() -> browser.goBack()
                 else -> finish()
@@ -843,6 +883,19 @@ class DownloadBrowserActivity: ComponentActivity() {
             text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
             confirmButton = { TextButton(onClick = { privacyNotice = false }) { Text("Fechar") } },
         )
+        siteDownloadRequest?.let { request ->
+            AlertDialog(
+                onDismissRequest = { siteDownloadRequest = null },
+                title = { Text("Consultar opção de download?") },
+                text = { Text("Esta página sugeriu uma fonte em ${Uri.parse(request.source.url).host.orEmpty()}. " +
+                    "O ReiVex só vai consultar a fonte se você confirmar. O arquivo ainda não será baixado.") },
+                confirmButton = { TextButton(onClick = {
+                    siteDownloadRequest = null
+                    confirmSiteDownload(request)
+                }) { Text("Consultar fonte") } },
+                dismissButton = { TextButton(onClick = { siteDownloadRequest = null }) { Text("Cancelar") } },
+            )
+        }
         val popup = pendingPopup
         if (popup != null) AlertDialog(
             onDismissRequest = { pendingPopup = null },
@@ -930,41 +983,42 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = { chooseSearchEngine = false }) { Text("Fechar") } },
         )
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp).height(58.dp),
-                    shape = CircleShape,
-                    color = Color(0xFF111214),
-                    border = BorderStroke(1.dp, Color(0xFF55585E)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Row(
-                        Modifier.fillMaxSize().background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(Color(0xFF101113), Color(0xFF151619), Color(0xFF101113))
-                            )
-                        ).padding(start = 13.dp, end = 5.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Language, "Endereço da web",
-                            modifier = Modifier.size(24.dp), tint = Color.White)
-                        Spacer(Modifier.width(13.dp))
+                        val httpsLoaded = !tab.home && committedOrigin != null &&
+                            committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank()
+                        Icon(
+                            if (httpsLoaded) Icons.Filled.Lock else Icons.Filled.Language,
+                            contentDescription = if (httpsLoaded) "Página HTTPS" else "Endereço da web",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(10.dp))
                         BasicTextField(
                             value = address,
                             onValueChange = { address = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = Color.White, fontSize = 15.sp
-                            ),
-                            cursorBrush = SolidColor(Color.White),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                             keyboardActions = KeyboardActions(onGo = {
                                 val destination = BrowserAddress.resolve(address, searchEngine)
                                 if (destination == null) error = "Endereço inválido"
                                 else {
                                     error = ""
                                     tab.home = false
+                                    focusManager.clearFocus()
                                     browser.onResume()
                                     browser.loadUrl(destination)
                                 }
@@ -972,16 +1026,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                             decorationBox = { inner ->
                                 Box(contentAlignment = Alignment.CenterStart) {
                                     if (address.isBlank()) Text(
-                                        "Endereço ou pesquisa na web",
-                                        color = Color(0xFFCED0D4),
-                                        fontSize = 14.sp,
+                                        "Endereço ou pesquisa",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                     )
                                     inner()
                                 }
                             },
                         )
-                        Box(Modifier.width(1.dp).height(29.dp).background(Color(0xFF55585E)))
                         IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
                             if (tab.home) {
                                 startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))
@@ -1016,13 +1069,45 @@ class DownloadBrowserActivity: ComponentActivity() {
                             } },2600)
                         }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download,"Downloads e vídeos",tint=Color.White) }
+                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar vídeos na página") }
                         Box {
                             IconButton(onClick={menu=true}) {
-                                Icon(Icons.Filled.MoreVert,"Menu do navegador",tint=Color.White)
+                                Icon(Icons.Filled.MoreVert,"Menu do navegador")
                             }
                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                                DropdownMenuItem(text={Text("Nova guia")},onClick={menu=false;captureTab();onNewTab()})
+                                BrowserMenuLabel("Navegação")
+                                DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
+                                    onClick={menu=false;captureTab();onNewTab()})
+                                DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
+                                    menu=false
+                                    if (privateSupported) privateOpen = true else privacyNotice = true
+                                })
+                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir última guia")},onClick={menu=false;captureTab();onReopenTab()})
+                                DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                                DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                                HorizontalDivider()
+                                BrowserMenuLabel("Preferências")
+                                DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
+                                DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
+                                DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                                DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                                DropdownMenuItem(
+                                    text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
+                                    onClick={
+                                        menu=false
+                                        restoreNormalTabs = !restoreNormalTabs
+                                        val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
+                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected")
+                                        editor.apply()
+                                    },
+                                )
+                                if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
+                                    menu=false;captureTab();tab.home=true;address="";browser.onPause()
+                                })
+                                if (!tab.home) {
+                                    HorizontalDivider()
+                                    BrowserMenuLabel("Página atual")
+                                }
                                 if (!tab.home && tab.url.startsWith("http")) {
                                     val saved = favorites.any { it.url == tab.url }
                                     DropdownMenuItem(
@@ -1036,14 +1121,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         },
                                     )
                                 }
-                                DropdownMenuItem(text={Text("Downloads")},onClick={menu=false;startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))})
-                                DropdownMenuItem(text={Text("Configurações")},onClick={menu=false;showSettings=true})
-                                DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
-                                DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
-                                if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
-                                    menu=false;captureTab();tab.home=true;address="";browser.onPause()
-                                })
-                                if (desktopUA != null) DropdownMenuItem(
+                                if (!tab.home && desktopUA != null) DropdownMenuItem(
                                     text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
                                     onClick={
                                         menu=false
@@ -1054,39 +1132,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         if (!tab.home && !wasLoading && browser.url != null) browser.reload()
                                     },
                                 )
-                                DropdownMenuItem(text={Text("Sessão privada")},onClick={
-                                    menu=false
-                                    if (privateSupported) privateOpen = true else privacyNotice = true
-                                })
-                                DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
-                                DropdownMenuItem(
-                                    text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
-                                    onClick={
-                                        menu=false
-                                        restoreNormalTabs = !restoreNormalTabs
-                                        val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
-                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected")
-                                        editor.apply()
-                                    },
-                                )
-                                DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
-                                DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
-                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir última guia")},onClick={menu=false;captureTab();onReopenTab()})
                                 if (!tab.home) {
                                     DropdownMenuItem(
-                                        text={Text(if (pageLoading) "Parar carregamento" else "Recarregar")},
-                                        onClick={
-                                            menu=false
-                                            if (pageLoading) {
-                                                manuallyStopped=true
-                                                browser.stopLoading()
-                                                pageLoading=false
-                                                progress=0
-                                            } else {
-                                                error=""
-                                                browser.reload()
-                                            }
-                                        },
+                                        text = { Text("Abrir Downloads") },
+                                        onClick = { menu = false; startActivity(Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                     )
                                     validatedBrowserPage(tab.url)?.let { url ->
                                         DropdownMenuItem(text={Text("Copiar endereço")},onClick={
@@ -1103,15 +1152,22 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     }
                 }
-                if(progress in 1..99 && !tab.home) LinearProgressIndicator(progress={progress/100f},modifier=Modifier.fillMaxWidth())
-                if(error.isNotBlank()) Text(error,Modifier.padding(8.dp),color=MaterialTheme.colorScheme.error)
+                Box(Modifier.fillMaxWidth().height(4.dp)) {
+                    if (progress in 1..99 && !tab.home) LinearProgressIndicator(
+                        progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (error.isNotBlank()) Text(
+                    error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                )
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator()
                 } else if(tab.home) BrowserStartPage(
                     search = homeSearch,
                     onSearchChange = { homeSearch = it },
-                    onSearch = { submitHomeSearch() },
+                    onSearch = { submitHomeSearch(); focusManager.clearFocus() },
                     recents = recents,
                     favorites = favorites,
                     onOpen = { url ->
@@ -1139,7 +1195,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
-                if(!keyboardVisible) {
+                if (!keyboardVisible) {
+                    HorizontalDivider()
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement=Arrangement.SpaceEvenly,
@@ -1157,7 +1214,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Icons.Filled.ArrowBack,
                                 "Voltar página",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         IconButton(
@@ -1169,7 +1225,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Icons.Filled.ArrowForward,
                                 "Avançar página",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         IconButton(
@@ -1189,7 +1244,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Icons.Outlined.Home,
                                 "Início do navegador",
                                 modifier=Modifier.size(24.dp),
-                                tint=Color.White,
                             )
                         }
                         Surface(
@@ -1197,32 +1251,41 @@ class DownloadBrowserActivity: ComponentActivity() {
                             modifier=Modifier.size(48.dp),
                             shape=CircleShape,
                             color=MaterialTheme.colorScheme.background,
-                            contentColor=Color.White,
+                            contentColor=MaterialTheme.colorScheme.onSurface,
                         ){
                             Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                                 Surface(
-                                    modifier=Modifier.size(24.dp),
-                                    shape=RoundedCornerShape(6.dp),
+                                    modifier=Modifier.size(32.dp),
+                                    shape=RoundedCornerShape(8.dp),
                                     color=MaterialTheme.colorScheme.background,
-                                    contentColor=Color.White,
-                                    border=BorderStroke(1.5.dp,Color.White),
+                                    contentColor=MaterialTheme.colorScheme.onSurface,
+                                    border=BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 ){
                                     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                                        Text("${tabs.size}",style=MaterialTheme.typography.labelSmall.copy(fontSize=9.sp))
+                                        Text(if (tabs.size > 99) "99+" else "${tabs.size}", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
                         }
                         IconButton(
-                            onClick={startActivity(Intent(this@DownloadBrowserActivity,DownloadsActivity::class.java))},
-                            modifier=Modifier.size(48.dp),
-                        ){
-                            Icon(
-                                Icons.Filled.Download,
-                                "Downloads",
-                                modifier=Modifier.size(24.dp),
-                                tint=Color.White,
-                            )
+                            onClick = {
+                                if (tab.home) {
+                                    startActivity(Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+                                } else if (pageLoading) {
+                                    manuallyStopped = true
+                                    browser.stopLoading()
+                                    pageLoading = false
+                                    progress = 0
+                                } else {
+                                    error = ""
+                                    browser.reload()
+                                }
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            val icon = if (tab.home) Icons.Filled.Download else if (pageLoading) Icons.Filled.Close else Icons.Filled.Refresh
+                            val label = if (tab.home) "Downloads" else if (pageLoading) "Parar carregamento" else "Atualizar página"
+                            Icon(icon, label)
                         }
                     }
                 }
@@ -1273,6 +1336,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 hlsHint=offer.hlsHint,
                 initialKnownSize=offer.browserLength,
                 initialEstimatedSize=offer.providerEstimatedSize,
+                automaticSizeProbe=false,
             )
         }
         if(showMedia) AlertDialog(
@@ -1409,4 +1473,14 @@ class DownloadBrowserActivity: ComponentActivity() {
             return listOf(".mp4",".mkv",".webm",".m4v",".mov",".avi",".ts",".m2ts",".flv",".wmv",".3gp",".m3u8",".mpd").any {path.endsWith(it)}
         }
     }
+}
+
+@Composable
+private fun BrowserMenuLabel(title: String) {
+    Text(
+        title,
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

@@ -1,6 +1,9 @@
 package com.reivex.browser.downloads
 
 import android.content.Context
+import android.graphics.Bitmap
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +21,18 @@ class BrowserStartPageStoreTest {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("reivex.start_page", Context.MODE_PRIVATE).edit().clear().commit()
         store = BrowserStartPageStore(app)
+    }
+
+    @Test fun savedWebFaviconCannotBeReusedByNonWebUrlsOrCredentials() {
+        val favicon = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        try {
+            store.saveFavicon("https://favicon.example/page", favicon)
+            assertNotNull(store.favicon("https://favicon.example/another"))
+            assertNull(store.favicon("ftp://favicon.example/another"))
+            assertNull(store.favicon("https://name:password@favicon.example/page"))
+        } finally {
+            favicon.recycle()
+        }
     }
 
     @Test fun visitsAreRealLocalHistoryNotPlaceholderLinks() {

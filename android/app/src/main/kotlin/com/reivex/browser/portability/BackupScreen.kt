@@ -4,21 +4,21 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,41 +26,80 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class BackupDestination { PROJECTS, FAVORITES, DASHBOARD }
+private enum class BackupDestination { OVERVIEW, PROJECTS, FAVORITES, DASHBOARD }
 
 @Composable
 fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
-    var screen by rememberSaveable { mutableStateOf(BackupDestination.PROJECTS) }
-    fun back() { screen = BackupDestination.PROJECTS }
-    BackHandler(enabled = screen != BackupDestination.PROJECTS) { back() }
+    var screen by rememberSaveable { mutableStateOf(BackupDestination.OVERVIEW) }
+    fun back() { screen = BackupDestination.OVERVIEW }
+    BackHandler(enabled = screen != BackupDestination.OVERVIEW) { back() }
     when (screen) {
         BackupDestination.FAVORITES -> BrowserFavoritesBackupScreen(onBack = ::back)
         BackupDestination.DASHBOARD -> DashboardSettingsBackupScreen(onBack = ::back)
-        BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack,
-            onFavorites = { screen = BackupDestination.FAVORITES },
-            onDashboard = { screen = BackupDestination.DASHBOARD })
+        BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack = ::back)
+        BackupDestination.OVERVIEW -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
+            VexSectionLabel("Dados locais", "Escolha quais dados deseja guardar ou restaurar.")
+            BackupEntry("Projetos e exportações", "Backup de projetos, tarefas e notas, com exportação por formato.") {
+                screen = BackupDestination.PROJECTS
+            }
+            BackupEntry("Favoritos do navegador", "Guarde ou importe os endereços dos sites do navegador normal.") {
+                screen = BackupDestination.FAVORITES
+            }
+            BackupEntry("Organização do painel", "Guarde a ordem, a visibilidade e os atalhos do painel.") {
+                screen = BackupDestination.DASHBOARD
+            }
+            Text("Os arquivos de backup não são criptografados.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectsBackupScreen(
-    source: PortableBackupSource,
+internal fun PortableBackupPage(
+    title: String,
     onBack: () -> Unit,
-    onFavorites: () -> Unit,
-    onDashboard: () -> Unit,
+    busy: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        VexScreenHeader(title = title, onBack = if (busy) null else onBack)
+        Column(
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun BackupEntry(title: String, description: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(description) },
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    HorizontalDivider()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectsBackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val scope = rememberCoroutineScope()
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -144,37 +183,33 @@ private fun ProjectsBackupScreen(
     }
 
     BackHandler(enabled = busy) { }
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text("Backup e exportação") },
-            navigationIcon = { TextButton(onClick = onBack, enabled = !busy) { Text("Voltar") } },
-        )
-    }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Escolha onde salvar. Os arquivos não são criptografados e podem conter seus projetos e suas notas.")
-            Text(source.scopeDescription)
-            TextButton(onClick = onFavorites, enabled = !busy) { Text("Backup de favoritos do navegador") }
-            TextButton(onClick = onDashboard, enabled = !busy) { Text("Backup do layout do painel") }
-            Text("Links de navegação são reduzidos ao endereço do site; parâmetros e permissões não são copiados.")
-            Text("Não inclui cookies, credenciais do app, downloads, navegação privada nem permissões de arquivos.")
-            Button(onClick = { backup.launch("reivex-backup.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Criar backup JSON")
-            }
-            Button(onClick = { importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Abrir backup e ver prévia") }
-            Text("Exportar somente")
+    PortableBackupPage(title = "Projetos e exportações", onBack = onBack, busy = busy) {
+        VexSectionLabel("Backup restaurável", source.scopeDescription)
+        Text("Escolha onde salvar. O arquivo não é criptografado e pode conter projetos e notas.")
+        Text("Links de navegação são reduzidos ao endereço do site. Não inclui cookies, credenciais, downloads, navegação privada nem permissões de arquivos.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { backup.launch("reivex-backup.json") }, enabled = !busy) { Text("Criar backup JSON") }
+            OutlinedButton(onClick = { importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                enabled = !busy) { Text("Abrir arquivo e revisar") }
+        }
+        VexSectionLabel("Exportação simples", "Os arquivos de exportação não podem ser usados para restaurar um backup.",
+            modifier = Modifier.padding(top = 12.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PortableExportSection.entries.forEach { option ->
                 FilterChip(section == option, onClick = { section = option }, label = { Text(option.title) }, enabled = !busy)
             }
-            TextButton(onClick = { exportJson.launch("reivex-exportacao.json") }, enabled = !busy) { Text("Salvar JSON") }
-            TextButton(onClick = { exportCsv.launch("reivex-exportacao.csv") }, enabled = !busy) { Text("Salvar CSV") }
-            TextButton(onClick = { exportText.launch("reivex-exportacao.txt") }, enabled = !busy) { Text("Salvar texto") }
-            if (busy) Text("Processando…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { exportJson.launch("reivex-exportacao.json") }, enabled = !busy) { Text("Salvar JSON") }
+            OutlinedButton(onClick = { exportCsv.launch("reivex-exportacao.csv") }, enabled = !busy) { Text("Salvar CSV") }
+            OutlinedButton(onClick = { exportText.launch("reivex-exportacao.txt") }, enabled = !busy) { Text("Salvar texto") }
+        }
+        if (busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Processando…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 
     preview?.takeIf { !busy }?.let { parsed ->

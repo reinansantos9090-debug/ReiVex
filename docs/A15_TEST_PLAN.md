@@ -20,6 +20,8 @@ a mesma assinatura confiável ou um aparelho/perfil de teste com os dados do cen
 | P0 | Salvar numa pasta SAF, reiniciar aparelho e revogar acesso | Permissão persistente funciona; revogação é tratada sem perda silenciosa |
 | P0 | Compartilhar e abrir arquivo concluído, remover registro | Somente o URI autorizado é entregue ao app destinatário; remoção não apaga o arquivo |
 | P0 | Enviar download pelo navegador | Confirmação aparece, a fila recebe um item, retornar à aba não perde a sessão |
+| P0 | Sugestão do player na página e troca de aba | Consulta nativa só após confirmar na página original; cancelar não inicia a transferência |
+| P0 | Página HTTPS com recurso HTTP misto e página com certificado inválido | Recursos mistos bloqueados; certificado inválido não é aceito |
 | P0 | Abas, favoritos, histórico, restauração e bloqueio de pop-ups | Abas preservam estado; bloqueios e exceções funcionam na origem escolhida |
 | P0 | Sessão privada com WebView compatível e sem o recurso | Cookies e histórico isolados; encerramento, recriação e bloqueio coerentes com a versão |
 | P0 | Câmera/mic permitido, negado e revogado | Nada é concedido antes da confirmação correspondente; outra origem não herda acesso |

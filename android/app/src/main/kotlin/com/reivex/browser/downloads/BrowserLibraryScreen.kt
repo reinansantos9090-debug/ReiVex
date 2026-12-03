@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,13 +9,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexEmptyState
 import java.text.DateFormat
 import java.util.Date
 
@@ -59,11 +64,13 @@ internal fun BrowserLibraryScreen(
     }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     BackHandler(onBack = onBack)
-    Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar ao navegador") }
-                Text(if (history) "Histórico" else "Favoritos", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            VexScreenHeader(
+                title = if (history) "Histórico" else "Favoritos",
+                subtitle = if (history) "Páginas abertas no navegador normal." else "Suas páginas salvas e pastas.",
+                onBack = onBack,
+            ) {
                 if (history && entries.isNotEmpty()) TextButton(onClick = { lastDayOnly = false; clear = true }) {
                     Text("Limpar")
                 }
@@ -84,23 +91,38 @@ internal fun BrowserLibraryScreen(
                 }
             }
             if (displayed.isEmpty()) {
-                Text(
-                    if (query.isNotBlank()) "Nenhum resultado" else if (history) "Nenhuma página no histórico" else "Nenhum favorito salvo",
-                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                VexEmptyState(
+                    title = if (query.isNotBlank()) "Nenhum resultado" else if (history) "Histórico vazio" else "Sem favoritos nesta pasta",
+                    message = if (query.isNotBlank()) "Tente outro nome ou endereço." else if (history) "Nenhuma página foi registrada."
+                        else "Salve uma página ou escolha outra pasta.",
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
-            } else LazyColumn {
+            } else LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                 items(displayed, key = { it.url }) { link ->
                     var options by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f).clickable { onOpen(link.url) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            Text(link.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            val folderName = folderNames[link.folderId]
-                            if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.labelSmall)
-                            if (history) Text(
-                                link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Row(
+                            modifier = Modifier.weight(1f).heightIn(min = 64.dp).clickable { onOpen(link.url) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!history && favoriteStore != null) {
+                                val favicon = rememberBrowserFavicon(link.url, favoriteStore)
+                                if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
+                                else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(link.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                val folderName = folderNames[link.folderId]
+                                if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.bodyMedium)
+                                if (history) Text(
+                                    link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         Box {
                             IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
@@ -113,6 +135,7 @@ internal fun BrowserLibraryScreen(
                             }
                         }
                     }
+                    HorizontalDivider()
                 }
             }
         }

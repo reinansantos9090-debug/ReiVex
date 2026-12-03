@@ -19,6 +19,14 @@
 - **Atividades.** O usuário controla quais categorias registrar. O acompanhamento
   automático de repositórios públicos é opcional, e seus eventos não guardam
   títulos ou conteúdo remoto. Navegação privada não entra no histórico.
+- **Conexões do navegador.** Páginas HTTPS não podem carregar recursos
+  HTTP mistos; a Navegação Segura do WebView é habilitada quando suportada.
+  Endereços HTTP abertos diretamente continuam possíveis, sem indicador de
+  conexão segura. O ReiVex não ignora erros de certificado.
+- **Captura de mídia.** Uma sugestão da página não autoriza uma consulta
+  nativa. A consulta só começa após confirmação explícita no app, na mesma
+  navegação. Consultar o tamanho é opcional no diálogo vindo do navegador.
+  O encaminhamento à fila é uma confirmação separada.
 - **Backup.** A exportação é explícita, para arquivo e local escolhidos pelo
   usuário. Os arquivos não são criptografados e não devem ser publicados se
   contiverem dados pessoais de projetos ou notas. O backup de favoritos normais

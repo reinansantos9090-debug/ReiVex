@@ -3,26 +3,40 @@ package com.reivex.browser.updates
 import android.Manifest
 import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.projects.Project
 import com.reivex.browser.projects.ProjectsStore
+import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private enum class UpdatePage { SOURCES, SOURCE, EDITOR, RELEASE, COMPARISON, PREFERENCES }
+private const val CREATE_SOURCE = ""
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -31,19 +45,21 @@ fun UpdatesScreen(onBack: () -> Unit) {
     val repository = remember(context) { ReleaseRepository.get(context) }
     val statuses by repository.resolvedState.collectAsStateWithLifecycle()
     val savedStatuses by repository.state.collectAsStateWithLifecycle()
-    val projectStore = remember(context) { ProjectsStore.get(context) }
-    val localProjects by projectStore.loadedProjects.collectAsStateWithLifecycle()
-    val projectsFailed by projectStore.loadFailed.collectAsStateWithLifecycle()
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
-    var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    var removing by rememberSaveable { mutableStateOf<String?>(null) }
-    var detailSource by rememberSaveable { mutableStateOf<String?>(null) }
-    var detailRelease by rememberSaveable { mutableStateOf<Long?>(null) }
-    var comparing by rememberSaveable { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableStateOf(UpdatePage.SOURCES) }
+    var sourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var releaseId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    var confirmInstallation by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     var alerts by remember(context) { mutableStateOf(ReleaseNotifications.isEnabled(context)) }
     val scope = rememberCoroutineScope()
+    val sourcesScroll = rememberLazyListState()
+    val formatter = remember { DateFormat.getDateTimeInstance() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (!it) message = "Notificações bloqueadas pelo Android. A verificação continua funcionando."
     }
@@ -58,142 +74,267 @@ fun UpdatesScreen(onBack: () -> Unit) {
             } finally { busy = false }
         }
     }
-    LaunchedEffect(repository) {
-        try { repository.load(); loaded = true } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
-            message = "Não foi possível ler as origens salvas."
+    LaunchedEffect(repository, reload) {
+        loadFailed = false
+        try {
+            repository.load()
+            loaded = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        TextButton(onBack) { Text("Voltar") }
-        Text("Atualizações", style = MaterialTheme.typography.headlineMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton({ editing = "" }, enabled = !busy && loaded) { Text("Adicionar origem") }
-            TextButton({ runOperation { repository.syncAll() } }, enabled = !busy && statuses.isNotEmpty()) {
-                Text("Verificar agora")
+    fun open(next: UpdatePage) {
+        message = null
+        menuOpen = false
+        page = next
+    }
+    fun back() {
+        if (page == UpdatePage.EDITOR && busy) return
+        when (page) {
+            UpdatePage.SOURCE, UpdatePage.PREFERENCES -> open(UpdatePage.SOURCES)
+            UpdatePage.EDITOR -> open(if (sourceId == CREATE_SOURCE) UpdatePage.SOURCES else UpdatePage.SOURCE)
+            UpdatePage.RELEASE -> open(UpdatePage.SOURCE)
+            UpdatePage.COMPARISON -> open(UpdatePage.RELEASE)
+            UpdatePage.SOURCES -> onBack()
+        }
+    }
+    val shownStatuses = if (statuses.isEmpty()) savedStatuses else statuses
+    val visibleSource = shownStatuses.firstOrNull { it.source.id == sourceId }
+    val visibleRelease = visibleSource?.releases?.firstOrNull { it.id == releaseId }
+
+    // Editor manages its own back affordance so its project picker closes first.
+    BackHandler(enabled = page != UpdatePage.SOURCES && page != UpdatePage.EDITOR) { back() }
+    if (page == UpdatePage.COMPARISON && visibleSource != null && visibleRelease != null) {
+        ReleaseComparisonScreen(visibleSource, visibleRelease, ::back)
+        return
+    }
+    if (page == UpdatePage.EDITOR) {
+        val previous = savedStatuses.firstOrNull { it.source.id == sourceId }?.source
+        if (sourceId == CREATE_SOURCE || previous != null) {
+            key(sourceId) {
+                ReleaseSourceEditor(previous, busy, message, ::back) { project, slug, tag, prerelease, projectId ->
+                    runOperation {
+                        val source = repository.saveSource(project, slug, tag, prerelease, previous?.id, projectId)
+                        sourceId = source.id
+                        open(UpdatePage.SOURCE)
+                        repository.sync(source.id)
+                    }
+                }
             }
+            return
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Switch(checked = alerts, onCheckedChange = {
-                alerts = it
-                ReleaseNotifications.setEnabled(context, it)
-                if (Build.VERSION.SDK_INT >= 33 && it) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            })
-            Text("Notificar novas versões comparáveis")
-        }
-        Text("Origens públicas do GitHub. A verificação em segundo plano depende da rede e da bateria.")
-        if (busy || (!loaded && message == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
-        message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)) {
-            if (loaded && savedStatuses.isEmpty()) item { Text("Adicione uma origem para acompanhar as releases de um projeto.") }
-            items(statuses, key = { it.source.id }) { status ->
-                val source = status.source
-                OutlinedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(source.project, style = MaterialTheme.typography.titleLarge)
-                        Text(source.repository)
-                        when (status.projectLinkState) {
-                            ProjectLinkState.MANUAL -> Text("Origem manual")
-                            ProjectLinkState.LINKED -> Text("Projeto vinculado")
-                            ProjectLinkState.LOADING -> Text("Lendo vínculo com o projeto…")
-                            ProjectLinkState.MISSING -> Text("Projeto vinculado não encontrado. Edite a origem para desvincular ou escolher outro.")
-                            ProjectLinkState.UNAVAILABLE -> Text("Não foi possível conferir o vínculo com o projeto local.")
+    }
+
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        when (page) {
+            UpdatePage.SOURCES -> {
+                VexScreenHeader(title = "Atualizações", onBack = onBack) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Opções de atualizações")
                         }
-                        Text("Versão conhecida: ${source.knownTag.ifBlank { "não informada" }}")
-                        if (status.lastAttempt > 0)
-                            Text("Última tentativa: ${DateFormat.getDateTimeInstance().format(Date(status.lastAttempt))}")
-                        if (status.lastSuccess > 0)
-                            Text("Última verificação com sucesso: ${DateFormat.getDateTimeInstance().format(Date(status.lastSuccess))}")
-                        status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        if (status.releases.isEmpty()) Text(when {
-                            status.lastSuccess > 0 -> "Nenhuma release neste histórico com o filtro atual."
-                            status.error != null -> "Histórico indisponível."
-                            else -> "Ainda não verificado."
-                        })
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton({ editing = source.id }, enabled = !busy) { Text("Editar") }
-                            TextButton({ removing = source.id }, enabled = !busy) { Text("Remover") }
-                            TextButton({ runOperation { repository.sync(source.id) } }, enabled = !busy) { Text("Verificar") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Preferências de verificação") },
+                                onClick = { open(UpdatePage.PREFERENCES) })
                         }
-                        status.releases.forEach { release ->
-                            TextButton(onClick = { detailSource = source.id; detailRelease = release.id }) {
-                                Text(buildString {
-                                    append(release.tag)
-                                    if (release.prerelease) append(" • Pré-release")
-                                    if (compareReleaseTag(release.tag, source.knownTag) == TagRelation.NEWER) append(" • Mais recente")
-                                    if (release.opened) append(" • Aberta")
-                                    if (release.installationConfirmed) append(" • Instalação confirmada")
+                    }
+                }
+                LazyColumn(
+                    Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(), state = sourcesScroll,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                ) {
+                    item(key = "commands") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            VexSectionLabel("Origens monitoradas", "Acompanhe as versões publicadas em repositórios públicos do GitHub.")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { sourceId = CREATE_SOURCE; open(UpdatePage.EDITOR) }, enabled = !busy && loaded) {
+                                    Text("Adicionar origem")
+                                }
+                                OutlinedButton(onClick = { runOperation { repository.syncAll() } },
+                                    enabled = !busy && shownStatuses.isNotEmpty()) { Text("Verificar agora") }
+                            }
+                            if (busy || (!loaded && !loadFailed)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                    if (loadFailed) item(key = "error") {
+                        VexEmptyState("Origens indisponíveis", "Não foi possível ler as origens salvas.",
+                            modifier = Modifier.padding(top = 16.dp),
+                            action = { TextButton(onClick = { reload++ }) { Text("Tentar novamente") } })
+                    } else if (loaded && savedStatuses.isEmpty()) item(key = "empty") {
+                        VexEmptyState("Nenhuma origem cadastrada", "Adicione uma origem para acompanhar as releases de um projeto.",
+                            modifier = Modifier.padding(top = 16.dp))
+                    }
+                    items(shownStatuses, key = { it.source.id }) { status ->
+                        val source = status.source
+                        val newer = status.releases.any { compareReleaseTag(it.tag, source.knownTag) == TagRelation.NEWER }
+                        UpdateListRow(
+                            title = source.project,
+                            subtitle = if (newer) "${source.repository} · Nova versão" else source.repository,
+                            onClick = { sourceId = source.id; open(UpdatePage.SOURCE) },
+                        )
+                    }
+                }
+            }
+            UpdatePage.PREFERENCES -> {
+                VexScreenHeader(title = "Preferências de verificação", onBack = ::back)
+                Column(
+                    Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    VexSectionLabel("Notificações", "A verificação em segundo plano depende das condições de rede e bateria.")
+                    fun toggle(value: Boolean) {
+                        alerts = value
+                        ReleaseNotifications.setEnabled(context, value)
+                        if (Build.VERSION.SDK_INT >= 33 && value) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(alerts, role = Role.Switch, onValueChange = ::toggle),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Notificar novas versões comparáveis", modifier = Modifier.weight(1f))
+                        Switch(checked = alerts, onCheckedChange = null)
+                    }
+                    message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+            UpdatePage.SOURCE -> {
+                VexScreenHeader(title = "Origem de atualizações", onBack = ::back) {
+                    if (visibleSource != null) Box {
+                        IconButton(onClick = { menuOpen = true }, enabled = !busy) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Opções da origem")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Editar origem") }, onClick = { open(UpdatePage.EDITOR) })
+                            DropdownMenuItem(text = { Text("Remover origem") }, onClick = {
+                                menuOpen = false
+                                removing = true
+                            })
+                        }
+                    }
+                }
+                if (visibleSource == null) {
+                    if (!loaded && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+                        VexEmptyState("Origem indisponível", "A origem não está mais disponível na lista.", modifier = Modifier.padding(16.dp))
+                    }
+                } else {
+                    val source = visibleSource.source
+                    LazyColumn(
+                        Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    ) {
+                        item(key = "source") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                VexSectionLabel(source.project, source.repository)
+                                Text(when (visibleSource.projectLinkState) {
+                                    ProjectLinkState.MANUAL -> "Origem manual"
+                                    ProjectLinkState.LINKED -> "Projeto vinculado"
+                                    ProjectLinkState.LOADING -> "Lendo vínculo com o projeto…"
+                                    ProjectLinkState.MISSING -> "Projeto vinculado não encontrado. Edite a origem para desvincular ou escolher outro."
+                                    ProjectLinkState.UNAVAILABLE -> "Não foi possível conferir o vínculo com o projeto local."
                                 })
+                                Text("Versão conhecida: ${source.knownTag.ifBlank { "não informada" }}")
+                                if (visibleSource.lastAttempt > 0) Text("Última tentativa: ${formatter.format(Date(visibleSource.lastAttempt))}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (visibleSource.lastSuccess > 0) Text("Última verificação com sucesso: ${formatter.format(Date(visibleSource.lastSuccess))}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                visibleSource.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                OutlinedButton(onClick = { runOperation { repository.sync(source.id) } }, enabled = !busy) { Text("Verificar agora") }
+                                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
                         }
+                        item(key = "history") {
+                            VexSectionLabel("Histórico de versões", modifier = Modifier.padding(top = 24.dp, bottom = 6.dp))
+                            if (visibleSource.releases.isEmpty()) Text(when {
+                                visibleSource.lastSuccess > 0 -> "Nenhuma release no histórico com o filtro atual."
+                                visibleSource.error != null -> "Histórico indisponível."
+                                else -> "Ainda não verificado."
+                            })
+                        }
+                        items(visibleSource.releases, key = { it.id }) { release ->
+                            UpdateListRow(
+                                title = release.tag,
+                                subtitle = listOfNotNull(
+                                    "Pré-release".takeIf { release.prerelease },
+                                    "Mais recente".takeIf { compareReleaseTag(release.tag, source.knownTag) == TagRelation.NEWER },
+                                    "Aberta".takeIf { release.opened },
+                                    "Instalação confirmada".takeIf { release.installationConfirmed },
+                                    release.publishedAt.take(10).takeIf { it.isNotBlank() },
+                                ).joinToString(" · ").takeIf { it.isNotBlank() },
+                                onClick = { releaseId = release.id; open(UpdatePage.RELEASE) },
+                            )
+                        }
                     }
                 }
             }
-        }
-    }
-
-    editing?.let { id ->
-        val previous = savedStatuses.firstOrNull { it.source.id == id }?.source
-        if (id.isEmpty() || previous != null) key(id) {
-            ReleaseSourceEditor(previous, localProjects, projectsFailed, busy, { editing = null }) { project, slug, tag, prerelease, projectId ->
-                runOperation {
-                    val source = repository.saveSource(project, slug, tag, prerelease, previous?.id, projectId)
-                    editing = null
-                    repository.sync(source.id)
+            UpdatePage.RELEASE -> {
+                VexScreenHeader(title = "Detalhes da versão", onBack = ::back)
+                Column(
+                    Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (visibleSource == null || visibleRelease == null) {
+                        if (!loaded && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+                            VexEmptyState("Versão indisponível", "A versão não está mais no histórico desta origem.")
+                        }
+                    } else {
+                        val source = visibleSource.source
+                        val release = visibleRelease
+                        VexSectionLabel(release.title, "${source.repository} · ${release.tag}")
+                        if (release.publishedAt.isNotBlank()) Text("Publicação: ${release.publishedAt.take(10)}")
+                        if (compareReleaseTag(release.tag, source.knownTag) == TagRelation.UNCOMPARABLE) {
+                            Text("Não foi possível comparar esta tag com a versão conhecida.")
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = !busy, onClick = { runOperation {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, officialReleaseUri(source, release)))
+                                repository.markOpened(source.id, release.id)
+                                open(UpdatePage.SOURCE)
+                            } }) { Text("Abrir no GitHub") }
+                            if (visibleSource.releases.any { it.tag != release.tag }) {
+                                OutlinedButton(onClick = { open(UpdatePage.COMPARISON) }) { Text("Comparar versões") }
+                            }
+                        }
+                        if (release.installationConfirmed) Text("Instalação confirmada")
+                        else TextButton(onClick = { confirmInstallation = true }, enabled = !busy) { Text("Marcar como instalada") }
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        VexSectionLabel("Notas da versão", modifier = Modifier.padding(top = 8.dp))
+                        Text(release.notes.ifBlank { "Sem notas de release." })
+                        if (release.assets.isNotEmpty()) VexSectionLabel("Arquivos publicados", modifier = Modifier.padding(top = 8.dp))
+                        release.assets.forEach { Text("${it.name} · ${android.text.format.Formatter.formatFileSize(context, it.size)}") }
+                    }
+                }
+            }
+            UpdatePage.EDITOR, UpdatePage.COMPARISON -> {
+                VexScreenHeader(title = "Atualizações", onBack = ::back)
+                if (!loaded && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+                    VexEmptyState("Conteúdo indisponível", "Volte para escolher uma origem ou versão disponível.", modifier = Modifier.padding(16.dp))
                 }
             }
         }
     }
-    removing?.let { id ->
-        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remover essa origem?") },
+    if (removing && visibleSource != null && page == UpdatePage.SOURCE) {
+        AlertDialog(onDismissRequest = { removing = false }, title = { Text("Remover essa origem?") },
             text = { Text("O histórico dessa origem será removido desta lista.") },
-            confirmButton = { TextButton({ removing = null; runOperation { repository.removeSource(id) } }) { Text("Remover") } },
-            dismissButton = { TextButton({ removing = null }) { Text("Cancelar") } })
+            confirmButton = { TextButton({
+                removing = false
+                runOperation { repository.removeSource(visibleSource.source.id); open(UpdatePage.SOURCES) }
+            }) { Text("Remover") } },
+            dismissButton = { TextButton({ removing = false }) { Text("Cancelar") } })
     }
-    val visibleSource = statuses.firstOrNull { it.source.id == detailSource }
-    val visibleRelease = visibleSource?.releases?.firstOrNull { it.id == detailRelease }
-    if (visibleSource != null && visibleRelease != null && comparing) {
-        ReleaseComparisonDialog(visibleSource, visibleRelease) { comparing = false }
-    } else if (visibleSource != null && visibleRelease != null) {
+    if (confirmInstallation && page == UpdatePage.RELEASE && visibleSource != null && visibleRelease != null) {
         val source = visibleSource.source
         val release = visibleRelease
-        var confirmInstallation by remember(release.id) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { detailRelease = null }, title = { Text(release.title) },
-            text = {
-                Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(release.tag)
-                    if (release.publishedAt.isNotBlank()) Text("Publicação: ${release.publishedAt.take(10)}")
-                    val comparison = compareReleaseTag(release.tag, source.knownTag)
-                    if (comparison == TagRelation.UNCOMPARABLE) Text("Não foi possível comparar esta tag com a versão conhecida.")
-                    Text(release.notes.ifBlank { "Sem notas de release." })
-                    if (visibleSource.releases.any { it.tag != release.tag })
-                        TextButton(onClick = { comparing = true }) { Text("Comparar com outra versão") }
-                    if (release.assets.isNotEmpty()) Text("Arquivos publicados")
-                    release.assets.forEach { Text("${it.name} · ${android.text.format.Formatter.formatFileSize(context, it.size)}") }
-                    TextButton({ confirmInstallation = true }, enabled = !release.installationConfirmed && !busy) {
-                        Text("Marcar como instalada")
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                runOperation {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, officialReleaseUri(source, release)))
-                    repository.markOpened(source.id, release.id)
-                    detailRelease = null
-                }
-            }, enabled = !busy) { Text("Abrir no GitHub") } },
-            dismissButton = { TextButton({ detailRelease = null }) { Text("Fechar") } },
-        )
-        if (confirmInstallation) AlertDialog(
             onDismissRequest = { confirmInstallation = false }, title = { Text("Confirma que já instalou esta versão?") },
-            text = { Text(
-                if (source.projectId == null)
-                    "O ReiVex não instala nem verifica o APK. Esta ação atualiza a versão conhecida para ${release.tag}."
-                else "O ReiVex não instala nem verifica o APK. Esta ação registra sua confirmação sem alterar a versão do projeto."
-            ) },
+            text = { Text(if (source.projectId == null)
+                "O ReiVex não instala nem verifica o APK. Esta ação atualiza a versão conhecida para ${release.tag}."
+                else "O ReiVex não instala nem verifica o APK. Esta ação registra sua confirmação sem alterar a versão do projeto.") },
             confirmButton = { TextButton({
                 confirmInstallation = false
                 runOperation { repository.confirmInstalled(source.id, release.id) }
@@ -204,83 +345,119 @@ fun UpdatesScreen(onBack: () -> Unit) {
 }
 
 @Composable
+private fun UpdateListRow(title: String, subtitle: String?, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = if (subtitle == null) null else ({ Text(subtitle) }),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    HorizontalDivider()
+}
+
+@Composable
 private fun ReleaseSourceEditor(
-    previous: ReleaseSource?, projects: List<Project>?, projectsFailed: Boolean, busy: Boolean, onDismiss: () -> Unit,
+    previous: ReleaseSource?, busy: Boolean, message: String?, onBack: () -> Unit,
     onSave: (String, String, String, Boolean, String?) -> Unit,
 ) {
+    val context = LocalContext.current
+    val projectStore = remember(context) { ProjectsStore.get(context) }
+    val projects by projectStore.loadedProjects.collectAsStateWithLifecycle()
+    val projectsFailed by projectStore.loadFailed.collectAsStateWithLifecycle()
     var project by rememberSaveable { mutableStateOf(previous?.project.orEmpty()) }
     var projectId by rememberSaveable { mutableStateOf(previous?.projectId) }
-    var showProjects by remember { mutableStateOf(false) }
+    var showProjects by rememberSaveable { mutableStateOf(false) }
     val selected = projects?.firstOrNull { it.id == projectId }
     var slug by rememberSaveable { mutableStateOf(previous?.repository.orEmpty()) }
     var tag by rememberSaveable { mutableStateOf(previous?.knownTag.orEmpty()) }
     var prerelease by rememberSaveable { mutableStateOf(previous?.includePrerelease ?: false) }
-    AlertDialog(
-        onDismissRequest = onDismiss, title = { Text(if (previous == null) "Adicionar origem" else "Editar origem") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Informe um repositório público no GitHub. Por exemplo: dono/repositório.")
-                TextButton(onClick = { showProjects = true }) {
-                    Text(selected?.name ?: if (projectId == null) "Vincular projeto local (opcional)" else "Alterar vínculo do projeto")
+    val formScroll = rememberScrollState()
+    fun back() { if (showProjects) showProjects = false else onBack() }
+    BackHandler { back() }
+
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (showProjects) {
+            VexScreenHeader(title = "Vincular projeto", onBack = ::back)
+            LazyColumn(
+                Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            ) {
+                item(key = "manual") {
+                    OutlinedButton(onClick = {
+                        selected?.let { local ->
+                            project = local.name.take(100)
+                            tag = local.version.take(200)
+                        }
+                        projectId = null
+                        showProjects = false
+                    }) { Text("Usar origem manual") }
                 }
-                if (projectId == null) {
-                    OutlinedTextField(project, { project = it }, label = { Text("Nome do projeto") }, singleLine = true)
-                    OutlinedTextField(tag, { tag = it }, label = { Text("Versão conhecida (opcional)") }, singleLine = true)
-                } else if (selected != null) {
-                    Text("Versão em Projetos: ${selected.version.ifBlank { "não informada" }}")
-                } else {
-                    Text(if (projects == null && !projectsFailed) "Lendo projetos…" else "Vínculo indisponível. Selecione outro projeto ou escolha origem manual.")
+                when {
+                    projectsFailed -> item(key = "failed") { Text("Não foi possível ler os projetos locais.") }
+                    projects == null -> item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    projects.orEmpty().isEmpty() -> item(key = "empty") {
+                        VexEmptyState("Nenhum projeto cadastrado", "Você pode acompanhar um repositório como origem manual.",
+                            modifier = Modifier.padding(top = 16.dp))
+                    }
                 }
-                OutlinedTextField(slug, { slug = it }, label = { Text("dono/repositório") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(prerelease, { prerelease = it })
-                    Text("Incluir pré-releases")
-                }
-                if (slug.isNotBlank() && !ReleaseSource.validRepo(slug.trim())) Text("Use somente dono/repositório.")
-            }
-        },
-        confirmButton = {
-            TextButton({ onSave(project, slug, tag, prerelease, projectId) },
-                enabled = !busy && (if (projectId == null) project.isNotBlank() && project.length <= 100 else selected != null) &&
-                    ReleaseSource.validRepo(slug.trim()) && tag.length <= 200) {
-                Text("Salvar")
-            }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
-    )
-    if (showProjects) {
-        AlertDialog(
-            onDismissRequest = { showProjects = false }, title = { Text("Origem e projeto") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    if (projectsFailed) item { Text("Não foi possível ler os projetos locais.") }
-                    else if (projects == null) item { Text("Lendo projetos locais…") }
-                    else if (projects.isEmpty()) item { Text("Nenhum projeto cadastrado.") }
-                    items(projects.orEmpty(), key = Project::id) { local ->
-                        TextButton(onClick = {
+                items(projects.orEmpty(), key = Project::id) { local ->
+                    UpdateListRow(
+                        title = local.name,
+                        subtitle = listOfNotNull(local.category.takeIf { it.isNotBlank() }, "Arquivado".takeIf { local.archived })
+                            .joinToString(" · ").takeIf { it.isNotBlank() },
+                        onClick = {
                             projectId = local.id
                             project = local.name.take(100)
                             if (slug.isBlank()) extractGitHubRepository(local.repository)?.let { slug = it }
                             showProjects = false
-                        }) {
-                            Text(buildString {
-                                append(local.name)
-                                if (local.category.isNotBlank()) append(" · ${local.category}")
-                                if (local.archived) append(" · Arquivado")
-                            })
-                        }
-                    }
+                        },
+                    )
                 }
-            },
-            confirmButton = { TextButton({
-                selected?.let { local ->
-                    project = local.name.take(100)
-                    tag = local.version.take(200)
+            }
+        } else {
+            VexScreenHeader(title = if (previous == null) "Adicionar origem" else "Editar origem",
+                onBack = if (busy) null else ::back)
+            Column(
+                Modifier.widthIn(max = 760.dp).fillMaxWidth().imePadding().verticalScroll(formScroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VexSectionLabel("Identificação", "Use um repositório público no GitHub no formato dono/repositório.")
+                OutlinedButton(onClick = { showProjects = true }, enabled = !busy) {
+                    Text(selected?.name ?: if (projectId == null) "Vincular projeto local (opcional)" else "Alterar vínculo do projeto")
                 }
-                projectId = null
-                showProjects = false
-            }) { Text("Usar origem manual") } },
-            dismissButton = { TextButton({ showProjects = false }) { Text("Voltar") } },
-        )
+                if (projectId == null) {
+                    OutlinedTextField(project, { project = it }, Modifier.fillMaxWidth(), label = { Text("Nome do projeto") },
+                        singleLine = true, enabled = !busy)
+                    OutlinedTextField(tag, { tag = it }, Modifier.fillMaxWidth(), label = { Text("Versão conhecida (opcional)") },
+                        singleLine = true, enabled = !busy)
+                } else if (selected != null) {
+                    Text("Versão em Projetos: ${selected.version.ifBlank { "não informada" }}")
+                } else {
+                    Text(if (projects == null && !projectsFailed) "Lendo projetos…" else
+                        "Vínculo indisponível. Selecione outro projeto ou escolha origem manual.")
+                }
+                val validRepo = ReleaseSource.validRepo(slug.trim())
+                val invalidFormat = slug.isNotBlank() && !validRepo
+                OutlinedTextField(
+                    slug, { slug = it }, Modifier.fillMaxWidth(), label = { Text("dono/repositório") },
+                    singleLine = true, enabled = !busy, isError = invalidFormat,
+                    supportingText = if (invalidFormat) ({ Text("Use somente dono/repositório.") }) else null,
+                )
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(prerelease, enabled = !busy, role = Role.Checkbox) { prerelease = it },
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(prerelease, onCheckedChange = null, enabled = !busy)
+                    Text("Incluir pré-releases")
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(
+                    onClick = { onSave(project, slug, tag, prerelease, projectId) },
+                    enabled = !busy && validRepo && tag.length <= 200 &&
+                        (if (projectId == null) project.isNotBlank() && project.length <= 100 else selected != null),
+                ) { Text("Salvar origem") }
+            }
+        }
     }
 }

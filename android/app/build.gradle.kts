@@ -52,11 +52,6 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("reivexBuildNumber").orNull?.toIntOrNull()?.takeIf { it >= 2 } ?: 2
         versionName = providers.gradleProperty("reivexBuildVersion").orNull?.takeIf { it.isNotBlank() } ?: "0.2.1"
-        // Both the production APK and on-device preview run on arm64.
-        // Do not bundle the emulator's x86_64 FFmpeg libraries in the APK.
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -77,6 +72,10 @@ android {
 
     buildTypes {
         getByName("debug") {
+            // Emulator-only smoke build; ordinary Debug and every Release stay arm64.
+            ndk {
+                abiFilters += if (providers.gradleProperty("reivexQaX86").orNull == "true") "x86_64" else "arm64-v8a"
+            }
             // Compact GitHub preview, while retaining an unminified local
             // Android Studio debug build for readable stack traces.
             if (providers.gradleProperty("reivexCompactDebug").orNull == "true") {
@@ -89,6 +88,7 @@ android {
             }
         }
         getByName("release") {
+            ndk { abiFilters += "arm64-v8a" }
             // R8 removes unreachable Compose/AndroidX code and app resources.
             // Native FFmpeg and browser filtering are retained.
             isMinifyEnabled = true
@@ -119,6 +119,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")

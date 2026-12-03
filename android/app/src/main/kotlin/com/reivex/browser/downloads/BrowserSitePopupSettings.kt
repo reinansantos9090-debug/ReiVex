@@ -21,19 +21,33 @@ internal fun BrowserSitePopupSettings(
         onDismissRequest = onClose,
         title = { Text("Permissões de sites") },
         text = {
-            Column {
-                Text("Pop-ups externos são bloqueados por padrão. Em sites confiáveis, você pode ativar uma exceção. Janelas sem interação continuam bloqueadas.")
-                if (current != null && current !in allowed) TextButton(onClick = { onChange(current, true) }) {
-                    Text("Permitir pop-ups de $current")
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text("Pop-ups externos ficam bloqueados por padrão. Janelas sem interação continuam bloqueadas mesmo quando você permite um site.")
                 }
-                if (allowed.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 220.dp)) {
-                    items(allowed.sorted(), key = { it }) { origin ->
-                        TextButton(onClick = { onChange(origin, false) }) { Text("Revogar: $origin") }
+                if (current != null && current !in allowed) item {
+                    OutlinedButton(onClick = { onChange(current, true) }) {
+                        Text("Permitir pop-ups de $current")
                     }
                 }
-                if (allowed.isEmpty()) Text("Nenhuma exceção salva.")
-                if (current != null) TextButton(onClick = onResetPage) { Text("Encerrar acessos desta página") }
-                Text("Câmera, microfone e localização aproximada exigem confirmação. Envio de arquivos e notificações de sites não estão disponíveis no navegador integrado.")
+                item {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Exceções salvas", style = MaterialTheme.typography.titleMedium)
+                }
+                if (allowed.isEmpty()) item {
+                    Text("Nenhuma exceção salva.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(allowed.sorted(), key = { it }) { origin ->
+                    TextButton(onClick = { onChange(origin, false) }) { Text("Revogar: $origin") }
+                }
+                if (current != null) item {
+                    TextButton(onClick = onResetPage) { Text("Encerrar acessos desta página") }
+                }
+                item {
+                    Text("Câmera, microfone e localização aproximada exigem confirmação. Envio de arquivos e notificações de sites não estão disponíveis no navegador integrado.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Fechar") } },
