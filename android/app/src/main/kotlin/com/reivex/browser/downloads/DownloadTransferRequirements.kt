@@ -21,3 +21,11 @@ internal val downloadConnectionChoices = listOf(1,2,4,8,16)
 
 internal fun downloadConnectionCount(global: String?, override: Int): Int =
     if (override in downloadConnectionChoices) override else (global?.toIntOrNull() ?: 4).coerceIn(1,16)
+
+internal const val DOWNLOAD_MINIMUM_SPLIT_MIB = "downloads.min_split_mib"
+internal val downloadMinimumSplitChoices = listOf("4", "16", "32", "64")
+
+internal fun meetsDownloadSplitThreshold(totalBytes: Long, preference: String?): Boolean {
+    val mib = preference?.takeIf { it in downloadMinimumSplitChoices }?.toInt() ?: 4
+    return totalBytes >= mib * 1024L * 1024L
+}

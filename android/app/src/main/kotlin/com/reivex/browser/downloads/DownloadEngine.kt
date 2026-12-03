@@ -236,9 +236,10 @@ class DownloadEngine(private val context: Context) {
             phase=DownloadFailureMessage.Phase.TRANSFER
             val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS))
-            if(connections>1 && total>=4*1024*1024 && !store.get(id)!!.json.optBoolean("parallelDisabled") &&
-                newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
-                connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {
+            if(connections>1 && newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
+                connection.getHeaderField("Accept-Ranges").equals("bytes",true) &&
+                meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
+                !item.json.optBoolean("parallelDisabled")) {
                 // Record a preservable prefix only for a clean plan whose
                 // initial request and every fragment reference the same URL.
                 val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }

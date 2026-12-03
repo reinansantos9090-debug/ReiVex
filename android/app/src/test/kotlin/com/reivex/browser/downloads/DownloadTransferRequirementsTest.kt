@@ -20,4 +20,13 @@ class DownloadTransferRequirementsTest {
         assertEquals(2,downloadConnectionCount("2",-4))
         assertEquals(16,downloadConnectionCount("999",99))
     }
+    @Test fun thresholdDoesNotSplitSmallOrUnknownFilesAndPreservesCurrentDefault() {
+        val mib = 1024L * 1024L
+        assertFalse(meetsDownloadSplitThreshold(-1L, "4"))
+        assertFalse(meetsDownloadSplitThreshold(4*mib-1, null))
+        assertTrue(meetsDownloadSplitThreshold(4*mib, null))
+        assertFalse(meetsDownloadSplitThreshold(15*mib, "16"))
+        assertTrue(meetsDownloadSplitThreshold(16*mib, "16"))
+        assertTrue(meetsDownloadSplitThreshold(4*mib, "not-a-setting"))
+    }
 }

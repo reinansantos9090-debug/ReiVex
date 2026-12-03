@@ -97,3 +97,9 @@ entre downloads independentes.
   a um GET já executado pela página e com tipo de documento explícito,
   mesmo sem extensão e sem cabeçalho de anexo. Não abre nova requisição
   nem oferece POST, falhas do servidor ou binários sem tipo específico.
+
+- **Tamanho mínimo para dividir** permite deixar arquivos pequenos em
+  conexão única, reduzindo pedidos extras quando cada requisição tem
+  custo alto. O padrão continua 4 MiB; é possível escolher 16, 32 ou
+  64 MiB. O ajuste não força segmentação se o servidor não demonstrar
+  suporte, nem substitui uma política de velocidade.
