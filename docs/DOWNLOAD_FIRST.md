@@ -45,3 +45,16 @@ somente downloads e navegador.
 Checar link só faz consulta quando tocado, sem cookie do navegador; resultado
 parcial ou erro não equivale a suporte a retomada. Integridade lê apenas
 o arquivo escolhido, localmente, sem modificar a saída.
+
+## Validação de interface e de rede
+
+O teste visual abre as telas reais no Android 16 em 393 dp / fonte padrão e
+320 dp / fonte a 130% / animações desativadas. Ele salva capturas para revisão,
+confere as rotas de **Mais** e **Configurações** e não usa downloads pessoais.
+As navegações entre páginas internas usam deslocamento curto com superfícies
+opacas, sem misturar o texto da tela anterior com o da próxima.
+
+Os testes de **Checar link** usam HTTP local com respostas controladas para
+verificar que a consulta não manda credenciais, não segue redirecionamentos e
+não presume retomada quando o servidor ignora o intervalo. Isso não mede
+desempenho em redes reais nem substitui a validação no Galaxy A15.

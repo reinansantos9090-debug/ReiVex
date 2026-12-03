@@ -29,9 +29,9 @@ MARKERS = {
     "fila": ("Central da fila",),
     "integridade": ("Integridade", "Verificar integridade", "Verificar arquivo"),
     "link": ("Checar link", "Diagnóstico do link", "Verificar link"),
-    "lote": ("Importar links", "Download em lote", "Importação em lote"),
-    "atividades": ("Buscar atividade", "Acompanhar GitHub", "Nenhuma atividade"),
-    "configuracoes": ("Armazenamento", "Privacidade e segurança", "Sobre o ReiVex"),
+    "lote": ("Downloads em lote", "Abrir TXT", "Revisar lote"),
+    "atividades": ("Buscar atividade", "Nenhuma atividade"),
+    "configuracoes": ("Transferências e navegação", "Downloads e navegador", "Armazenamento"),
 }
 
 
@@ -204,8 +204,8 @@ def profile(out, name, *, small, reduced):
         shell("wm", "size", "720x1600")
         shell("wm", "density", "360")
     else:
-        shell("wm", "size", "reset")
-        shell("wm", "density", "reset")
+        shell("wm", "size", "884x1920")
+        shell("wm", "density", "360")
     shell("settings", "put", "system", "font_scale", "1.3" if small else "1.0")
     (folder / "profile.txt").write_text(
         "\n".join([shell("wm", "size"), shell("wm", "density"),
@@ -247,6 +247,8 @@ def profile(out, name, *, small, reduced):
     ):
         tap(label)
         capture_screen(folder, number, route, HOME)
+        if route == "configuracoes":
+            verify_no_retired_entries()
         back()
         wait_screen("ferramentas", HOME)
     return_to_home()

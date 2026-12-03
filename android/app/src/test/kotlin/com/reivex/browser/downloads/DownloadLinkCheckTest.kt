@@ -1,11 +1,12 @@
 package com.reivex.browser.downloads
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -25,17 +26,13 @@ class DownloadLinkCheckTest {
     @Test fun realHeadAndOneByteFromANonzeroOffsetWithNoCredentials() = runBlocking {
         val requests = Collections.synchronizedList(mutableListOf<List<String?>>())
         fixture({ exchange ->
-            requests += listOf(exchange.requestMethod, exchange.requestHeaders.getFirst("Range"),
-                exchange.requestHeaders.getFirst("Cookie"), exchange.requestHeaders.getFirst("Authorization"),
-                exchange.requestHeaders.getFirst("Referer"), exchange.requestHeaders.getFirst("Accept-Encoding"))
-            if (exchange.requestMethod == "HEAD") {
-                exchange.responseHeaders.set("Set-Cookie", "session=fixture")
-                exchange.responseHeaders.set("Content-Length", "100")
-                exchange.sendResponseHeaders(200, -1)
+            requests += listOf(exchange.method, exchange.header("Range"),
+                exchange.header("Cookie"), exchange.header("Authorization"),
+                exchange.header("Referer"), exchange.header("Accept-Encoding"))
+            if (exchange.method == "HEAD") {
+                Reply(200, mapOf("Set-Cookie" to "session=fixture", "Content-Length" to "100"))
             } else {
-                exchange.responseHeaders.set("Content-Range", "bytes 1-1/100")
-                exchange.sendResponseHeaders(206, 1L)
-                try { exchange.responseBody.write(42) } catch (_: IOException) { /* client only needs headers */ }
+                Reply(206, mapOf("Content-Range" to "bytes 1-1/100"), "*")
             }
         }) { url ->
             val result = checkDownloadLink(validateLinkCheckUrl(url))
@@ -50,13 +47,11 @@ class DownloadLinkCheckTest {
 
     @Test fun aRangeHintDoesNotMakeAnIgnoredGetResumable() = runBlocking {
         fixture({ exchange ->
-            exchange.responseHeaders.set("Accept-Ranges", "bytes")
-            if (exchange.requestMethod == "HEAD") {
-                exchange.responseHeaders.set("Content-Length", "4")
-                exchange.sendResponseHeaders(200, -1)
+            val rangeHint = mapOf("Accept-Ranges" to "bytes")
+            if (exchange.method == "HEAD") {
+                Reply(200, rangeHint + ("Content-Length" to "4"))
             } else {
-                exchange.sendResponseHeaders(200, 4L)
-                try { exchange.responseBody.write(byteArrayOf(1, 2, 3, 4)) } catch (_: IOException) { }
+                Reply(200, rangeHint, "1234")
             }
         }) { url ->
             val result = checkDownloadLink(validateLinkCheckUrl(url))
@@ -69,10 +64,8 @@ class DownloadLinkCheckTest {
         for (status in listOf(302, 401, 403, 429, 503)) {
             val calls = Collections.synchronizedList(mutableListOf<String>())
             fixture({ exchange ->
-                calls += exchange.requestURI.path
-                exchange.responseHeaders.set("Location", "/unexpected")
-                exchange.responseHeaders.set("Retry-After", "0")
-                exchange.sendResponseHeaders(status, -1)
+                calls += exchange.path
+                Reply(status, mapOf("Location" to "/unexpected", "Retry-After" to "0"))
             }) { url ->
                 val result = checkDownloadLink(validateLinkCheckUrl(url))
                 assertEquals(status, result.headStatus)
@@ -124,14 +117,60 @@ class DownloadLinkCheckTest {
         assertEquals(LinkCheckRange.UNVERIFIED, result.range)
     }
 
-    private suspend fun fixture(reply: (HttpExchange) -> Unit, test: suspend (String) -> Unit) {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange ->
-            try { reply(exchange) } finally { exchange.close() }
+    private data class Request(val method: String, val path: String, val headers: Map<String, String>) {
+        fun header(name: String): String? = headers[name.lowercase()]
+    }
+
+    private data class Reply(val status: Int, val headers: Map<String, String>, val body: String = "")
+
+    // Android's Kotlin unit-test compiler does not expose the optional jdk.httpserver
+    // module. Keep real loopback HTTP coverage on the same JDK APIs Android supports.
+    private suspend fun fixture(reply: (Request) -> Reply, test: suspend (String) -> Unit) {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5_000
+            val worker = Executors.newSingleThreadExecutor()
+            val serving = worker.submit {
+                while (!server.isClosed) {
+                    val socket = try {
+                        server.accept()
+                    } catch (error: IOException) {
+                        if (server.isClosed) break else throw error
+                    }
+                    socket.use { connection ->
+                        connection.soTimeout = 3_000
+                        val input = connection.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val start = checkNotNull(input.readLine()).split(" ", limit = 3)
+                        val headers = buildMap {
+                            while (true) {
+                                val line = input.readLine() ?: break
+                                if (line.isEmpty()) break
+                                val separator = line.indexOf(':')
+                                check(separator > 0)
+                                put(line.substring(0, separator).lowercase(), line.substring(separator + 1).trim())
+                            }
+                        }
+                        val response = reply(Request(start[0], start[1], headers))
+                        val wire = buildString {
+                            append("HTTP/1.1 ${response.status} Fixture\r\nConnection: close\r\n")
+                            if ("Content-Length" !in response.headers) {
+                                append("Content-Length: ${response.body.length}\r\n")
+                            }
+                            for ((name, value) in response.headers) append("$name: $value\r\n")
+                            append("\r\n")
+                            append(response.body)
+                        }
+                        connection.getOutputStream().write(wire.toByteArray(Charsets.US_ASCII))
+                    }
+                }
+            }
+            try {
+                test("http://127.0.0.1:${server.localPort}/file")
+                server.close()
+                serving.get(5, TimeUnit.SECONDS)
+            } finally {
+                server.close()
+                worker.shutdownNow()
+            }
         }
-        server.start()
-        try {
-            test("http://127.0.0.1:${server.address.port}/file")
-        } finally { server.stop(0) }
     }
 }

@@ -88,7 +88,7 @@ class DownloadsActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); showIntent(intent)
         setContent { ReiVexComposeTheme {
-            Surface(Modifier.fillMaxSize()) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                     if (filesOnly) {
                         CompletedFilesScreen(onBack = ::finish)

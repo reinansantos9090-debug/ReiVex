@@ -10,8 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -159,11 +157,11 @@ private fun ReiVexShell(openDownloads: () -> Unit, openBrowser: () -> Unit, open
             val body: @Composable (Modifier) -> Unit = { modifier ->
                 AnimatedContent(
                     targetState = destination, modifier = modifier,
-                    // Both pages have an opaque AMOLED background. Keep the frame size constant.
+                    // Keep each page opaque to avoid blending text during the transition.
                     transitionSpec = {
                         val forward = if (targetState == shellParentRoute(initialState, toolParent)) -1 else 1
-                        (fadeIn(tween(160)) + slideInHorizontally(tween(180)) { it / 35 * forward })
-                            .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(tween(150)) { -it / 45 * forward })
+                        slideInHorizontally(tween(160)) { it / 26 * forward }
+                            .togetherWith(slideOutHorizontally(tween(160)) { -it / 26 * forward })
                             .using(SizeTransform(clip = true) { _, _ -> tween(0) })
                     },
                     label = "ReiVex page",

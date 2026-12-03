@@ -206,7 +206,7 @@ internal fun TransferCenterScreen(onBack: () -> Unit) {
     BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Central da fila", "Downloads em andamento, em espera e com pendências",
+        VexScreenHeader("Central da fila",
             onBack = if (busy) null else onBack) {
             IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
                 Icon(Icons.Default.Refresh, "Atualizar fila")
@@ -294,8 +294,6 @@ private fun TransferQueueSummary(
             VexSectionLabel("Velocidade total")
             Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
                 style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-            Text("Soma das velocidades de downloads em transferência.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = filter == null, onClick = { change(null) },
                     label = { Text("Todos (${view.entries.size})") })
