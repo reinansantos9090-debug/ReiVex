@@ -36,13 +36,20 @@ class DownloadEngine(private val context: Context) {
                     active.entries.removeAll { it.value.isCompleted }
                     val jobs=store.all()
                     limiter.setLimit(readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0")))
-                    val wifiOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
-                    val network=context.getSystemService(android.net.ConnectivityManager::class.java)
-                    val allowed=!wifiOnly || network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true
-                    if(!allowed) {
+                    val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
+                    val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
+                    val unmetered=unmeteredOnly && context.getSystemService(android.net.ConnectivityManager::class.java)
+                        ?.let { it.getNetworkCapabilities(it.activeNetwork) }
+                        ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true
+                    val charging=chargingOnly && context.getSystemService(android.os.BatteryManager::class.java)?.isCharging==true
+                    val blocked=blockedDownloadRequirement(unmeteredOnly,unmetered,chargingOnly,charging)
+                    if(blocked!=null) {
+                        val hadActive=active.isNotEmpty()
                         active.values.forEach {it.cancel()};active.values.joinAll();active.clear()
-                        if(jobs.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
-                        onProgress("Aguardando Wi-Fi");delay(1000);continue
+                        val current=if(hadActive)store.all() else jobs
+                        DownloadSnapshots.items.value=current
+                        if(current.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
+                        onProgress(blocked.message);delay(1000);continue
                     }
                     val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
                     val queueTime = System.currentTimeMillis()
@@ -55,6 +62,7 @@ class DownloadEngine(private val context: Context) {
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
                     if(active.isEmpty() && jobs.none { downloadQueueEligible(it.json,queueTime) }) break
+                    DownloadSnapshots.items.value=jobs
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
                     delay(1000)
                 }
@@ -227,7 +235,7 @@ class DownloadEngine(private val context: Context) {
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
             val prefs=ReiVexPreferences(context)
-            val connections=(prefs.getPreference("downloads.connections","4").toIntOrNull() ?: 4).coerceIn(1,16)
+            val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS))
             if(connections>1 && total>=4*1024*1024 && !store.get(id)!!.json.optBoolean("parallelDisabled") &&
                 newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
                 connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {

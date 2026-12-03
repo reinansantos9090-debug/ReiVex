@@ -1,19 +1,42 @@
 package com.reivex.browser.downloads
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
 
 /** Private database for ReiVex's download queue and saved per-link credentials. */
 internal class ReiVexDownloadsDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "reivex_downloads.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "reivex_downloads.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE native_downloads (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE native_downloads (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, signature TEXT)")
         db.execSQL("CREATE TABLE native_download_profiles (id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL)")
+        createSignatureIndex(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE native_downloads ADD COLUMN signature TEXT")
+            // Read/write only the already-stored hash. Do not decrypt, rename,
+            // requeue or remove any old entry, including incomplete records.
+            db.rawQuery("SELECT id, data FROM native_downloads ORDER BY rowid", null).use { rows ->
+                while (rows.moveToNext()) {
+                    val signature = runCatching {
+                        queueSignature(JSONObject(rows.getString(1)))
+                    }.getOrNull() ?: continue
+                    val values = ContentValues(1).apply { put("signature", signature) }
+                    db.update("native_downloads", values, "id=?", arrayOf(rows.getString(0)))
+                }
+            }
+            createSignatureIndex(db)
+        }
+    }
+
+    private fun createSignatureIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX native_download_signature ON native_downloads(signature)")
+    }
 
     fun <T> read(block: (SQLiteDatabase) -> T): T = block(readableDatabase)
 
@@ -29,3 +52,21 @@ internal class ReiVexDownloadsDatabase(context: Context) :
         }
     }
 }
+
+private val sha256Hex = Regex("[0-9a-f]{64}")
+
+internal fun queueSignature(data: JSONObject): String? =
+    data.optString("signature").takeIf(sha256Hex::matches)
+
+internal fun findExistingDownloadId(connection: SQLiteDatabase, signature: String): String? =
+    connection.rawQuery(
+        "SELECT id, data FROM native_downloads WHERE signature=? ORDER BY rowid", arrayOf(signature),
+    ).use { rows ->
+        while (rows.moveToNext()) {
+            val item = JSONObject(rows.getString(1))
+            if (item.optString("state") !in setOf("CANCELLED","CORRUPT","ERROR")) {
+                return@use rows.getString(0)
+            }
+        }
+        null
+    }

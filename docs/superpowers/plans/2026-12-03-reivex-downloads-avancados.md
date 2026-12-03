@@ -77,3 +77,23 @@ anteriores. Esperas solicitadas pelo servidor permanecem na tarefa mesmo
 ao retomar, tentar de novo, compartilhar o mesmo endereço ou preparar um
 link substituto; isso não muda as regras de rede nem é um limite global
 entre downloads independentes.
+
+## Segunda rodada: compatibilidade, condições e filas grandes
+
+- [Download Navi](https://github.com/TachibanaGeneralLaboratories/download-navi/blob/10c7f9e5b306f66b122782e4878446d0ff2ac9b9/app/src/main/java/com/tachibana/downloader/ui/settings/sections/BehaviorSettingsFragment.java#L88-L137)
+  separa condições de energia e rede. O ReiVex usa o sinal de rede sem
+  medição do Android tanto no agendador quanto no motor. A opção **Somente
+  ao carregar** é desligada por padrão. Nenhum privilégio novo é exigido.
+- O menu de um arquivo HTTP pausado ou aguardando edição permite herdar
+  as conexões gerais ou escolher 1/2/4/8/16. O padrão global, verificação
+  de faixas, teto de memória e retorno seguro para uma conexão continuam
+  valendo. Uma escolha para um arquivo não muda os demais.
+- A fila ganha índice do hash do endereço já armazenado e elimina uma
+  segunda leitura integral a cada ciclo de progresso do motor. A
+  migração SQLite mantém o JSON original e não lê credenciais. Execute
+  `python3 scripts/benchmark_queue_signature.py` para comparar as
+  consultas com 10 mil itens sintéticos, não a velocidade de rede.
+- O navegador lista PDF/ZIP quando observa resposta HTTP bem-sucedida
+  a um GET já executado pela página e com tipo de documento explícito,
+  mesmo sem extensão e sem cabeçalho de anexo. Não abre nova requisição
+  nem oferece POST, falhas do servidor ou binários sem tipo específico.

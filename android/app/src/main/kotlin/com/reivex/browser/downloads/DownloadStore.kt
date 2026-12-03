@@ -104,8 +104,12 @@ class DownloadStore(context: Context) {
                 check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
             }
             oldState = data.optString("state", "QUEUED")
+            val previousSignature = data.optString("signature")
             change(data)
-            connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
+            connection.update("native_downloads", ContentValues().apply {
+                put("data", data.toString())
+                if (data.optString("signature") != previousSignature) put("signature", queueSignature(data))
+            }, "id=?", arrayOf(id))
             DownloadItem(data)
         }
         if (oldState != item.state) {
@@ -163,21 +167,10 @@ class DownloadStore(context: Context) {
         // creating a duplicate file, restarting bytes, or throwing an error.
         // The decision and insertion are atomic in the same SQLite transaction.
         val existingId=db.transaction { connection ->
-            val duplicate = connection.rawQuery("SELECT data FROM native_downloads", null).use { c ->
-                var found: String? = null
-                while(c.moveToNext()) {
-                    val old=JSONObject(c.getString(0))
-                    if(old.optString("signature")==signature &&
-                        old.optString("state") !in setOf("CANCELLED","CORRUPT","ERROR")) {
-                        found=old.optString("id")
-                        break
-                    }
-                }
-                found
-            }
+            val duplicate = findExistingDownloadId(connection, signature)
             if(duplicate==null) {
                 connection.insertOrThrow("native_downloads", null, ContentValues().apply {
-                    put("id", id); put("data", data.toString())
+                    put("id", id); put("data", data.toString()); put("signature", signature)
                 })
             }
             duplicate
@@ -274,6 +267,15 @@ class DownloadStore(context: Context) {
         mutate(id) {
             require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
             if (rateKiB == 0) it.remove(DOWNLOAD_ITEM_RATE) else it.put(DOWNLOAD_ITEM_RATE, rateKiB)
+        }
+    }
+
+    internal fun setIndividualConnections(id: String, connections: Int) {
+        require(connections == 0 || connections in downloadConnectionChoices)
+        mutate(id) {
+            require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
+            if (connections == 0) it.remove(DOWNLOAD_ITEM_CONNECTIONS)
+            else it.put(DOWNLOAD_ITEM_CONNECTIONS, connections)
         }
     }
 

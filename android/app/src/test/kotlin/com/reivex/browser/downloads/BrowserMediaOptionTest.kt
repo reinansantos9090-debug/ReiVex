@@ -9,6 +9,20 @@ class BrowserMediaOptionTest {
     private fun source(url: String, quality: String, format: String = "video") =
         BrowserMediaOption(url,"https://player.example/episode","frame-1",quality,format,"source",receivedAt=100L)
 
+    @Test fun verifiedInlineDocumentsKeepTheirResponseEvidenceAndExactUrl() {
+        val file=source("https://cdn.example/export?id=42&sig=a%2Bb", "", "file")
+            .copy(origin="response-file", mimeHint="application/pdf", estimatedBytes=128_000L)
+        assertTrue(BrowserMediaOption.eligible(file))
+        assertTrue(BrowserMediaOption.eligible(file.copy(mimeHint="application/zip")))
+        assertFalse(BrowserMediaOption.eligible(file.copy(mimeHint="application/octet-stream")))
+        assertFalse(BrowserMediaOption.eligible(file.copy(format="video")))
+        val shelf=BrowserMediaShelf()
+        shelf.record(file)
+        val found=BrowserMediaResults.combine(emptyList(),shelf.available(120_000L)).single()
+        assertTrue(found.confirmedResponse)
+        assertEquals(file.url,found.url)
+    }
+
     @Test fun listsEveryIndependentQualityInsteadOfOnlyThePlayingRendition() {
         val low=source("https://cdn.example/episode-360p.mp4","360p")
         val high=source("https://cdn.example/episode-720p.mp4","720p")

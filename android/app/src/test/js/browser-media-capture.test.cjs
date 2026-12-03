@@ -246,3 +246,27 @@ test('checks a late visible download even when the page goes idle inside the sca
   assert.equal(p.messages.filter(m=>m.kind==='option'&&m.url===late).length,1);
   assert.equal(p.calls(),0);
 });
+
+test('recognizes inline PDF and ZIP already fetched through signed extensionless links', async()=>{
+  for (const mime of ['application/pdf','application/zip']) {
+    const url='https://cdn.example/export?id=42&sig=a%2Bb';
+    const p=page(url,{'content-type':mime,'content-disposition':'inline','content-length':'128000'},null,{noVideo:true});
+    await p.win.fetch(url);p.flush();
+    const found=p.messages.find(m=>m.url===url);
+    assert.equal(found?.format,'file');
+    assert.equal(found?.origin,'response-file');
+    assert.equal(found?.mimeHint,mime);
+    assert.equal(found?.estimatedBytes,128000);
+    assert.equal(p.calls(),1);
+  }
+});
+
+test('never treats POST, generic binary or failed document requests as inline files', async()=>{
+  const url='https://cdn.example/export?id=42';
+  for (const [mime,method,status] of [['application/pdf','POST',200],['application/zip','GET',403],
+    ['application/octet-stream','GET',200],['application/json','GET',200],['text/html','GET',200]]) {
+    const p=page(url,{'content-type':mime},null,{noVideo:true,status});
+    await p.win.fetch(url,{method});p.flush();
+    assert.equal(p.messages.some(m=>m.url===url),false);
+  }
+});

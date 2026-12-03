@@ -580,10 +580,11 @@ internal object BrowserMediaCapture {
     if(!attachment&&transportFragment(url))return;
     const audio=supportedAudio(mime);
     const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
-    if(!attachment&&!audio&&!video)return;
-    const format=mediaFormat(url.href)==='hls'?'hls':mediaFormat(url.href)==='dash'?'dash':
+    const ordinaryFile=mime==='application/pdf'||mime==='application/zip';
+    if(!attachment&&!audio&&!video&&!ordinaryFile)return;
+    const format=ordinaryFile?'file':mediaFormat(url.href)==='hls'?'hls':mediaFormat(url.href)==='dash'?'dash':
       audio?'audio':video?'video':'file';
-    const origin=attachment?'attachment':'response-media';
+    const origin=attachment?'attachment':ordinaryFile?'response-file':'response-media';
     const key='response|'+url.href+'|'+format,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
     if(emittedOptions.size>=96)emittedOptions.clear();

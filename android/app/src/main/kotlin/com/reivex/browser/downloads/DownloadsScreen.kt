@@ -232,6 +232,7 @@ onBack: (() -> Unit)? = null) {
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
@@ -305,6 +306,47 @@ onBack: (() -> Unit)? = null) {
                 }) { Text("Salvar") }
             },
             dismissButton = { TextButton(onClick = { rateTarget = null }) { Text("Cancelar") } },
+        )
+    }
+    connectionTarget?.let { item ->
+        var choice by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)) }
+        AlertDialog(
+            onDismissRequest = { connectionTarget = null },
+            title = { Text("Conexões deste download") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text("Vale no próximo início ou retomada de arquivo HTTP. O servidor precisa aceitar a divisão; 1 conexão é útil se o servidor rejeita partes.")
+                    (listOf(0) + downloadConnectionChoices).forEach { value ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { choice = value }) {
+                            RadioButton(selected = choice == value, onClick = null)
+                            Text(when (value) {
+                                0 -> "Usar a configuração geral"
+                                1 -> "1 conexão"
+                                else -> "Até $value conexões"
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    connectionTarget = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                store.setIndividualConnections(item.id, choice)
+                                DownloadSnapshots.refresh(context)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "Não foi possível alterar as conexões. Pause o download e tente novamente."
+                        }
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { connectionTarget = null }) { Text("Cancelar") } },
         )
     }
     fun updateEarliest(item: DownloadItem, at: Long) {
@@ -531,6 +573,11 @@ onBack: (() -> Unit)? = null) {
                                             text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
                                             onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
                                         )
+                                    }
+                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
+                                        !item.json.optBoolean("hls")) {
+                                        DropdownMenuItem(text = { Text("Conexões deste download") },
+                                            onClick = { menu = false; connectionTarget = item })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
                                         DropdownMenuItem(text = { Text("Limite de velocidade deste download") },

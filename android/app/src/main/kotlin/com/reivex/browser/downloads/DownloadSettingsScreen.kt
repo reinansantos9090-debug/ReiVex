@@ -34,7 +34,7 @@ import org.json.JSONObject
 
 internal enum class DownloadSettingsPage(val title: String, val summary: String) {
     TRANSFERS("Fila e transferências", "Arquivos simultâneos, conexões por arquivo e novas tentativas."),
-    NETWORK("Rede e limites", "Redes permitidas e velocidade total compartilhada."),
+    NETWORK("Rede e limites", "Rede sem medição, carregamento e velocidade total."),
     DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
     LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
     BROWSER("Bloqueio de anúncios", "Nível de proteção e atualização das listas do navegador."),
@@ -167,12 +167,16 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember(page) { mutableStateOf(false) }
     var unmetered by remember(page) { mutableStateOf(false) }
+    var chargingOnly by remember(page) { mutableStateOf(false) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
         try {
             values = withContext(Dispatchers.IO) { options.associate { it.key to prefs.getPreference(it.key, it.default) } }
-            if (network) unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
+            if (network) {
+                unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
+                chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -182,13 +186,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 
     fun save(key: String, value: String) {
         if (loading || saving) return
+        val changesConditions = key == UNMETERED_ONLY || key == DOWNLOAD_CHARGING_ONLY
         saving = true
         failure = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
                     prefs.setPreference(key, value)
-                    if (key == UNMETERED_ONLY) {
+                    if (changesConditions) {
                         try {
                             DownloadScheduling.reconfigure(app)
                             true
@@ -199,10 +204,12 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                         }
                     } else true
                 }
-                if (key == UNMETERED_ONLY) {
-                    unmetered = value == "true"
-                    if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
-                } else values = values + (key to value)
+                when (key) {
+                    UNMETERED_ONLY -> unmetered = value == "true"
+                    DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
+                    else -> values = values + (key to value)
+                }
+                if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -222,18 +229,22 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             title = section?.title ?: page.title, subtitle = section?.summary ?: page.summary) {
             when {
                 network -> {
-                    VexSectionLabel("Redes permitidas")
-                    ListItem(
-                        headlineContent = { Text("Somente redes sem medição") },
-                        supportingContent = { Text("Usa Wi-Fi ou outra conexão que o Android classifique como não medida.") },
-                        leadingContent = { Icon(Icons.Filled.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
-                        trailingContent = { Switch(checked = unmetered, onCheckedChange = null, enabled = enabled) },
-                        modifier = Modifier.fillMaxWidth().toggleable(
-                            value = unmetered, enabled = enabled, role = Role.Switch,
-                            onValueChange = { save(UNMETERED_ONLY, it.toString()) },
-                        ),
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                    )
+                    VexSectionLabel("Condições de download")
+                    DownloadConditionSwitch(
+                        title = "Somente redes sem medição",
+                        explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",
+                        icon = Icons.Filled.Wifi,
+                        checked = unmetered,
+                        enabled = enabled,
+                    ) { save(UNMETERED_ONLY, it.toString()) }
+                    HorizontalDivider()
+                    DownloadConditionSwitch(
+                        title = "Somente ao carregar",
+                        explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
+                        icon = Icons.Filled.BatteryChargingFull,
+                        checked = chargingOnly,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
                     HorizontalDivider()
                     VexSectionLabel("Velocidade compartilhada")
                     DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
@@ -292,6 +303,27 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             confirmButton = { TextButton(onClick = { selected = null }) { Text("Fechar") } },
         )
     }
+}
+
+@Composable
+private fun DownloadConditionSwitch(
+    title: String,
+    explanation: String,
+    icon: ImageVector,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(explanation) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
+        ),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
 }
 
 @Composable
