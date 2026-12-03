@@ -27,11 +27,21 @@ runs:
 
       SDK_ROOT="${ANDROID_HOME:?Android SDK missing from GitHub runner}"
       TOOLS="$SDK_ROOT/cmdline-tools/latest/bin"
+      export ANDROID_USER_HOME="$RUNNER_TEMP/reivex-android"
+      export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+      mkdir -p "$ANDROID_AVD_HOME"
+      printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       # Ignore SIGPIPE from yes once the SDK manager has accepted all prompts.
       (set +o pipefail; yes | timeout 3m "$TOOLS/sdkmanager" --licenses) 2>&1 | tee ui-smoke/sdk-licenses.log
       timeout 7m "$TOOLS/sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
         "ndk;28.0.13004108" "cmake;3.22.1" "emulator" "$ANDROID_IMAGE" 2>&1 | tee ui-smoke/sdk-install.log
-      printf 'no\n' | timeout 3m "$TOOLS/avdmanager" create avd --name "$AVD" --package "$ANDROID_IMAGE" --force
+      printf 'no\n' | timeout -k 5s 3m "$TOOLS/avdmanager" create avd \
+        --name "$AVD" --package "$ANDROID_IMAGE" --path "$ANDROID_AVD_HOME/$AVD.avd" --force
+      ls -l "$ANDROID_AVD_HOME" | tee ui-smoke/avd-dir.txt
+      test -s "$ANDROID_AVD_HOME/$AVD.ini"
+      test -f "$ANDROID_AVD_HOME/$AVD.avd/config.ini"
+      timeout -k 5s 30s "$SDK_ROOT/emulator/emulator" -list-avds | tee ui-smoke/avds.txt
+      grep -Fxq "$AVD" ui-smoke/avds.txt
       echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
       echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
 
@@ -64,13 +74,33 @@ runs:
       set -euo pipefail
       mkdir -p ui-smoke
       git rev-parse HEAD > ui-smoke/tested-revision.txt
-      emulator -accel-check | tee ui-smoke/acceleration.txt
+      test -s "${ANDROID_AVD_HOME:?AVD directory must come from setup}/$AVD.ini"
+      timeout -k 5s 30s emulator -accel-check | tee ui-smoke/acceleration.txt
       emulator -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader \
         > ui-smoke/emulator.log 2>&1 &
       emulator_pid=$!
-      trap 'adb logcat -b crash -d > ui-smoke/android-crashes.txt || true; adb emu kill || kill "$emulator_pid" || true' EXIT
-      timeout 3m adb wait-for-device
-      timeout 3m bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+      cleanup() {
+        rc=$?
+        trap - EXIT
+        if (( rc != 0 )); then tail -n 100 ui-smoke/emulator.log || true; fi
+        timeout -k 2s 8s adb logcat -b crash -d > ui-smoke/android-crashes.txt || true
+        timeout -k 2s 8s adb emu kill || true
+        kill "$emulator_pid" 2>/dev/null || true
+        exit "$rc"
+      }
+      trap cleanup EXIT
+      deadline=$((SECONDS + 300))
+      until [[ "$(timeout -k 2s 6s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; do
+        if ! kill -0 "$emulator_pid" 2>/dev/null; then
+          echo "The emulator exited before Android booted." >&2
+          exit 1
+        fi
+        if (( SECONDS >= deadline )); then
+          echo "Android did not boot within five minutes." >&2
+          exit 1
+        fi
+        sleep 2
+      done
       adb shell input keyevent KEYCODE_WAKEUP
       adb shell wm dismiss-keyguard
       # Keep the test offline, without accounts, site visits, real downloads or writes to GitHub.
@@ -78,8 +108,8 @@ runs:
       adb shell svc wifi disable
       adb shell svc data disable
       test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-      timeout 2m adb install android/app/build/outputs/apk/debug/app-debug.apk
-      timeout 12m python3 -u scripts/reivex_ui_smoke.py --out ui-smoke 2>&1 | tee ui-smoke/ui-run.log
+      timeout -k 5s 2m adb install android/app/build/outputs/apk/debug/app-debug.apk
+      timeout -k 5s 12m python3 -u scripts/reivex_ui_smoke.py --out ui-smoke 2>&1 | tee ui-smoke/ui-run.log
 
   - name: Upload Android UI smoke evidence
     if: always()
