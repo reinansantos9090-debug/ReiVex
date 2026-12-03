@@ -1310,12 +1310,57 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         val offer=pendingOffer
         if(offer!=null) key(offer.url,offer.filename) {
-            DownloadDialog(
+            var choosingReplacement by remember { mutableStateOf(false) }
+            var replacementChoice by remember { mutableStateOf<DownloadItem?>(null) }
+            var eligibleTasks by remember { mutableStateOf<List<DownloadItem>?>(null) }
+            var listError by remember { mutableStateOf(false) }
+            LaunchedEffect(choosingReplacement) {
+                if(choosingReplacement) {
+                    eligibleTasks=null
+                    listError=false
+                    try {
+                        eligibleTasks=withContext(Dispatchers.IO) {
+                            downloadStore.all().filter { BrowserLinkRenewalPolicy.canReplace(it.state) }
+                                .sortedByDescending { it.name.equals(offer.filename,true) }
+                        }
+                    } catch(c: CancellationException) { throw c }
+                    catch(_: Exception) { listError=true }
+                }
+            }
+            if(choosingReplacement) AlertDialog(
+                onDismissRequest={choosingReplacement=false},
+                title={Text("Escolher download existente")},
+                text={
+                    val ready=eligibleTasks
+                    when {
+                        listError -> Text("Não foi possível carregar os downloads.")
+                        ready==null -> CircularProgressIndicator()
+                        ready.isEmpty() -> Text("Nenhum download pausado ou com falha.")
+                        else -> LazyColumn(Modifier.heightIn(max=300.dp)) {
+                            items(ready,key={it.id}) { task ->
+                                TextButton(onClick={
+                                    replacementChoice=task
+                                    choosingReplacement=false
+                                },modifier=Modifier.fillMaxWidth()) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text(task.name,maxLines=2)
+                                        Text(DownloadState.labels[task.state].orEmpty(),
+                                            style=MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton={TextButton(onClick={choosingReplacement=false}){Text("Voltar")}},
+            ) else key(replacementChoice?.id) { DownloadDialog(
                 initialUrl=offer.url,
                 initialHeaders=offer.headers,
                 initialTitle=offer.title,
                 initialName=offer.filename,
-                editing=null,
+                editing=replacementChoice,
+                replaceWithInitialSource=replacementChoice!=null,
+                onChooseExisting=if(replacementChoice!=null) null else ({ choosingReplacement=true }),
                 busy=submitting,
                 submissionError=offerError,
                 onDismiss={ if(!submitting){pendingOffer=null;offerError=""} },
@@ -1326,7 +1371,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    downloadStore.enqueue(
+                                    val task=replacementChoice
+                                    if(task==null) downloadStore.enqueue(
                                         url=url,name=name,destination=destination,
                                         expectedHash=hash,hashType=hashType,headers=headers,
                                         automaticName=autoName,
@@ -1336,6 +1382,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         hlsHint=offer.hlsHint && url==offer.url,
                                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
                                     )
+                                    else downloadStore.updateSource(task.id,url,headers,hash,hashType,destination,
+                                        newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task)
                                     DownloadSnapshots.refresh(applicationContext)
                                 }
                                 DownloadScheduling.schedule(applicationContext)
@@ -1343,7 +1391,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 pendingOffer=null
                                 Toast.makeText(this@DownloadBrowserActivity,
-                                    "Download adicionado à fila",Toast.LENGTH_SHORT).show()
+                                    if(replacementChoice==null) "Download adicionado à fila" else "Link atualizado na mesma tarefa",Toast.LENGTH_SHORT).show()
                             } catch(e: Exception) {
                                 offerError=e.message ?: "Não foi possível iniciar este download"
                             } finally { submitting=false }
@@ -1354,7 +1402,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 initialKnownSize=offer.browserLength,
                 initialEstimatedSize=offer.providerEstimatedSize,
                 automaticSizeProbe=false,
-            )
+            ) }
         }
         if(showMedia) AlertDialog(
             onDismissRequest={showMedia=false},

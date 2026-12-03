@@ -296,10 +296,10 @@ class DownloadStore(context: Context) {
             }
         }
     }
-    fun updateSource(id: String,url: String,headers: Map<String,String>,hash: String,hashType: String,destination: String) {
+    fun updateSource(id: String,url: String,headers: Map<String,String>,hash: String,hashType: String,destination: String, newHlsHint: Boolean = false, selectedTask: DownloadItem? = null) {
         DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
-        require(item.state in setOf("ERROR","PAUSED"))
+        require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
         require(hashType in setOf("MD5","SHA-1","SHA-256"))
         val normalized=hash.trim().lowercase()
         val length=when(hashType) { "MD5"->32; "SHA-1"->40; else->64 }
@@ -311,7 +311,11 @@ class DownloadStore(context: Context) {
         var previousTransfer=""
         var destinationChanged=false
         mutate(id) {
-            require(it.optString("state") in setOf("ERROR","PAUSED"))
+            require(BrowserLinkRenewalPolicy.canReplace(it.optString("state"))) { "O download mudou de estado. Pause-o antes de trocar o link." }
+            require(selectedTask==null || (selectedTask.id==id && BrowserLinkRenewalPolicy.hasSameSourceAndGeneration(
+                it.optString("signature"),it.optLong("generation"),
+                selectedTask.json.optString("signature"),selectedTask.generation,
+            ))) { "A tarefa mudou desde a seleção. Abra a lista e escolha novamente." }
             if(it.optString("destination")!=destination) {
                 destinationChanged=true
                 previousOutput=it.optString("output")
@@ -321,11 +325,12 @@ class DownloadStore(context: Context) {
             }
             if(previousUrl!=url) {
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
-                it.remove("hls");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
+                it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as
                 // the byte count of an entirely different source.
                 it.remove("detectedSize");it.remove("detectedSizeExact")
             }
+            if(newHlsHint) it.put("hls",true)
             it.put("secret",encrypted).put("signature",digest(url.toByteArray())).put("expectedHash",normalized)
                 .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",0)
         }

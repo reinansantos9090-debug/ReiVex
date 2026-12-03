@@ -139,3 +139,14 @@ servidor, do que o WebView consegue observar e das permissões existentes.
 Páginas comuns, acesso negado, mídia protegida por DRM e conteúdo disponível
 apenas em memória não são tratados como arquivos reproduzíveis pelo
 gerenciador. Referência: [FAQ oficial do 1DM](https://www.apps2sd.info/idmp/faq?id=4).
+
+#### Renovar um link pelo navegador
+
+Quando um endereço expirar, abra o site no navegador do ReiVex e obtenha
+um link novo. Na revisão do novo endereço, selecione **Usar link em um
+download existente**, escolha a tarefa pausada ou com falha e confirme
+**Retomar**. O ReiVex atualiza a mesma linha da fila, sem reutilizar
+credenciais da antiga origem. Se a URL mudou, recomeça a transferência:
+o app não presume que os bytes de duas URLs sejam do mesmo arquivo. O
+hash e a pasta anteriores aparecem no editor para conferência. Android
+7–9 ou Galaxy A15 físico exigem validação de dispositivo separada da CI.

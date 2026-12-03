@@ -955,7 +955,10 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
 internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String>,initialTitle: String,initialName: String,editing: DownloadItem?,busy: Boolean,submissionError: String,onDismiss: ()->Unit,
     onSubmit: (String,String,String,String,String,Map<String,String>,Boolean,DownloadSizeProbe.Result?)->Unit,
     hlsHint: Boolean = false,initialKnownSize:Long? = null,
-    initialEstimatedSize:Long? = null, automaticSizeProbe: Boolean = true) {
+    initialEstimatedSize:Long? = null, automaticSizeProbe: Boolean = true,
+    replaceWithInitialSource: Boolean = false,
+    onChooseExisting: (() -> Unit)? = null,
+) {
     val context=LocalContext.current
     var url by remember { mutableStateOf(initialUrl) }
     val initialReferer=initialHeaders.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty()
@@ -1015,7 +1018,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var login by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var originalHeaders by remember { mutableStateOf(initialHeaders) }
-    var sourceLoading by remember { mutableStateOf(editing!=null) }
+    var sourceLoading by remember { mutableStateOf(editing!=null && !replaceWithInitialSource) }
     var sessionOrigin by remember { mutableStateOf(runCatching { java.net.URL(initialUrl) }.getOrNull()) }
     val providedSize=remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         initialKnownSize?.takeIf{it>0}?.let {
@@ -1123,7 +1126,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         } finally { sizeLoading=false }
     }
     LaunchedEffect(editing?.id) {
-        if(editing!=null) try {
+        if(editing!=null && !replaceWithInitialSource) try {
             val secret=withContext(Dispatchers.IO) { DownloadStore(context).secret(editing) }
             url=secret.getString("url"); name=editing.name; destination=editing.json.optString("destination"); sessionOrigin=runCatching { java.net.URL(url) }.getOrNull()
             hash=editing.json.optString("expectedHash"); hashType=editing.json.optString("hashType","SHA-256")
@@ -1197,6 +1200,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 Spacer(Modifier.height(20.dp))
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
+                        Text("Usar link em um download existente")
+                    }
+                    if(replaceWithInitialSource) Text(
+                        "Confirme que é o mesmo arquivo. Se o endereço mudou, o download recomeça para não misturar dados dos dois links.",
+                        color=muted,style=MaterialTheme.typography.bodySmall,
+                    )
                     Text("Link",color=ink,style=MaterialTheme.typography.bodyMedium)
                     TextField(
                         value=url,
@@ -1207,7 +1217,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             if(nextOrigin!=null) {
                                 if(sessionOrigin?.let { !DownloadHttp.sameOrigin(it,nextOrigin) }==true) {
                                     originalHeaders=originalHeaders.filterKeys {
-                                        it.lowercase() !in setOf("authorization","cookie","referer")
+                                        it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
                                     }
                                     cookie="";user="";password="";referer=""
                                 }
