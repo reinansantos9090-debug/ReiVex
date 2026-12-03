@@ -276,6 +276,17 @@ internal object BrowserMediaCapture {
           source.getAttribute('type')||'');
       });
     });
+    // Explicit HTML download links are offers only. They never trigger a request.
+    Array.from(document.querySelectorAll('a[download][href]')).slice(0,64).forEach(anchor=>{try{
+      if(adElement(anchor)||!rect(anchor))return;
+      const url=new URL(anchor.getAttribute('href'),location.href);
+      if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return;
+      const kind=mediaFormat(url.href)||'file',key='anchor|'+url.href,now=Date.now();
+      if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
+      if(emittedOptions.size>=96)emittedOptions.clear();
+      emittedOptions.set(key,now);
+      message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format:kind,origin:'download-link'});
+    }catch(e){}});
     // Inspect declared source attributes even when a site has not created its
     // <video> element yet. Limit the scan and reject ad-marked subtrees.
     Array.from(document.querySelectorAll('video,source,[data-src],[data-url],[data-file],[data-video],[data-hls],[data-mpd],[data-source],[data-quality][href],a[download][href]'))
@@ -484,6 +495,28 @@ internal object BrowserMediaCapture {
         'visible-video',false,mime);
     schedule();
   }catch(e){}};
+  // Observe responses the page already fetched. Do not replay POSTs, probe
+  // unknown servers, read attachment bodies or treat transport segments as files.
+  const observeDownloadable=(raw,type,header,status,method,length)=>{try{
+    if(!frame.known||!frame.allowed||String(method).toUpperCase()!=='GET'||![200,206].includes(status))return;
+    const url=new URL(raw,location.href),mime=String(type||'').split(';')[0].trim().toLowerCase(),
+      disposition=String(header||'').slice(0,512);
+    if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return;
+    const attachment=disposition.split(';',1)[0].trim().toLowerCase()==='attachment';
+    const audio=/^audio\/(?:mpeg|mp4|aac|ogg|opus|wav|x-wav|flac|webm)${'$'}/i.test(mime);
+    const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
+    if(!attachment&&!audio&&!video)return;
+    const format=mediaFormat(url.href)==='hls'?'hls':mediaFormat(url.href)==='dash'?'dash':
+      audio?'audio':video?'video':'file';
+    const origin=attachment?'attachment':'response-media';
+    const key='response|'+url.href+'|'+format,now=Date.now();
+    if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
+    if(emittedOptions.size>=96)emittedOptions.clear();
+    emittedOptions.set(key,now);
+    const estimatedBytes=status===200&&format!=='hls'&&format!=='dash'&&length>0?length:0;
+    message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin,
+      mimeHint:mime,disposition:attachment?disposition:'',estimatedBytes});
+  }catch(e){}};
   const readManifest=async response=>{let reader;try{
     const clone=response.clone();if(!clone.body||!clone.body.getReader)return;
     reader=clone.body.getReader();const decoder=new TextDecoder();let text='',bytes=0;
@@ -498,6 +531,8 @@ internal object BrowserMediaCapture {
         length=Number(response.headers.get('content-length')||0);
       if(hls(response.url,type)&&length<=1048576)readManifest(response);
       observeDirect(response.url,type,response.status);
+      observeDownloadable(response.url,type,response.headers.get('content-disposition'),response.status,
+        args[1]?.method||args[0]?.method||'GET',length);
       if(/dash\+xml/i.test(type)){
         emitEmbedded(response.url,'','application/dash+xml');
         if(!length||length<=1048576)readSmallText(response,1048576);
@@ -515,6 +550,8 @@ internal object BrowserMediaCapture {
       if((this.responseType===''||this.responseType==='text')&&hls(this.responseURL,type))
         inspect(this.responseURL,this.responseText);
       observeDirect(this.responseURL,type,this.status);
+      observeDownloadable(this.responseURL,type,this.getResponseHeader('content-disposition'),this.status,
+        args[0],Number(this.getResponseHeader('content-length')||0));
       if(/dash\+xml/i.test(type)){
         emitEmbedded(this.responseURL,'','application/dash+xml');
         if((this.responseType===''||this.responseType==='text')&&this.responseText.length<=1048576)
@@ -627,7 +664,7 @@ internal object BrowserMediaCapture {
   }catch(e){}},true);
   document.addEventListener('loadstart',()=>{clear();manifests.clear();masters.clear();directMedia.clear();schedule();},true);
   ['loadedmetadata','durationchange','play','pause','timeupdate','emptied'].forEach(event=>document.addEventListener(event,schedule,true));
-  document.addEventListener('DOMContentLoaded',()=>{window.__reiScanPlayers();new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','href','type','label','value','class','style','data-src','data-url','data-file','data-video','data-source','data-hls','data-mpd','data-quality','data-res']});},{once:true});
+  document.addEventListener('DOMContentLoaded',()=>{window.__reiScanPlayers();new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','href','download','type','label','value','class','style','data-src','data-url','data-file','data-video','data-source','data-hls','data-mpd','data-quality','data-res']});},{once:true});
   window.addEventListener('resize',schedule);window.addEventListener('scroll',schedule);
   if(parent!==window)parent.postMessage({type:'REI_FRAME_REQUEST'},'*');
 })();

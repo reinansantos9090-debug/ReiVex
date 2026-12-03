@@ -401,9 +401,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             val visible=sourceOptions.values.filter {
                 now-it.receivedAt in 0..60000 && BrowserMediaOption.eligible(it)
             }
-            candidates=BrowserMediaResults.combine(main,visible).filter {
-                Regex("""\b\d{2,4}p\b""").containsMatchIn(it.quality)
-            }
+            candidates=BrowserMediaResults.combine(main,visible)
         }
         fun discoverHls() {
             if(!discoveryRequested)return
@@ -472,6 +470,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 previous.quality else item.quality,
                             masterUrl=item.masterUrl.ifBlank {previous?.masterUrl.orEmpty()},
                             estimatedBytes=item.estimatedBytes ?: previous?.estimatedBytes,
+                            disposition=item.disposition.ifBlank {previous?.disposition.orEmpty()},
+                            origin=previous?.origin?.takeIf { it in setOf("attachment","response-media") &&
+                                item.origin !in setOf("attachment","response-media") } ?: item.origin,
                         )
                         discoverHls()
                         if(showMedia)updateCandidates()
@@ -877,6 +878,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }) { Text("Abrir em nova guia") }
+                    TextButton(onClick = {
+                        linkActions = null
+                        offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
+                    }) { Text("Revisar download do link") }
                     TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }) { Text("Copiar link") }
                     TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }) { Text("Compartilhar link") }
                 }
@@ -1353,27 +1358,29 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         if(showMedia) AlertDialog(
             onDismissRequest={showMedia=false},
-            title={Text("Fontes e qualidades disponíveis")},
+            title={Text("Downloads detectados")},
             text={
                 if(candidates.isEmpty()) {
                     if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
                         Spacer(Modifier.width(12.dp))
                         Text("Buscando qualidades disponíveis…")
-                    } else Text("Não foi possível identificar as resoluções. Toque novamente no botão de download para tentar outra consulta.")
+                    } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
                 } else LazyColumn {
                     items(candidates,key={it.url}) { item ->
                         val supported=true // DASH VOD now uses Media3 MP4 export when supported
                         val formatLabel=when(item.format) {
                             "hls" -> "HLS"
                             "dash" -> "DASH"
+                            "audio" -> "Áudio"
+                            "file" -> "Arquivo"
                             else -> "Vídeo"
                         }
                         TextButton(
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null &&
+                                if(item.capture==null && !item.confirmedResponse && item.format!="file" &&
                                     DownloadSourceSelection.clearlyPage(item.url)) {
                                     // Follow the page inside the authorized WebView,
                                     // then rediscover the actual media used by the player.
@@ -1382,11 +1389,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         "Página intermediária: abra o player para encontrar o arquivo",
                                         Toast.LENGTH_LONG).show()
                                 } else {
-                                    offer(item.url,browser.settings.userAgentString,null,
+                                    offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
                                         when(item.format) {
                                             "hls" -> "application/vnd.apple.mpegurl"
                                             "dash" -> "application/dash+xml"
-                                            else -> null
+                                            else -> item.mimeHint.takeIf {it.isNotBlank()}
                                         },
                                         title,item.page,item.capture,
                                         providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
@@ -1398,13 +1405,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val mediaKind=DownloadSourceSelection.kind(item.url)
                                 val sourceLabel=when {
                                     item.capture!=null -> "Player confirmado"
+                                    item.confirmedResponse -> "Identificado na resposta"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                     mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
                                         "Página intermediária"
                                     else -> "Fonte encontrada"
                                 }
-                                Text("${item.quality} • $formatLabel • $sourceLabel",
+                                val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
+                                Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
                                     maxLines=2)
+                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                    val displayName=DownloadResourceIdentity.bestName(
+                                        item.disposition.takeIf {it.isNotBlank()}, item.url,
+                                        item.mimeHint.takeIf {it.isNotBlank()},
+                                    ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
+                                    if(displayName.isNotBlank()) Text(displayName, maxLines=1,
+                                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        style=MaterialTheme.typography.bodySmall)
+                                }
                                 if(!supported) Text(
                                     if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
                                     else "DASH ainda não é compatível com o downloader",

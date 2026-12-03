@@ -20,6 +20,7 @@ internal data class BrowserMediaOption(
     val masterUrl: String = "",
     val estimatedBytes: Long? = null,
     val receivedAt: Long = System.nanoTime() / 1_000_000,
+    val disposition: String = "",
 ) {
     companion object {
         fun parse(obj: JSONObject): BrowserMediaOption? = runCatching {
@@ -33,6 +34,7 @@ internal data class BrowserMediaOption(
                 mimeHint = obj.optString("mimeHint").lowercase().take(80),
                 separateAudio = obj.optBoolean("separateAudio"),
                 masterUrl = obj.optString("masterUrl"),
+                disposition = obj.optString("disposition").take(512).filterNot { it.isISOControl() },
                 estimatedBytes = obj.optLong("estimatedBytes").takeIf { it in 1..(2L*1024*1024*1024*1024) },
             ).takeIf(::eligible)
         }.getOrNull()
@@ -49,9 +51,14 @@ internal data class BrowserMediaOption(
             value.url.length in 8..16384 && value.page.length in 8..16384 &&
                 value.masterUrl.length<=16384 &&
                 value.frame.length in 1..100 &&
-                value.format in setOf("hls", "video", "dash") &&
-                value.origin in setOf("visible-video", "source", "quality-link", "master") &&
-                (knownMedia || value.origin == "visible-video" ||
+                media.rawUserInfo == null &&
+                value.format in setOf("hls", "video", "dash", "audio", "file") &&
+                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "download-link") &&
+                (value.format != "file" || value.origin in setOf("attachment", "download-link")) &&
+                (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
+                (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
+                (value.origin != "response-media" || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
+                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "download-link") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
                         (value.mimeHint.startsWith("video/") ||
@@ -72,6 +79,9 @@ internal data class BrowserDownloadChoice(
     val separateAudio: Boolean,
     val capture: PlayerMediaCandidate?,
     val estimatedBytes: Long? = null,
+    val mimeHint: String = "",
+    val disposition: String = "",
+    val confirmedResponse: Boolean = false,
 )
 
 internal object BrowserMediaResults {
@@ -84,8 +94,13 @@ internal object BrowserMediaResults {
             val previous=byUrl[option.url]
             val quality=option.quality.takeUnless { it.isBlank() || it=="Qualidade não informada" }
                 ?: previous?.quality ?: option.quality
-            byUrl[option.url]=BrowserDownloadChoice(option.url,option.page,quality,
-                option.format,option.separateAudio,null,option.estimatedBytes ?: previous?.estimatedBytes)
+            byUrl[option.url]=BrowserDownloadChoice(option.url,option.page,quality.ifBlank {"Qualidade não informada"},
+                option.format,option.separateAudio || previous?.separateAudio == true,null,
+                option.estimatedBytes ?: previous?.estimatedBytes,
+                option.mimeHint.ifBlank { previous?.mimeHint.orEmpty() },
+                option.disposition.ifBlank { previous?.disposition.orEmpty() },
+                option.origin in setOf("attachment", "response-media") || previous?.confirmedResponse == true,
+            )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
             val previous = byUrl[item.url]
@@ -97,6 +112,9 @@ internal object BrowserMediaResults {
                 separateAudio = previous?.separateAudio == true,
                 capture = item,
                 estimatedBytes = previous?.estimatedBytes,
+                mimeHint = previous?.mimeHint.orEmpty(),
+                disposition = previous?.disposition.orEmpty(),
+                confirmedResponse = previous?.confirmedResponse == true,
             )
         }
         // A master selects among these variants; it is not another resolution.

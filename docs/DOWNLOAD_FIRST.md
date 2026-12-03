@@ -123,3 +123,19 @@ continua sendo produzido como alternativa em builds sem chave fora de PRs.
 Tempo de parede e minutos somados dos jobs são métricas diferentes: para
 comparar com um build anterior, use do início ao fim da execução completa,
 sem confundir o efeito do cache com o tempo da fila do GitHub.
+
+#### Detecção dentro do navegador
+
+O botão de download do navegador reúne os arquivos identificados na página.
+Além de vídeos e playlists já suportados, exibe downloads declarados pela
+página, anexos de respostas HTTP e áudio reconhecido, mesmo se o endereço
+não tiver extensão ou o vídeo não anunciar a resolução. Não inventa
+resolução, não repete requisições POST, não oferece segmentos como mídias
+independentes e não baixa nada sem confirmação. Para um link comum, mantenha
+pressionado e escolha **Revisar download do link**.
+
+Links assinados são preservados. A disponibilidade depende da resposta do
+servidor, do que o WebView consegue observar e das permissões existentes.
+Páginas comuns, acesso negado, mídia protegida por DRM e conteúdo disponível
+apenas em memória não são tratados como arquivos reproduzíveis pelo
+gerenciador. Referência: [FAQ oficial do 1DM](https://www.apps2sd.info/idmp/faq?id=4).
