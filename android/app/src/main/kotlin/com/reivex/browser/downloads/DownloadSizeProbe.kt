@@ -196,11 +196,11 @@ internal object DownloadSizeProbe {
         }
 
     /**
-     * Keep generic signed URLs HEAD-only. AWS SigV4 S3 links signed for GET
+     * Inspect a direct browser offer without fetching its body. AWS SigV4 S3 links signed for GET
      * reject HEAD, so a narrowly validated one-byte Range GET reads only the
      * authoritative response headers and immediately disconnects.
      */
-    suspend fun inspectSignedHeaders(url: String, headers: Map<String,String>): Result =
+    suspend fun inspectDirectHeaders(url: String, headers: Map<String,String>): Result =
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
             try {
@@ -215,7 +215,7 @@ internal object DownloadSizeProbe {
                 val c=connection
                 val bytes=directLength(c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
                     c.getHeaderField("Content-Range"),c.contentEncoding,c.contentType)
-                Result(bytes,bytes!=null,if(boundedS3Range)"signed-range" else "signed-head",
+                Result(bytes,bytes!=null,if(boundedS3Range)"signed-range" else "headers-only",
                     DownloadResourceIdentity.bestName(c.getHeaderField("Content-Disposition"),
                         c.url.toString(),c.contentType),c.contentType)
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }

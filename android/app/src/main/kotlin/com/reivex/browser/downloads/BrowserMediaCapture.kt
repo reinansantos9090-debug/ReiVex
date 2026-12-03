@@ -49,7 +49,8 @@ internal object BrowserMediaCapture {
   let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0;
   const manifests=new Map(),masters=new Map(),emittedOptions=new Map(),directMedia=new Map();
   const badUrl=raw=>{try{const u=new URL(raw,location.href),d=/(?:^|[\/_.-])(\d{2,4})x(\d{2,4})(?=[\/_. -]|${'$'})/i.exec(u.pathname);
-    return !/^https?:${'$'}/.test(u.protocol)||/(^|\.)(doubleclick\.net|googlesyndication\.com|adnxs\.com|adsterra\.com|popads\.net)${'$'}/.test(u.hostname)||/(?:^|\/)(ads?|advert(isement)?s?|banners?|preroll)(?:\/|[_.-]|${'$'})/i.test(u.pathname)||(d&&Number(d[1])/Number(d[2])>4);
+    const landing=/(?:^|\/)(?:pre)?landers?(?:\/|$)/i.test(u.pathname)&&/\.(?:php|aspx|jsp|html?)$/i.test(u.pathname);
+    return landing||!/^https?:${'$'}/.test(u.protocol)||/(^|\.)(doubleclick\.net|googlesyndication\.com|adnxs\.com|adsterra\.com|popads\.net)${'$'}/.test(u.hostname)||/(?:^|\/)(ads?|advert(isement)?s?|banners?|preroll)(?:\/|[_.-]|${'$'})/i.test(u.pathname)||(d&&Number(d[1])/Number(d[2])>4);
   }catch(e){return true}};
   const transportFragment=url=>/\.(?:m4s|cmfa|cmfv|cmft|cmf)$/i.test(url.pathname);
   const cleanMime=value=>String(value||'').split(';',1)[0].trim().toLowerCase();
@@ -57,9 +58,15 @@ internal object BrowserMediaCapture {
   const audioTypes={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',
     oga:'audio/ogg',opus:'audio/opus',wav:'audio/wav',flac:'audio/flac'};
   const adElement=e=>{try{for(let n=e;n&&n.nodeType===1;n=n.parentElement){if(/(?:^|[\s_-])(ad|ads|advert|advertisement|banner|preroll)(?:${'$'}|[\s_-])/i.test((n.id||'')+' '+(typeof n.className==='string'?n.className:'')))return true;}return false;}catch(e){return true}};
-  const rect=e=>{try{
+  const renderedBox=e=>{try{
     for(let n=e;n&&n.nodeType===1;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return null;}
-    const r=e.getBoundingClientRect(),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
+    const box=e.getBoundingClientRect();
+    return box.width>0&&box.height>0?box:null;
+  }catch(e){return null}};
+  const rect=e=>{try{
+    const r=renderedBox(e);
+    if(!r)return null;
+    const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
     return right>left&&bottom>top?{left,right,top,bottom,width:right-left,height:bottom-top}:null;
   }catch(e){return null}};
   const message=obj=>{try{if(window.ReiVexMedia)window.ReiVexMedia.postMessage(JSON.stringify({...obj,frame:frameId,page:location.href}));}catch(e){}};
@@ -214,6 +221,22 @@ internal object BrowserMediaCapture {
       if(bytes>limit){reader.cancel().catch(()=>{});return;}text+=decoder.decode(part.value,{stream:true});}
     scanTextForSources(text+decoder.decode());
   }catch(e){}finally{try{if(reader)reader.releaseLock();}catch(e){}}};
+  const downloadableExtension=path=>/\.(?:zip|rar|7z|tar|gz|bz2|xz|pdf|epub|apk|iso|srt|ass|vtt|mp4|mkv|webm|mov|m4v|mp3|m4a|aac|ogg|oga|opus|wav|flac|m3u8|mpd)${'$'}/i.exec(path)?.[0]?.slice(1).toLowerCase();
+  const offerDownloadLink=(anchor,explicit)=>{try{
+    const url=new URL(anchor.getAttribute('href'),location.href);
+    if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return false;
+    const ext=downloadableExtension(url.pathname);
+    if(!explicit&&!ext)return false;
+    if(adElement(anchor)||!(explicit?rect(anchor):renderedBox(anchor)))return false;
+    const mimeHint=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
+    const format=mediaFormat(url.href)||(mimeHint?'audio':'file');
+    const key='anchor|'+url.href,now=Date.now();
+    if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return false;
+    if(emittedOptions.size>=96)emittedOptions.clear();
+    emittedOptions.set(key,now);
+    message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin:'download-link',mimeHint});
+    return true;
+  }catch(e){return false}};
   const scanOptions=(prepareMasters=false)=>{try{
     if(!frame.known||!frame.allowed)return;
     const visible=Array.from(document.querySelectorAll('video')).filter(v=>{
@@ -297,17 +320,17 @@ internal object BrowserMediaCapture {
       Array.from(audio.querySelectorAll('source[src]')).slice(0,8).forEach(source=>
         offerAudio(source.src,source.getAttribute('type')));
     });
-    // Explicit HTML download links are offers only. They never trigger a request.
-    Array.from(document.querySelectorAll('a[download][href]')).slice(0,64).forEach(anchor=>{try{
-      if(adElement(anchor)||!rect(anchor))return;
-      const url=new URL(anchor.getAttribute('href'),location.href);
-      if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return;
-      const kind=mediaFormat(url.href)||'file',key='anchor|'+url.href,now=Date.now();
-      if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
-      if(emittedOptions.size>=96)emittedOptions.clear();
-      emittedOptions.set(key,now);
-      message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format:kind,origin:'download-link'});
-    }catch(e){}});
+    // Discover plain file links only when the user opens the picker. Do not
+    // walk page navigation, follow redirects, click links or probe files.
+    if(prepareMasters){
+      const anchors=document.querySelectorAll('a[href]');
+      let found=0;
+      for(let i=0;i<anchors.length&&i<512&&found<64;i++){
+        if(offerDownloadLink(anchors[i],false))found++;
+      }
+    }
+    Array.from(document.querySelectorAll('a[download][href]')).slice(0,64)
+      .forEach(anchor=>offerDownloadLink(anchor,true));
     // Inspect declared source attributes even when a site has not created its
     // <video> element yet. Limit the scan and reject ad-marked subtrees.
     Array.from(document.querySelectorAll('video,source,[data-src],[data-url],[data-file],[data-video],[data-hls],[data-mpd],[data-source],[data-quality][href],a[download][href]'))

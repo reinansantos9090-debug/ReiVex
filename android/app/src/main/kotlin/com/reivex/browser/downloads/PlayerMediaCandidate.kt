@@ -30,7 +30,9 @@ internal data class PlayerMediaCandidate(val url: String,val page: String,val fr
             val adDomain=listOf("doubleclick.net","googlesyndication.com","adnxs.com","adsterra.com","popads.net").any {host==it || host.endsWith(".$it")}
             val dimensions=Regex("(?:^|[/_.-])(\\d{2,4})[xX](\\d{2,4})(?=[/_. -]|$)").find(path)
             val banner=dimensions?.let {val w=it.groupValues[1].toInt();val h=it.groupValues[2].toInt();h>0 && w.toDouble()/h>4.0} ?: false
-            adDomain || banner || Regex("(?:^|/)(?:ads?|advert(?:isement)?s?|banners?|preroll)(?:/|[_.-]|$)").containsMatchIn(path)
+            val adLanding = Regex("(?:^|/)(?:pre)?landers?(?:/|$)").containsMatchIn(path) &&
+                Regex("\\.(?:php|aspx|jsp|html?)$").containsMatchIn(path)
+            adDomain || banner || adLanding || Regex("(?:^|/)(?:ads?|advert(?:isement)?s?|banners?|preroll)(?:/|[_.-]|$)").containsMatchIn(path)
         }.getOrDefault(true)
     }
 }

@@ -955,7 +955,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
 internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String>,initialTitle: String,initialName: String,editing: DownloadItem?,busy: Boolean,submissionError: String,onDismiss: ()->Unit,
     onSubmit: (String,String,String,String,String,Map<String,String>,Boolean,DownloadSizeProbe.Result?)->Unit,
     hlsHint: Boolean = false,initialKnownSize:Long? = null,
-    initialEstimatedSize:Long? = null, automaticSizeProbe: Boolean = true,
+    initialEstimatedSize:Long? = null, fromBrowser: Boolean = false,
     replaceWithInitialSource: Boolean = false,
     onChooseExisting: (() -> Unit)? = null,
 ) {
@@ -1038,16 +1038,15 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
-    var approvedProbeUrl by remember { mutableStateOf<String?>(null) }
     var storageBytes by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         storageBytes=withContext(Dispatchers.IO) {
             DownloadSizeProbe.internalAvailableBytes(context)
         }
     }
-    // Debounce edits; finish metadata inspection before enabling the new transfer.
+    // Debounce edits and inspect metadata automatically without enqueuing a transfer.
     // The exact same authenticated redirect policy applies as in downloads.
-    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,automaticSizeProbe,approvedProbeUrl) {
+    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,fromBrowser) {
         sizeLoading=true
         try {
             if(initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
@@ -1064,13 +1063,10 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             if(hlsHint && sizeRetry==0 && sizeResult?.bytes?.let {it>0L}==true &&
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
-            if (!canProbeDownloadMetadata(automaticSizeProbe, approvedProbeUrl, url)) return@LaunchedEffect
+            val initialHls = hlsHint && url.trim() == initialUrl.trim()
+            val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls) ?: return@LaunchedEffect
+            val target = plan.url
             delay(200)
-            val target=url.trim()
-            if(runCatching { DownloadHttp.validateUrl(target) }.isFailure) {
-                sizeResult=DownloadSizeProbe.Result.Unknown
-                return@LaunchedEffect
-            }
             val probeHeaders=originalHeaders.filterKeys {
                 it.lowercase() !in setOf("cookie","referer","authorization")
             }.toMutableMap()
@@ -1084,10 +1080,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             // converting a slow response into an unavailable-size result.
             val inspected=withTimeoutOrNull(20_000) {
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders)
-                if(DownloadSignedLinkPolicy.avoidPrefetch(target) &&
-                    !hlsHint && !target.substringBefore('?').endsWith(".m3u8",true))
-                    DownloadSizeProbe.inspectSignedHeaders(target,sessionHeaders)
-                else DownloadSizeProbe.inspect(target,sessionHeaders,hlsHint && target==initialUrl)
+                if(plan.headersOnly)
+                    DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders)
+                else DownloadSizeProbe.inspect(target,sessionHeaders,initialHls)
             } ?: DownloadSizeProbe.Result.Unknown
             // The probe may fail even though the source app supplied an estimated
             // size. Keep useful evidence; never turn an estimate into Content-Length.
@@ -1277,7 +1272,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
                         } else if(confirmed==null) {
-                            IconButton(onClick={approvedProbeUrl=url.trim();sizeRetry++},modifier=Modifier.size(48.dp)) {
+                            IconButton(onClick={sizeRetry++},modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
                             }
@@ -1294,10 +1289,10 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         }
                     }
                     val measured = sizeResult?.takeIf { (it.bytes ?: 0L) > 0L }
-                    if (!sizeLoading && measured != null && storageBytes != null) {
+                    if (!sizeLoading && measured != null) {
+                        val space = storageBytes?.let { " • Livre: " + Formatter.formatFileSize(context, it) }.orEmpty()
                         Text(
-                            "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) +
-                                " • Livre: " + Formatter.formatFileSize(context, storageBytes!!),
+                            "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) + space,
                             color = muted, style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -1305,9 +1300,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         val sizeMessage=when(sizeResult?.source) {
                             "signed-http-401" -> "O servidor exige autenticação. Abra novamente o vídeo e capture o link."
                             "signed-http-403" -> "O servidor recusou o link; ele pode ter expirado. Gere um link novo na página."
-                            else -> if (!canProbeDownloadMetadata(automaticSizeProbe, approvedProbeUrl, url))
-                                "Toque em atualizar para consultar o tamanho, ou confirme para baixar sem essa consulta."
-                                else "O servidor não informou o tamanho antes do download. Toque em atualizar para consultar novamente."
+                            else -> "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,
                             color=muted,style=MaterialTheme.typography.bodySmall)
@@ -1370,7 +1363,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=canEdit) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && !sizeLoading) {
+                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading)) {
                         Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
                     }
                 }

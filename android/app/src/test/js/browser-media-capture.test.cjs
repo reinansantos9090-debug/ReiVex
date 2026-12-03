@@ -19,11 +19,17 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const anchor={...node,getAttribute:k=>k==='href'?linkUrl:k==='download'?'arquivo.zip':null};
   const audioSource={...node,src:fixture.audio,getAttribute:k=>k==='type'?'audio/mpeg':null};
   const audio={...node,src:'',currentSrc:'',querySelectorAll:()=>[audioSource]};
-  const doc={scripts:[],querySelectorAll:s=>s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?[video]:s.includes('source')?[declared]:[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
+  const ordinary=(fixture.links||[]).map(link=>({...node,
+    id:link.ad?'banner':'',
+    getBoundingClientRect:()=>link.hidden?{width:0,height:0}:link.below?{left:0,right:300,top:1000,bottom:1040,width:300,height:40}:rect(),
+    getAttribute:k=>k==='href'?link.url:null,
+  }));
+  let calls=0;
+  const doc={scripts:[],querySelectorAll:s=>s==='a[href]'?ordinary:s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?(fixture.noVideo?[]:[video]):s.includes('source')?(fixture.noVideo?[]:[declared]):[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
   const response={url:responseUrl,status:fixture.status??200,headers:{get:k=>responseHeaders[k]??(k==='content-type'?'image/jpeg':k==='content-length'?String(body.length):null)},clone:()=>({body:{getReader:()=>{
     let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(body)}),releaseLock(){}};
   }}})};
-  const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async()=>response};
+  const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async()=>{calls++;return response}};
   win.top=win;win.parent=win;
   class XHR extends EventTarget {
     open(){}
@@ -33,7 +39,7 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const context={window:win,document:doc,parent:win,innerWidth:400,innerHeight:800,location:{href:'https://site.example/anime'},URL,Date,Math,Number,Set,Map,TextDecoder,XMLHttpRequest:XHR,
     fetch:(...a)=>win.fetch(...a),getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),setTimeout:f=>timers.push(f),clearTimeout(){},AbortController,MutationObserver:class{observe(){}}};
   vm.runInNewContext(script,context);
-  return {messages,listeners,control,win,XHR,flush:()=>{for(const f of timers.splice(0))f()}};
+  return {messages,listeners,control,win,XHR,calls:()=>calls,flush:()=>{for(const f of timers.splice(0))f()}};
 }
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
@@ -154,4 +160,51 @@ test('a typed audio track in an MP4 container remains audio in the picker',()=>{
   const p=page(playlist,{},null,{audio:url});
   p.listeners.DOMContentLoaded[0]();
   assert.equal(p.messages.find(m=>m.url===url)?.format,'audio');
+});
+
+test('explicit scan finds ordinary direct links including those below the fold without fetching them',()=>{
+  const zip='https://site.example/files/album.ZIP?sig=a%2Bb&part=1';
+  const pdf='https://cdn.example/notes.pdf?token=z';
+  const audio='https://site.example/track.m4a?sig=z';
+  const video='https://site.example/movie-720p.mp4';
+  const p=page(playlist,{},null,{noVideo:true,links:[{url:zip},{url:pdf,below:true},{url:audio},{url:video},{url:zip}]});
+  p.listeners.DOMContentLoaded[0]();
+  assert.equal(p.messages.some(m=>[zip,pdf,audio,video].includes(m.url)),false);
+  p.win.__reiScanPlayers(true);
+  assert.deepEqual(p.messages.filter(m=>[zip,pdf,audio,video].includes(m.url)).map(m=>[m.url,m.format]),[
+    [zip,'file'],[pdf,'file'],[audio,'audio'],[video,'video'],
+  ]);
+  assert.equal(p.calls(),0,'listing direct links must not fetch them');
+  assert.equal(p.messages.some(m=>m.kind==='download'),false);
+});
+
+test('explicit scan excludes navigation, hidden links, ads and media fragments',()=>{
+  const urls=[
+    {url:'https://site.example/watch?file=thing.zip'},
+    {url:'https://site.example/show.pdf.html'},
+    {url:'https://cdn.example/hidden.zip',hidden:true},
+    {url:'https://cdn.example/sponsored.zip',ad:true},
+    {url:'https://site.example/segment.ts'},
+    {url:'https://site.example/chunk.m4s'},
+    {url:'https://u:p@site.example/file.zip'},
+    {url:'file:///storage/report.pdf'},
+  ];
+  const p=page(playlist,{},null,{links:urls});
+  p.win.__reiScanPlayers(true);
+  assert.equal(p.messages.some(m=>urls.some(u=>u.url===m.url)),false);
+});
+
+test('does not offer an advertising landing page even when it is marked download or labelled video',async()=>{
+  const url='https://ads-fixture.example/landers/campaign/index.php?video=1';
+  const p=page(url,{'content-type':'video/mp4'},url,{noVideo:true});
+  p.listeners.DOMContentLoaded[0]();
+  await p.win.fetch(url);
+  assert.equal(p.messages.some(m=>m.url===url),false);
+});
+
+test('a real extensionless media response remains eligible',async()=>{
+  const url='https://media.example/stream.php?token=a%2Bb';
+  const p=page(url,{'content-type':'video/mp4'},null,{noVideo:true});
+  await p.win.fetch(url);
+  assert.equal(p.messages.find(m=>m.url===url)?.origin,'response-media');
 });

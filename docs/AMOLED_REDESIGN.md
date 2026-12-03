@@ -38,8 +38,7 @@ Activities existentes conservam a transição e pilha nativas.
 ## Verificação
 
 A validação de CI da branch deve cobrir Kotlin/JVM, navegador, APKs e
-identidade de pacote. O smoke visual usa build Debug x86_64 separado dos APKs
-arm64 de distribuição. A inspeção do emulador não substitui benchmark,
-permissões, desempenho ou atualização de uma versão instalada no Galaxy A15.
+identidade de pacote, sem job de emulador. A CI não substitui a inspeção,
+os testes de permissões e desempenho ou a atualização no Galaxy A15.
 Registrar capturas e resultados observados antes de declarar o redesign
 concluído. Veja também [roteiro A15](A15_TEST_PLAN.md).

@@ -48,9 +48,7 @@ o arquivo escolhido, localmente, sem modificar a saída.
 
 ## Validação de interface e de rede
 
-O teste visual abre as telas reais no Android 16 em 393 dp / fonte padrão e
-320 dp / fonte a 130% / animações desativadas. Ele salva capturas para revisão,
-confere as rotas de **Mais** e **Configurações** e não usa downloads pessoais.
+O processo automático não executa testes em emulador.
 As transições adotam zoom central e fade inspirados na [navegação do CloudStream](https://github.com/recloudstream/cloudstream/blob/e8331f5d067547868a2aa6af966ba39c0918b2f3/app/src/main/java/com/lagradost/cloudstream3/MainActivity.kt#L751-L806). A implementação do ReiVex mantém o fundo AMOLED, respeita a escala de animação do Android e não muda os fluxos das telas.
 
 Os testes de **Checar link** usam HTTP local com respostas controladas para
@@ -113,9 +111,7 @@ Em Android 7–9, valide uma cópia fora do app com o serviço ligado e desligad
 
 Na PR do ReiVex, o job de APK arm64 ainda executa a suíte JVM, os testes
 da captura do navegador e a verificação de identidade/assinatura do APK.
-O teste visual no Android 16 roda em paralelo, com o APK x86_64 próprio do
-emulador, nas duas configurações de tela. Ambos devem passar para declarar
-o build pronto. Os vídeos permanecem disponíveis no job do emulador.
+Não há job de emulador, automático ou manual.
 
 O APK arm64 da PR é a variante release compacta com assinatura temporária.
 A PR não compila mais um segundo APK arm64 de depuração. O APK de depuração
@@ -133,6 +129,21 @@ não tiver extensão ou o vídeo não anunciar a resolução. Não inventa
 resolução, não repete requisições POST, não oferece segmentos como mídias
 independentes e não baixa nada sem confirmação. Para um link comum, mantenha
 pressionado e escolha **Revisar download do link**.
+
+Ao tocar **Encontrar arquivos na página**, o seletor também procura links
+diretos sem o atributo HTML `download`, como ZIP, PDF, EPUB, legendas,
+áudio e vídeo. Inclui links renderizados abaixo da dobra, preserva a
+URL assinada e não visita nem baixa esses arquivos durante a listagem.
+A extensão é uma pista, não uma confirmação do conteúdo enviado pelo
+servidor. Links sem extensão ainda precisam de evidência (como uma resposta
+de anexo) ou da ação manual pelo menu de contexto.
+
+O [histórico oficial do 1DM](https://www.apps2sd.info/idm/changelog.html)
+documenta a lista de mídias encontradas. Esta implementação não copia o
+código do 1DM; também não equivale ao Grabber de múltiplas guias do
+[1DM+](https://www.apps2sd.info/idmp/changelog.html). A descoberta é
+testada aqui com páginas controladas; isso não compara os dois apps ao
+vivo nem prova cobertura equivalente em todos os sites.
 
 Anexos e arquivos de áudio/vídeo identificados em respostas HTTP permanecem
 na lista da página por até dez minutos, mesmo se a página não fizer outra
@@ -179,3 +190,22 @@ temporárias. **Automática** mantém o intervalo anterior. Quando o servidor
 pedir um prazo maior ou o atraso progressivo já for maior, esse prazo
 continua valendo. Retomar manualmente e a velocidade de uma transferência
 em andamento não mudam.
+
+#### Revisão automática no navegador
+
+Ao revisar um arquivo selecionado, o ReiVex consulta o tamanho automaticamente
+e reaproveita o total que o navegador já conhece. Para arquivos diretos, usa
+os cabeçalhos, sem baixar o corpo; conserva a consulta de um byte já suportada
+para o caso restrito de links assinados do S3. Playlists podem usar metadados
+do manifesto. Se o servidor não informar o tamanho, o botão **Iniciar**
+continua disponível para confirmação. Nenhum download é incluído automaticamente.
+
+Pop-ups bloqueados não mostram diálogo nem trocam a página. As exceções em
+**Permissões de sites** continuam disponíveis; janelas sem interação e os
+destinos já bloqueados pelo filtro continuam bloqueados.
+
+Páginas de anúncio e intermediários HTML sem indício real de arquivo não
+abrem a revisão de download e não são seguidos pelo seletor. Um endereço
+sem extensão ainda pode ser oferecido quando a resposta original do
+navegador comprova que é mídia ou anexo. O endereço da página atual
+continua aberto para a captura do arquivo real.

@@ -269,7 +269,6 @@ class DownloadBrowserActivity: ComponentActivity() {
         val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
         var privacyNotice by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
-        var pendingPopup by remember { mutableStateOf<BrowserPopupOffer?>(null) }
         val privateSupported = remember { supportsPrivateBrowser() }
         var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
         var mediaWaiting by remember { mutableStateOf<BrowserMediaPermission?>(null) }
@@ -517,7 +516,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
-                        pendingPopup = null
                         siteDownloadRequest = null
                         sitePromptSeen = false
                         siteDownloadJob?.cancel()
@@ -568,7 +566,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
                         val verified = BrowserLocationPolicy.trustedOrigin(origin, committedOrigin, this@apply.url.orEmpty(), foreground)
                         if (verified == null || locationConsent != null || locationRuntimeInFlight ||
-                            mediaPermission != null || mediaWaiting != null || pendingPopup != null) {
+                            mediaPermission != null || mediaWaiting != null) {
                             callback.invoke(origin, false, false)
                             return
                         }
@@ -614,6 +612,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         if(!isUserGesture) return false
+                        val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
                         popupViews.add(popup)
                         fun closePopup() {
@@ -635,34 +634,32 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
                                 val target=r.url.toString()
-                                if(r.url.scheme in setOf("http","https") && !BrowserAdBlock.blocked(target,
-                                    page=tab.url,type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
-                                    // Unknown cross-site popups are usually ad redirects. Only
-                                    // let a popup navigate the tab when filtering is disabled
-                                    // or the destination belongs to the current site.
-                                    val sourcePage = view.url.orEmpty()
-                                    val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
-                                    val destinationOrigin = BrowserPrivacyPolicy.secureOrigin(target)
-                                    if(BrowserAdBlock.related(sourcePage,target) ||
-                                        BrowserVerificationPolicy.isVerificationResource(target,tab.url) ||
-                                        (sourceOrigin != null && sourceOrigin in popupSites && destinationOrigin != null)) {
-                                        view.loadUrl(target,mapOf("Referer" to sourcePage))
-                                    } else if (sourceOrigin != null && destinationOrigin != null && pendingPopup == null) {
-                                        pendingPopup = BrowserPopupOffer(sourcePage, sourceOrigin, target, destinationOrigin)
-                                    }
-                                }
+                                val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
+                                val permitted = mayOpenBrowserPopup(
+                                    sourcePage, view.url, target,
+                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage,
+                                        type=io.github.edsuns.adblockclient.ResourceType.POPUP),
+                                    related = BrowserAdBlock.related(sourcePage,target),
+                                    verified = BrowserVerificationPolicy.isVerificationResource(target,sourcePage),
+                                    allowed = sourceOrigin != null && sourceOrigin in popupSites &&
+                                        BrowserPrivacyPolicy.secureOrigin(target) != null,
+                                )
+                                if (permitted) view.loadUrl(target,mapOf("Referer" to sourcePage))
                                 closePopup(); return true
                             }
                         }
                         popup.setDownloadListener { url,ua,cd,mime,length ->
-                            offer(url,ua,cd,mime,title,view.url.orEmpty(),browserLength=length.takeIf{it>0});
+                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,
+                                type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
+                                offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0},responseObserved=true)
+                            }
                             closePopup()
                         }
                         (resultMsg.obj as WebView.WebViewTransport).webView=popup; resultMsg.sendToTarget(); return true
                     }
                 }
                 setDownloadListener { url,ua,cd,mime,length ->
-                    offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0})
+                    offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
             }
         }
@@ -894,19 +891,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 dismissButton = { TextButton(onClick = { siteDownloadRequest = null }) { Text("Cancelar") } },
             )
         }
-        val popup = pendingPopup
-        if (popup != null) AlertDialog(
-            onDismissRequest = { pendingPopup = null },
-            title = { Text("Pop-up bloqueado") },
-            text = { Text("${popup.sourceOrigin} solicitou abrir ${popup.targetOrigin}. Abrir este endereço?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingPopup = null
-                    if (browser.url == popup.sourcePage) browser.loadUrl(popup.target)
-                }) { Text("Abrir uma vez") }
-            },
-            dismissButton = { TextButton(onClick = { pendingPopup = null }) { Text("Não abrir") } },
-        )
         val location = locationConsent
         if (location != null) AlertDialog(
             onDismissRequest = { cancelLocation() },
@@ -1067,7 +1051,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             } },2600)
                         }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar vídeos na página") }
+                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
                         Box {
                             IconButton(onClick={menu=true}) {
                                 Icon(Icons.Filled.MoreVert,"Menu do navegador")
@@ -1382,7 +1366,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 hlsHint=offer.hlsHint,
                 initialKnownSize=offer.browserLength,
                 initialEstimatedSize=offer.providerEstimatedSize,
-                automaticSizeProbe=false,
+                fromBrowser=true,
             ) }
         }
         if(showMedia) AlertDialog(
@@ -1409,25 +1393,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null && !item.confirmedResponse && item.format !in setOf("file", "audio") &&
-                                    DownloadSourceSelection.clearlyPage(item.url)) {
-                                    // Follow the page inside the authorized WebView,
-                                    // then rediscover the actual media used by the player.
-                                    browser.loadUrl(item.url)
-                                    Toast.makeText(this@DownloadBrowserActivity,
-                                        "Página intermediária: abra o player para encontrar o arquivo",
-                                        Toast.LENGTH_LONG).show()
-                                } else {
-                                    offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
-                                        when(item.format) {
-                                            "hls" -> "application/vnd.apple.mpegurl"
-                                            "dash" -> "application/dash+xml"
-                                            else -> item.mimeHint.takeIf {it.isNotBlank()}
-                                        },
-                                        title,item.page,item.capture,
-                                        providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
-                                            .fromSharedMetadata(item.quality)?.bytes)
-                                }
+                                offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
+                                    when(item.format) {
+                                        "hls" -> "application/vnd.apple.mpegurl"
+                                        "dash" -> "application/dash+xml"
+                                        else -> item.mimeHint.takeIf {it.isNotBlank()}
+                                    },
+                                    title,item.page,item.capture,
+                                    providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
+                                        .fromSharedMetadata(item.quality)?.bytes,
+                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
                             },
                         ) {
                             Column(Modifier.fillMaxWidth()) {
@@ -1436,9 +1411,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     item.capture!=null -> "Player confirmado"
                                     item.confirmedResponse -> "Identificado na resposta"
                                     item.format=="audio" -> "Fonte de áudio"
+                                    item.format=="file" -> "Link de arquivo"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
-                                    mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
-                                        "Página intermediária"
                                     else -> "Fonte encontrada"
                                 }
                                 val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
@@ -1468,8 +1442,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,
-        providerEstimatedSize:Long?=null) {
-        if(!url.startsWith("https://") && !url.startsWith("http://")) return
+        providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false) {
+        if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) return
         CookieManager.getInstance().flush()
         val headers=Bundle().apply {
             CookieManager.getInstance().getCookie(url)?.let {putString("Cookie",it)}
