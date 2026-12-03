@@ -143,3 +143,49 @@ internal object BrowserMediaResults {
         )
     }
 }
+
+
+/** Bounded in-memory candidates for a WebView. Clear on top-level navigation. */
+internal class BrowserMediaShelf(private val capacity: Int = 96) {
+    private val entries = LinkedHashMap<Pair<String, String>, BrowserMediaOption>()
+
+    private fun BrowserMediaOption.fromResponse() = origin == "attachment" || origin == "response-media"
+    private fun BrowserMediaOption.fresh(now: Long) =
+        now - receivedAt in 0L..(if (fromResponse()) 600_000L else 60_000L)
+
+    fun record(item: BrowserMediaOption) {
+        val key = item.frame to item.url
+        val previous = entries[key]?.takeIf { it.fresh(item.receivedAt) }
+        if (previous == null && key !in entries && entries.size >= capacity) {
+            val evict = entries.entries.firstOrNull { !it.value.fresh(item.receivedAt) }
+                ?: entries.entries.firstOrNull { !it.value.fromResponse() }
+                ?: entries.entries.firstOrNull().takeIf { item.fromResponse() }
+                ?: return
+            entries.remove(evict.key)
+        }
+        // A DOM hint may complement but must not recast a real audio response
+        // as a generic file or extend the original response's lifetime.
+        val preferred = previous?.takeIf { it.fromResponse() && !item.fromResponse() } ?: item
+        val fallback = if (preferred === item) previous else item
+        val merged = preferred.copy(
+            quality = preferred.quality.takeUnless { it.isBlank() || it == "Qualidade não informada" }
+                ?: fallback?.quality ?: preferred.quality,
+            masterUrl = preferred.masterUrl.ifBlank { fallback?.masterUrl.orEmpty() },
+            estimatedBytes = preferred.estimatedBytes ?: fallback?.estimatedBytes,
+            disposition = preferred.disposition.ifBlank { fallback?.disposition.orEmpty() },
+            mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
+            separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
+        )
+        // Keep insertion order by observation time for predictable evictions.
+        if (preferred === item) entries.remove(key)
+        entries[key] = merged
+    }
+
+    fun contains(item: BrowserMediaOption, now: Long = System.nanoTime() / 1_000_000): Boolean =
+        entries[item.frame to item.url]?.fresh(now) == true
+
+    fun available(now: Long = System.nanoTime() / 1_000_000): List<BrowserMediaOption> =
+        entries.values.filter { it.fresh(now) }
+
+    fun clear() = entries.clear()
+}

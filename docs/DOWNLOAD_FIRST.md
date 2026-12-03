@@ -134,6 +134,13 @@ resolução, não repete requisições POST, não oferece segmentos como mídias
 independentes e não baixa nada sem confirmação. Para um link comum, mantenha
 pressionado e escolha **Revisar download do link**.
 
+Anexos e arquivos de áudio/vídeo identificados em respostas HTTP permanecem
+na lista da página por até dez minutos, mesmo se a página não fizer outra
+requisição. O navegador dá prioridade a esses arquivos quando a lista
+atinge 96 entradas. Ao trocar de documento ou fechar o navegador, a lista
+em memória é limpa. A URL ainda pode expirar no servidor; a confirmação
+antes de adicionar à fila continua obrigatória.
+
 O navegador também lista fontes de players de áudio visíveis, mesmo antes
 de reproduzir, se a página declarar o tipo ou usar uma extensão de áudio
 reconhecida. Respostas parciais só informam o tamanho total quando o servidor
