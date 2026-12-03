@@ -46,3 +46,8 @@ Mantivemos 1 MiB como padrão e oferecemos até 2/4 MiB apenas em **Downloads
 anterior de 16 MiB de payload por onda de **uma** transferência e usa 1 MiB
 com limite de velocidade ativo. A validação de faixa, o registro de dados
 confirmados e a política de retentativa continuam valendo.
+
+A descoberta do navegador usa a mesma consulta cancelável mesmo quando a
+playlist não tem extensão. A confirmação do cabeçalho HLS acontece antes
+de a prévia ler o manifesto. Quando o servidor devolve apenas o primeiro
+intervalo, a última linha incompleta nunca é oferecida como link.
