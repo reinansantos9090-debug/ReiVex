@@ -51,3 +51,11 @@ A descoberta do navegador usa a mesma consulta cancelável mesmo quando a
 playlist não tem extensão. A confirmação do cabeçalho HLS acontece antes
 de a prévia ler o manifesto. Quando o servidor devolve apenas o primeiro
 intervalo, a última linha incompleta nunca é oferecida como link.
+
+Na continuação da revisão de compatibilidade, links HTTP com extensão de
+arquivo e rótulo explícito de download, visíveis na página principal,
+aparecem na lista sem exigir a varredura manual. A procura é limitada e
+inclui uma última passagem quando um controle chega após o carregamento
+inicial. Nada é clicado, consultado na rede ou enfileirado automaticamente.
+A varredura manual continua necessária para links sem rótulo ou que
+ainda não ficaram visíveis.

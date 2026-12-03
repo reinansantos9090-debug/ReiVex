@@ -46,7 +46,7 @@ internal object BrowserMediaCapture {
   if(window.__reiMainPlayer)return;window.__reiMainPlayer=true;
   const frameId=Math.random().toString(36).slice(2)+Date.now().toString(36);
   let frame={known:window===window.top,allowed:window===window.top,width:innerWidth,height:innerHeight};
-  let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0;
+  let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0,lastIntentAnchorScan=0;
   const manifests=new Map(),masters=new Map(),emittedOptions=new Map(),directMedia=new Map();
   const badUrl=raw=>{try{const u=new URL(raw,location.href),d=/(?:^|[\/_.-])(\d{2,4})x(\d{2,4})(?=[\/_. -]|${'$'})/i.exec(u.pathname);
     const landing=/(?:^|\/)(?:pre)?landers?(?:\/|$)/i.test(u.pathname)&&/\.(?:php|aspx|jsp|html?)$/i.test(u.pathname);
@@ -222,12 +222,12 @@ internal object BrowserMediaCapture {
     scanTextForSources(text+decoder.decode());
   }catch(e){}finally{try{if(reader)reader.releaseLock();}catch(e){}}};
   const downloadableExtension=path=>/\.(?:zip|rar|7z|tar|gz|bz2|xz|pdf|epub|apk|iso|srt|ass|vtt|mp4|mkv|webm|mov|m4v|mp3|m4a|aac|ogg|oga|opus|wav|flac|m3u8|mpd)${'$'}/i.exec(path)?.[0]?.slice(1).toLowerCase();
-  const offerDownloadLink=(anchor,explicit)=>{try{
+  const offerDownloadLink=(anchor,explicit,visibleOnly=false)=>{try{
     const url=new URL(anchor.getAttribute('href'),location.href);
     if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return false;
     const ext=downloadableExtension(url.pathname);
     if(!explicit&&!ext)return false;
-    if(adElement(anchor)||!(explicit?rect(anchor):renderedBox(anchor)))return false;
+    if(adElement(anchor)||!((explicit||visibleOnly)?rect(anchor):renderedBox(anchor)))return false;
     const mimeHint=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
     const format=mediaFormat(url.href)||(mimeHint?'audio':'file');
     const key='anchor|'+url.href,now=Date.now();
@@ -237,6 +237,28 @@ internal object BrowserMediaCapture {
     message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin:'download-link',mimeHint});
     return true;
   }catch(e){return false}};
+  // Only the top page receives automatic, bounded discovery of explicitly
+  // labelled direct links; the picker still performs the broader scan.
+  let intentAnchorScanPending=false;
+  const runIntentAnchorScan=()=>{
+    intentAnchorScanPending=false;lastIntentAnchorScan=Date.now();
+    const anchors=document.links||document.querySelectorAll('a[href]');
+    let found=0;
+    for(let i=0;i<anchors.length&&i<96&&found<12;i++){
+      const anchor=anchors[i];
+      if(anchor.tagName!=='A'||anchor.getAttribute('download')!==null)continue;
+      const rel=String(anchor.getAttribute('rel')||'').toLowerCase().split(/\s+/);
+      const labelled=[anchor.getAttribute('aria-label'),anchor.getAttribute('title'),anchor.textContent]
+        .some(text=>/^(?:baixar|baixe|download|descarregar)(?!\w)/i.test(String(text||'').trim().slice(0,80)));
+      if((labelled||rel.includes('download'))&&offerDownloadLink(anchor,false,true))found++;
+    }
+  };
+  const scheduleIntentAnchorScan=()=>{
+    if(intentAnchorScanPending)return;
+    const remaining=1500-(Date.now()-lastIntentAnchorScan);
+    if(remaining<=0)runIntentAnchorScan();
+    else {intentAnchorScanPending=true;setTimeout(runIntentAnchorScan,remaining);}
+  };
   const scanOptions=(prepareMasters=false)=>{try{
     if(!frame.known||!frame.allowed)return;
     const visible=Array.from(document.querySelectorAll('video')).filter(v=>{
@@ -320,8 +342,8 @@ internal object BrowserMediaCapture {
       Array.from(audio.querySelectorAll('source[src]')).slice(0,8).forEach(source=>
         offerAudio(source.src,source.getAttribute('type')));
     });
-    // Discover plain file links only when the user opens the picker. Do not
-    // walk page navigation, follow redirects, click links or probe files.
+    if(!prepareMasters&&parent===window)scheduleIntentAnchorScan();
+    // The picker still discovers unlabelled direct links below the fold.
     if(prepareMasters){
       const anchors=document.querySelectorAll('a[href]');
       let found=0;
