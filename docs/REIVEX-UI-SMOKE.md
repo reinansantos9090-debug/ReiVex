@@ -43,3 +43,8 @@ físico. Não substitui testes de fila de downloads, navegador com rede,
 autenticação GitHub, formulários, uso prolongado ou validação no Galaxy
 A15. Resultado aprovado só deve ser relatado quando a execução da
 revisão examinada terminar e a evidência for conferida.
+
+Para a PR da plataforma, o smoke agora roda no mesmo runner depois da
+validação e do upload arm64. Reaproveita o classpath Debug com Gradle em
+modo offline, evitando novos downloads de dependências. O workflow separado
+continua disponível para execução manual em caso de diagnóstico.

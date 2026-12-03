@@ -1,8 +1,6 @@
 name: ReiVex Android UI Smoke
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,12 +12,8 @@ concurrency:
 
 jobs:
   screenshot-smoke:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'work/reivex-plataforma'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    env:
-      ANDROID_IMAGE: system-images;android-36;google_apis;x86_64
-      AVD: reivex-ui-smoke
     steps:
       - uses: actions/checkout@v5
         with:
@@ -33,74 +27,5 @@ jobs:
           gradle-version: "8.11.1"
           cache-read-only: true
 
-      - name: Set up the Android SDK and emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -c /dev/kvm
-          # Only control access on the disposable GitHub-hosted runner.
-          printf 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"\n' |
-            sudo tee /etc/udev/rules.d/99-reivex-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          test -r /dev/kvm && test -w /dev/kvm
-
-          SDK_ROOT="${ANDROID_HOME:?Android SDK missing from GitHub runner}"
-          TOOLS="$SDK_ROOT/cmdline-tools/latest/bin"
-          # Ignore SIGPIPE from yes once the SDK manager has accepted all prompts.
-          (set +o pipefail; yes | "$TOOLS/sdkmanager" --licenses)
-          "$TOOLS/sdkmanager" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
-            "ndk;28.0.13004108" "cmake;3.22.1" "emulator" "$ANDROID_IMAGE"
-          printf 'no\n' | "$TOOLS/avdmanager" create avd --name "$AVD" --package "$ANDROID_IMAGE" --force
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
-
-      - name: Build the emulator-only debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          gradle -p android --no-daemon --no-parallel --max-workers=2 :app:assembleDebug -PreivexQaX86=true
-          python3 - <<'PY'
-          from zipfile import ZipFile
-
-          with ZipFile("android/app/build/outputs/apk/debug/app-debug.apk") as apk:
-              libs = {n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so")}
-          abis = {n.split("/")[1] for n in libs}
-          assert abis == {"x86_64"}, f"Unexpected ABI set in emulator APK: {abis}"
-          required = {"libadblock-client.so", "libreivex_fastio.so", "libffmpegkit.so"}
-          missing = required - {n.rsplit("/", 1)[1] for n in libs}
-          assert not missing, f"Missing native emulator libraries: {missing}"
-          PY
-
-      - name: Install and capture the application on Android 16
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p ui-smoke
-          git rev-parse HEAD > ui-smoke/tested-revision.txt
-          emulator -accel-check | tee ui-smoke/acceleration.txt
-          emulator -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader \
-            > ui-smoke/emulator.log 2>&1 &
-          emulator_pid=$!
-          trap 'adb logcat -b crash -d > ui-smoke/android-crashes.txt || true; adb emu kill || kill "$emulator_pid" || true' EXIT
-          timeout 3m adb wait-for-device
-          timeout 3m bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          # Keep the test offline, without accounts, site visits, real downloads or writes to GitHub.
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          adb install android/app/build/outputs/apk/debug/app-debug.apk
-          python3 -u scripts/reivex_ui_smoke.py --out ui-smoke 2>&1 | tee ui-smoke/ui-run.log
-
-      - name: Upload Android UI smoke evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ReiVex-Android-UI-Smoke-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ui-smoke/
-          if-no-files-found: ignore
-          retention-days: 7
+      - name: Test native ReiVex screens
+        uses: ./.github/actions/reivex-ui-smoke

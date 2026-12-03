@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
@@ -255,3 +255,12 @@ jobs:
           if [[ -n "${REIVEX_ANDROID_KEYSTORE_PATH:-}" ]]; then
             rm -f -- "$REIVEX_ANDROID_KEYSTORE_PATH"
           fi
+
+
+      # Reuse dependencies already resolved for the ordinary app on this runner,
+      # after arm64 artifacts have been verified and uploaded.
+      - name: Test native ReiVex screens on Android 16
+        if: ${{ success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'work/reivex-plataforma' }}
+        uses: ./.github/actions/reivex-ui-smoke
+        with:
+          offline-gradle: "true"
