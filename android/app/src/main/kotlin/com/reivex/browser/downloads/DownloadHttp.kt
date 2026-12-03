@@ -42,43 +42,7 @@ object DownloadHttp {
             connection.setRequestProperty("Accept-Encoding","identity")
             connection.setRequestProperty("User-Agent","ReiVex/Downloads")
             if(closeAfterResponse)connection.setRequestProperty("Connection","close")
-            // Preserve legitimate source-session request headers on the exact
-            // origin only. Never override transport-managed HTTP fields or
-            // forward authorization/cookies/custom headers after a redirect.
-            if(sameOrigin(origin,target))headers.forEach { (key,value) ->
-                val k=key.lowercase(java.util.Locale.ROOT)
-                val safeName=key.length in 1..64 && key.all {
-                    it.isLetterOrDigit() || it=='-'
-                }
-                if(safeName && value.length<=16384 && value.none {
-                    it=='\r'||it=='\n'
-                } && k !in setOf("host","content-length","transfer-encoding",
-                    "accept-encoding","range","if-range","connection","upgrade",
-                    "proxy-authorization","proxy-connection","te","trailer"))
-                    connection.setRequestProperty(key,value)
-            }
-            if(!sameOrigin(origin,target)) {
-                // Cookies are fetched *for this redirect target*, never
-                // forwarded from the original server. This matches Navi's
-                // per-domain CookieManager policy.
-                redirectCookieProvider?.invoke(target.toString())
-                    ?.takeIf {it.isNotBlank() && it.length<=16384 &&
-                        it.none{c->c=='\r'||c=='\n'}}
-                    ?.let{connection.setRequestProperty("Cookie",it)}
-                headers.entries.firstOrNull {it.key.equals("user-agent",true)}
-                    ?.value?.takeIf {it.length<=1024 && it.none {c->c=='\r'||c=='\n'}}
-                    ?.let {connection.setRequestProperty("User-Agent",it)}
-                headers.entries.firstOrNull {it.key.equals("referer",true)}
-                    ?.value?.let { value ->
-                        runCatching {
-                            val page=URL(value)
-                            if(page.protocol in setOf("http","https") &&
-                                !(page.protocol=="https" && target.protocol!="https"))
-                                connection.setRequestProperty("Referer",
-                                    URL(page.protocol,page.host,page.port,"/").toString())
-                        }
-                    }
-            }
+            applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty)
             // Navi's metadata discovery retries some HTML landing responses
             // with the original source as Referer. Only the original same
             // origin receives the full referer; never resend a signed query to
@@ -142,6 +106,47 @@ object DownloadHttp {
         }
         throw IOException("Limite de tentativas HTTP excedido")
     }
+    internal fun applySessionHeaders(origin: URL, target: URL, headers: Map<String,String>,
+        redirectCookieProvider: ((String)->String?)?, put: (String,String)->Unit) {
+        // Preserve legitimate source-session request headers on the exact
+        // origin only. Never override transport-managed HTTP fields or
+        // forward authorization/cookies/custom headers after a redirect.
+        if(sameOrigin(origin,target))headers.forEach { (key,value) ->
+            val k=key.lowercase(java.util.Locale.ROOT)
+            val safeName=key.length in 1..64 && key.all {
+                it.isLetterOrDigit() || it=='-'
+            }
+            if(safeName && value.length<=16384 && value.none {
+                it=='\r'||it=='\n'
+            } && k !in setOf("host","content-length","transfer-encoding",
+                "accept-encoding","range","if-range","connection","upgrade",
+                "proxy-authorization","proxy-connection","te","trailer"))
+                put(key,value)
+        }
+        if(!sameOrigin(origin,target)) {
+            // Cookies are fetched *for this redirect target*, never
+            // forwarded from the original server. This matches Navi's
+            // per-domain CookieManager policy.
+            redirectCookieProvider?.invoke(target.toString())
+                ?.takeIf {it.isNotBlank() && it.length<=16384 &&
+                    it.none{c->c=='\r'||c=='\n'}}
+                ?.let{put("Cookie",it)}
+            headers.entries.firstOrNull {it.key.equals("user-agent",true)}
+                ?.value?.takeIf {it.length<=1024 && it.none {c->c=='\r'||c=='\n'}}
+                ?.let {put("User-Agent",it)}
+            headers.entries.firstOrNull {it.key.equals("referer",true)}
+                ?.value?.let { value ->
+                    runCatching {
+                        val page=URL(value)
+                        if(page.protocol in setOf("http","https") &&
+                            !(page.protocol=="https" && target.protocol!="https"))
+                            put("Referer",
+                                URL(page.protocol,page.host,page.port,"/").toString())
+                    }
+                }
+        }
+    }
+
     /**
      * Some public media CDNs redirect an HTTPS gateway to an HTTP file.
      * Mirror download managers only for explicitly requested media; never
