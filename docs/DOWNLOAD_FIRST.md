@@ -134,6 +134,28 @@ resolução, não repete requisições POST, não oferece segmentos como mídias
 independentes e não baixa nada sem confirmação. Para um link comum, mantenha
 pressionado e escolha **Revisar download do link**.
 
+Anexos e arquivos de áudio/vídeo identificados em respostas HTTP permanecem
+na lista da página por até dez minutos, mesmo se a página não fizer outra
+requisição. O navegador dá prioridade a esses arquivos quando a lista
+atinge 96 entradas. Ao trocar de documento ou fechar o navegador, a lista
+em memória é limpa. A URL ainda pode expirar no servidor; a confirmação
+antes de adicionar à fila continua obrigatória.
+
+O navegador também lista fontes de players de áudio visíveis, mesmo antes
+de reproduzir, se a página declarar o tipo ou usar uma extensão de áudio
+reconhecida. Respostas parciais só informam o tamanho total quando o servidor
+expõe um `Content-Range` coerente; se o dado não estiver visível, o tamanho
+fica desconhecido. Fragmentos DASH/CMAF conhecidos não geram opções
+automáticas; uma ação explícita da página, como um anexo, ainda é respeitada.
+O reconhecimento de arquivos por resposta só considera respostas GET bem
+sucedidas, inclusive quando o site reutiliza a mesma requisição XHR.
+
+Para validar no Galaxy A15: abra uma página HTTPS de teste com
+`<audio controls preload="none">` e uma fonte assinada, confira a opção em
+**Downloads detectados** sem iniciar o player, revise e confirme a fila.
+Repita com um MP4 entregue por intervalos HTTP e um player adaptativo:
+verifique o tamanho reportado e que os fragmentos não ocupam a lista.
+
 Links assinados são preservados. A disponibilidade depende da resposta do
 servidor, do que o WebView consegue observar e das permissões existentes.
 Páginas comuns, acesso negado, mídia protegida por DRM e conteúdo disponível

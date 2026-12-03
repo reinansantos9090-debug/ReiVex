@@ -7,7 +7,7 @@ const source=fs.readFileSync(path.join(__dirname,'../../main/kotlin/com/reivex/b
 const script=source.split('val SCRIPT="""')[1].split('""".trimIndent()')[0].replaceAll("${'$'}",'$');
 const playlist='https://cdn.example/i/token/h.jpg';
 const body='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720\n720.jpg\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360\n360.jpg\n';
-function page(responseUrl=playlist,responseHeaders={},linkUrl=null){
+function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const messages=[],timers=[],listeners={};
   const rect=()=>({left:0,right:400,top:0,bottom:500,width:400,height:500});
   const node={nodeType:1,id:'',className:'',parentElement:null,getBoundingClientRect:rect,getAttribute:()=>null};
@@ -17,17 +17,23 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null){
     closest:()=>player,querySelectorAll:()=>[declared],querySelector:()=>declared};
   const control={...node,textContent:'720p',closest:s=>s==='button'?control:s.includes('app-player-download')?{...node,closest:()=>player}:null};
   const anchor={...node,getAttribute:k=>k==='href'?linkUrl:k==='download'?'arquivo.zip':null};
-  const doc={scripts:[],querySelectorAll:s=>s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='video'?[video]:s.includes('source')?[declared]:[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
-  const response={url:responseUrl,status:200,headers:{get:k=>responseHeaders[k]??(k==='content-type'?'image/jpeg':k==='content-length'?String(body.length):null)},clone:()=>({body:{getReader:()=>{
+  const audioSource={...node,src:fixture.audio,getAttribute:k=>k==='type'?'audio/mpeg':null};
+  const audio={...node,src:'',currentSrc:'',querySelectorAll:()=>[audioSource]};
+  const doc={scripts:[],querySelectorAll:s=>s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?[video]:s.includes('source')?[declared]:[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
+  const response={url:responseUrl,status:fixture.status??200,headers:{get:k=>responseHeaders[k]??(k==='content-type'?'image/jpeg':k==='content-length'?String(body.length):null)},clone:()=>({body:{getReader:()=>{
     let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(body)}),releaseLock(){}};
   }}})};
   const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async()=>response};
   win.top=win;win.parent=win;
-  class XHR{addEventListener(){}};XHR.prototype.open=function(){};
+  class XHR extends EventTarget {
+    open(){}
+    getResponseHeader(name){return response.headers.get(name)}
+    complete(){this.responseURL=responseUrl;this.status=response.status;this.responseType='blob';this.dispatchEvent(new Event('load'))}
+  }
   const context={window:win,document:doc,parent:win,innerWidth:400,innerHeight:800,location:{href:'https://site.example/anime'},URL,Date,Math,Number,Set,Map,TextDecoder,XMLHttpRequest:XHR,
     fetch:(...a)=>win.fetch(...a),getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),setTimeout:f=>timers.push(f),clearTimeout(){},AbortController,MutationObserver:class{observe(){}}};
   vm.runInNewContext(script,context);
-  return {messages,listeners,control,win,flush:()=>{for(const f of timers.splice(0))f()}};
+  return {messages,listeners,control,win,XHR,flush:()=>{for(const f of timers.splice(0))f()}};
 }
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
@@ -85,4 +91,67 @@ test('lists declared download anchors before clicking without turning regular pa
   for(const listener of p.listeners.DOMContentLoaded??[])listener();
   p.flush();
   assert.equal(p.messages.find(m=>m.url===url)?.origin,'download-link');
+});
+
+test('detects a signed audio source declared in a visible player before playback',()=>{
+  const url='https://cdn.example/listen?sig=a%2Bb';
+  const p=page(playlist,{},null,{audio:url});
+  p.listeners.DOMContentLoaded[0]();
+  const found=p.messages.find(m=>m.url===url);
+  assert.equal(found?.format,'audio');
+  assert.equal(found?.mimeHint,'audio/mpeg');
+});
+
+test('does not offer DASH/CMAF fragments even when the server labels them video/mp4',async()=>{
+  for(const extension of ['m4s','cmfv','cmfa']){
+    const url='https://cdn.example/1080p/chunk.'+extension+'?sig=x';
+    const p=page(url,{'content-type':'video/mp4'});
+    await p.win.fetch(url);
+    p.flush();
+    assert.equal(p.messages.some(m=>m.url===url),false,extension);
+  }
+});
+
+test('does not turn a POST response URL into a quality-labelled video candidate',async()=>{
+  const url='https://cdn.example/render/720p/file.mp4';
+  const p=page(url,{'content-type':'video/mp4'});
+  await p.win.fetch(url,{method:'POST'});
+  p.flush();
+  assert.equal(p.messages.some(m=>m.url===url),false);
+});
+
+test('an aborted GET on a reused XHR does not classify the next POST as a download',()=>{
+  const url='https://cdn.example/export?sig=x';
+  const p=page(url,{'content-type':'application/zip','content-disposition':'attachment; filename="pack.zip"'});
+  const xhr=new p.XHR();
+  xhr.open('GET',url);
+  xhr.open('POST',url);
+  xhr.complete();
+  assert.equal(p.messages.some(m=>m.url===url),false);
+  xhr.open('GET',url);
+  xhr.complete();
+  assert.equal(p.messages.find(m=>m.url===url)?.format,'file');
+});
+
+test('shows the total from a valid Content-Range, not the size of the partial response',async()=>{
+  const url='https://cdn.example/file.mp4';
+  const p=page(url,{'content-type':'video/mp4','content-range':'bytes 0-255/1048576','content-length':'256'},null,{status:206});
+  await p.win.fetch(url);
+  assert.equal(p.messages.find(m=>m.url===url&&m.origin==='response-media')?.estimatedBytes,1048576);
+});
+
+test('does not guess a partial download size from an inconsistent or unknown Content-Range',async()=>{
+  const url='https://cdn.example/file.mp4';
+  for(const range of ['bytes 0-255/*','bytes 0-255/255','bytes 400-255/1048576']){
+    const p=page(url,{'content-type':'video/mp4','content-range':range,'content-length':'256'},null,{status:206});
+    await p.win.fetch(url);
+    assert.equal(p.messages.find(m=>m.url===url&&m.origin==='response-media')?.estimatedBytes,0,range);
+  }
+});
+
+test('a typed audio track in an MP4 container remains audio in the picker',()=>{
+  const url='https://cdn.example/audio.mp4?sig=x';
+  const p=page(playlist,{},null,{audio:url});
+  p.listeners.DOMContentLoaded[0]();
+  assert.equal(p.messages.find(m=>m.url===url)?.format,'audio');
 });

@@ -107,4 +107,59 @@ class BrowserMediaOptionTest {
         assertFalse(BrowserMediaOption.eligible(signed.copy(disposition="inline")))
         assertFalse(BrowserMediaOption.eligible(audio.copy(mimeHint="image/png")))
     }
+    @Test fun acceptsTypedPlayerAudioWithoutALiteralFileExtension() {
+        val track = source("https://cdn.example/player/track?sig=a%2Bb", "", "audio")
+            .copy(origin="source-audio", mimeHint="audio/mpeg")
+        val result = BrowserMediaResults.combine(emptyList(), listOf(track)).single()
+        assertEquals(track.url, result.url)
+        assertEquals("audio", result.format)
+        assertEquals("audio/mpeg", result.mimeHint)
+        assertFalse(result.confirmedResponse)
+        assertFalse(BrowserMediaOption.eligible(track.copy(mimeHint="")))
+        assertFalse(BrowserMediaOption.eligible(track.copy(format="video")))
+    }
+
+
+    @Test fun observedFileStaysAvailableAfterSpeculativeSourcesExpire() {
+        val file = source("https://cdn.example/get?sig=x", "", "file").copy(
+            origin = "attachment", disposition = "attachment; filename=test.zip", mimeHint = "application/zip",
+        )
+        val guessed = source("https://cdn.example/test-720p.mp4", "720p")
+        val shelf = BrowserMediaShelf()
+        shelf.record(file)
+        shelf.record(guessed)
+        assertEquals(listOf(file.url), shelf.available(now = 120_000L).map { it.url })
+        shelf.clear()
+        assertTrue(shelf.available(now = 120_000L).isEmpty())
+    }
+
+    @Test fun incomingObservedFileReplacesAnOlderSpeculativeCandidateAtCapacity() {
+        val disposable = source("https://cdn.example/test-720p.mp4", "720p")
+        val first = source("https://cdn.example/first.mp3", "", "audio")
+            .copy(origin = "response-media", mimeHint = "audio/mpeg")
+        val next = first.copy(url = "https://cdn.example/next.mp3", receivedAt = 200L)
+        val shelf = BrowserMediaShelf(capacity = 2)
+        shelf.record(first)
+        shelf.record(disposable)
+        shelf.record(next)
+        assertEquals(listOf(first.url, next.url), shelf.available(now = 300L).map { it.url })
+        shelf.record(disposable.copy(receivedAt = 250L))
+        assertEquals(listOf(first.url, next.url), shelf.available(now = 300L).map { it.url })
+    }
+
+    @Test fun weakLinkDoesNotOverrideObservedMimeOrRefreshItsLifetime() {
+        val attachment = source("https://cdn.example/listen?sig=a%2Bb", "", "audio").copy(
+            origin = "response-media", mimeHint = "audio/mpeg", estimatedBytes = 4256,
+        )
+        val laterLink = attachment.copy(format = "file", origin = "download-link", mimeHint = "",
+            estimatedBytes = null, receivedAt = 500_000L)
+        val shelf = BrowserMediaShelf()
+        shelf.record(attachment)
+        shelf.record(laterLink)
+        val found = shelf.available(now = 530_000L).single()
+        assertEquals("audio", found.format)
+        assertEquals("audio/mpeg", found.mimeHint)
+        assertEquals(4256L, found.estimatedBytes)
+        assertTrue(shelf.available(now = 700_000L).isEmpty())
+    }
 }

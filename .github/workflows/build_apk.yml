@@ -262,7 +262,7 @@ jobs:
   android-ui-smoke:
     # Parallel with the arm64 build and JVM suite. Keep the same PR coverage
     # and exercise the very same checked-out revision without signing secrets.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'work/reivex-plataforma' }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'work/reivex-plataforma' || github.head_ref == 'work/reivex-captura-inteligente') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

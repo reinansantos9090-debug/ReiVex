@@ -358,7 +358,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
         var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
-        val sourceOptions=remember {ConcurrentHashMap<String,BrowserMediaOption>()}
+        val sourceOptions=remember { BrowserMediaShelf() }
         val inspectedHls=remember {mutableSetOf<String>()}
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
@@ -398,15 +398,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             // Keep the existing largest-visible-player filter to avoid ad players.
             val largest=confirmed.maxOfOrNull {it.area} ?: 0.0
             val main=confirmed.filter {it.area>=largest*0.75}
-            val visible=sourceOptions.values.filter {
-                now-it.receivedAt in 0..60000 && BrowserMediaOption.eligible(it)
-            }
+            val visible=sourceOptions.available(now)
             candidates=BrowserMediaResults.combine(main,visible)
         }
         fun discoverHls() {
             if(!discoveryRequested)return
             val generation=discoveryGeneration
-            sourceOptions.values.filter {it.masterUrl.isBlank() &&
+            sourceOptions.available().filter {it.masterUrl.isBlank() &&
                 BrowserHlsDiscovery.isProbeCandidate(it)}.sortedBy {it.url}.forEach { source ->
                 val key=source.frame+"::"+source.url
                 if(inspectedHls.size>=8 || !inspectedHls.add(key))return@forEach
@@ -420,15 +418,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val variants=withTimeoutOrNull(8_000) {
                             BrowserHlsDiscovery.inspect(source,headers)
                         }.orEmpty()
-                        if(generation==discoveryGeneration && sourceOptions.containsKey(key)) {
-                            variants.forEach { variant ->
-                                val variantKey=variant.frame+"::"+variant.url
-                                if(sourceOptions.size<96 || sourceOptions.containsKey(variantKey)) {
-                                    val previous=sourceOptions[variantKey]
-                                    sourceOptions[variantKey]=variant.copy(
-                                        estimatedBytes=previous?.estimatedBytes)
-                                }
-                            }
+                        if(generation==discoveryGeneration && sourceOptions.contains(source)) {
+                            variants.forEach(sourceOptions::record)
                             updateCandidates()
                         }
                     } catch(c:CancellationException) {throw c}
@@ -462,18 +453,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     },
                     onOption = { item ->
-                        val key=item.frame+"::"+item.url
-                        val previous=sourceOptions[key]
-                        // A later scan without metadata must not erase a known resolution.
-                        if(sourceOptions.size<96 || previous!=null)sourceOptions[key]=item.copy(
-                            quality=if(item.quality=="Qualidade não informada" && previous!=null)
-                                previous.quality else item.quality,
-                            masterUrl=item.masterUrl.ifBlank {previous?.masterUrl.orEmpty()},
-                            estimatedBytes=item.estimatedBytes ?: previous?.estimatedBytes,
-                            disposition=item.disposition.ifBlank {previous?.disposition.orEmpty()},
-                            origin=previous?.origin?.takeIf { it in setOf("attachment","response-media") &&
-                                item.origin !in setOf("attachment","response-media") } ?: item.origin,
-                        )
+                        sourceOptions.record(item)
                         discoverHls()
                         if(showMedia)updateCandidates()
                     },
@@ -559,6 +539,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(!tab.home)address=url
                         if (BrowserAdBlock.host(tab.url) != BrowserAdBlock.host(url)) tab.favicon = null
                         tab.url=url;observed.clear();sourceOptions.clear();mediaRequests.clear();error=""
+                        showMedia=false;candidates=emptyList()
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         if (view.url == url) committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
@@ -763,7 +744,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             browser.onPause();browser.stopLoading()
             (browser.parent as? android.view.ViewGroup)?.removeView(browser)
             browser.destroy();web=null
-            mediaRequests.clear();pendingOffer=null
+            mediaRequests.clear();sourceOptions.clear();pendingOffer=null
         }}
         fun confirmSiteDownload(request: SiteDownloadRequest) {
             fun current(): Boolean = request.consent.stillOnPage(
@@ -777,7 +758,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     if (!current()) return@launch
                     val source = request.source
                     // Prefer variants the normal WebView already saw; no extra request for these.
-                    val captured = sourceOptions.values.firstOrNull {
+                    val captured = sourceOptions.available().firstOrNull {
                         it.frame == source.frame && it.masterUrl == source.url && it.quality == source.quality
                     }
                     val selected = captured ?: run {
@@ -1428,7 +1409,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null && !item.confirmedResponse && item.format!="file" &&
+                                if(item.capture==null && !item.confirmedResponse && item.format !in setOf("file", "audio") &&
                                     DownloadSourceSelection.clearlyPage(item.url)) {
                                     // Follow the page inside the authorized WebView,
                                     // then rediscover the actual media used by the player.
@@ -1454,6 +1435,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val sourceLabel=when {
                                     item.capture!=null -> "Player confirmado"
                                     item.confirmedResponse -> "Identificado na resposta"
+                                    item.format=="audio" -> "Fonte de áudio"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                     mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
                                         "Página intermediária"
