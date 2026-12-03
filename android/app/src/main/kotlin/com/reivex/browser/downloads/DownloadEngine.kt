@@ -72,6 +72,7 @@ class DownloadEngine(private val context: Context) {
         var phase=DownloadFailureMessage.Phase.DESTINATION
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
+            val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
             val target=DownloadTransferFile(context,store,id)
             target.prepare()
             val file=store.partial(id) // Only used for previously started legacy transfers.
@@ -100,7 +101,7 @@ class DownloadEngine(private val context: Context) {
             if(!isDownloading(id)) return
             if(hls) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target)) {
+                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -157,7 +158,7 @@ class DownloadEngine(private val context: Context) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 connection.disconnect(); connection=null
                 restart(id,target); store.mutate(id){it.put("hls",true)}
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target)) verifyAndSave(id,target)
+                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer)) verifyAndSave(id,target)
                 return
             }
             if(contentType.contains("dash+xml",true)) {
@@ -226,7 +227,7 @@ class DownloadEngine(private val context: Context) {
                 newValidator?.startsWith("\"")==true && connection.getHeaderField("Accept-Ranges").equals("bytes",true)) {
                 connection.disconnect(); connection=null
                 try {
-                    if(DownloadRanges.receive(context,store,id,secret.getString("url"),requestHeaders,target,resume,total,newValidator,connections,limiter)) verifyAndSave(id,target)
+                    if(DownloadRanges.receive(context,store,id,secret.getString("url"),requestHeaders,target,resume,total,newValidator,connections,pacer)) verifyAndSave(id,target)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) {throw rejected}
                 catch(_: DownloadRanges.Paused) { return }
@@ -246,9 +247,9 @@ class DownloadEngine(private val context: Context) {
                             checkedAt=controlNow
                             if(!isDownloading(id)) { output.sync(); store.mutate(id) { it.put("bytes",count) }; return }
                         }
-                        val read=input.read(buffer, 0, limiter.readSize(buffer.size))
+                        val read=input.read(buffer, 0, pacer.readSize(buffer.size))
                         if(read<0) break
-                        limiter.consume(read)
+                        pacer.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
@@ -355,8 +356,8 @@ class DownloadEngine(private val context: Context) {
             }
         } finally { connection?.disconnect() }
     }
-    private suspend fun receiveHls(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile): Boolean = try {
-        DownloadHls(context,store).receive(id,url,headers,target,limiter)
+    private suspend fun receiveHls(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, pacer: DownloadChunkPacer): Boolean = try {
+        DownloadHls(context,store).receive(id,url,headers,target,pacer)
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"

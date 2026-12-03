@@ -178,6 +178,7 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var parallel by remember { mutableIntStateOf(2) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -214,6 +215,43 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
         }) { Text("Remover") } },
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
+    rateTarget?.let { item ->
+        var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
+        AlertDialog(
+            onDismissRequest = { rateTarget = null },
+            title = { Text("Limite deste download") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text("Vale a partir da próxima transferência HTTP ou HLS. O limite global continua valendo. Não se aplica a DASH.")
+                    downloadableItemRates.forEach { value ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { rate = value }) {
+                            RadioButton(selected = rate == value, onClick = null)
+                            Text(if (value == 0) "Sem limite individual" else "$value KiB/s")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rateTarget = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                store.setIndividualRate(item.id, rate)
+                                DownloadSnapshots.refresh(context)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "Não foi possível alterar o limite. Pause o download e tente novamente."
+                        }
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { rateTarget = null }) { Text("Cancelar") } },
+        )
+    }
     fun updateEarliest(item: DownloadItem, at: Long) {
         scope.launch {
             try {
@@ -438,6 +476,10 @@ initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList()) {
                                     text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
                                     onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
                                 )
+                            }
+                            if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
+                                DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
+                                    onClick = { menu = false; rateTarget = item })
                             }
                             if(item.state in DownloadState.pending && item.state!="SAVING") DropdownMenuItem(text={Text("Pausar")},leadingIcon={Icon(Icons.Filled.Pause,null)},onClick={menu=false;action(item,"pause")})
                             if(item.state in setOf("PAUSED","ERROR")) DropdownMenuItem(text={Text("Retomar")},leadingIcon={Icon(Icons.Filled.PlayArrow,null)},onClick={menu=false;action(item,"resume")})

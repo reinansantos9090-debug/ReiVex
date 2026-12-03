@@ -7,7 +7,7 @@ import java.io.RandomAccessFile
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
-    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadGlobalLimiter): Boolean = coroutineScope {
+    suspend fun receive(context: android.content.Context,store: DownloadStore,id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,start: Long,total: Long,validator: String,connections: Int, limiter: DownloadChunkPacer): Boolean = coroutineScope {
         var position=start
         target.open().use { out ->
             out.setLength(start);out.seek(start)

@@ -16,6 +16,7 @@ a mesma assinatura confiável ou um aparelho/perfil de teste com os dados do cen
 | P0 | Baixar fonte comum, fonte com Range e fonte HLS autorizada | Bytes/nomes corretos, hashes válidos quando informados, fila não duplica |
 | P0 | Pausar, retomar, cancelar, reiniciar app, desligar Wi-Fi | Estado correto e sem arquivo órfão; retomada real só quando o servidor permite |
 | P0 | Fila simultânea, prioridade, início agendado, limite global | Taxa comparável ao APK-base sem limite; limites e ordem aplicados quando ativos |
+| P0 | Limitar um item HTTP/HLS e deixar outro sem limite individual | Taxa controlada somente no item escolhido, respeitando também o limite global; pausar e retomar mantém a seleção |
 | P0 | Salvar numa pasta SAF, reiniciar aparelho e revogar acesso | Permissão persistente funciona; revogação é tratada sem perda silenciosa |
 | P0 | Compartilhar e abrir arquivo concluído, remover registro | Somente o URI autorizado é entregue ao app destinatário; remoção não apaga o arquivo |
 | P0 | Enviar download pelo navegador | Confirmação aparece, a fila recebe um item, retornar à aba não perde a sessão |

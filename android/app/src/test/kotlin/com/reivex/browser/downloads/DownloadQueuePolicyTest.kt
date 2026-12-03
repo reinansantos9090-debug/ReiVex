@@ -22,6 +22,26 @@ class DownloadQueuePolicyTest {
         assertEquals(863L, limiter.reserve(65536)!!.finishMillis)
     }
 
+    @Test fun optInPacerKeepsOneClockPerFileAndUsesOnlyTheStricterDelay() {
+        var ms = 100L
+        val clock = { ms }
+        val global = DownloadGlobalLimiter(clock)
+        assertSame(global, downloadPacer(global, 0, clock))
+        global.setLimit(1024L * 1024L)
+        val first = downloadPacer(global, 256, clock) as DownloadCombinedPacer
+        val second = downloadPacer(global, 512, clock) as DownloadCombinedPacer
+        assertEquals(64 * 1024, first.readSize(256 * 1024))
+        val firstChunk = first.reserve(65536)
+        val secondChunk = second.reserve(65536)
+        assertEquals(250L, first.remaining(firstChunk))
+        assertEquals(126L, second.remaining(secondChunk))
+        assertEquals(500L, first.remaining(first.reserve(65536)))
+        ms = 200L
+        global.setLimit(0)
+        assertEquals(150L, first.remaining(firstChunk))
+        assertEquals(25L, second.remaining(secondChunk))
+    }
+
     @Test fun startMustWaitForBothUserScheduleAndServerRetry() {
         assertTrue(downloadEligible(0, 0, 99))
         assertFalse(downloadEligible(100, 50, 99))

@@ -249,6 +249,14 @@ class DownloadStore(context: Context) {
         }
     }
 
+    internal fun setIndividualRate(id: String, rateKiB: Int) {
+        require(rateKiB in downloadableItemRates)
+        mutate(id) {
+            require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
+            if (rateKiB == 0) it.remove(DOWNLOAD_ITEM_RATE) else it.put(DOWNLOAD_ITEM_RATE, rateKiB)
+        }
+    }
+
     fun control(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")

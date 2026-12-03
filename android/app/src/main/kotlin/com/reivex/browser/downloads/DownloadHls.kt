@@ -97,7 +97,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             return Playlist(segments,init,duration,initSpan)
         }
     }
-    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, limiter: DownloadGlobalLimiter): Boolean {
+    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, limiter: DownloadChunkPacer): Boolean {
         suspend fun fetch(link: String,max: Int,span:ByteSpan?=null): ByteArray =
             withContext(Dispatchers.IO) {
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
