@@ -53,12 +53,13 @@ internal data class BrowserMediaOption(
                 value.frame.length in 1..100 &&
                 media.rawUserInfo == null &&
                 value.format in setOf("hls", "video", "dash", "audio", "file") &&
-                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "download-link") &&
+                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "download-link", "source-audio") &&
                 (value.format != "file" || value.origin in setOf("attachment", "download-link")) &&
+                (value.origin != "source-audio" || value.format == "audio") &&
                 (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
                 (value.origin != "response-media" || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
-                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "download-link") ||
+                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "download-link", "source-audio") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
                         (value.mimeHint.startsWith("video/") ||

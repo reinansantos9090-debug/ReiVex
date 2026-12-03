@@ -107,4 +107,16 @@ class BrowserMediaOptionTest {
         assertFalse(BrowserMediaOption.eligible(signed.copy(disposition="inline")))
         assertFalse(BrowserMediaOption.eligible(audio.copy(mimeHint="image/png")))
     }
+    @Test fun acceptsTypedPlayerAudioWithoutALiteralFileExtension() {
+        val track = source("https://cdn.example/player/track?sig=a%2Bb", "", "audio")
+            .copy(origin="source-audio", mimeHint="audio/mpeg")
+        val result = BrowserMediaResults.combine(emptyList(), listOf(track)).single()
+        assertEquals(track.url, result.url)
+        assertEquals("audio", result.format)
+        assertEquals("audio/mpeg", result.mimeHint)
+        assertFalse(result.confirmedResponse)
+        assertFalse(BrowserMediaOption.eligible(track.copy(mimeHint="")))
+        assertFalse(BrowserMediaOption.eligible(track.copy(format="video")))
+    }
+
 }

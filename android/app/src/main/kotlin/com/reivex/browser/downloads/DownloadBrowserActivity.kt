@@ -1428,7 +1428,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             enabled=supported,
                             onClick={
                                 showMedia=false
-                                if(item.capture==null && !item.confirmedResponse && item.format!="file" &&
+                                if(item.capture==null && !item.confirmedResponse && item.format !in setOf("file", "audio") &&
                                     DownloadSourceSelection.clearlyPage(item.url)) {
                                     // Follow the page inside the authorized WebView,
                                     // then rediscover the actual media used by the player.
@@ -1454,6 +1454,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val sourceLabel=when {
                                     item.capture!=null -> "Player confirmado"
                                     item.confirmedResponse -> "Identificado na resposta"
+                                    item.format=="audio" -> "Fonte de áudio"
                                     mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                     mediaKind==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ->
                                         "Página intermediária"
