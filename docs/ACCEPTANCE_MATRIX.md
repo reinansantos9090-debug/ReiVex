@@ -22,7 +22,7 @@ que for entregue. O roteiro no dispositivo não é pré-requisito para continuar
 | 16 | Notificações Android | Canais e escolhas por módulo onde existem eventos reais. Entrega em segundo plano depende de permissão, Android e bateria. |
 | 17 | Dashboard real | Contagens locais/atualizações, leitura pública GitHub sob demanda com cache datado. Sem métricas inventadas. |
 | 18 | Configurações persistentes | Opções de downloads, navegador, painel e atalhos em armazenamento local. |
-| 19 | Backup e restauração | Projetos, origens de favoritos normais e layout do painel em fluxos separados. Sem credenciais, histórico privado ou preferências sensíveis. |
+| 19 | Backup e restauração | Projetos, origens de favoritos normais e layout e atalhos do painel em fluxos separados. Sem credenciais, histórico privado ou preferências sensíveis. |
 | 20 | Pesquisa global | Busca local; diálogo separado para pesquisa pública GitHub sem enviar o texto usado localmente. |
 | 21 | Desempenho | Dados e chamadas limitados, sem alterar o padrão do motor. Não há benchmark no A15 executado pelo CI. |
 | 22 | Dados locais preservados | Sem recriar a fila; migração SQLite explícita. APK de assinatura temporária não é caminho de migração de produção. |

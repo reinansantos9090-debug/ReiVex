@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.dashboard.DashboardShortcut
 import com.reivex.browser.dashboard.DashboardCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +76,7 @@ fun DashboardSettingsBackupScreen(onBack: () -> Unit) {
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) runWork {
             withContext(Dispatchers.IO) {
-                val bytes = DashboardSettingsBackup.encode(prefs.read())
+                val bytes = DashboardSettingsBackup.encode(prefs.snapshot())
                 resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No output stream")
             }
             "Organização do painel salva."
@@ -84,7 +85,7 @@ fun DashboardSettingsBackupScreen(onBack: () -> Unit) {
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) runWork {
             preview = withContext(Dispatchers.IO) {
-                val decoded = resolver.openInputStream(uri)?.use(DashboardSettingsBackup::decode)
+                val decoded = resolver.openInputStream(uri)?.use(DashboardSettingsBackup::decodeSettings)
                     ?: error("No input stream")
                 prefs.preview(decoded)
             }
@@ -103,7 +104,7 @@ fun DashboardSettingsBackupScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Guarde a ordem dos cartões do painel e quais estão ocultos em um arquivo JSON.")
+            Text("Guarde a ordem dos cartões, quais estão ocultos e os atalhos visíveis em um arquivo JSON.")
             Text("Não inclui outras configurações, dados dos cartões, contas, permissões nem histórico.")
             Button(
                 onClick = { saveBackup.launch("reivex-organizacao-painel.json") },
@@ -119,7 +120,7 @@ fun DashboardSettingsBackupScreen(onBack: () -> Unit) {
     }
 
     preview?.let { proposal ->
-        val changed = proposal.current != proposal.result
+        val changed = proposal.changed
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text("Prévia da organização") },
@@ -127,13 +128,19 @@ fun DashboardSettingsBackupScreen(onBack: () -> Unit) {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (changed) "Isso substituirá a ordem e a visibilidade dos cartões abaixo."
+                        if (changed) "Isso aplicará a organização abaixo. Revise antes de restaurar."
                         else "O arquivo já corresponde à organização atual.",
                     )
                     proposal.result.order.forEachIndexed { index, card ->
                         val visibility = if (proposal.result.isVisible(card)) "visível" else "oculto"
                         Text("${index + 1}. ${card.backupLabel()}: $visibility")
                     }
+                    val shortcuts = proposal.resultShortcuts
+                    Text(when {
+                        shortcuts == null -> "Atalhos atuais serão mantidos (arquivo antigo)."
+                        shortcuts.isEmpty() -> "Nenhum atalho visível."
+                        else -> "Atalhos visíveis: " + shortcuts.joinToString { it.backupLabel() }
+                    })
                 }
             },
             confirmButton = {
@@ -158,4 +165,14 @@ private fun DashboardCard.backupLabel(): String = when (this) {
     DashboardCard.ACTIVITY -> "Atividade"
     DashboardCard.UPDATES -> "Acompanhamento"
     DashboardCard.GITHUB_COUNTS -> "GitHub"
+}
+
+private fun DashboardShortcut.backupLabel(): String = when (this) {
+    DashboardShortcut.DOWNLOADS -> "Downloads"
+    DashboardShortcut.BROWSER -> "Navegador"
+    DashboardShortcut.PROJECTS -> "Projetos"
+    DashboardShortcut.GITHUB -> "GitHub"
+    DashboardShortcut.ACTIVITY -> "Atividades"
+    DashboardShortcut.UPDATES -> "Atualizações"
+    DashboardShortcut.SETTINGS -> "Configurações"
 }

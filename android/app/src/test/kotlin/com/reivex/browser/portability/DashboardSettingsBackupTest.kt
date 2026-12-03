@@ -2,6 +2,7 @@ package com.reivex.browser.portability
 
 import android.util.JsonWriter
 import com.reivex.browser.dashboard.DashboardCard
+import com.reivex.browser.dashboard.DashboardShortcut
 import com.reivex.browser.dashboard.DashboardLayout
 import java.io.StringWriter
 import org.junit.Assert.assertEquals
@@ -21,13 +22,27 @@ class DashboardSettingsBackupTest {
         assertEquals(saved, DashboardSettingsBackup.applyTo(defaults, saved))
     }
 
+    @Test fun versionTwoRestoresOnlyBuiltInShortcutsAndDistinguishesEmptyFromAbsent() {
+        val saved = DashboardPortableSettings(defaults, listOf(DashboardShortcut.BROWSER, DashboardShortcut.GITHUB))
+        assertEquals(saved, DashboardSettingsBackup.decodeSettings(DashboardSettingsBackup.encode(saved).inputStream()))
+        val hidden = DashboardPortableSettings(defaults, emptyList())
+        assertEquals(hidden, DashboardSettingsBackup.decodeSettings(DashboardSettingsBackup.encode(hidden).inputStream()))
+        assertEquals(null, DashboardSettingsBackup.decodeSettings(DashboardSettingsBackup.encode(defaults).inputStream()).shortcuts)
+        assertReason(PortableBackupException.Reason.FORMAT) {
+            DashboardSettingsBackup.decodeSettings(envelope(
+                """{"order":["downloads","projects","activity","updates","github_counts"],"hidden":[],"shortcuts":["password"]}""",
+                version = 2,
+            ).byteInputStream())
+        }
+    }
+
     @Test fun rejectsWrongFormatVersionChecksumSizeAndUnexpectedSettings() {
         val saved = DashboardSettingsBackup.encode(defaults).toString(Charsets.UTF_8)
         assertReason(PortableBackupException.Reason.CHECKSUM) {
             DashboardSettingsBackup.decode(saved.replace("github_counts", "github_countx").byteInputStream())
         }
         assertReason(PortableBackupException.Reason.VERSION) {
-            DashboardSettingsBackup.decode(saved.replace("\"version\":1", "\"version\":2").byteInputStream())
+            DashboardSettingsBackup.decode(saved.replace("\"version\":1", "\"version\":99").byteInputStream())
         }
         assertReason(PortableBackupException.Reason.SIZE) {
             DashboardSettingsBackup.decode(ByteArray(DashboardSettingsBackup.MAX_BYTES + 1).inputStream())
@@ -57,10 +72,10 @@ class DashboardSettingsBackupTest {
         }
     }
 
-    private fun envelope(layout: String): String {
+    private fun envelope(layout: String, version: Long = 1): String {
         val out = StringWriter()
         JsonWriter(out).use {
-            it.beginObject().name("format").value("reivex-dashboard-layout").name("version").value(1)
+            it.beginObject().name("format").value("reivex-dashboard-layout").name("version").value(version)
                 .name("sha256").value(sha256(layout.toByteArray(Charsets.UTF_8))).name("layout").value(layout).endObject()
         }
         return out.toString()

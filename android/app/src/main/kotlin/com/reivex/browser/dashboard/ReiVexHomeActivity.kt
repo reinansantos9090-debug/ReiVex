@@ -275,13 +275,10 @@ private fun Dashboard(showInspector: Boolean, go: (Destination) -> Unit) {
         layout = next
         prefs.save(next)
     }
-    val shortcutsPrefs = remember(context) { context.getSharedPreferences("reivex_dashboard_shortcuts", 0) }
-    var shortcuts by remember(shortcutsPrefs) {
-        mutableStateOf(DashboardShortcuts.decode(shortcutsPrefs.getString("visible", null)))
-    }
+    var shortcuts by remember(prefs) { mutableStateOf(prefs.readShortcuts()) }
     fun updateShortcuts(next: DashboardShortcuts) {
         shortcuts = next
-        shortcutsPrefs.edit().putString("visible", next.encode()).apply()
+        prefs.saveShortcuts(next)
     }
     var selected by rememberSaveable { mutableStateOf<DashboardCard?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }

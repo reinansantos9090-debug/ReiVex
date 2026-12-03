@@ -28,7 +28,7 @@ a mesma assinatura confiável ou um aparelho/perfil de teste com os dados do cen
 | P1 | Vincular uma issue pública a um projeto ativo duas vezes | Um único link local, visível offline, removível sem alterar o GitHub |
 | P1 | Releases públicas, notificação permitida/negada, erro de rede | Cache sinalizado, atualização identificada, nenhuma instalação automática |
 | P2 | Projetos, tarefas/anotações e busca global sem rede | Dados locais acessíveis, links abrem no lugar correto |
-| P2 | Backup válido, inválido e restauração com conflitos | Prévia antes de gravar; confirmação e integridade verificadas; sem tokens no arquivo |
+| P2 | Backup válido, inválido e restauração com conflitos | Prévia antes de gravar; v1 preserva atalhos, v2 restaura a seleção; sem tokens no arquivo |
 
 Compare desempenho com o mesmo conjunto de URLs, servidor, dispositivo e rede.
 Registre tempo até primeiro byte, taxa média, tempo final e se a interface

@@ -4,6 +4,7 @@ import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
 import com.reivex.browser.dashboard.DashboardCard
+import com.reivex.browser.dashboard.DashboardShortcut
 import com.reivex.browser.dashboard.DashboardLayout
 import com.reivex.browser.portability.PortableBackupException.Reason
 import java.io.ByteArrayOutputStream
@@ -14,10 +15,15 @@ import java.io.StringWriter
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
-/** Only the explicitly named layout preference leaves the device. */
+internal data class DashboardPortableSettings(
+    val layout: DashboardLayout,
+    // Null means a v1 file; empty means all shortcuts are intentionally hidden.
+    val shortcuts: List<DashboardShortcut>? = null,
+)
+
+/** Only allowlisted, built-in dashboard preferences leave the device. */
 internal object DashboardSettingsBackup {
     private const val FORMAT = "reivex-dashboard-layout"
-    private const val VERSION = "1"
     internal const val MAX_BYTES = 4096
 
     // Keep v1 stable if future dashboard cards are added; a later format can opt them in.
@@ -27,7 +33,20 @@ internal object DashboardSettingsBackup {
     )
     private val cardIds = cardsV1.associateBy(DashboardCard::id)
 
-    fun encode(layout: DashboardLayout): ByteArray {
+    private val shortcutIdsV2 = setOf(
+        DashboardShortcut.DOWNLOADS, DashboardShortcut.BROWSER, DashboardShortcut.PROJECTS,
+        DashboardShortcut.GITHUB, DashboardShortcut.ACTIVITY, DashboardShortcut.UPDATES,
+        DashboardShortcut.SETTINGS,
+    ).associateBy(DashboardShortcut::id)
+
+    fun encode(layout: DashboardLayout): ByteArray = encode(DashboardPortableSettings(layout))
+
+    fun encode(settings: DashboardPortableSettings): ByteArray {
+        val layout = settings.layout
+        val shortcuts = settings.shortcuts
+        requirePortable(shortcuts == null || (shortcuts.distinct().size == shortcuts.size &&
+            shortcuts.all { it.id in shortcutIdsV2 }))
+
         val order = layout.order.filter(cardsV1::contains)
         val hidden = order.filter(layout.hidden::contains)
         validate(order, hidden)
@@ -36,16 +55,24 @@ internal object DashboardSettingsBackup {
             order.forEach { value(it.id) }
             endArray().name("hidden").beginArray()
             hidden.forEach { value(it.id) }
-            endArray().endObject()
+            endArray()
+            if (shortcuts != null) {
+                name("shortcuts").beginArray()
+                shortcuts.forEach { value(it.id) }
+                endArray()
+            }
+            endObject()
         }
         return writeJson {
-            beginObject().name("format").value(FORMAT).name("version").value(VERSION.toLong())
+            beginObject().name("format").value(FORMAT).name("version").value(if (shortcuts == null) 1L else 2L)
                 .name("sha256").value(sha256(payload.toByteArray(Charsets.UTF_8)))
                 .name("layout").value(payload).endObject()
         }.toByteArray(Charsets.UTF_8).also { requirePortable(it.size <= MAX_BYTES, Reason.SIZE) }
     }
 
-    fun decode(input: InputStream): DashboardLayout {
+    fun decode(input: InputStream): DashboardLayout = decodeSettings(input).layout
+
+    fun decodeSettings(input: InputStream): DashboardPortableSettings {
         val bytes = readLimited(input)
         return try {
             val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -64,31 +91,37 @@ internal object DashboardSettingsBackup {
                 fields
             }
             requirePortable(envelope["format"] == FORMAT)
-            requirePortable(envelope["version"] == VERSION, Reason.VERSION)
+            val version = envelope["version"]
+            requirePortable(version == "1" || version == "2", Reason.VERSION)
             val payload = checkNotNull(envelope["layout"])
             requirePortable(envelope["sha256"] == sha256(payload.toByteArray(Charsets.UTF_8)), Reason.CHECKSUM)
             JsonReader(StringReader(payload)).use { reader ->
                 reader.beginObject()
-                val layout = mutableMapOf<String, List<DashboardCard>>()
+                val expected = if (version == "2") setOf("order", "hidden", "shortcuts") else setOf("order", "hidden")
+                val fields = mutableMapOf<String, List<String>>()
                 while (reader.hasNext()) {
                     val key = reader.nextName()
-                    requirePortable(key in setOf("order", "hidden") && key !in layout)
+                    requirePortable(key in expected && key !in fields)
+                    val choices = if (key == "shortcuts") shortcutIdsV2.keys else cardIds.keys
                     reader.beginArray()
-                    val cards = mutableListOf<DashboardCard>()
+                    val ids = mutableListOf<String>()
                     while (reader.hasNext()) {
-                        requirePortable(cards.size < cardsV1.size, Reason.SIZE)
+                        requirePortable(ids.size < choices.size, Reason.SIZE)
                         requirePortable(reader.peek() == JsonToken.STRING)
-                        cards += cardIds[reader.nextString()] ?: throw PortableBackupException(Reason.FORMAT)
+                        val id = reader.nextString()
+                        requirePortable(id in choices && id !in ids)
+                        ids += id
                     }
                     reader.endArray()
-                    layout[key] = cards
+                    fields[key] = ids
                 }
                 reader.endObject()
-                requirePortable(reader.peek() == JsonToken.END_DOCUMENT && layout.size == 2)
-                val order = layout.getValue("order")
-                val hidden = layout.getValue("hidden")
+                requirePortable(reader.peek() == JsonToken.END_DOCUMENT && fields.keys == expected)
+                val order = fields.getValue("order").map(cardIds::getValue)
+                val hidden = fields.getValue("hidden").map(cardIds::getValue)
                 validate(order, hidden)
-                DashboardLayout(order, hidden.toSet())
+                DashboardPortableSettings(DashboardLayout(order, hidden.toSet()),
+                    fields["shortcuts"]?.map(shortcutIdsV2::getValue))
             }
         } catch (e: PortableBackupException) {
             throw e
