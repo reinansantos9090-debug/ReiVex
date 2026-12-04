@@ -221,8 +221,17 @@ jobs:
           echo "$badging" | grep -Fq "application-label:'ReiVex'"
           grep -Fq 'android:name="com.reivex.browser.downloads.DownloadBrowserActivity"' android/app/src/main/AndroidManifest.xml
           grep -Fq 'android:label="@string/app_name"' android/app/src/main/AndroidManifest.xml
-          bash scripts/verify_reivex_identity.sh
-          grep -Fq "launchable-activity: name='com.reivex.browser.dashboard.ReiVexHomeActivity'" <<< "$badging"
+          # aapt2 badging omits launcher activity-alias entries. Verify the
+          # real launcher targets and enabled states from the APK's manifest.
+          apkanalyzer="$(command -v apkanalyzer || true)"
+          if [[ -z "$apkanalyzer" ]]; then
+            apkanalyzer="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f -print -quit)"
+          fi
+          test -x "$apkanalyzer"
+          packaged_manifest="$(mktemp)"
+          trap 'rm -f "$packaged_manifest"' EXIT
+          "$apkanalyzer" manifest print "$apk" > "$packaged_manifest"
+          bash scripts/verify_reivex_identity.sh "$packaged_manifest"
           if [[ "$REIVEX_APK_MODE" == "release" ]]; then
             signer="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
             actual="$(printf '%s\n' "$signer" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]')"

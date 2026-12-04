@@ -15,8 +15,11 @@ internal fun isDownloadSubtitle(name: String): Boolean =
     name.substringBefore('?').substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in setOf("srt", "vtt", "ass", "ssa", "ttml")
 
 internal fun advancedDownloadPublicDirectory(name: String, prefs: DownloadAdvancedPreferences): String =
-    if (isDownloadSubtitle(name) && prefs.enabled(AdvancedDownloadFlag.SUBTITLE_VIDEO_FOLDER)) "Download/ReiVex/Vídeos/"
-    else "Download/ReiVex/"
+    when {
+        isDownloadSubtitle(name) && prefs.enabled(AdvancedDownloadFlag.SUBTITLE_VIDEO_FOLDER) -> "Download/ReiVex/Vídeos/"
+        prefs.enabled(AdvancedDownloadFlag.CATEGORY_FOLDERS) -> "Download/ReiVex/${DownloadCategory.from("", name).label}/"
+        else -> "Download/ReiVex/"
+    }
 
 internal object DownloadAdvancedCleanup {
     private fun directory(context: Context) = File(context.cacheDir, "deferred-media-cleanup")

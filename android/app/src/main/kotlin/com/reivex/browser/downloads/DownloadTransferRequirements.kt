@@ -1,8 +1,11 @@
 package com.reivex.browser.downloads
 
+internal const val DOWNLOAD_WIFI_TRANSPORT_ONLY = "downloads.wifi_transport_only"
+
 internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
 
 internal enum class DownloadRequirement(val message: String) {
+    WIFI("Aguardando conexão Wi-Fi"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
 }
@@ -10,7 +13,9 @@ internal enum class DownloadRequirement(val message: String) {
 /** Both preferences are opt-in and do not infer a connection type from network cost. */
 internal fun blockedDownloadRequirement(
     unmeteredOnly: Boolean, unmetered: Boolean, chargingOnly: Boolean, charging: Boolean,
+    wifiOnly: Boolean = false, wifi: Boolean = false,
 ): DownloadRequirement? = when {
+    wifiOnly && !wifi -> DownloadRequirement.WIFI
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
     else -> null

@@ -6,6 +6,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import com.reivex.browser.downloads.CopiedLinkAction
+import com.reivex.browser.downloads.copiedLinkAction
+import com.reivex.browser.downloads.smartBrowserIntent
+import com.reivex.browser.downloads.smartEditorIntent
+import com.reivex.browser.downloads.queueCopiedFile
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
@@ -49,6 +59,7 @@ import com.reivex.browser.downloads.DownloadIntegrityScreen
 import com.reivex.browser.downloads.DownloadLinkCheckScreen
 import com.reivex.browser.portability.BrowserFavoritesBackupScreen
 import com.reivex.browser.downloads.TransferCenterScreen
+import com.reivex.browser.ui.theme.ReiVexApplyLightSystemBars
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.components.ReiVexPageTransition
@@ -58,6 +69,7 @@ class ReiVexHomeActivity : ComponentActivity() {
     private val smartClipboard by lazy { SmartDownloadClipboard(applicationContext) }
     private var copiedDownload by mutableStateOf<String?>(null)
     private var clipboardShortcut by mutableIntStateOf(0)
+    private var copiedLinkAction by mutableStateOf(CopiedLinkAction.REVIEW)
 
     private var listeningForCopy = false
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener { updateCopiedDownload() }
@@ -68,8 +80,16 @@ class ReiVexHomeActivity : ComponentActivity() {
     }
 
     private fun updateCopiedDownload() {
-        copiedDownload = smartClipboard.suggestion(hasFocus = hasWindowFocus())
-        copiedDownload?.let { SmartDownloadNotifications.offer(this, it) }
+        val link = smartClipboard.suggestion(hasFocus = hasWindowFocus())
+        val newLink = link != null && copiedDownload != link
+        copiedLinkAction = link?.let(::chooseCopiedLinkAction) ?: CopiedLinkAction.REVIEW
+        copiedDownload = link
+        if (link != null) {
+            if (newLink && smartClipboard.vibrates()) {
+                window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+            SmartDownloadNotifications.offer(this, link)
+        }
     }
 
     private fun smartDownloadSettingsChanged() {
@@ -101,13 +121,32 @@ class ReiVexHomeActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun chooseCopiedLinkAction(url: String): CopiedLinkAction =
+        copiedLinkAction(url, smartClipboard.opensBrowser(), smartClipboard.skipsEditor())
+
     private fun handleCopiedDownload(openEditor: Boolean) {
         val url = copiedDownload ?: return
         smartClipboard.handled(url)
         SmartDownloadNotifications.clearOffer(this)
         copiedDownload = null
-        if (openEditor) {
-            startReiVexPane(this, Intent(this, DownloadsActivity::class.java).putExtra("downloadUrl", url))
+        if (!openEditor) return
+        when (chooseCopiedLinkAction(url)) {
+            CopiedLinkAction.BROWSER -> startReiVexPane(this, smartBrowserIntent(this, url))
+            CopiedLinkAction.REVIEW -> startReiVexPane(this, smartEditorIntent(this, url))
+            CopiedLinkAction.QUEUE -> lifecycleScope.launch {
+                val added = try {
+                    queueCopiedFile(this@ReiVexHomeActivity, url)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (!hasWindowFocus() || isFinishing) return@launch
+                if (!added) startReiVexPane(this@ReiVexHomeActivity, smartEditorIntent(this@ReiVexHomeActivity, url))
+                else if (!smartClipboard.silencesStatus()) {
+                    Toast.makeText(this@ReiVexHomeActivity, "Link disponível em Downloads", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -130,8 +169,10 @@ class ReiVexHomeActivity : ComponentActivity() {
         )
         setContent {
             ReiVexComposeTheme {
+                ReiVexApplyLightSystemBars(window)
                 ReiVexShell(
                     copiedDownload = copiedDownload,
+                    copiedLinkAction = copiedLinkAction,
                     clipboardShortcut = clipboardShortcut,
                     reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
                     ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
@@ -208,6 +249,7 @@ private fun ReiVexShell(
     openBrowser: () -> Unit,
     openFiles: () -> Unit,
     copiedDownload: String?,
+    copiedLinkAction: CopiedLinkAction,
     clipboardShortcut: Int,
     reviewCopiedDownload: () -> Unit,
     ignoreCopiedDownload: () -> Unit,
@@ -252,7 +294,11 @@ private fun ReiVexShell(
                         when (page) {
                             Destination.HOME -> Column(Modifier.fillMaxSize()) {
                                 copiedDownload?.let { url ->
-                                    SmartDownloadSuggestion(url, reviewCopiedDownload, ignoreCopiedDownload)
+                                    SmartDownloadSuggestion(url, when (copiedLinkAction) {
+                                        CopiedLinkAction.BROWSER -> "Abrir no navegador"
+                                        CopiedLinkAction.QUEUE -> "Adicionar a Downloads"
+                                        CopiedLinkAction.REVIEW -> "Revisar download"
+                                    }, reviewCopiedDownload, ignoreCopiedDownload)
                                 }
                                 Box(Modifier.weight(1f)) { DownloadFocusHub(go = ::route) }
                             }
