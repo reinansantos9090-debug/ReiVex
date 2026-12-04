@@ -21,7 +21,7 @@ object DownloadHttp {
         preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
         retryHtmlWithSelfReferer: Boolean = false,
         allowMediaHttpDowngrade: Boolean = false,
-        redirectCookieProvider: ((String)->String?)? = null): HttpURLConnection {
+        redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false): HttpURLConnection {
         require(method in setOf("GET","HEAD"))
         val origin=URL(validateUrl(credentialOrigin).toASCIIString())
         var target=URL(validateUrl(url).toASCIIString())
@@ -34,7 +34,7 @@ object DownloadHttp {
         var selfReferer=false
         val alreadyHasReferer=headers.keys.any {it.equals("Referer",true)}
         repeat(12) {
-            val connection=target.openConnection() as HttpURLConnection
+            val connection=if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection
             connection.instanceFollowRedirects=false
             connection.connectTimeout=connectTimeoutMs.coerceIn(1000,30_000)
             connection.readTimeout=readTimeoutMs.coerceIn(1000,30_000)

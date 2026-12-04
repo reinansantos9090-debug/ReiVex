@@ -155,7 +155,9 @@ class DownloadStore(context: Context) {
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
-        if (initialQueueStart > 0L) data.put("earliestStart", initialQueueStart)
+        val startsAt = initialQueueStart.takeIf { it > 0L }
+            ?: DownloadAdvancedPreferences(context).queueStart(System.currentTimeMillis())
+        if (startsAt > 0L) data.put("earliestStart", startsAt)
         if (initialHighPriority) data.put("priority", 1)
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.

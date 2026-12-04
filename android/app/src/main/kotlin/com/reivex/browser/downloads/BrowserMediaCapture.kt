@@ -13,6 +13,7 @@ internal object BrowserMediaCapture {
         onMedia: (String,PlayerMediaCandidate?)->Unit,
         onOption: (BrowserMediaOption)->Unit,
         onDownload: (BrowserMediaOption,String)->Unit = { _,_ -> },
+        captureSubtitles: Boolean = false,
     ) {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
@@ -39,7 +40,8 @@ internal object BrowserMediaCapture {
                 onMedia(frame,item)
             }
         }
-        WebViewCompat.addDocumentStartJavaScript(web,SCRIPT,setOf("*"))
+        val initial = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
+        WebViewCompat.addDocumentStartJavaScript(web,initial + SCRIPT,setOf("*"))
     }
     val SCRIPT="""
 (() => {
@@ -264,6 +266,20 @@ internal object BrowserMediaCapture {
     const visible=Array.from(document.querySelectorAll('video')).filter(v=>{
       const r=rect(v);return r&&r.width>=200&&r.height>=110&&!adElement(v);
     }).slice(0,8);
+    if(window.__reiSubtitlesEnabled && window===window.top) {
+      const tracks=visible.flatMap(v=>Array.from(v.querySelectorAll('track[src]'))).slice(0,24);
+      for(const t of tracks) try {
+        if(!/^(subtitles|captions)$/i.test(t.kind))continue;
+        const url=new URL(t.src,location.href);
+        if(!/\.(vtt|srt|ass|ssa|ttml)$/i.test(url.pathname)||badUrl(url.href))continue;
+        const key='subtitle:'+url.href;
+        if(emittedOptions.has(key))continue;
+        if(emittedOptions.size>=96)emittedOptions.delete(emittedOptions.keys().next().value);
+        emittedOptions.set(key,Date.now());
+        message({kind:'option',url:url.href,format:'subtitle',origin:'subtitle-track',
+          quality:String(t.label||t.srclang||'Legenda').slice(0,48)});
+      }catch(e){}
+    }
     const sources=new Set(),pendingMasters=new Set();
     const offer=(raw,label,origin,mimeHint='')=>{try{
       if(!raw)return;

@@ -15,6 +15,7 @@ internal object BrowserAdBlock {
     @Volatile var mode="balanced"
     @Volatile private var ready=false
     suspend fun prepare(context:Context):String = try {
+        BrowserCustomHosts.load(context)
         val result=BrowserFilterLists.prepare(context)
         ready=true
         result
@@ -43,7 +44,7 @@ internal object BrowserAdBlock {
             }
             if(BrowserVerificationPolicy.isEssentialInBalanced(url,page,kind))return false
         }
-        return BrowserFilterLists.blocked(url,page,type,selected=="advanced")
+        return BrowserCustomHosts.blocked(url) || BrowserFilterLists.blocked(url,page,type,selected=="advanced")
     }
     fun blocked(request:WebResourceRequest,page:String):Boolean {
         val headers=request.requestHeaders

@@ -2,6 +2,7 @@ package com.reivex.browser
 
 import android.app.Application
 import android.util.Log
+import com.reivex.browser.downloads.DownloadAdvancedPreferences
 import com.reivex.browser.downloads.DownloadScheduling
 import com.reivex.browser.downloads.DownloadState
 import com.reivex.browser.downloads.DownloadStore
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 class ReiVexApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        DownloadAdvancedPreferences(this).registerScreenPolicy(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val downloads = DownloadStore(this@ReiVexApplication)

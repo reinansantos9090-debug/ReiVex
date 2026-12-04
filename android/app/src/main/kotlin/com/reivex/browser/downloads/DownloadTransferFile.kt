@@ -33,7 +33,7 @@ internal class DownloadTransferFile(private val context: Context, private val st
         ?.takeIf(String::isNotBlank)?.let(Uri::parse)
     val isPublic: Boolean get() = uri != null
 
-    fun prepare() {
+    fun prepare(adaptiveSource: Boolean = false) {
         if(uri != null) {
             // Resume downloads created by an older ReiVex build without
             // keeping their MediaStore row hidden under "pending-...part".
@@ -43,7 +43,11 @@ internal class DownloadTransferFile(private val context: Context, private val st
         val item = store.get(id) ?: throw IOException("Download não encontrado")
         // A previously started private transfer must continue from its committed bytes.
         if ((item.bytes > 0L || legacyFile.length() > 0L) && legacyFile.exists()) return
-        if(Build.VERSION.SDK_INT < 29) {
+        val advanced = DownloadAdvancedPreferences(context)
+        val adaptive = adaptiveSource || item.json.optBoolean("hls") || item.json.optBoolean("adaptiveDash")
+        val stageLocally = item.json.optString("destination").isBlank() && adaptive &&
+            advanced.enabled(AdvancedDownloadFlag.INTERNAL_MEDIA)
+        if(Build.VERSION.SDK_INT < 29 || stageLocally) {
             // Android 7-9 continue using the existing private staging/export
             // path; create the old placeholder only for those devices.
             if(!legacyFile.exists()) legacyFile.createNewFile()
@@ -62,7 +66,7 @@ internal class DownloadTransferFile(private val context: Context, private val st
                 // Android Downloads using their persisted transfer URI, not a .part name.
                 put(MediaStore.Downloads.DISPLAY_NAME,item.name)
                 put(MediaStore.Downloads.MIME_TYPE,item.mime)
-                put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ReiVex/")
+                put(MediaStore.Downloads.RELATIVE_PATH, advancedDownloadPublicDirectory(item.name, advanced))
                 put(MediaStore.Downloads.IS_PENDING,0)
             }) ?: throw IOException("Não foi possível iniciar arquivo em Downloads/ReiVex")
         }

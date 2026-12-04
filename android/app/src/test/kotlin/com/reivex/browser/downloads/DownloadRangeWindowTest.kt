@@ -126,6 +126,16 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun optInProductionWindowWritesOnlyVerifiedContiguousBytes() = runBlocking {
+        Sink().use { sink ->
+            Loopback(payload(6 * TEST_PART + 17), TEST_PART, sink.checkpoint) { Response.PARTIAL }.use { server ->
+                assertTrue(sink.receive(server, Strategy.ADVANCED, CONNECTIONS))
+                assertTrue(server.peakRequests.get() <= CONNECTIONS)
+                sink.assertComplete(server.data)
+            }
+        }
+    }
+
     @Test fun benchmarkLoopback() = runBlocking {
         assumeTrue(System.getenv("REIVEX_HTTP_RANGE_BENCHMARK") == "1")
         val partBytes = 512 * 1024
@@ -187,7 +197,7 @@ class DownloadRangeWindowTest {
         }
     }
 
-    private enum class Strategy { WAVES, WINDOW }
+    private enum class Strategy { WAVES, WINDOW, ADVANCED }
     internal enum class Response { PARTIAL, FULL, WRONG_RANGE, CHANGED_ETAG, REDIRECT, TRUNCATED, RETRY }
 
     private class Sink : Closeable {
@@ -218,6 +228,10 @@ class DownloadRangeWindowTest {
                 val part = server.partBytes.toLong()
                 when (strategy) {
                     Strategy.WAVES -> DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
+                        val end = minOf(position + part * CONNECTIONS, transfer.total)
+                        (position until end step part).map { it until minOf(it + part, end) }
+                    }
+                    Strategy.ADVANCED -> DownloadRanges.receiveRolling(transfer, ::elapsedMillis, CONNECTIONS) { position ->
                         val end = minOf(position + part * CONNECTIONS, transfer.total)
                         (position until end step part).map { it until minOf(it + part, end) }
                     }

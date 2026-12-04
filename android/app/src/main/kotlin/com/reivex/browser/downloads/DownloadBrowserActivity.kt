@@ -158,6 +158,9 @@ class DownloadBrowserActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) {
+            finish(); return
+        }
         accept(intent)
         searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
         restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
@@ -191,11 +194,23 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent);accept(intent)
+        super.onNewIntent(intent)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) return
+        accept(intent)
         if(requested.isNotBlank()) {
             privateOpen = false
             addNormalTab(requested, sourceHeaders)
         }
+    }
+    private fun routeSharedDownload(intent: Intent): Boolean {
+        if (intent.action != Intent.ACTION_SEND ||
+            !DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED)) return false
+        val target = Intent(intent).apply {
+            component = android.content.ComponentName(this@DownloadBrowserActivity, DownloadsActivity::class.java)
+            selector = null
+            flags = 0
+        }
+        return runCatching { startReiVexPane(this, target) }.isSuccess
     }
     private fun accept(intent: Intent) {
         // Nuvio's external-player ACTION_VIEW can also land in the browser,
@@ -514,10 +529,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     },
                     onOption = { item ->
-                        sourceOptions.record(item)
-                        discoverHls()
-                        if(showMedia)updateCandidates()
+                        if (item.format != "subtitle" || DownloadAdvancedPreferences(applicationContext)
+                                .enabled(AdvancedDownloadFlag.SUBTITLES)) {
+                            sourceOptions.record(item)
+                            discoverHls()
+                            if(showMedia)updateCandidates()
+                        }
                     },
+                    captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                 )
                 // Service Worker fetches do not pass through WebViewClient on
                 // every Android WebView. Observe their original request headers
@@ -1600,6 +1619,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             item.capture!=null -> "Player confirmado"
                                             item.confirmedResponse -> "Identificado na resposta"
                                             item.format=="audio" -> "Fonte de áudio"
+                                            item.format=="subtitle" -> "Legenda"
                                             item.format=="file" -> "Link de arquivo"
                                             mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
                                             else -> "Fonte encontrada"
