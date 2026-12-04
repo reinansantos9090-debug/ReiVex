@@ -8,7 +8,13 @@ import java.nio.channels.NonWritableChannelException
 import java.util.Locale
 import org.apache.commons.compress.archivers.zip.ZipFile
 
-internal data class ArchivePreviewRow(val name: String, val size: Long, val directory: Boolean, val encrypted: Boolean)
+internal data class ArchivePreviewRow(
+    val name: String,
+    val rawName: String,
+    val size: Long,
+    val directory: Boolean,
+    val encrypted: Boolean,
+)
 internal class ArchivePreviewLimit : IOException()
 
 internal fun isPreviewableArchive(name: String, mime: String): Boolean {
@@ -88,7 +94,7 @@ internal object ArchiveIndex {
                         val shownName = entry.name.take(MAX_NAME).map {
                             if (it.isISOControl() || it.category == CharCategory.FORMAT) '�' else it
                         }.joinToString("") + if (entry.name.length > MAX_NAME) "…" else ""
-                        add(ArchivePreviewRow(shownName, entry.size, entry.isDirectory, entry.generalPurposeBit.usesEncryption()))
+                        add(ArchivePreviewRow(shownName, entry.name, entry.size, entry.isDirectory, entry.generalPurposeBit.usesEncryption()))
                     }
                     if (size != count) invalid()
                 }

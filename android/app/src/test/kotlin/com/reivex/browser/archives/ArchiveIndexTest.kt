@@ -7,6 +7,7 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import com.reivex.browser.medialibrary.archive.SafeZipPathPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -37,8 +38,19 @@ class ArchiveIndexTest {
     @Test fun listsUnicodeFoldersAndSizesFromARealZipWithComment() {
         val rows = read(makeZip("mídia/", "mídia/áudio.srt", comment = "Arquivo de teste"))
         assertEquals(listOf("mídia/", "mídia/áudio.srt"), rows.map { it.name })
+        assertEquals(listOf("mídia/", "mídia/áudio.srt"), rows.map { it.rawName })
         assertTrue(rows[0].directory)
         assertEquals(3L, rows[1].size)
+    }
+
+    @Test fun preservesTheFullRawNameForARealZipPathLongerThanThePreviewLimit() {
+        val rawName = List(7) { "x".repeat(100) }.joinToString("/") + ".txt"
+        val row = read(makeZip(rawName)).single()
+
+        assertEquals(rawName, row.rawName)
+        assertEquals(7, SafeZipPathPolicy.register(row.rawName, false, mutableMapOf()).size)
+        assertEquals(513, row.name.length)
+        assertTrue(row.name.endsWith("…"))
     }
 
     @Test fun emptyArchiveIsValid() = assertTrue(read(makeZip(comment = "vazio")).isEmpty())
