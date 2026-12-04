@@ -20,7 +20,7 @@ Este é o roteiro de aceitação. Uma etapa só deve ser marcada como verificada
 
 ## Entre dispositivos
 
-- Na mesma rede privada, abra **Mais → Entre dispositivos** e inicie uma sessão. Teste o QR e endereço copiável com um segundo aparelho e com um computador. Confira a impressão SHA-256 no anfitrião antes de parear. A conexão usa TLS e não tem alternativa HTTP.
+- Na mesma rede privada, abra **Ferramentas → Entre dispositivos** e inicie uma sessão. Teste o QR e endereço copiável com um segundo aparelho e com um computador. Confira a impressão SHA-256 no anfitrião antes de parear. A conexão usa TLS e não tem alternativa HTTP.
 - Envie um arquivo pequeno, um grande e uma pasta autorizada. Compare nomes e hashes e confirme o destino. Envie um texto e um link intencionalmente nos dois sentidos. Nada deve copiar automaticamente a área de transferência.
 - Confirme que a lista só mostra os arquivos selecionados e que o histórico não divulga conteúdo, IP, tokens nem credenciais. Teste cancelar uma transferência e renomear arquivos com caracteres incomuns.
 - Tente abrir a sessão com o código errado, expirado ou após encerrá-la. Saia da tela, bloqueie o celular e mude de rede. Confirme que o serviço para e os links anteriores não voltam a funcionar. Redes de convidados podem bloquear a comunicação direta entre clientes.

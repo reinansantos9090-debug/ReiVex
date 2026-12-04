@@ -48,12 +48,13 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onCloseAll:()->Unit, onReopen:()->Unit, canReopen:Boolean, privateMode:Boolean = false) {
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     if (confirmCloseAll) AlertDialog(
         onDismissRequest = { confirmCloseAll = false },
         title = { Text("Fechar todas as guias?") },
         text = { Text("O conteúdo e os formulários das páginas abertas serão descartados.") },
-        confirmButton = { TextButton(onClick = { confirmCloseAll = false; onCloseAll() }) { Text("Fechar todas") } },
-        dismissButton = { TextButton(onClick = { confirmCloseAll = false }) { Text("Cancelar") } },
+        confirmButton = { TextButton(onClick = { confirmCloseAll = false; onCloseAll() }, colors = actionColors) { Text("Fechar todas") } },
+        dismissButton = { TextButton(onClick = { confirmCloseAll = false }, colors = actionColors) { Text("Cancelar") } },
     )
     androidx.activity.compose.BackHandler(onBack=onBack)
     val dismissThreshold=with(LocalDensity.current) { 52.dp.toPx() }
@@ -100,18 +101,13 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     },
                                 )
                             },
-                        shape=RoundedCornerShape(14.dp),
-                        border=BorderStroke(
-                            if(tab.id==selected)1.5.dp else 1.dp,
-                            if(tab.id==selected)MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant,
-                        ),
+                        shape=RoundedCornerShape(12.dp),
+                        border=if (tab.id==selected) BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface) else null,
                         colors=CardDefaults.cardColors(
-                            containerColor=if(tab.id==selected)MaterialTheme.colorScheme.surfaceContainerHigh
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                            containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                     ) {
-                        Column(Modifier.fillMaxSize().padding(8.dp)) {
+                        Column(Modifier.fillMaxSize().padding(10.dp)) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment=Alignment.CenterVertically,
@@ -122,10 +118,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     if(tab.home)Icons.Outlined.Home else Icons.Outlined.Language,
                                     contentDescription=null,
                                     modifier=Modifier.size(16.dp),
-                                    tint=if(tab.id==selected)MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint=MaterialTheme.colorScheme.onSurface,
                                 )
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     tab.title,
                                     Modifier.weight(1f),
@@ -133,10 +128,13 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
+                                IconButton(onClick={onClose(tab)}, modifier=Modifier.size(36.dp)) {
+                                    Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
+                                }
                             }
                             Box(
-                                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surface),
+                                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.background),
                                 contentAlignment=Alignment.Center,
                             ) {
                                 val bitmap=tab.preview
@@ -149,7 +147,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     Icons.Outlined.Home,
                                     contentDescription=null,
                                     modifier=Modifier.size(32.dp),
-                                    tint=MaterialTheme.colorScheme.primary,
+                                    tint=MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Text(

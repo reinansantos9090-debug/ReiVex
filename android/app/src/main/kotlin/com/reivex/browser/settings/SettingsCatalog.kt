@@ -1,0 +1,70 @@
+package com.reivex.browser.settings
+
+internal enum class SettingsTarget(val title: String, val description: String, private val keywords: String = "") {
+    APPEARANCE("Aparência do aplicativo", "Tema, idioma, animações e ícone do aplicativo.", "preto amoled escuro claro idioma português movimento acesso rápido"),
+    QUICK_TILES("Atalhos no painel do Android", "Configure os blocos de acesso rápido do ReiVex.", "ícones atalhos configurações rápidas"),
+    DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
+    SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom"),
+    NOTIFICATIONS("Notificações", "Permissão e categorias de notificação no Android.", "permitir avisos"),
+    ACTIVITY("Atividades", "Histórico de downloads e do navegador.", "eventos registro"),
+    TORRENT("Configurações de torrent", "Importação, monitoramento, conexões, descoberta, criptografia e portas.", "torrent adição remoção automática transmissão transporte dht pex lsd semeadura rastreadores"),
+    TORRENT_SEARCH("Buscar torrents", "Consulte o provedor Torznab que você configurar.", "jackett prowlarr magnet"),
+    QUEUE("Fila e transferências", "Downloads simultâneos, conexões avançadas e novas tentativas.", "partes http tamanho mínimo para dividir buffer intervalo"),
+    NETWORK("Rede e limites", "Restrições de rede e velocidade total.", "wifi wi-fi vpn dados móveis carregamento bateria"),
+    STATS("Estatísticas dos downloads", "Volume registrado e conclusões por período.", "histórico gráfico"),
+    SMART("Download inteligente", "Detecção de links, episódios, extensões e ação da sugestão.", "séries área de transferência links copiados ao tocar"),
+    FEEDS("Fontes RSS / Atom", "Atualizações periódicas, regras e itens de mídia.", "rss atom filtros anexos"),
+    LINK_AUTH("Autenticação por link", "URL, usuário, senha, cookies e Referer.", "credenciais endereço"),
+    FOLDER("Pasta padrão", "Escolha onde guardar novos downloads.", "diretório destino armazenamento"),
+    ADVANCED("Configurações avançadas", "Arquivos e filtros, energia, vídeos, rede HTTP, guias e links.", "tela cpu wifi wi-fi converter ts para mp4 legendas divisão agendamento"),
+    PROFILES("Perfis do navegador", "Separe sessões, histórico e preferências.", "perfil cookies isolamento"),
+    ADS("Bloqueio de anúncios", "Nível de proteção e listas de filtros.", "desativado equilibrado agressivo publicidade adblock"),
+    PRIVACY("Privacidade do navegador", "Cookies, armazenamento dos sites e cache do WebView.", "dados limpar android"),
+    FAVORITES_BACKUP("Backup de favoritos", "Exporte ou restaure os sites favoritos.", "importar bookmark"),
+    BATCH("Downloads em lote", "Cole uma lista de links ou abra um arquivo TXT.", "importar múltiplas urls"),
+    LINK_CHECK("Checar link", "Verifique um endereço HTTP ou HTTPS.", "resposta tamanho retomada faixa"),
+    INTEGRITY("Integridade e verificação", "Confira um arquivo e compare com um valor de referência.", "hash checksum sha256 validação"),
+    SCHEDULE("Downloads agendados", "Consulte e gerencie os downloads programados.", "fila horários calendário"),
+    DEVICES("Entre dispositivos", "Envie arquivos e links pela rede local e consulte o histórico.", "wifi wi-fi transferência qr pareamento"),
+    SPACE("Espaço do ReiVex", "Aplicativo, dados locais, cache e downloads.", "espaço volume armazenamento arquivos ícones navegador"),
+    CLEANUP("Limpar itens locais", "Remova os ícones de sites guardados neste aparelho.", "limpeza cache armazenamento"),
+    TRANSFER_BACKUP("Backup da transferência", "Exporte ou restaure as preferências de download.", "conexões partes limites tentativas exportar importar"),
+    ABOUT("Sobre o ReiVex", "Versão, licenças, créditos e avisos.", "compilação código termos privacidade"),
+    ;
+
+    fun matches(query: String) = settingsLookupMatches(query, "$title $description $keywords")
+}
+
+internal data class SettingsSection(val title: String, val targets: List<SettingsTarget>)
+
+internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
+    GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
+        section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
+        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.SITE_DISPLAY),
+        section("Notificações e Histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
+    )),
+    DOWNLOADS("Downloads e Torrents", "Fila • Conexões • Torrents • Download inteligente", listOf(
+        section("Torrents", SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
+        section("Fila e Conexões", SettingsTarget.QUEUE, SettingsTarget.NETWORK, SettingsTarget.STATS),
+        section("Regras, RSS e Autenticação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
+        section("Avançado e Pastas", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
+    )),
+    BROWSER("Navegador", "Perfis • Privacidade • Bloqueio de anúncios", listOf(
+        section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
+        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY),
+        section("Favoritos", SettingsTarget.FAVORITES_BACKUP),
+    )),
+    TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
+        section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
+        section("Agendamento e Envio", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
+    )),
+    STORAGE("Armazenamento e Backup", "Espaço • Limpeza • Backups", listOf(
+        section("Uso de Espaço", SettingsTarget.SPACE),
+        section("Limpeza e Restauração", SettingsTarget.CLEANUP, SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
+    )),
+    ABOUT("Sobre o Aplicativo", "Versão • Licenças • Créditos", listOf(section("Informações do App", SettingsTarget.ABOUT))),
+}
+
+private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
+
+internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }

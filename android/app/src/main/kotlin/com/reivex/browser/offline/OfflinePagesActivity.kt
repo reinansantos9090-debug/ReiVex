@@ -15,14 +15,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import java.io.ByteArrayInputStream
 import java.util.Date
@@ -75,9 +80,13 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     } ?: LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { VexScreenHeader("Biblioteca offline", "Páginas guardadas neste perfil", onBack = onBack) }
         item {
-            Text("Disponível sem internet. Vídeos, áreas interativas e recursos não carregados podem não aparecer.",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-            message?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+            Text(
+                "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
         }
         when (val current = pages) {
             null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
@@ -85,22 +94,59 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
                 if (current.isNotEmpty()) item(key = "search") {
                     OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
                         label = { Text("Procurar páginas salvas") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                        ),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
                 }
                 val visible = current.filter { it.title.contains(query.trim(), ignoreCase = true) ||
                     it.site.contains(query.trim(), ignoreCase = true) }
-                if (current.isNotEmpty() && visible.isEmpty()) item { Text("Nenhuma página corresponde à pesquisa.", Modifier.padding(16.dp)) }
-                if (current.isEmpty()) item { Text("Ainda não há páginas salvas. Use o menu do navegador para guardar uma página.",
-                    Modifier.padding(16.dp)) }
+                if (current.isNotEmpty() && visible.isEmpty()) item {
+                    VexEmptyState("Nenhum resultado", "Tente outro título ou endereço.", Modifier.padding(horizontal = 16.dp))
+                }
+                if (current.isEmpty()) item {
+                    VexEmptyState(
+                        "Sua biblioteca está vazia",
+                        "Abra uma página no navegador e escolha Salvar para ler offline.",
+                        Modifier.padding(horizontal = 16.dp),
+                    )
+                }
                 items(visible, key = { it.id }) { page ->
-                    ListItem(headlineContent = { Text(page.title) }, supportingContent = {
-                        val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
-                        Text(listOf(page.site, day).filter(String::isNotBlank).joinToString(" · "))
-                    }, trailingContent = {
-                        TextButton(onClick = { remove = page }) { Text("Excluir") }
-                    }, modifier = androidx.compose.ui.Modifier.fillMaxWidth())
-                    TextButton(onClick = { preview = page }, modifier = Modifier.padding(start = 16.dp)) { Text("Ler sem internet") }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    var actionsOpen by remember(page.id) { mutableStateOf(false) }
+                    val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
+                    ListItem(
+                        headlineContent = { Text(page.title, maxLines = 2) },
+                        supportingContent = {
+                            Column {
+                                Text(listOf(page.site, day).filter(String::isNotBlank).joinToString(" · "))
+                                Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        },
+                        trailingContent = {
+                            Box {
+                                IconButton(onClick = { actionsOpen = true }) {
+                                    Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
+                                }
+                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Ler sem internet") },
+                                        onClick = { actionsOpen = false; preview = page },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Excluir") },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                        onClick = { actionsOpen = false; remove = page },
+                                    )
+                                }
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                        modifier = Modifier.fillMaxWidth().clickable { preview = page },
+                    )
                 }
             }
         }

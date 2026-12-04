@@ -91,6 +91,7 @@ internal fun BrowserPrivateScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     val providerSupported = remember { supportsPrivateBrowser() }
     var attempt by remember { mutableIntStateOf(0) }
     var address by remember { mutableStateOf("") } // Deliberately not rememberSaveable.
@@ -311,14 +312,14 @@ internal fun BrowserPrivateScreen(
         onDismissRequest = { privacyNote = false },
         title = { Text("Navegação privada") },
         text = { Text("O ReiVex não grava histórico nem usa os logins das guias normais. Cookies ficam desligados. Sites e redes ainda podem identificar sua visita.") },
-        confirmButton = { TextButton(onClick = { privacyNote = false }) { Text("Entendi") } },
+        confirmButton = { TextButton(onClick = { privacyNote = false }, colors = actionColors) { Text("Entendi") } },
     )
     if (downloadNote) AlertDialog(
         onDismissRequest = { downloadNote = false },
         title = { Text("Downloads") },
         text = { Text("A guia privada não encaminha links ou credenciais ao gerenciador.") },
-        confirmButton = { TextButton(onClick = { downloadNote = false; onOpenDownloads() }) { Text("Abrir Downloads") } },
-        dismissButton = { TextButton(onClick = { downloadNote = false }) { Text("Voltar") } },
+        confirmButton = { TextButton(onClick = { downloadNote = false; onOpenDownloads() }, colors = actionColors) { Text("Abrir Downloads") } },
+        dismissButton = { TextButton(onClick = { downloadNote = false }, colors = actionColors) { Text("Voltar") } },
     )
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
@@ -431,7 +432,10 @@ private fun PrivateBrowserPlaceholder(
         ) {
             Text(title, style = MaterialTheme.typography.headlineSmall)
             Text(detail, style = MaterialTheme.typography.bodyLarge)
-            if (action != null) TextButton(onClick = onAction) { Text(action) }
+            if (action != null) TextButton(
+                onClick = onAction,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+            ) { Text(action) }
 
         }
     }

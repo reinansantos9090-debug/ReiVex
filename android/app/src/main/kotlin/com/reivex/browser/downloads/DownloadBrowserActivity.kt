@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.vexSectionAccent
+
 import android.content.Intent
 import com.reivex.browser.torrent.TorrentActivity
 import android.graphics.Bitmap
@@ -426,6 +428,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
+        val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
         var showProfileDialog by remember { mutableStateOf(false) }
         LaunchedEffect(profileSettingsRequested) {
@@ -1189,16 +1192,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             text = {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }) { Text("Abrir em nova guia") }
+                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }, colors = browserActionColors) { Text("Abrir em nova guia") }
                     if (browserDownloadsEnabled) TextButton(onClick = {
                         linkActions = null
                         offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
-                    }) { Text("Revisar download do link") }
-                    TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }) { Text("Copiar link") }
-                    TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }) { Text("Compartilhar link") }
+                    }, colors = browserActionColors) { Text("Revisar download do link") }
+                    TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }, colors = browserActionColors) { Text("Copiar link") }
+                    TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }, colors = browserActionColors) { Text("Compartilhar link") }
                 }
             },
-            confirmButton = { TextButton(onClick = { linkActions = null }) { Text("Fechar") } },
+            confirmButton = { TextButton(onClick = { linkActions = null }, colors = browserActionColors) { Text("Fechar") } },
         )
         if (chooseHome) {
             BrowserHomePreferencesDialog(browserHomeUrl, onDismiss = { chooseHome = false }) { value ->
@@ -1210,7 +1213,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             onDismissRequest = { privacyNotice = false },
             title = { Text("Sessão privada indisponível") },
             text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
-            confirmButton = { TextButton(onClick = { privacyNotice = false }) { Text("Fechar") } },
+            confirmButton = { TextButton(onClick = { privacyNotice = false }, colors = browserActionColors) { Text("Fechar") } },
         )
         if (showProfileDialog) BrowserProfileDialog(
             profiles = profileList,
@@ -1233,8 +1236,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                 confirmButton = { TextButton(onClick = {
                     siteDownloadRequest = null
                     confirmSiteDownload(request)
-                }) { Text("Consultar fonte") } },
-                dismissButton = { TextButton(onClick = { siteDownloadRequest = null }) { Text("Cancelar") } },
+                }, colors = browserActionColors) { Text("Consultar fonte") } },
+                dismissButton = { TextButton(onClick = { siteDownloadRequest = null }, colors = browserActionColors) { Text("Cancelar") } },
             )
         }
         val location = locationConsent
@@ -1255,9 +1258,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                             locationRuntimePermission.launch(permission)
                         }
                     }
-                }) { Text("Permitir nesta página") }
+                }, colors = browserActionColors) { Text("Permitir nesta página") }
             },
-            dismissButton = { TextButton(onClick = { cancelLocation() }) { Text("Negar") } },
+            dismissButton = { TextButton(onClick = { cancelLocation() }, colors = browserActionColors) { Text("Negar") } },
         )
         val permission = mediaPermission
         if (permission != null) AlertDialog(
@@ -1275,9 +1278,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                         mediaWaiting = permission
                         mediaRuntimePermissions.launch(needed.toTypedArray())
                     }
-                }) { Text("Permitir desta vez") }
+                }, colors = browserActionColors) { Text("Permitir desta vez") }
             },
-            dismissButton = { TextButton(onClick = { mediaPermission = null; resolveMediaRequest(false, permission) }) { Text("Negar") } },
+            dismissButton = { TextButton(onClick = { mediaPermission = null; resolveMediaRequest(false, permission) }, colors = browserActionColors) { Text("Negar") } },
         )
         if (popupSettings) {
             val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
@@ -1303,13 +1306,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 searchEngine = engine
                                 profileSessionPreferences.edit().putString("search_engine", engine.id).apply()
                                 chooseSearchEngine = false
-                            })
+                            }, colors = androidx.compose.material3.RadioButtonDefaults.colors(
+                                selectedColor = MaterialTheme.colorScheme.onSurface,
+                            ))
                             Text(engine.label)
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { chooseSearchEngine = false }) { Text("Fechar") } },
+            confirmButton = { TextButton(onClick = { chooseSearchEngine = false }, colors = browserActionColors) { Text("Fechar") } },
         )
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
@@ -1524,6 +1529,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             keyboardActions = KeyboardActions(onSearch = {
                                 if (findReady && findCount > 0) browser.findNext(true)
                             }),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                            ),
                             modifier = Modifier.weight(1f).focusRequester(findFocus),
                         )
                         IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(false) }) {
@@ -1922,6 +1933,6 @@ private fun BrowserMenuLabel(title: String) {
         title,
         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = vexSectionAccent(),
     )
 }

@@ -23,6 +23,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.RssFeed
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
+import com.reivex.browser.dashboard.Destination
 import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
@@ -59,206 +66,207 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.ui.components.ReiVexPageTransition
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
-    OVERVIEW,
-    TRANSFERS(DownloadSettingsPage.TRANSFERS),
-    NETWORK(DownloadSettingsPage.NETWORK),
-    DESTINATION(DownloadSettingsPage.DESTINATION),
-    LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
-    BROWSER(DownloadSettingsPage.BROWSER),
-    BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
-    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED, TRANSFER_BACKUP, TRANSFER_STATS, FEEDS, SEARCH_TORRENTS,
-    APP_APPEARANCE, DOWNLOAD_PRESENTATION, QUICK_TILES, BROWSER_PROFILES,
+private fun SettingsTarget.downloadPage(): DownloadSettingsPage? = when (this) {
+    SettingsTarget.QUEUE -> DownloadSettingsPage.TRANSFERS
+    SettingsTarget.NETWORK -> DownloadSettingsPage.NETWORK
+    SettingsTarget.FOLDER -> DownloadSettingsPage.DESTINATION
+    SettingsTarget.LINK_AUTH -> DownloadSettingsPage.LINK_PROFILE
+    SettingsTarget.SITE_DISPLAY -> DownloadSettingsPage.BROWSER_APPEARANCE
+    SettingsTarget.ADS -> DownloadSettingsPage.BROWSER
+    else -> null
+}
+
+private fun SettingsGroup.icon(): ImageVector = when (this) {
+    SettingsGroup.GENERAL -> Icons.Filled.Palette
+    SettingsGroup.DOWNLOADS -> Icons.Filled.Download
+    SettingsGroup.BROWSER -> Icons.Filled.Language
+    SettingsGroup.TOOLS -> Icons.Filled.Build
+    SettingsGroup.STORAGE -> Icons.Filled.Storage
+    SettingsGroup.ABOUT -> Icons.Filled.Info
+}
+
+private fun SettingsTarget.icon(): ImageVector = when (this) {
+    SettingsTarget.APPEARANCE -> Icons.Filled.Palette
+    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED -> Icons.Filled.Tune
+    SettingsTarget.SITE_DISPLAY, SettingsTarget.PROFILES -> Icons.Filled.Language
+    SettingsTarget.NOTIFICATIONS -> Icons.Filled.Notifications
+    SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Filled.History
+    SettingsTarget.TORRENT, SettingsTarget.QUEUE, SettingsTarget.SMART, SettingsTarget.BATCH -> Icons.Filled.Download
+    SettingsTarget.NETWORK, SettingsTarget.DEVICES -> Icons.Filled.Wifi
+    SettingsTarget.LINK_AUTH -> Icons.Filled.Key
+    SettingsTarget.FOLDER -> Icons.Filled.FolderOpen
+    SettingsTarget.ADS -> Icons.Filled.Shield
+    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY -> Icons.Filled.Security
+    SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Filled.Archive
+    SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Filled.Storage
+    SettingsTarget.FEEDS -> Icons.Filled.RssFeed
+    SettingsTarget.LINK_CHECK, SettingsTarget.TORRENT_SEARCH -> Icons.Filled.Search
+    SettingsTarget.SCHEDULE -> Icons.Filled.Schedule
+    SettingsTarget.ABOUT -> Icons.Filled.Info
 }
 
 @Composable
 internal fun PlatformSettingsScreen(
     onBack: () -> Unit,
-    onActivity: () -> Unit,
-    onBackup: () -> Unit,
+    onTool: (Destination) -> Unit,
     onSmartDownloadChange: () -> Unit = {},
-) {
-    var page by rememberSaveable { mutableStateOf(SettingsPage.OVERVIEW) }
-    val overviewScroll = rememberScrollState()
-    var settingsQuery by rememberSaveable { mutableStateOf("") }
-    fun back() { if (page == SettingsPage.OVERVIEW) onBack() else page = SettingsPage.OVERVIEW }
-    BackHandler(enabled = page != SettingsPage.OVERVIEW) { back() }
-    ReiVexPageTransition(page, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { destination ->
-        when (destination) {
-            SettingsPage.SMART_DOWNLOAD -> SmartDownloadSettings(::back, onSmartDownloadChange)
-            SettingsPage.STORAGE -> StorageSettings(::back)
-            SettingsPage.FEEDS -> {
-                val context = LocalContext.current
-                FeedsScreen(::back) { title, url, _ ->
-                    val target = if (url.startsWith("magnet:", ignoreCase = true))
-                        Intent(Intent.ACTION_VIEW, Uri.parse(url), context, TorrentActivity::class.java)
-                    else Intent(context, DownloadsActivity::class.java)
-                        .putExtra("downloadUrl", url)
-                        .putExtra(Intent.EXTRA_TITLE, title.take(180))
-                    context.startActivity(target)
-                }
-            }
-            SettingsPage.SEARCH_TORRENTS -> {
-                val context = LocalContext.current
-                TorrentSearchScreen(::back) { magnet ->
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), context, TorrentActivity::class.java))
-                }
-            }
-            SettingsPage.TRANSFER_STATS -> TransferLocalStatsScreen(::back)
-            SettingsPage.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
-            SettingsPage.APP_APPEARANCE -> AppAppearanceSettings(::back)
-            SettingsPage.DOWNLOAD_PRESENTATION -> DownloadPresentationSettingsScreen(::back)
-            SettingsPage.QUICK_TILES -> QuickSettingsTileSettings(::back)
-            SettingsPage.ADVANCED -> DownloadAdvancedScreen(::back) { page = SettingsPage.BROWSER }
-            SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
-            SettingsPage.ABOUT -> AboutSettings(::back)
-            SettingsPage.OVERVIEW -> {
-                val context = LocalContext.current
-                var failure by rememberSaveable { mutableStateOf<String?>(null) }
-                fun openBrowserProfiles() {
-                    context.startActivity(Intent(context, DownloadBrowserActivity::class.java)
-                        .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
-                }
-                fun openTorrentPreferences() {
-                    context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
-                }
-                SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
-                    OutlinedTextField(
-                        value = settingsQuery,
-                        onValueChange = { settingsQuery = it.take(120) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Buscar nas configurações") },
-                        singleLine = true,
-                        trailingIcon = if (settingsQuery.isEmpty()) null else ({
-                            TextButton(onClick = { settingsQuery = "" }) { Text("Limpar") }
-                        }),
-                    )
-                    if (settingsQuery.isNotBlank()) {
-                        val static = listOf(
-                            Triple(SettingsPage.SMART_DOWNLOAD, "Download inteligente", "Área de transferência, notificação e links copiados"),
-                            Triple(SettingsPage.ADVANCED, "Configurações avançadas", "Legendas, OkHttp, agendamento, filtros e energia"),
-                            Triple(SettingsPage.SEARCH_TORRENTS, "Buscar torrents", "Provedor personalizado, Torznab, Jackett, Prowlarr, magnet"),
-                            Triple(SettingsPage.FEEDS, "Feeds RSS e Atom", "Fontes, filtros de anexos e atualização periódica"),
-                            Triple(SettingsPage.TRANSFER_STATS, "Estatísticas dos downloads", "Volume local, conclusões e períodos"),
-                            Triple(SettingsPage.TRANSFER_BACKUP, "Backup da transferência", "Exportar, importar, conexões e limites"),
-                            Triple(SettingsPage.APP_APPEARANCE, "Aparência do app", "Tema e animações do ReiVex"),
-                            Triple(SettingsPage.DOWNLOAD_PRESENTATION, "Exibição dos downloads", "Filtros, velocidade, progresso e organização da lista"),
-                            Triple(SettingsPage.QUICK_TILES, "Blocos de acesso rápido", "Atalhos para o painel do Android"),
-                            Triple(SettingsPage.BROWSER_PROFILES, "Perfis do navegador", "Espaços, sessões, cookies e histórico separados"),
-                            Triple(SettingsPage.PRIVACY, "Privacidade do navegador", "Cookies, dados de sites, cache e histórico"),
-                            Triple(SettingsPage.STORAGE, "Armazenamento", "Espaço e pasta de downloads"),
-                            Triple(SettingsPage.ABOUT, "Sobre o ReiVex", "Versão, licenças e créditos"),
-                        )
-                        val matches = (static + SettingsPage.entries.mapNotNull { target ->
-                            target.downloads?.let {
-                                val extra = when (target) {
-                                    SettingsPage.TRANSFERS -> "conexões partes buffer novas tentativas"
-                                    SettingsPage.NETWORK -> "wifi vpn bateria carregamento velocidade"
-                                    else -> ""
-                                }
-                                Triple(target, it.title, "${it.summary} $extra".trim())
-                            }
-                        }).filter { settingsLookupMatches(settingsQuery,"${it.second} ${it.third}") }
-                        val torrentsMatch = settingsLookupMatches(settingsQuery, "torrents torrent magnet tracker rastreador conexões semeadura")
-                        if (matches.isEmpty() && !torrentsMatch) SettingsMessage("Nenhuma configuração encontrada.")
-                        matches.forEach { (target, title, description) ->
-                            SettingsRow(Icons.Filled.Tune, title, description) {
-                                settingsQuery = ""
-                                if (target == SettingsPage.BROWSER_PROFILES) openBrowserProfiles() else page = target
-                            }
+) = ReiVexSettingsStyle { PlatformSettingsContent(onBack, onTool, onSmartDownloadChange) }
+
+@Composable
+private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
+    var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
+    var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
+    var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
+    var failure by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val holder = rememberSaveableStateHolder()
+
+    fun back() {
+        failure = null
+        when {
+            target != null -> { target = previousTarget; previousTarget = null }
+            group != null -> group = null
+            searchOpen -> { searchOpen = false; query = "" }
+            else -> onBack()
+        }
+    }
+
+    fun launch(intent: Intent) {
+        failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
+            ?.let { "Não foi possível abrir esta tela neste aparelho." }
+    }
+
+    fun open(item: SettingsTarget) {
+        failure = null
+        when (item) {
+            SettingsTarget.TORRENT -> launch(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+            SettingsTarget.PROFILES -> launch(Intent(context, DownloadBrowserActivity::class.java)
+                .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
+            SettingsTarget.NOTIFICATIONS -> launch(
+                if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+            )
+            SettingsTarget.ACTIVITY -> onTool(Destination.ACTIVITY)
+            SettingsTarget.FAVORITES_BACKUP -> onTool(Destination.BACKUP)
+            SettingsTarget.BATCH -> onTool(Destination.BATCH)
+            SettingsTarget.LINK_CHECK -> onTool(Destination.LINK_CHECK)
+            SettingsTarget.INTEGRITY -> onTool(Destination.INTEGRITY)
+            SettingsTarget.SCHEDULE -> onTool(Destination.SCHEDULED)
+            SettingsTarget.DEVICES -> onTool(Destination.DEVICES)
+            else -> { previousTarget = null; target = item }
+        }
+    }
+
+    BackHandler(enabled = target != null || group != null || searchOpen) { back() }
+    val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
+    ReiVexPageTransition(screen, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { route ->
+        holder.SaveableStateProvider(route) {
+            when {
+                route == "root" -> SettingsNavLayout(
+                    "Configurações",
+                    onBack = ::back,
+                    compactHeader = true,
+                    headerActions = {
+                        if (!searchOpen) IconButton(onClick = { searchOpen = true }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Buscar nas configurações",
+                                tint = MaterialTheme.colorScheme.primary)
                         }
-                        if (torrentsMatch) SettingsRow(Icons.Filled.Download, "Torrents", "Conexões, rastreadores e semeadura.") {
-                            settingsQuery = ""
-                            openTorrentPreferences()
+                    },
+                ) {
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it.take(120); failure = null },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            label = { Text("Buscar nas configurações") },
+                            singleLine = true,
+                            trailingIcon = if (query.isBlank()) null else ({
+                                TextButton(onClick = { query = ""; failure = null }) { Text("Limpar") }
+                            }),
+                        )
+                    }
+                    failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall) }
+                    if (query.isBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        SettingsGroup.entries.forEach { item ->
+                            SettingsCategoryRow(item.icon(), item.label, item.preview) { failure = null; group = item }
                         }
                     } else {
-                    fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
-                    fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
-                    VexSectionLabel("Downloads")
-                    SettingsRow(Icons.Filled.Download, "Torrents", "Limites de transferência e descoberta de pares.") {
-                        openTorrentPreferences()
-                    }
-                    SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
-                        page = SettingsPage.TRANSFERS
-                    }
-                    SettingsRow(Icons.Filled.Wifi, downloadRowTitle(SettingsPage.NETWORK), downloadRowSummary(SettingsPage.NETWORK)) {
-                        page = SettingsPage.NETWORK
-                    }
-                    SettingsRow(Icons.Filled.FolderOpen, downloadRowTitle(SettingsPage.DESTINATION), downloadRowSummary(SettingsPage.DESTINATION)) {
-                        page = SettingsPage.DESTINATION
-                    }
-                    SettingsRow(Icons.Filled.Key, downloadRowTitle(SettingsPage.LINK_PROFILE), downloadRowSummary(SettingsPage.LINK_PROFILE)) {
-                        page = SettingsPage.LINK_PROFILE
-                    }
-                    SettingsRow(Icons.Filled.Download, "Download inteligente", "Detecte URLs copiadas, escolha filtros e configure as notificações.") {
-                        page = SettingsPage.SMART_DOWNLOAD
-                    }
-                    SettingsRow(Icons.Filled.Tune, "Configurações avançadas", "Energia, mídia, rede, arquivos e entrada de links.") {
-                        page = SettingsPage.ADVANCED
-                    }
-                    SettingsRow(Icons.Filled.Download, "Buscar torrents", "Consulte um provedor Torznab que você indicar.") {
-                        page = SettingsPage.SEARCH_TORRENTS
-                    }
-                    SettingsRow(Icons.Filled.Download, "Feeds RSS e Atom", "Adicione fontes e revise seus novos anexos.") {
-                        page = SettingsPage.FEEDS
-                    }
-                    SettingsRow(Icons.Filled.History, "Estatísticas dos downloads", "Veja volume registrado e conclusões por período.") {
-                        page = SettingsPage.TRANSFER_STATS
-                    }
-                    SettingsRow(Icons.Filled.Archive, "Backup da transferência", "Exporte ou restaure conexões, partes, limites e tentativas.") {
-                        page = SettingsPage.TRANSFER_BACKUP
-                    }
-                    SettingsRow(Icons.Filled.Tune, "Exibição dos downloads", "Filtros, velocidade, progresso e organização da lista.") {
-                        page = SettingsPage.DOWNLOAD_PRESENTATION
-                    }
-                    VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
-                    SettingsRow(Icons.Filled.Language, "Perfis do navegador", "Separe sessões, histórico e preferências.", ::openBrowserProfiles)
-                    SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
-                        page = SettingsPage.BROWSER_APPEARANCE
-                    }
-                    SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
-                        page = SettingsPage.BROWSER
-                    }
-                    SettingsRow(Icons.Filled.Security, "Privacidade do navegador", "Gerencie cookies, cache e dados armazenados pelos sites.") {
-                        page = SettingsPage.PRIVACY
-                    }
-                    SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
-                    VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
-                    SettingsRow(Icons.Filled.Tune, "Aparência do app", "Tema e animações do ReiVex.") {
-                        page = SettingsPage.APP_APPEARANCE
-                    }
-                    SettingsRow(Icons.Filled.Tune, "Blocos de acesso rápido", "Escolha até quatro atalhos para o painel do Android.") {
-                        page = SettingsPage.QUICK_TILES
-                    }
-                    SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
-                    SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
-                        val uri = Uri.parse("package:${context.packageName}")
-                        val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
-                        failure = runCatching { context.startActivity(intent) }.exceptionOrNull()
-                            ?.let { "Não foi possível abrir as configurações do Android." }
-                    }
-                    failure?.let { SettingsMessage(it, error = true) }
-                    SettingsRow(Icons.Filled.Storage, "Armazenamento", "Confira o espaço usado pelo ReiVex e pelos downloads.") {
-                        page = SettingsPage.STORAGE
-                    }
-                    SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
-                        page = SettingsPage.ABOUT
-                    }
+                        val results = findSettingsTargets(query)
+                        if (results.isEmpty()) Text("Nenhuma configuração encontrada.", Modifier.padding(20.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
                     }
                 }
+                route.startsWith("group:") -> {
+                    val page = SettingsGroup.valueOf(route.removePrefix("group:"))
+                    SettingsNavLayout(page.label, onBack = ::back) {
+                        failure?.let { SettingsMessage(it, error = true) }
+                        page.sections.forEach { section ->
+                            SettingsSectionLabel(section.title)
+                            section.targets.forEach { item ->
+                                if (item == SettingsTarget.APPEARANCE) AppAppearanceControls()
+                                else SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
+                            }
+                        }
+                    }
+                }
+                else -> when (val item = SettingsTarget.valueOf(route.removePrefix("item:"))) {
+                    SettingsTarget.SMART -> SmartDownloadSettings(::back, onSmartDownloadChange)
+                    SettingsTarget.SPACE -> StorageSettings(::back)
+                    SettingsTarget.CLEANUP -> StorageSettings(::back, cleanupOnly = true)
+                    SettingsTarget.FEEDS -> FeedsScreen(::back) { title, url, _ ->
+                        val intent = if (url.startsWith("magnet:", ignoreCase = true))
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url), context, TorrentActivity::class.java)
+                        else Intent(context, DownloadsActivity::class.java)
+                            .putExtra("downloadUrl", url).putExtra(Intent.EXTRA_TITLE, title.take(180))
+                        context.startActivity(intent)
+                    }
+                    SettingsTarget.TORRENT_SEARCH -> TorrentSearchScreen(::back) { magnet ->
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), context, TorrentActivity::class.java))
+                    }
+                    SettingsTarget.STATS -> TransferLocalStatsScreen(::back)
+                    SettingsTarget.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
+                    SettingsTarget.APPEARANCE -> AppAppearanceSettings(::back)
+                    SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
+                    SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
+                    SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
+                        previousTarget = SettingsTarget.ADVANCED
+                        target = SettingsTarget.ADS
+                    }
+                    SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
+                    SettingsTarget.ABOUT -> AboutSettings(::back)
+                    else -> item.downloadPage()?.let { DownloadSettingsScreen(page = it, onBack = ::back) }
+                }
             }
-            else -> DownloadSettingsScreen(page = requireNotNull(destination.downloads), onBack = ::back)
         }
+    }
+}
+
+@Composable
+internal fun SettingsNavLayout(
+    title: String,
+    onBack: () -> Unit,
+    compactHeader: Boolean = false,
+    headerActions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+            SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
+        }
+        Column(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
     }
 }
 
@@ -287,6 +295,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         onChange()
     }
     SettingsPageLayout("Download inteligente", onBack) {
+        SettingsSectionLabel("Detecção de links")
         SmartSwitch("Detectar links copiados", "Nada começa só por copiar um link. Escolha o que fazer com a sugestão.", enabled) {
             enabled = it
             smart.setEnabled(it)
@@ -313,6 +322,9 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             smart.setAllLinks(it)
             onChange()
         }
+        SettingsSectionLabel("Séries e episódios")
+        SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
+        SettingsSectionLabel("Extensões")
         OutlinedTextField(
             value = excluded,
             onValueChange = {
@@ -325,7 +337,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        VexSectionLabel("Ao tocar numa sugestão", modifier = Modifier.padding(top = 12.dp))
+        SettingsSectionLabel("Ao tocar numa sugestão")
         SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
             openPages = it; smart.setOpenBrowser(it); onChange()
         }
@@ -359,12 +371,11 @@ private fun SmartSwitch(title: String, description: String, checked: Boolean, en
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         trailingContent = {
-            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
+            SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = title })
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
-    HorizontalDivider()
 }
 
 @Composable
@@ -375,7 +386,7 @@ private fun SettingsPageLayout(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(title = title, onBack = onBack)
+        SettingsHeader(title = title, onBack = onBack)
         Column(
             Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(scroll)
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -383,19 +394,6 @@ private fun SettingsPageLayout(
             content = content,
         )
     }
-}
-
-@Composable
-private fun SettingsRow(icon: ImageVector, title: String, description: String, action: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
-        leadingContent = { Icon(icon, null) },
-        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
-        modifier = Modifier.clickable(role = Role.Button, onClick = action),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
-    HorizontalDivider()
 }
 
 @Composable
@@ -407,16 +405,21 @@ private fun SettingsMessage(message: String, error: Boolean = false) {
     )
 }
 
-private data class StorageDetails(val favicons: Long, val databases: Long, val platform: PlatformStorageUsage?)
+private data class StorageDetails(
+    val favicons: Long,
+    val databases: Long,
+    val platform: PlatformStorageUsage?,
+    val externalFiles: Long?,
+)
 
 @Composable
-private fun StorageSettings(onBack: () -> Unit) {
+private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
     val context = LocalContext.current.applicationContext
     val faviconDir = remember(context) { File(context.filesDir, "browser-favicons") }
-    val rows by DownloadSnapshots.items.collectAsStateWithLifecycle()
-    val completedBytes = remember(rows) {
-        rows.asSequence().filter { it.state == "COMPLETE" }.sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) }
-    }
+    val completedBytes = if (!cleanupOnly) {
+        val rows by DownloadSnapshots.items.collectAsStateWithLifecycle()
+        remember(rows) { rows.asSequence().filter { it.state == "COMPLETE" }.sumOf { it.bytes.coerceIn(0, 4_398_046_511_104L) } }
+    } else 0L
     val scope = rememberCoroutineScope()
     var details by remember { mutableStateOf<StorageDetails?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -426,7 +429,8 @@ private fun StorageSettings(onBack: () -> Unit) {
     var measurementFailed by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(context, refresh) {
+    LaunchedEffect(context, refresh, cleanupOnly) {
+        if (cleanupOnly) return@LaunchedEffect
         loading = true
         measurementFailed = false
         try {
@@ -434,7 +438,7 @@ private fun StorageSettings(onBack: () -> Unit) {
                 DownloadSnapshots.refresh(context)
                 val icons = faviconDir.listFiles().orEmpty().filter { it.isFile && it.extension == "png" }.sumOf { it.length() }
                 val db = context.databaseList().sumOf { context.getDatabasePath(it).length() }
-                StorageDetails(icons, db, readOwnStorageUsage(context))
+                StorageDetails(icons, db, readOwnStorageUsage(context), if (Build.VERSION.SDK_INT >= 26) measureExternalAppFiles(context.getExternalFilesDirs(null).filterNotNull()) else null)
             }
         } catch (e: CancellationException) {
             throw e
@@ -446,32 +450,36 @@ private fun StorageSettings(onBack: () -> Unit) {
     }
     fun formatted(size: Long) = Formatter.formatFileSize(context, size)
 
-    SettingsPageLayout("Armazenamento", onBack) {
-        VexSectionLabel("Espaço do ReiVex")
-        val usage = details?.platform
-        when {
-            loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-            measurementFailed -> SettingsMessage("Não foi possível calcular o espaço ocupado.", error = true)
-            usage != null -> {
-                StorageLine("Espaço neste volume", formatted(usage.total))
-                StorageLine("Aplicativo instalado", formatted(usage.app))
-                StorageLine("Dados locais sem cache", formatted(usage.dataWithoutCache))
-                StorageLine("Cache total", formatted(usage.cache))
+    SettingsPageLayout(if (cleanupOnly) "Limpar itens locais" else "Espaço do ReiVex", onBack) {
+        if (!cleanupOnly) {
+            val usage = details?.platform
+            when {
+                loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                measurementFailed -> SettingsMessage("Não foi possível calcular o espaço ocupado.", error = true)
+                usage != null -> {
+                    StorageLine("Espaço neste volume", formatted(usage.total))
+                    StorageLine("Aplicativo instalado", formatted(usage.app))
+                    StorageLine("Dados locais sem cache", formatted(usage.dataWithoutCache))
+                    StorageLine("Cache total", formatted(usage.cache))
+                }
+                else -> SettingsMessage("O Android não disponibilizou o total de armazenamento neste aparelho.")
             }
-            else -> SettingsMessage("O Android não disponibilizou o total de armazenamento neste aparelho.")
-        }
-        if (!measurementFailed) details?.let {
-            StorageLine("Arquivos dos bancos locais", formatted(it.databases))
-            StorageLine("Ícones locais do navegador", formatted(it.favicons))
-        }
-        TextButton(onClick = { refresh++ }, enabled = !loading && !cleaning) { Text("Atualizar medição") }
+            if (!measurementFailed) details?.let {
+                StorageLine("Dados nas pastas externas do app", it.externalFiles?.let(::formatted) ?: "Indisponível")
+                StorageLine("Arquivos dos bancos locais", formatted(it.databases))
+                StorageLine("Ícones locais do navegador", formatted(it.favicons))
+            }
+            TextButton(onClick = { refresh++ }, enabled = !loading && !cleaning) { Text("Atualizar medição") }
 
-        VexSectionLabel("Downloads e backups", modifier = Modifier.padding(top = 12.dp))
-        StorageLine("Downloads concluídos (tamanho registrado)", formatted(completedBytes))
-        SettingsMessage("O aplicativo não mede os backups fora do local escolhido para exportação.")
-        VexSectionLabel("Limpeza", modifier = Modifier.padding(top = 12.dp))
-        OutlinedButton(onClick = { confirm = true }, enabled = !cleaning) { Text("Limpar ícones locais") }
-        feedback?.let { SettingsMessage(it) }
+            SettingsSectionLabel("Downloads e backups")
+            StorageLine("Downloads concluídos (tamanho registrado)", formatted(completedBytes))
+            SettingsMessage("O aplicativo não mede os backups fora do local escolhido para exportação.")
+        } else {
+            SettingsSectionLabel("Ícones dos sites")
+            SettingsMessage("Remove apenas os ícones guardados neste aparelho. Favoritos, sessões e downloads são preservados.")
+            OutlinedButton(onClick = { confirm = true }, enabled = !cleaning) { Text("Limpar ícones locais") }
+            feedback?.let { SettingsMessage(it) }
+        }
     }
 
     if (confirm) AlertDialog(
@@ -522,12 +530,12 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
 
     SettingsPageLayout("Privacidade do navegador", onBack) {
-        VexSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
+        SettingsSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
         BrowserDataControl.entries.forEach { item ->
             ListItem(
                 headlineContent = { Text(item.label) },
                 supportingContent = { Text(item.effect) },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+                trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) { control = item },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -572,13 +580,13 @@ private fun AboutSettings(onBack: () -> Unit) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
     SettingsPageLayout("Sobre o ReiVex", onBack) {
-        VexSectionLabel("ReiVex", "Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
+        SettingsSectionLabel("ReiVex", "Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }) { Text("Versões oficiais") }
         failure?.let { SettingsMessage(it, error = true) }
-        VexSectionLabel("Como o ReiVex trata os dados", modifier = Modifier.padding(top = 12.dp))
+        SettingsSectionLabel("Como o ReiVex trata os dados")
         SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
         SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
         SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")

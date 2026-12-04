@@ -1,14 +1,10 @@
 package com.reivex.browser.settings
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
@@ -17,13 +13,11 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,9 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 import com.reivex.browser.ui.preferences.ReiVexLauncherIcon
 import com.reivex.browser.ui.preferences.ReiVexLauncherIcons
@@ -45,6 +36,11 @@ import com.reivex.browser.ui.preferences.ReiVexLauncherIcons
 /** Appearance controls shared by the app entry points. */
 @Composable
 internal fun AppAppearanceSettings(onBack: () -> Unit) {
+    SettingsNavLayout("Aparência e Tema", onBack) { AppAppearanceControls() }
+}
+
+@Composable
+internal fun AppAppearanceControls() {
     val context = LocalContext.current
     val preferences = remember(context) { ReiVexAppearancePreferences(context) }
     var theme by remember(preferences) { mutableStateOf(preferences.themeMode()) }
@@ -66,61 +62,36 @@ internal fun AppAppearanceSettings(onBack: () -> Unit) {
         preferences.addListener(listener)
         onDispose { preferences.removeListener(listener) }
     }
-    BackHandler(onBack = onBack)
-
-    Scaffold(modifier = Modifier.fillMaxSize(), containerColor = MaterialTheme.colorScheme.background) { inset ->
-        Column(Modifier.fillMaxSize().padding(inset)) {
-            VexScreenHeader("Aparência", "Ícone, tema e movimento do ReiVex", onBack = onBack)
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                VexSectionLabel("Aplicativo", modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, bottom = 8.dp))
-                ListItem(
-                    headlineContent = { Text("Ícone do aplicativo") },
-                    supportingContent = { Text(launcherIcon?.label ?: "Selecione um ícone") },
-                    leadingContent = { Icon(Icons.Filled.Apps, contentDescription = null) },
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        pendingIcon = launcherIcon
-                        iconError = false
-                        chooseIcon = true
-                    },
-                )
-                HorizontalDivider()
-                ListItem(
-                    headlineContent = { Text("Idioma") },
-                    supportingContent = { Text("Português (Brasil). O ReiVex ainda não oferece outros idiomas.") },
-                    leadingContent = { Icon(Icons.Filled.Language, contentDescription = null) },
-                )
-                HorizontalDivider()
-                VexSectionLabel("Tema", modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, bottom = 8.dp))
-                ListItem(
-                    headlineContent = { Text("Tema do aplicativo") },
-                    supportingContent = { Text(themeLabel(theme)) },
-                    leadingContent = {
-                        Icon(
-                            when (theme) {
-                                ReiVexAppearancePreferences.THEME_LIGHT -> Icons.Filled.LightMode
-                                ReiVexAppearancePreferences.THEME_SYSTEM -> Icons.Filled.Contrast
-                                else -> Icons.Filled.DarkMode
-                            }, contentDescription = null,
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().clickable { chooseTheme = true },
-                )
-                HorizontalDivider()
-                VexSectionLabel("Movimento", modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 24.dp, bottom = 8.dp))
-                ListItem(
-                    headlineContent = { Text("Reduzir animações") },
-                    supportingContent = { Text("Desativa transições entre telas. Também respeita a redução de animações do Android.") },
-                    leadingContent = { Icon(Icons.Filled.MotionPhotosOff, contentDescription = null) },
-                    trailingContent = {
-                        Switch(checked = reduceMotion, onCheckedChange = {
-                            reduceMotion = it
-                            preferences.setAnimationsDisabled(it)
-                        })
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+    SettingsFlatRow(
+        when (theme) {
+            ReiVexAppearancePreferences.THEME_LIGHT -> Icons.Filled.LightMode
+            ReiVexAppearancePreferences.THEME_SYSTEM -> Icons.Filled.Contrast
+            else -> Icons.Filled.DarkMode
+        },
+        "Tema do aplicativo", themeLabel(theme),
+    ) { chooseTheme = true }
+    ListItem(
+        headlineContent = { Text("Idioma") },
+        supportingContent = { Text("Português (Brasil). O ReiVex ainda não oferece outros idiomas.") },
+        leadingContent = { Icon(Icons.Filled.Language, null, tint = MaterialTheme.colorScheme.primary) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    ListItem(
+        headlineContent = { Text("Reduzir animações") },
+        supportingContent = { Text("Desativa as transições entre telas e respeita a redução de movimento do Android.") },
+        leadingContent = { Icon(Icons.Filled.MotionPhotosOff, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = {
+            SettingsSwitch(checked = reduceMotion, onCheckedChange = {
+                reduceMotion = it
+                preferences.setAnimationsDisabled(it)
+            })
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+    SettingsFlatRow(Icons.Filled.Apps, "Ícone do aplicativo", launcherIcon?.label ?: "Selecione um ícone") {
+        pendingIcon = launcherIcon
+        iconError = false
+        chooseIcon = true
     }
 
     if (chooseIcon) {

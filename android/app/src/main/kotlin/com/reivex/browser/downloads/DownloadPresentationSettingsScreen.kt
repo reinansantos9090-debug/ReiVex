@@ -1,16 +1,21 @@
 package com.reivex.browser.downloads
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
@@ -24,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.settings.SettingsSwitch
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 
@@ -36,9 +42,14 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var showHeight by remember { mutableStateOf(false) }
 
-    LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-        item { VexScreenHeader("Exibição de downloads", onBack = onBack) }
-        item { VexSectionLabel("Filtros", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+      VexScreenHeader("Exibição de downloads", onBack = onBack)
+      LazyColumn(
+        Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        item { VexSectionLabel("Filtros") }
         item {
             presentationSwitch(
                 "Filtro por tipo de arquivo",
@@ -53,12 +64,13 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 remember(revision) { prefs.showAgeFilter },
             ) { prefs.showAgeFilter = it; revision++ }
         }
-        item { VexSectionLabel("Progresso", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { VexSectionLabel("Progresso") }
         item {
             ListItem(
                 headlineContent = { Text("Informação de progresso") },
                 supportingContent = { Text(remember(revision) { prefs.progressDisplay.label }) },
-                modifier = Modifier.clickable(role = Role.Button) { menu = true },
+                trailingContent = { Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { menu = true },
                 colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
         }
@@ -94,11 +106,12 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
             ListItem(
                 headlineContent = { Text("Altura da barra") },
                 supportingContent = { Text("${remember(revision) { prefs.progressHeightDp }} dp") },
-                modifier = Modifier.clickable(role = Role.Button) { showHeight = true },
+                trailingContent = { Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showHeight = true },
                 colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
         }
-        item { VexSectionLabel("Nomes de arquivos", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { VexSectionLabel("Nomes de arquivos") }
         item {
             presentationSwitch(
                 "Mostrar o nome completo",
@@ -113,7 +126,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 remember(revision) { prefs.showQueueFromFileIcon },
             ) { prefs.showQueueFromFileIcon = it; revision++ }
         }
-        item { VexSectionLabel("Atalhos e atualização", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { VexSectionLabel("Atalhos e atualização") }
         item {
             presentationSwitch(
                 "Atualizar ao puxar a lista",
@@ -136,6 +149,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 enabled = remember(revision) { prefs.showFloatingBrowser },
             ) { prefs.swapFloatingButtons = it; revision++ }
         }
+      }
     }
 
     if (menu) {
@@ -186,9 +200,8 @@ private fun presentationSwitch(title: String, detail: String, checked: Boolean, 
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(detail) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
+        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
         colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
-    HorizontalDivider()
 }

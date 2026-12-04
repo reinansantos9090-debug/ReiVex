@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,16 +61,7 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text("Atalhos rápidos") },
-                navigationIcon = {
-                    androidx.compose.material3.IconButton(onClick = onBack) {
-                        androidx.compose.material3.Icon(Icons.Filled.ArrowBack, contentDescription = "Voltar")
-                    }
-                },
-            )
-        },
+        topBar = { SettingsHeader("Atalhos no painel do Android", onBack = onBack) },
     ) { inset ->
         Column(
             Modifier.fillMaxSize().padding(inset).verticalScroll(rememberScrollState()),
@@ -88,7 +77,7 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
                 ListItem(
                     headlineContent = { Text(title) },
                     supportingContent = { Text(labels[selected[index]] ?: "Downloads") },
-                    trailingContent = { androidx.compose.material3.Icon(Icons.Filled.MoreVert, contentDescription = "Escolher ação") },
+                    trailingContent = { androidx.compose.material3.Icon(Icons.Filled.MoreVert, contentDescription = "Escolher ação", tint = MaterialTheme.colorScheme.primary) },
                     modifier = Modifier.fillMaxWidth().clickable { editingSlot = index },
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                 )

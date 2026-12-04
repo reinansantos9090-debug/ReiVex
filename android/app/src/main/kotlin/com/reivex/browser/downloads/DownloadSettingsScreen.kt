@@ -16,7 +16,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -27,8 +26,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.ReiVexSettingsStyle
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
+import com.reivex.browser.ui.components.VexChoiceSheet
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -44,8 +46,10 @@ internal enum class DownloadSettingsPage(val title: String, val summary: String)
 /** Entry from the browser's own menu; download preferences live in central Settings. */
 @Composable
 fun DownloadSettingsScreen(onBack: () -> Unit) {
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        DownloadSettingsScreen(DownloadSettingsPage.BROWSER, onBack)
+    ReiVexSettingsStyle {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            DownloadSettingsScreen(DownloadSettingsPage.BROWSER, onBack)
+        }
     }
 }
 
@@ -71,7 +75,7 @@ private fun DownloadSettingsLayout(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(title, subtitle, onBack)
+        SettingsHeader(title, subtitle, onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -150,13 +154,12 @@ private val networkChoices = listOf(speedOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
-    val icon: ImageVector,
     val options: List<DownloadChoice>,
 ) {
     CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
-        Icons.Filled.CallSplit, listOf(connectionsOption, partSizeOption, minimumSplitOption, bufferOption)),
+        listOf(connectionsOption, partSizeOption, minimumSplitOption, bufferOption)),
     RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
-        Icons.Filled.Schedule, listOf(retriesOption, retryDelayOption)),
+        listOf(retriesOption, retryDelayOption)),
 }
 private val transferChoices = listOf(parallelOption) + TransferSection.entries.flatMap { it.options }
 private const val UNMETERED_ONLY = "downloads.wifi_only"
@@ -169,8 +172,6 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     val network = page == DownloadSettingsPage.NETWORK
     val options = if (network) networkChoices else transferChoices
     var values by remember(page) { mutableStateOf(emptyMap<String, String>()) }
-    var nested by rememberSaveable(page) { mutableStateOf<String?>(null) }
-    val section = TransferSection.entries.firstOrNull { it.name == nested }
     var selected by remember(page) { mutableStateOf<DownloadChoice?>(null) }
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember(page) { mutableStateOf(false) }
@@ -239,113 +240,82 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     }
 
     val enabled = !loading && !saving
-    fun back() {
-        if (saving) return
-        if (section == null) onBack() else nested = null
-    }
-    BackHandler(enabled = saving || section != null, onBack = ::back)
-    key(section) {
-        DownloadSettingsLayout(page, ::back, !enabled, failure,
-            title = section?.title ?: page.title, subtitle = section?.summary ?: page.summary) {
-            when {
-                network -> {
-                    VexSectionLabel("Condições de download")
-                    DownloadConditionSwitch(
-                        title = "Somente Wi-Fi",
-                        explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
-                        icon = Icons.Filled.Wifi,
-                        checked = wifiOnly,
-                        enabled = enabled,
-                    ) { save(DOWNLOAD_WIFI_TRANSPORT_ONLY, it.toString()) }
-                    HorizontalDivider()
-                    DownloadConditionSwitch(
-                        title = "Somente redes sem medição",
-                        explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",
-                        icon = Icons.Filled.Wifi,
-                        checked = unmetered,
-                        enabled = enabled,
-                    ) { save(UNMETERED_ONLY, it.toString()) }
-                    HorizontalDivider()
-                    DownloadConditionSwitch(
-                        title = "Somente ao carregar",
-                        explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
-                        icon = Icons.Filled.BatteryChargingFull,
-                        checked = chargingOnly,
-                        enabled = enabled,
-                    ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
-                    HorizontalDivider()
-                    DownloadConditionSwitch(
-                        title = "Pausar com bateria baixa",
-                        explanation = "Pausa abaixo de 20%. Retoma ao atingir 20%; enquanto carrega, não bloqueia por bateria baixa.",
-                        icon = Icons.Filled.BatteryAlert,
-                        checked = pauseOnLowBattery,
-                        enabled = enabled,
-                    ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
-                    HorizontalDivider()
-                    DownloadConditionSwitch(
-                        title = "Exigir VPN ativa",
-                        explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
-                        icon = Icons.Filled.VpnKey,
-                        checked = requireVpn,
-                        enabled = enabled,
-                    ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
-                    HorizontalDivider()
-                    VexSectionLabel("Velocidade compartilhada")
-                    DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
-                }
-                section != null -> {
-                    section.options.forEachIndexed { index, option ->
-                        if (index != 0) HorizontalDivider()
+    fun back() { if (!saving) onBack() }
+    BackHandler(enabled = saving) { }
+    DownloadSettingsLayout(page, ::back, !enabled, failure) {
+        when {
+            network -> {
+                SettingsSectionLabel("Condições de download")
+                DownloadConditionSwitch(
+                    title = "Somente Wi-Fi",
+                    explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
+                    icon = Icons.Filled.Wifi,
+                    checked = wifiOnly,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_WIFI_TRANSPORT_ONLY, it.toString()) }
+                DownloadConditionSwitch(
+                    title = "Somente redes sem medição",
+                    explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",
+                    icon = Icons.Filled.Wifi,
+                    checked = unmetered,
+                    enabled = enabled,
+                ) { save(UNMETERED_ONLY, it.toString()) }
+                DownloadConditionSwitch(
+                    title = "Somente ao carregar",
+                    explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
+                    icon = Icons.Filled.BatteryChargingFull,
+                    checked = chargingOnly,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
+                DownloadConditionSwitch(
+                    title = "Pausar com bateria baixa",
+                    explanation = "Pausa abaixo de 20%. Retoma ao atingir 20%; enquanto carrega, não bloqueia por bateria baixa.",
+                    icon = Icons.Filled.BatteryAlert,
+                    checked = pauseOnLowBattery,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
+                DownloadConditionSwitch(
+                    title = "Exigir VPN ativa",
+                    explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
+                    icon = Icons.Filled.VpnKey,
+                    checked = requireVpn,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
+                SettingsSectionLabel("Velocidade compartilhada")
+                DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
+            }
+            else -> {
+                SettingsSectionLabel("Fila de downloads")
+                DownloadSettingRow(parallelOption, values[parallelOption.key], enabled) { selected = parallelOption }
+                TransferSection.entries.forEach { section ->
+                    SettingsSectionLabel(section.title, section.summary)
+                    section.options.forEach { option ->
                         DownloadSettingRow(option, values[option.key], enabled) { selected = option }
-                    }
-                }
-                else -> {
-                    VexSectionLabel("Fila de downloads")
-                    DownloadSettingRow(parallelOption, values[parallelOption.key], enabled) { selected = parallelOption }
-                    HorizontalDivider()
-                    VexSectionLabel("Opções avançadas")
-                    TransferSection.entries.forEachIndexed { index, entry ->
-                        if (index != 0) HorizontalDivider()
-                        ListItem(
-                            headlineContent = { Text(entry.title) },
-                            supportingContent = { Text(entry.summary) },
-                            leadingContent = { Icon(entry.icon, null, tint = MaterialTheme.colorScheme.primary) },
-                            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button,
-                                onClick = { nested = entry.name }),
-                        )
                     }
                 }
             }
         }
     }
     selected?.let { option ->
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text(option.name) },
-            text = {
-                Column(Modifier.heightIn(max = 370.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
-                    Text(option.explanation, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium)
-                    option.choices.forEach { (id, label) ->
-                        val active = (values[option.key] ?: option.default) == id
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .selectable(selected = active, role = Role.RadioButton, enabled = enabled) {
-                                    selected = null
-                                    if (!active) save(option.key, id)
-                                },
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = active, onClick = null)
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
+        VexChoiceSheet(option.name, onDismiss = { selected = null }, description = option.explanation) {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                option.choices.forEach { (id, label) ->
+                    val active = (values[option.key] ?: option.default) == id
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected = active, role = Role.RadioButton, enabled = enabled) {
+                                selected = null
+                                if (!active) save(option.key, id)
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = active, onClick = null)
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { selected = null }) { Text("Fechar") } },
-        )
+            }
+        }
     }
 }
 
@@ -361,8 +331,8 @@ private fun DownloadConditionSwitch(
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(explanation) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
         modifier = Modifier.fillMaxWidth().toggleable(
             value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
         ),
@@ -375,11 +345,11 @@ private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled:
     ListItem(
         headlineContent = { Text(value.name) },
         supportingContent = {
-            current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.primary) }
+            current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 ?: Text("Valor ainda não carregado")
         },
-        leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface) },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
@@ -434,7 +404,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
     }
 
     DownloadSettingsLayout(DownloadSettingsPage.DESTINATION, onBack, loading || changing, error) {
-        VexSectionLabel(
+        SettingsSectionLabel(
             "Pasta atual",
             when {
                 loading -> "Carregando…"
@@ -454,7 +424,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
                 catch (_: ActivityNotFoundException) { error = "O seletor de pastas do Android não está disponível." }
             },
         ) {
-            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
         }
@@ -512,7 +482,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
-        VexSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
+        SettingsSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
         Column(Modifier.fillMaxWidth().selectableGroup()) {
             adLevels.forEach { (id, label, description) ->
                 val active = mode == id
@@ -541,10 +511,9 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                         }
                     },
                 )
-                HorizontalDivider()
             }
         }
-        VexSectionLabel("Listas de filtros", status)
+        SettingsSectionLabel("Listas de filtros", status)
         val diagnostic = BrowserAdBlock.diagnostic
         if (diagnostic.isNotBlank()) Text(
             "Diagnóstico do motor nativo: $diagnostic",
@@ -580,7 +549,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
 
     DownloadSettingsLayout(DownloadSettingsPage.LINK_PROFILE, onBack, busy, error) {
-        VexSectionLabel("Endereço do arquivo")
+        SettingsSectionLabel("Endereço do arquivo")
         Text(
             "As credenciais ficam cifradas e valem somente para este endereço. Salvar também aplica as novas credenciais a downloads pausados ou com falha desse mesmo link.",
             style = MaterialTheme.typography.bodyMedium,
@@ -608,8 +577,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
                 } finally { busy = false }
             }
         }) { Text("Carregar opções do link") }
-        HorizontalDivider()
-        VexSectionLabel("Credenciais e cabeçalhos")
+        SettingsSectionLabel("Credenciais e cabeçalhos")
         OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
             enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("Senha") },

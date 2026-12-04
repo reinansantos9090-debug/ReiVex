@@ -18,19 +18,20 @@ internal fun FavoriteFolderPicker(
     onChoose: (String?) -> Unit,
     onClose: () -> Unit,
 ) {
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
         text = {
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                if (includeAll) item { TextButton(onClick = { onChoose(null) }) { Text("Todos") } }
-                item { TextButton(onClick = { onChoose("") }) { Text("Sem pasta") } }
+                if (includeAll) item { TextButton(onClick = { onChoose(null) }, colors = actionColors) { Text("Todos") } }
+                item { TextButton(onClick = { onChoose("") }, colors = actionColors) { Text("Sem pasta") } }
                 items(folders.sortedBy { it.name.lowercase() }, key = { it.id }) { folder ->
-                    TextButton(onClick = { onChoose(folder.id) }) { Text(folder.name) }
+                    TextButton(onClick = { onChoose(folder.id) }, colors = actionColors) { Text(folder.name) }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
+        confirmButton = { TextButton(onClick = onClose, colors = actionColors) { Text("Cancelar") } },
     )
 }
 
@@ -41,6 +42,7 @@ internal fun FavoriteFolderManager(
     onUpdate: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     var editing by remember { mutableStateOf<BrowserFavoriteFolder?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<BrowserFavoriteFolder?>(null) }
@@ -56,7 +58,16 @@ internal fun FavoriteFolderManager(
                 title = { Text(if (target == null) "Nova pasta" else "Renomear pasta") },
                 text = {
                     Column {
-                        OutlinedTextField(name, { name = it.take(64); failed = false }, label = { Text("Nome da pasta") }, singleLine = true, isError = failed)
+                        OutlinedTextField(
+                            name, { name = it.take(64); failed = false }, label = { Text("Nome da pasta") },
+                            singleLine = true, isError = failed,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                        )
                         if (failed) Text("Nome inválido, já utilizado ou limite de 40 pastas atingido.", color = MaterialTheme.colorScheme.error)
                     }
                 },
@@ -64,9 +75,9 @@ internal fun FavoriteFolderManager(
                     TextButton(onClick = {
                         val ok = if (target == null) store.createFavoriteFolder(name) != null else store.renameFavoriteFolder(target.id, name)
                         if (ok) { onUpdate(); cancel() } else failed = true
-                    }) { Text("Salvar") }
+                    }, colors = actionColors) { Text("Salvar") }
                 },
-                dismissButton = { TextButton(onClick = ::cancel) { Text("Cancelar") } },
+                dismissButton = { TextButton(onClick = ::cancel, colors = actionColors) { Text("Cancelar") } },
             )
         }
         removing != null -> {
@@ -81,9 +92,9 @@ internal fun FavoriteFolderManager(
                 confirmButton = {
                     TextButton(onClick = {
                         if (store.deleteFavoriteFolder(removing.id)) { onUpdate(); deleting = null } else failed = true
-                    }) { Text("Excluir pasta") }
+                    }, colors = actionColors) { Text("Excluir pasta") }
                 },
-                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } },
+                dismissButton = { TextButton(onClick = { deleting = null }, colors = actionColors) { Text("Cancelar") } },
             )
         }
         else -> AlertDialog(
@@ -96,15 +107,15 @@ internal fun FavoriteFolderManager(
                         Column(Modifier.fillMaxWidth()) {
                             Text(folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { editing = folder }) { Text("Renomear") }
-                                TextButton(onClick = { deleting = folder }) { Text("Excluir") }
+                                TextButton(onClick = { editing = folder }, colors = actionColors) { Text("Renomear") }
+                                TextButton(onClick = { deleting = folder }, colors = actionColors) { Text("Excluir") }
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { creating = true }) { Text("Nova pasta") } },
-            dismissButton = { TextButton(onClick = onClose) { Text("Fechar") } },
+            confirmButton = { TextButton(onClick = { creating = true }, colors = actionColors) { Text("Nova pasta") } },
+            dismissButton = { TextButton(onClick = onClose, colors = actionColors) { Text("Fechar") } },
         )
     }
 }

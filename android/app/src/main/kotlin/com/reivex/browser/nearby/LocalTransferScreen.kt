@@ -8,7 +8,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,10 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
@@ -33,20 +30,15 @@ import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +62,8 @@ import com.reivex.browser.filehub.NearbyFolderArchiveLimit
 import com.reivex.browser.filehub.PreparedNearbyFolder
 import com.reivex.browser.filehub.prepareNearbyFolder
 import com.reivex.browser.ui.components.LocalPairingQr
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -376,13 +370,10 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     }
 
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("Entre dispositivos") },
-            navigationIcon = {
-                IconButton(onClick = { stopHost(); onBack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
-                }
-            },
+        VexScreenHeader(
+            title = "Entre dispositivos",
+            subtitle = "Compartilhe itens escolhidos nesta rede Wi‑Fi",
+            onBack = { stopHost(); onBack() },
             actions = {
                 IconButton(onClick = { refreshNetworks(); refreshStore() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Atualizar")
@@ -390,21 +381,20 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
             },
         )
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
-                Text(
-                    "HTTPS/TLS local protege os dados em trânsito. O certificado muda a cada sessão; clientes ReiVex confirmam a impressão digital do QR antes de enviar o segredo. Um navegador só funciona se confiar legitimamente no certificado. Não ignore avisos; se não confiar, use um cliente ReiVex com pin.",
-                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
+            Text(
+                "HTTPS/TLS local protege os dados em trânsito. O certificado muda a cada sessão; clientes ReiVex confirmam a impressão digital do QR antes de enviar o segredo. Um navegador só funciona se confiar legitimamente no certificado. Não ignore avisos; se não confiar, use um cliente ReiVex com pin.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             OutlinedButton(onClick = onConnectToPeer, modifier = Modifier.fillMaxWidth()) {
                 Text("Conectar a outro ReiVex")
             }
 
-            SectionCard(title = "1 · Escolha a rede Wi‑Fi") {
+            SectionBlock(title = "Rede Wi‑Fi") {
                 Text("A lista vem das conexões Wi‑Fi já reconhecidas pelo Android; o ReiVex não procura outras redes.", style = MaterialTheme.typography.bodySmall)
                 if (wifiChoices.isEmpty()) {
                     Text("Nenhum endereço IPv4 privado de Wi‑Fi está disponível. Conecte-se a uma rede e atualize.", Modifier.padding(top = 8.dp))
@@ -454,7 +444,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
-            SectionCard(title = "2 · Escolha o que compartilhar") {
+            SectionBlock(title = "Itens para compartilhar") {
                 Text("Arquivos e pastas só entram nesta sessão depois da sua escolha pelo seletor do Android. Uma pasta é oferecida como um ZIP com a estrutura original.", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     OutlinedButton(onClick = { openFiles.launch(arrayOf("*/*")) }, enabled = offers.size < NearbySecurityPolicy.MAX_ITEMS) {
@@ -493,8 +483,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 ) { Icon(Icons.Default.Link, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Adicionar") }
 
                 if (offers.isNotEmpty()) {
-                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                    Text("Itens autorizados (${offers.size})", style = MaterialTheme.typography.titleSmall)
+                    VexSectionLabel("Itens autorizados", "${offers.size} itens escolhidos para esta sessão")
                     offers.forEach { offer ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -518,7 +507,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     Text(if (isStarting) "Iniciando…" else "Iniciar sessão local")
                 }
             } else {
-                SectionCard(title = "Sessão ativa nesta rede") {
+                SectionBlock(title = "Sessão ativa nesta rede") {
                     Text("Use o QR com um cliente ReiVex que valide a impressão digital por TLS. Um navegador só pode continuar quando o certificado já é confiável no sistema; nunca ignore avisos.")
                     SelectionContainerText(host.baseUrl, monospace = true)
                     OutlinedButton(onClick = { copyToClipboard(context, "Link de pareamento ReiVex", host.pairingUrl); message = "Link seguro de pareamento copiado por sua ação." }) {
@@ -555,7 +544,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     }
                     Text("O segredo aleatório do QR e o código manual expiram em 5 minutos e são renovados após um pareamento. Cada sessão usa um token forte que expira após 45 minutos sem atividade; tokens não são salvos no histórico. Encerrar a sessão revoga os dispositivos e tíquetes ativos.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
                 }
-                SectionCard(title = "Dispositivos desta sessão") {
+                SectionBlock(title = "Dispositivos desta sessão") {
                     if (sessions.isEmpty()) Text("Nenhum dispositivo pareado.")
                     sessions.forEach { session ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -572,7 +561,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
             }
 
             if (receivedFiles.isNotEmpty()) {
-                SectionCard(title = "Recebidos · armazenamento privado") {
+                SectionBlock(title = "Recebidos · armazenamento privado") {
                     Text("Os arquivos ficam no espaço privado do ReiVex. Use Exportar para escolher quando e onde salvá-los.", style = MaterialTheme.typography.bodySmall)
                     receivedFiles.take(visibleFiles).forEach { item ->
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -588,7 +577,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
-            SectionCard(title = "Histórico local") {
+            SectionBlock(title = "Histórico local") {
                 TextButton(onClick = {
                     coroutineScope.launch {
                         val count = withContext(Dispatchers.IO) { store.purgeAbandonedUploads() }
@@ -617,17 +606,10 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
-        }
+private fun SectionBlock(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        VexSectionLabel(title)
+        content()
     }
 }
 

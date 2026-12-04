@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -175,7 +174,6 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            HorizontalDivider()
             VexSectionLabel("Comparar com a referência", "Opcional. Use o SHA-256 fornecido pela fonte original.")
             val invalid = expectedTooLong || (expected.isNotBlank() && normalizeExpectedSha256(expected) == null)
             OutlinedTextField(
@@ -202,7 +200,6 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
             if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val value = digest
             if (value != null) {
-                HorizontalDivider()
                 VexSectionLabel("SHA-256 calculado")
                 Text(
                     value,

@@ -21,7 +21,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.ReiVexSettingsStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -39,17 +42,19 @@ class TorrentActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         BackHandler(enabled = settings && !openedFromSettings) { settings = false }
-                        VexScreenHeader(if (settings) "Configurações de torrent" else "Torrents", onBack = {
-                            if (settings && !openedFromSettings) settings = false else finish()
-                        }) {
-                            if (Build.VERSION.SDK_INT >= 26 && !settings) TextButton(onClick = { settings=true }) {
-                                Text("Configurações")
+                        if (settings) {
+                            ReiVexSettingsStyle {
+                                SettingsHeader("Configurações de torrent", onBack = {
+                                    if (openedFromSettings) finish() else settings = false
+                                })
                             }
+                        } else VexScreenHeader("Torrents", onBack = { finish() }) {
+                            if (Build.VERSION.SDK_INT >= 26) TextButton(onClick = { settings=true }) { Text("Configurações") }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
                         else {
                             val queue=remember { TorrentQueue.get(applicationContext) }
-                            if (settings) TorrentSettings(queue)
+                            if (settings) ReiVexSettingsStyle { TorrentSettings(queue) }
                             else TorrentList(queue,incoming) { incoming=null }
                         }
                     }
@@ -123,64 +128,72 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             reviewError = "Não foi possível ler a lista de arquivos deste torrent."
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item {
-            Text(if (!options.mayDownload) "O download de torrents está desativado nas configurações."
-                else "Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download." +
-                    if (options.seeding) " A semeadura após concluir está ativada." else "")
-            OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
-                label={Text("Link magnet")},singleLine=true,enabled=!busy && options.mayDownload)
-            TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
-            TextButton(enabled=!busy && options.mayDownload,onClick={
-                runCatching { open.launch(arrayOf("application/x-bittorrent","application/octet-stream")) }
-                    .onFailure { error="Não foi possível abrir o seletor de arquivos." }
-            }) { Text("Abrir arquivo .torrent") }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=20.dp,end=20.dp,top=8.dp,bottom=24.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item(key = "add-torrent") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VexSectionLabel("Adicionar torrent", "Cole um magnet ou escolha um arquivo .torrent.")
+                Text(if (!options.mayDownload) "O download de torrents está desativado nas configurações."
+                    else "Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download." +
+                        if (options.seeding) " A semeadura após concluir está ativada." else "",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
+                    label={Text("Link magnet")},singleLine=true,enabled=!busy && options.mayDownload)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
+                    TextButton(enabled=!busy && options.mayDownload,onClick={
+                        runCatching { open.launch(arrayOf("application/x-bittorrent","application/octet-stream")) }
+                            .onFailure { error="Não foi possível abrir o seletor de arquivos." }
+                    }) { Text("Abrir arquivo .torrent") }
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            }
         }
         items(jobs,key={it.id}) { job ->
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Text(job.title,style=MaterialTheme.typography.titleMedium)
-                    Text(when(job.phase) {
-                        TorrentPhase.QUEUED -> "Na fila"
-                        TorrentPhase.DOWNLOADING -> "Baixando"
-                        TorrentPhase.PAUSED -> "Pausado"
-                        TorrentPhase.READY -> "Concluído, pronto para salvar"
-                        TorrentPhase.SAVED -> "Salvo"
-                        TorrentPhase.ERROR -> "Falha na transferência"
-                    })
-                    if (job.total > 0L) {
-                        LinearProgressIndicator(progress={ (job.downloaded.toDouble()/job.total).coerceIn(0.0,1.0).toFloat() },
-                            modifier=Modifier.fillMaxWidth())
-                        Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total))
-                    }
-                    if (job.seedPending) {
-                        Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
-                            else "Semeadura na fila")
-                        TextButton(enabled = !busy, onClick = {
-                            perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
-                        }) { Text("Parar semeadura") }
-                    }
-                    if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s")
-                    if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
-                    when(job.phase) {
-                        TorrentPhase.QUEUED,TorrentPhase.DOWNLOADING -> TextButton(enabled=!busy,onClick={
-                            perform("Não foi possível pausar.") {queue.pause(job.id)}
-                        }){Text("Pausar")}
-                        TorrentPhase.PAUSED,TorrentPhase.ERROR -> TextButton(enabled=!busy && options.mayDownload,onClick={
-                            perform("Não foi possível retomar.") {queue.resume(job.id)}
-                        }){Text("Retomar")}
-                        TorrentPhase.READY -> TextButton(enabled=!busy,onClick={
-                            exportId=job.id
-                            runCatching { export.launch(null) }.onFailure { exportId=null;error="Não foi possível abrir o seletor de pastas." }
-                        }){Text("Salvar arquivos em uma pasta")}
-                        TorrentPhase.SAVED -> Unit
-                    }
-                    if (job.phase !in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)) {
-                        TextButton(enabled = !busy, onClick = { removing = job }) {
-                            Text(if (job.phase == TorrentPhase.SAVED) "Remover do histórico" else "Remover torrent")
-                        }
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text(job.title,style=MaterialTheme.typography.titleMedium)
+                Text(when(job.phase) {
+                    TorrentPhase.QUEUED -> "Na fila"
+                    TorrentPhase.DOWNLOADING -> "Baixando"
+                    TorrentPhase.PAUSED -> "Pausado"
+                    TorrentPhase.READY -> "Concluído, pronto para salvar"
+                    TorrentPhase.SAVED -> "Salvo"
+                    TorrentPhase.ERROR -> "Falha na transferência"
+                }, style=MaterialTheme.typography.bodySmall,
+                    color=if(job.phase==TorrentPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (job.total > 0L) {
+                    LinearProgressIndicator(progress={ (job.downloaded.toDouble()/job.total).coerceIn(0.0,1.0).toFloat() },
+                        modifier=Modifier.fillMaxWidth().padding(top = 4.dp))
+                    Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total),
+                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (job.seedPending) {
+                    Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
+                        else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !busy, onClick = {
+                        perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
+                    }) { Text("Parar semeadura") }
+                }
+                if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
+                when(job.phase) {
+                    TorrentPhase.QUEUED,TorrentPhase.DOWNLOADING -> TextButton(enabled=!busy,onClick={
+                        perform("Não foi possível pausar.") {queue.pause(job.id)}
+                    }){Text("Pausar")}
+                    TorrentPhase.PAUSED,TorrentPhase.ERROR -> TextButton(enabled=!busy && options.mayDownload,onClick={
+                        perform("Não foi possível retomar.") {queue.resume(job.id)}
+                    }){Text("Retomar")}
+                    TorrentPhase.READY -> TextButton(enabled=!busy,onClick={
+                        exportId=job.id
+                        runCatching { export.launch(null) }.onFailure { exportId=null;error="Não foi possível abrir o seletor de pastas." }
+                    }){Text("Salvar arquivos em uma pasta")}
+                    TorrentPhase.SAVED -> Unit
+                }
+                if (job.phase !in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)) {
+                    TextButton(enabled = !busy, onClick = { removing = job }) {
+                        Text(if (job.phase == TorrentPhase.SAVED) "Remover do histórico" else "Remover torrent")
                     }
                 }
             }
