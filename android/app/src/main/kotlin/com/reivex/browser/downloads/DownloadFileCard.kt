@@ -1,12 +1,14 @@
 package com.reivex.browser.downloads
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -28,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 /** A local file-type glyph, not a thumbnail: no source, decoder or disk access in a list item. */
@@ -38,6 +41,10 @@ internal fun DownloadFileCard(
     progress: DownloadCardProgress = DownloadCardProgress.Hidden,
     menu: (@Composable () -> Unit)? = null,
     primaryAction: (@Composable () -> Unit)? = null,
+    fullFilename: Boolean = false,
+    progressAtBottom: Boolean = true,
+    progressHeightDp: Int = 4,
+    onOpenQueue: (() -> Unit)? = null,
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -47,16 +54,31 @@ internal fun DownloadFileCard(
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
+            Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            @Composable
+            fun progressBar() {
+                when (progress) {
+                    is DownloadCardProgress.Fraction -> LinearProgressIndicator(
+                        progress = { progress.value },
+                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                    )
+                    DownloadCardProgress.Indeterminate -> LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                    )
+                    DownloadCardProgress.Hidden -> Unit
+                }
+            }
+            if (!progressAtBottom) progressBar()
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    modifier = Modifier.size(40.dp),
+                    modifier = if (onOpenQueue == null) Modifier.size(40.dp) else Modifier.size(48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenQueue),
                     shape = MaterialTheme.shapes.medium,
                     color = colors.surfaceContainerHighest,
                     contentColor = colors.onSurfaceVariant,
@@ -72,7 +94,7 @@ internal fun DownloadFileCard(
                                 DownloadCategory.APP -> Icons.Filled.Android
                                 DownloadCategory.OTHER -> Icons.Filled.InsertDriveFile
                             },
-                            contentDescription = null, // The category is decorative; the title identifies the file.
+                            contentDescription = if (onOpenQueue == null) null else "Abrir fila de downloads",
                             modifier = Modifier.size(21.dp),
                         )
                     }
@@ -80,7 +102,8 @@ internal fun DownloadFileCard(
                 Text(
                     text = name, modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    maxLines = if (fullFilename) 12 else 3,
+                    overflow = if (fullFilename) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
                 menu?.invoke()
             }
@@ -96,16 +119,7 @@ internal fun DownloadFileCard(
                 )
                 primaryAction?.invoke()
             }
-            when (progress) {
-                is DownloadCardProgress.Fraction -> LinearProgressIndicator(
-                    progress = { progress.value },
-                    modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp),
-                )
-                DownloadCardProgress.Indeterminate -> LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp),
-                )
-                DownloadCardProgress.Hidden -> Unit
-            }
+            if (progressAtBottom) progressBar()
         }
     }
 }

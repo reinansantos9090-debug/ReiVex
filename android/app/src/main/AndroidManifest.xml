@@ -45,6 +45,48 @@
     <service
         android:name="com.reivex.browser.downloads.SmartDownloadLegacyService"
         android:exported="false" />
+    <!-- Optional launcher tiles are invoked only through Android's protected
+         Quick Settings binding permission; add/remove each tile in system UI. -->
+    <service
+        android:name="com.reivex.browser.settings.ReiVexDownloadsTile"
+        android:description="@string/qs_tile_downloads_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_downloads"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexBrowserTile"
+        android:description="@string/qs_tile_browser_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_browser"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexTorrentsTile"
+        android:description="@string/qs_tile_torrents_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_torrents"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexHomeTile"
+        android:description="@string/qs_tile_home_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_home"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
     <service
         android:name="com.reivex.browser.downloads.DownloadTransferJob"
         android:exported="true"
@@ -60,12 +102,32 @@
     <activity
         android:name="com.reivex.browser.dashboard.ReiVexHomeActivity"
         android:exported="true"
+        android:label="@string/app_name" />
+
+    <activity-alias
+        android:name="com.reivex.browser.LauncherOfficial"
+        android:targetActivity="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
-    </activity>
+    </activity-alias>
+    <activity-alias
+        android:name="com.reivex.browser.LauncherBlack"
+        android:targetActivity="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:enabled="false"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher_black"
+        android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>
 
     <activity
         android:name="com.reivex.browser.downloads.DownloadBrowserActivity"

@@ -23,11 +23,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -38,6 +40,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
 import com.reivex.browser.torrent.TorrentActivity
@@ -68,6 +72,18 @@ fun summarizeDownloads(rows: List<DownloadItem>): DownloadSummary {
     }
     return DownloadSummary(active, queued, completed, speed)
 }
+
+internal fun formatBitsPerSecond(bytesPerSecond: Long): String {
+    val bits = (bytesPerSecond.coerceAtLeast(0L).toDouble() * 8.0)
+    var value = bits
+    var unit = 0
+    while (value >= 1000.0 && unit < BIT_RATE_UNITS.lastIndex) {
+        value /= 1000.0
+        unit++
+    }
+    return String.format(Locale.ROOT, "%.1f %s", value, BIT_RATE_UNITS[unit])
+}
+private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s")
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -215,13 +231,18 @@ initialEstimatedSize:Long?=null,
 initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList(),
 onBack: (() -> Unit)? = null) {
     val context=LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val store=remember(context) { DownloadStore(context) }
     val scope=rememberCoroutineScope()
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var queueMenu by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showScheduleCenter by rememberSaveable { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = showScheduleCenter) { showScheduleCenter = false }
+    var showQueueCenter by rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = showScheduleCenter || showQueueCenter) {
+        showScheduleCenter = false
+        showQueueCenter = false
+    }
     var showStatusMenu by remember { mutableStateOf(false) }
     var newestFirst by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
@@ -230,6 +251,9 @@ onBack: (() -> Unit)? = null) {
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var nameQuery by rememberSaveable { mutableStateOf("") }
     var includeCancelled by rememberSaveable { mutableStateOf(false) }
+    var selectedAgeName by rememberSaveable { mutableStateOf(DownloadAgeFilter.ANY.name) }
+    var showAgeMenu by remember { mutableStateOf(false) }
+    var preferenceRevision by remember { mutableIntStateOf(0) }
     var initialized by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var add by remember { mutableStateOf(false) }
@@ -245,9 +269,16 @@ onBack: (() -> Unit)? = null) {
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) preferenceRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
-    LaunchedEffect(store, showScheduleCenter) {
-        if (showScheduleCenter) return@LaunchedEffect
+    LaunchedEffect(store, showScheduleCenter, showQueueCenter) {
+        if (showScheduleCenter || showQueueCenter) return@LaunchedEffect
         try {
             withContext(Dispatchers.IO) { store.ready() }
             initialized=true
@@ -402,10 +433,31 @@ onBack: (() -> Unit)? = null) {
             }
         }
     }
-    val allDownloads = remember(items, category, nameQuery, includeCancelled) {
+    val presentation = remember(context) { DownloadPresentationPreferences(context) }
+    val showCategoryFilter = remember(presentation, preferenceRevision) { presentation.showCategoryFilter }
+    val showAgeFilter = remember(presentation, preferenceRevision) { presentation.showAgeFilter }
+    val speedInBits = remember(presentation, preferenceRevision) { presentation.speedInBits }
+    val showEta = remember(presentation, preferenceRevision) { presentation.showEstimatedTime }
+    val showParts = remember(presentation, preferenceRevision) { presentation.showPlaylistPartProgress }
+    val showProgressAtBottom = remember(presentation, preferenceRevision) { presentation.showProgressAtBottom }
+    val progressHeightDp = remember(presentation, preferenceRevision) { presentation.progressHeightDp }
+    val progressDisplay = remember(presentation, preferenceRevision) { presentation.progressDisplay }
+    val showFullFilename = remember(presentation, preferenceRevision) { presentation.showFullFilename }
+    val showQueueFromFile = remember(presentation, preferenceRevision) { presentation.showQueueFromFileIcon }
+    val pullToRefreshEnabled = remember(presentation, preferenceRevision) { presentation.pullToRefresh }
+    val showFloatingBrowser = remember(presentation, preferenceRevision) { presentation.showFloatingBrowser }
+    val swapFloatingButtons = remember(presentation, preferenceRevision) { presentation.swapFloatingButtons }
+    var refreshing by remember { mutableStateOf(false) }
+    val selectedAgeFilter = DownloadAgeFilter.entries.firstOrNull { it.name == selectedAgeName } ?: DownloadAgeFilter.ANY
+    val allDownloads = remember(items, category, nameQuery, includeCancelled, showCategoryFilter, showAgeFilter, selectedAgeFilter) {
+        val now = System.currentTimeMillis()
         items.filter { item ->
-            if (category == null && nameQuery.isBlank()) includeCancelled || item.state != "CANCELLED"
-            else downloadLibraryMatches(item.state, item.mime, item.name, category, nameQuery, includeCancelled)
+            val categoryMatch = !showCategoryFilter || category == null ||
+                downloadLibraryMatches(item.state, item.mime, item.name, category, "", includeCancelled)
+            val queryMatch = nameQuery.isBlank() || item.name.contains(nameQuery, ignoreCase = true)
+            val cancellationMatch = includeCancelled || item.state != "CANCELLED"
+            val ageMatch = !showAgeFilter || downloadAgeMatches(item.json.optLong("created"), selectedAgeFilter, now)
+            categoryMatch && queryMatch && cancellationMatch && ageMatch
         }
     }
     val (completed, inProgress) = remember(allDownloads) {
@@ -430,8 +482,8 @@ onBack: (() -> Unit)? = null) {
     fun newDownload() {
         usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
     }
-    if (showScheduleCenter) {
-        TransferCenterScreen(onBack = { showScheduleCenter = false }, scheduledOnly = true)
+    if (showScheduleCenter || showQueueCenter) {
+        TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false }, scheduledOnly = showScheduleCenter)
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -483,7 +535,7 @@ onBack: (() -> Unit)? = null) {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (summary.bytesPerSecond > 0) Text(
-                "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
+                if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
             )
         }
@@ -504,7 +556,21 @@ onBack: (() -> Unit)? = null) {
                     }
                 }
             }
-            Box {
+            if (showAgeFilter) Box {
+                OutlinedButton(onClick = { showAgeMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(selectedAgeFilter.label)
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = showAgeMenu, onDismissRequest = { showAgeMenu = false }) {
+                    DownloadAgeFilter.entries.forEach { filter ->
+                        DropdownMenuItem(text = { Text(filter.label) }, onClick = {
+                            selectedAgeName = filter.name
+                            showAgeMenu = false
+                        })
+                    }
+                }
+            }
+            if (showCategoryFilter) Box {
                 OutlinedButton(onClick = { showCategoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(category?.label ?: "Categorias")
                     Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
@@ -540,11 +606,33 @@ onBack: (() -> Unit)? = null) {
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         if (!initialized && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            OptionalDownloadRefresh(
+                isRefreshing = refreshing,
+                enabled = pullToRefreshEnabled,
+                onRefresh = {
+                    if (!refreshing) {
+                        refreshing = true
+                        scope.launch {
+                            try {
+                                val fresh = withContext(Dispatchers.IO) { DownloadStore(context).all() }
+                                DownloadSnapshots.items.value = fresh
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = "Não foi possível atualizar a lista de downloads."
+                            } finally {
+                                refreshing = false
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
             ) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 112.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 if (initialized && visible.isEmpty()) item {
                     VexEmptyState(
                         title = if (category != null || nameQuery.isNotBlank()) "Nada encontrado" else "Nenhum download",
@@ -569,6 +657,11 @@ onBack: (() -> Unit)? = null) {
                         name = name,
                         category = fileCategory,
                         progress = progress,
+                        onOpenQueue = if (showQueueFromFile && progress != DownloadCardProgress.Hidden)
+                            ({ showQueueCenter = true }) else null,
+                        fullFilename = showFullFilename,
+                        progressAtBottom = showProgressAtBottom,
+                        progressHeightDp = progressHeightDp,
                         primaryAction = if (primary == null) null else ({
                             when (primary) {
                                 DownloadCardAction.OPEN -> DownloadCardPrimaryAction(onClick = { useCompletedFile(item, false) }) {
@@ -657,7 +750,9 @@ onBack: (() -> Unit)? = null) {
                             "DOWNLOADING" -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.onSurface
                         }
-                        val percentLabel = percent?.takeIf { progress is DownloadCardProgress.Fraction }
+                        val percentLabel = percent?.takeIf {
+                            progress is DownloadCardProgress.Fraction && progressDisplay != DownloadProgressDisplay.SIZE
+                        }
                         Text(
                             text = if (percentLabel != null) "$stateLabel · $percentLabel%" else stateLabel,
                             style = MaterialTheme.typography.labelLarge,
@@ -672,18 +767,26 @@ onBack: (() -> Unit)? = null) {
                                 Formatter.formatFileSize(context, if (displayTotal.exact) displayTotal.bytes
                                     else DownloadSizeIntelligence.roundedForDisplay(displayTotal.bytes))
                         } else "tamanho a confirmar"
-                        val parts = if (item.total <= 0 && hlsCount > 0)
-                            " · ${item.json.optInt("hlsIndex")} / $hlsCount partes" else ""
+                        val parts = if (showParts && item.total <= 0 && hlsCount > 0)
+                            "${item.json.optInt("hlsIndex").coerceIn(0, hlsCount)} / $hlsCount partes concluídas" else ""
                         val metadata = when {
                             state == "COMPLETE" && item.bytes > 0L -> received
                             state == "COMPLETE" || (state == "QUEUED" && item.bytes == 0L) -> total
-                            else -> "$received / $total$parts"
+                            else -> "$received / $total"
                         }
+                        if (parts.isNotBlank()) Text(parts, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val rate = item.json.optLong("speed").takeIf { state == "DOWNLOADING" && it > 0 }
-                        val eta = rate?.takeIf { item.total > item.bytes }?.let { speed ->
-                            android.text.format.DateUtils.formatElapsedTime((item.total - item.bytes) / speed)
+                        val etaTotal = item.total.takeIf { it > item.bytes } ?: displayTotal?.bytes?.takeIf { it > item.bytes }
+                        val eta = rate?.takeIf { etaTotal != null }?.let { speed ->
+                            android.text.format.DateUtils.formatElapsedTime((etaTotal!! - item.bytes) / speed)
                         }
-                        val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
+                        val progressMetadata = when (progressDisplay) {
+                            DownloadProgressDisplay.PERCENT -> if (rate != null) if (speedInBits) formatBitsPerSecond(rate) else "${Formatter.formatFileSize(context, rate)}/s" else metadata
+                            DownloadProgressDisplay.SIZE, DownloadProgressDisplay.BOTH -> if (rate == null) metadata else "$metadata · ${if (speedInBits) formatBitsPerSecond(rate) else "${Formatter.formatFileSize(context, rate)}/s"}"
+                        }
+                        val metrics = progressMetadata
+                        if (metrics.isNotBlank())
                         Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (!retryAllowed && state in setOf("WAITING","ERROR","PAUSED")) {
                             val date = java.util.Date(retryDeadline)
@@ -702,7 +805,7 @@ onBack: (() -> Unit)? = null) {
                         }
                         if (item.json.optInt("priority") > 0 && canSchedule)
                             Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
-                        if (eta != null) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
+                        if (eta != null && showEta) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val reason = item.json.optString("message")
                             .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
@@ -713,15 +816,37 @@ onBack: (() -> Unit)? = null) {
                         }
                     }
                 }
+                }
             }
-            ExtendedFloatingActionButton(
-                onClick = ::newDownload,
+            @Composable
+            fun addDownloadButton() {
+                ExtendedFloatingActionButton(
+                    onClick = ::newDownload,
+                    icon = { Icon(Icons.Filled.Add, null) },
+                    text = { Text("Adicionar") },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+            @Composable
+            fun browserButton() {
+                ExtendedFloatingActionButton(
+                    onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) },
+                    icon = { Icon(Icons.Filled.Public, null) },
+                    text = { Text("Navegador") },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            Column(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
-                icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("Adicionar") },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            )
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                if (showFloatingBrowser && !swapFloatingButtons) browserButton()
+                if (!showFloatingBrowser || swapFloatingButtons) addDownloadButton()
+                if (showFloatingBrowser && swapFloatingButtons) browserButton()
+            }
         }
     }
     if(add && sourcePicker && edit==null) AlertDialog(
@@ -790,6 +915,19 @@ onBack: (() -> Unit)? = null) {
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
         initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OptionalDownloadRefresh(
+    enabled: Boolean,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (enabled) PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = onRefresh, modifier = modifier, content = content)
+    else Box(modifier = modifier, content = content)
 }
 
 private const val COMPLETED_FILE_UNAVAILABLE =

@@ -9,6 +9,33 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
 
+/** Shares the existing 250 ms pause-state polling cadence across active HTTP parts. */
+internal class DownloadStatePoller(
+    private val checkState: () -> Boolean,
+    private val elapsedMillis: () -> Long,
+    private val intervalMillis: Long = 250L,
+) {
+    init { require(intervalMillis > 0) }
+
+    @Volatile private var lastCheckAt = Long.MIN_VALUE
+    @Volatile private var lastValue = true
+
+    fun isDownloading(): Boolean {
+        val now = elapsedMillis()
+        if (needsRefresh(now, lastCheckAt)) synchronized(this) {
+            val checkedAt = elapsedMillis()
+            if (needsRefresh(checkedAt, lastCheckAt)) {
+                lastValue = checkState()
+                lastCheckAt = checkedAt
+            }
+        }
+        return lastValue
+    }
+
+    private fun needsRefresh(now: Long, checkedAt: Long): Boolean =
+        checkedAt == Long.MIN_VALUE || (now >= checkedAt && now - checkedAt >= intervalMillis)
+}
+
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
     suspend fun receive(
@@ -32,11 +59,16 @@ internal object DownloadRanges {
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
         out.seek(start)
+        val statePoller = DownloadStatePoller(
+            checkState = { store.get(id)?.state == "DOWNLOADING" },
+            elapsedMillis = android.os.SystemClock::elapsedRealtime,
+        )
         val transfer = Transfer(
             url, headers, start, total, validator, limiter, expectedResource,
             redirectCookieProvider = DownloadSessionHeaders::cookieForTarget,
             useOkHttp = useOkHttp,
-            isDownloading = { store.get(id)?.state == "DOWNLOADING" },
+            isDownloading = statePoller::isDownloading,
+            isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
             sync = out::sync,
             publish = { position, bytes, time ->
@@ -59,7 +91,7 @@ internal object DownloadRanges {
     ): Boolean = coroutineScope {
         while (transfer.position < transfer.total) {
             ensureActive()
-            if (!transfer.isDownloading()) return@coroutineScope false
+            if (!transfer.isDownloadingNow()) return@coroutineScope false
             val time = elapsedMillis()
             val values = wave(transfer.position).map { range ->
                 async(Dispatchers.IO) { transfer.read(range) }
@@ -74,18 +106,19 @@ internal object DownloadRanges {
         transfer: Transfer, elapsedMillis: () -> Long, connections: Int, wave: (Long) -> List<LongRange>,
     ): Boolean = coroutineScope {
         val pending = ArrayDeque<Deferred<Part>>()
-        val max = connections.coerceIn(1, 16)
+        val max = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
         var next = transfer.position
-        fun fill() {
+        fun fill(): Boolean {
+            if (!transfer.isDownloadingNow()) return false
             while (next < transfer.total && pending.size < max) {
                 val range = wave(next).first()
                 next = range.last + 1
                 pending.addLast(async(Dispatchers.IO) { transfer.read(range) })
             }
+            return true
         }
         try {
-            if (!transfer.isDownloading()) return@coroutineScope false
-            fill()
+            if (!fill()) return@coroutineScope false
             while (pending.isNotEmpty()) {
                 ensureActive()
                 if (!transfer.isDownloading()) return@coroutineScope false
@@ -93,7 +126,7 @@ internal object DownloadRanges {
                 val parts = mutableListOf(pending.removeFirst().await())
                 while (pending.firstOrNull()?.isCompleted == true) parts += pending.removeFirst().await()
                 if (!transfer.commit(parts, began)) return@coroutineScope false
-                fill()
+                if (transfer.position < transfer.total && !fill()) return@coroutineScope false
             }
             transfer.position == transfer.total
         } finally { pending.forEach { it.cancel() } }
@@ -113,12 +146,17 @@ internal object DownloadRanges {
         private val write: (ByteArray) -> Unit,
         private val sync: () -> Unit,
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
+        private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
     ) {
         var position = start
             private set
 
+        fun isDownloadingNow(): Boolean = isDownloadingStrict()
+
         suspend fun read(range: LongRange): Part {
+            currentCoroutineContext().ensureActive()
+            if (!isDownloading()) throw Paused()
             val offset = range.first
             val end = range.last
             val connection = DownloadHttp.connect(
@@ -160,7 +198,7 @@ internal object DownloadRanges {
 
         suspend fun commit(parts: List<Part>, time: Long): Boolean {
             currentCoroutineContext().ensureActive()
-            if (!isDownloading()) return false
+            if (!isDownloadingNow()) return false
             var end = position
             for (part in parts) {
                 check(part.offset == end)

@@ -40,22 +40,27 @@ class DownloadEngine(private val context: Context) {
                     limiter.setLimit(readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0")))
                     val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
+                    val wifiOnly=preferences.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY,"false")=="true"
                     val pauseOnLowBattery=preferences.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY,"false")=="true"
                     val requireVpn=preferences.getPreference(DOWNLOAD_REQUIRE_VPN,"false")=="true"
-                    val network = if (unmeteredOnly || requireVpn) context.getSystemService(android.net.ConnectivityManager::class.java)
+                    val network = if (unmeteredOnly || wifiOnly || requireVpn) context.getSystemService(android.net.ConnectivityManager::class.java)
                         ?.let { it.getNetworkCapabilities(it.activeNetwork) } else null
-                    val unmetered = network?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
-                    val vpnActive = network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                    val unmetered=network?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true
+                    val wifi=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true
+                    val vpnActive=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true
                     val batteryManager = if (chargingOnly || pauseOnLowBattery)
                         context.getSystemService(android.os.BatteryManager::class.java) else null
-                    val charging = batteryManager?.isCharging == true
+                    val charging=batteryManager?.isCharging==true
                     val batteryPercent = if (pauseOnLowBattery && !charging) runCatching {
                         batteryManager?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
                             ?.takeIf { it in 0..100 }
                     }.getOrNull() else null
                     val blocked=blockedDownloadRequirement(
-                        unmeteredOnly,unmetered,chargingOnly,charging,
-                        pauseOnLowBattery,batteryPercent,requireVpn,vpnActive,
+                        unmeteredOnly=unmeteredOnly, unmetered=unmetered,
+                        chargingOnly=chargingOnly, charging=charging,
+                        wifiOnly=wifiOnly, wifi=wifi,
+                        pauseOnLowBattery=pauseOnLowBattery, batteryPercent=batteryPercent,
+                        requireVpn=requireVpn, vpnActive=vpnActive,
                     )
                     if(blocked!=null) {
                         val hadActive=active.isNotEmpty()
@@ -64,9 +69,8 @@ class DownloadEngine(private val context: Context) {
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
                         if(current.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
-                        // Release the foreground worker/job instead of polling forever.
-                        // Its durable retry uses the existing scheduler backoff; the
-                        // cancellation handler checkpoints active HTTP transfers first.
+                        // Release the worker rather than polling while any opt-in transfer
+                        // requirement is unmet. Durable scheduling retries when conditions change.
                         onProgress(blocked.message)
                         waitingForRequirement=true
                         break
@@ -261,7 +265,8 @@ class DownloadEngine(private val context: Context) {
             val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             if(connections>1 && newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
-                connection.getHeaderField("Accept-Ranges").equals("bytes",true) &&
+                serverConfirmsParallelRanges(code, connection.getHeaderField("Accept-Ranges"),
+                    range, total, length) &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")) {
                 // Record a preservable prefix only for a clean plan whose

@@ -56,6 +56,7 @@ import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
+import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
@@ -74,6 +75,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     BROWSER(DownloadSettingsPage.BROWSER),
     BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
     STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED, TRANSFER_BACKUP, TRANSFER_STATS, FEEDS, SEARCH_TORRENTS,
+    APP_APPEARANCE, DOWNLOAD_PRESENTATION, QUICK_TILES,
 }
 
 @Composable
@@ -111,6 +113,9 @@ internal fun PlatformSettingsScreen(
             }
             SettingsPage.TRANSFER_STATS -> TransferLocalStatsScreen(::back)
             SettingsPage.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
+            SettingsPage.APP_APPEARANCE -> AppAppearanceSettings(::back)
+            SettingsPage.DOWNLOAD_PRESENTATION -> DownloadPresentationSettingsScreen(::back)
+            SettingsPage.QUICK_TILES -> QuickSettingsTileSettings(::back)
             SettingsPage.ADVANCED -> DownloadAdvancedScreen(::back) { page = SettingsPage.BROWSER }
             SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
             SettingsPage.ABOUT -> AboutSettings(::back)
@@ -139,6 +144,9 @@ internal fun PlatformSettingsScreen(
                             Triple(SettingsPage.FEEDS, "Feeds RSS e Atom", "Fontes, filtros de anexos e atualização periódica"),
                             Triple(SettingsPage.TRANSFER_STATS, "Estatísticas dos downloads", "Volume local, conclusões e períodos"),
                             Triple(SettingsPage.TRANSFER_BACKUP, "Backup da transferência", "Exportar, importar, conexões e limites"),
+                            Triple(SettingsPage.APP_APPEARANCE, "Aparência do app", "Tema e animações do ReiVex"),
+                            Triple(SettingsPage.DOWNLOAD_PRESENTATION, "Exibição dos downloads", "Filtros, velocidade, progresso e organização da lista"),
+                            Triple(SettingsPage.QUICK_TILES, "Blocos de acesso rápido", "Atalhos para o painel do Android"),
                             Triple(SettingsPage.PRIVACY, "Privacidade do navegador", "Cookies, dados de sites, cache e histórico"),
                             Triple(SettingsPage.STORAGE, "Armazenamento", "Espaço e pasta de downloads"),
                             Triple(SettingsPage.ABOUT, "Sobre o ReiVex", "Versão, licenças e créditos"),
@@ -199,6 +207,9 @@ internal fun PlatformSettingsScreen(
                     SettingsRow(Icons.Filled.Archive, "Backup da transferência", "Exporte ou restaure conexões, partes, limites e tentativas.") {
                         page = SettingsPage.TRANSFER_BACKUP
                     }
+                    SettingsRow(Icons.Filled.Tune, "Exibição dos downloads", "Filtros, velocidade, progresso e organização da lista.") {
+                        page = SettingsPage.DOWNLOAD_PRESENTATION
+                    }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
                     SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
                         page = SettingsPage.BROWSER_APPEARANCE
@@ -211,6 +222,12 @@ internal fun PlatformSettingsScreen(
                     }
                     SettingsRow(Icons.Filled.Archive, "Backup de favoritos", "Guarde e restaure os sites favoritos do navegador.", onBackup)
                     VexSectionLabel("Aplicativo", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Tune, "Aparência do app", "Tema e animações do ReiVex.") {
+                        page = SettingsPage.APP_APPEARANCE
+                    }
+                    SettingsRow(Icons.Filled.Tune, "Blocos de acesso rápido", "Escolha até quatro atalhos para o painel do Android.") {
+                        page = SettingsPage.QUICK_TILES
+                    }
                     SettingsRow(Icons.Filled.History, "Atividades", "Revise os eventos registrados e as preferências do histórico.", onActivity)
                     SettingsRow(Icons.Filled.Notifications, "Notificações", "Controle as categorias nos ajustes do Android.") {
                         val uri = Uri.parse("package:${context.packageName}")
@@ -244,6 +261,13 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
     var all by remember { mutableStateOf(smart.acceptsAllLinks()) }
     var excluded by remember { mutableStateOf(smart.excludedExtensions()) }
     var denied by remember { mutableStateOf(false) }
+    var openPages by remember { mutableStateOf(smart.opensBrowser()) }
+    var skipEditor by remember { mutableStateOf(smart.skipsEditor()) }
+    var reviewDuplicates by remember { mutableStateOf(smart.reviewsDuplicates()) }
+    var autoStart by remember { mutableStateOf(smart.startsAutomatically()) }
+    var renameDistinct by remember { mutableStateOf(smart.renamesDistinctFiles()) }
+    var quiet by remember { mutableStateOf(smart.silencesStatus()) }
+    var vibrate by remember { mutableStateOf(smart.vibrates()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         denied = !allowed
         if (!allowed) {
@@ -253,7 +277,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         onChange()
     }
     SettingsPageLayout("Download inteligente", onBack) {
-        SmartSwitch("Detectar links copiados", "Sempre revise no editor antes de baixar.", enabled) {
+        SmartSwitch("Detectar links copiados", "Nada começa só por copiar um link. Escolha o que fazer com a sugestão.", enabled) {
             enabled = it
             smart.setEnabled(it)
             onChange()
@@ -291,6 +315,28 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
+        VexSectionLabel("Ao tocar numa sugestão", modifier = Modifier.padding(top = 12.dp))
+        SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
+            openPages = it; smart.setOpenBrowser(it); onChange()
+        }
+        SmartSwitch("Pular editor de download", "Adiciona arquivos HTTPS reconhecidos com as opções padrão. Links com acesso especial continuam no editor.", skipEditor, enabled) {
+            skipEditor = it; smart.setSkipEditor(it); onChange()
+        }
+        SmartSwitch("Revisar links repetidos", "Abre o editor para decidir. Desligado, mantém a entrada existente sem reiniciar nem sobrescrever.", reviewDuplicates, enabled && skipEditor) {
+            reviewDuplicates = it; smart.setReviewDuplicates(it)
+        }
+        SmartSwitch("Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
+            autoStart = it; smart.setAutoStart(it)
+        }
+        SmartSwitch("Renomear arquivos de tamanhos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
+            renameDistinct = it; smart.setRenameDistinct(it)
+        }
+        SmartSwitch("Silenciar avisos extras da fila", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
+            quiet = it; smart.setQuietStatus(it)
+        }
+        SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
+            vibrate = it; smart.setVibration(it)
+        }
         if (Build.VERSION.SDK_INT >= 29) SettingsMessage(
             "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
         )

@@ -120,14 +120,14 @@ private val retryDelayOption = DownloadChoice(
     },
 )
 private val connectionsOption = DownloadChoice(
-    "Conexões por arquivo HTTP", "Limita quantas faixas do mesmo arquivo HTTP podem baixar em paralelo. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
-    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map {
+    "Conexões por arquivo HTTP", "Limita quantas faixas de um arquivo HTTP baixam em paralelo; cada arquivo tem seu próprio limite, mesmo quando vários downloads usam o mesmo servidor. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
+    Icons.Filled.CallSplit, "downloads.connections", "4", downloadConnectionChoices.map {
         it.toString() to if (it == 1) "1 conexão" else "Até $it conexões"
     },
 )
 private val partSizeOption = DownloadChoice(
     "Tamanho das partes HTTP",
-    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. Com limite de velocidade ativo, o ReiVex mantém partes de 1 MiB. O ajuste vale para o próximo início ou retomada.",
+    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. O teto de 16 MiB por onda reduz o máximo para 512 KiB com 32 conexões. Com limite de velocidade, 1 MiB é o tamanho solicitado antes desse ajuste. Vale no próximo início ou retomada.",
     Icons.Filled.CallSplit, DOWNLOAD_HTTP_PART_MIB, "1",
     downloadHttpPartChoices.map { it to if (it == "1") "1 MiB (padrão)" else "Até $it MiB" },
 )
@@ -174,6 +174,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var selected by remember(page) { mutableStateOf<DownloadChoice?>(null) }
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember(page) { mutableStateOf(false) }
+    var wifiOnly by remember(page) { mutableStateOf(false) }
     var unmetered by remember(page) { mutableStateOf(false) }
     var chargingOnly by remember(page) { mutableStateOf(false) }
     var pauseOnLowBattery by remember(page) { mutableStateOf(false) }
@@ -184,6 +185,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
         try {
             values = withContext(Dispatchers.IO) { options.associate { it.key to prefs.getPreference(it.key, it.default) } }
             if (network) {
+                wifiOnly = prefs.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY, "false") == "true"
                 unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
                 chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
                 pauseOnLowBattery = prefs.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY, "false") == "true"
@@ -199,7 +201,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     fun save(key: String, value: String) {
         if (loading || saving) return
         val changesConditions = key in setOf(
-            UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_PAUSE_LOW_BATTERY, DOWNLOAD_REQUIRE_VPN,
+            UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY,
+            DOWNLOAD_PAUSE_LOW_BATTERY, DOWNLOAD_REQUIRE_VPN,
         )
         saving = true
         failure = null
@@ -219,6 +222,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     } else true
                 }
                 when (key) {
+                    DOWNLOAD_WIFI_TRANSPORT_ONLY -> wifiOnly = value == "true"
                     UNMETERED_ONLY -> unmetered = value == "true"
                     DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
                     DOWNLOAD_PAUSE_LOW_BATTERY -> pauseOnLowBattery = value == "true"
@@ -246,6 +250,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             when {
                 network -> {
                     VexSectionLabel("Condições de download")
+                    DownloadConditionSwitch(
+                        title = "Somente Wi-Fi",
+                        explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
+                        icon = Icons.Filled.Wifi,
+                        checked = wifiOnly,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_WIFI_TRANSPORT_ONLY, it.toString()) }
+                    HorizontalDivider()
                     DownloadConditionSwitch(
                         title = "Somente redes sem medição",
                         explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",

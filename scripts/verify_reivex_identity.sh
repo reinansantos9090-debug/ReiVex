@@ -10,19 +10,45 @@ grep -Fq 'applicationId = "com.reivex.browser"' "$gradle"
 grep -Fq 'com.reivex.browser.ReiVexApplication' "$manifest"
 grep -Fq 'com.reivex.browser.downloads.DownloadBrowserActivity' "$manifest"
 grep -Fq 'android:label="@string/app_name"' "$manifest"
-python3 - "$manifest" <<'PYXML'
+python3 - "$manifest" "${1:-}" <<'PYXML'
 import sys
 from xml.etree import ElementTree as ET
 a = "{http://schemas.android.com/apk/res/android}"
-app = ET.parse(sys.argv[1]).getroot().find("application")
-launchers = []
-for activity in app.findall("activity"):
-    for intent in activity.findall("intent-filter"):
-        actions = {node.get(a + "name") for node in intent.findall("action")}
-        categories = {node.get(a + "name") for node in intent.findall("category")}
-        if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
-            launchers.append(activity.get(a + "name"))
-assert launchers == ["com.reivex.browser.dashboard.ReiVexHomeActivity"], launchers
+home_name = "com.reivex.browser.dashboard.ReiVexHomeActivity"
+def launcher_components(path):
+    app = ET.parse(path).getroot().find("application")
+    home, = [activity for activity in app.findall("activity") if activity.get(a + "name") == home_name]
+    assert home.get(a + "exported") == "true"
+    assert home.get(a + "enabled", "true") == "true"
+
+    launchers = {}
+    for component in list(app.findall("activity")) + list(app.findall("activity-alias")):
+        for intent in component.findall("intent-filter"):
+            actions = {node.get(a + "name") for node in intent.findall("action")}
+            categories = {node.get(a + "name") for node in intent.findall("category")}
+            if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+                assert component.tag == "activity-alias"
+                name = component.get(a + "name")
+                assert name not in launchers, name
+                launchers[name] = (
+                    component.get(a + "targetActivity"),
+                    component.get(a + "exported"),
+                    component.get(a + "enabled"),
+                    component.get(a + "icon"),
+                )
+    return launchers
+
+source = launcher_components(sys.argv[1])
+assert source == {
+    "com.reivex.browser.LauncherOfficial": (home_name, "true", "true", "@mipmap/ic_launcher"),
+    "com.reivex.browser.LauncherBlack": (home_name, "true", "false", "@mipmap/ic_launcher_black"),
+}, source
+if sys.argv[2]:
+    packaged = launcher_components(sys.argv[2])
+    # apkanalyzer prints resource references as IDs, not source names.
+    assert {k: v[:3] for k, v in packaged.items()} == {k: v[:3] for k, v in source.items()}, packaged
+    icons = [v[3] for v in packaged.values()]
+    assert all(icon and icon.startswith("@") for icon in icons) and len(set(icons)) == 2, packaged
 PYXML
 
 if find android/app/src/main/kotlin -type f -print0 |

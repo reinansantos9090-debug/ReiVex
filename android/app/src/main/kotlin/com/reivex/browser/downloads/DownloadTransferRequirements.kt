@@ -1,11 +1,14 @@
 package com.reivex.browser.downloads
 
+internal const val DOWNLOAD_WIFI_TRANSPORT_ONLY = "downloads.wifi_transport_only"
+
 internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
 internal const val DOWNLOAD_PAUSE_LOW_BATTERY = "downloads.pause_low_battery"
 internal const val DOWNLOAD_REQUIRE_VPN = "downloads.require_vpn"
 internal const val DOWNLOAD_LOW_BATTERY_PERCENT = 20
 
 internal enum class DownloadRequirement(val message: String) {
+    WIFI("Aguardando conexão Wi-Fi"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
     LOW_BATTERY("Aguardando bateria acima de 20%"),
@@ -18,11 +21,15 @@ internal fun blockedDownloadRequirement(
     unmetered: Boolean,
     chargingOnly: Boolean,
     charging: Boolean,
+    // Keep Wi-Fi in the fifth and sixth positions for existing callers.
+    wifiOnly: Boolean = false,
+    wifi: Boolean = false,
     pauseOnLowBattery: Boolean = false,
     batteryPercent: Int? = null,
     requireVpn: Boolean = false,
     vpnActive: Boolean = false,
 ): DownloadRequirement? = when {
+    wifiOnly && !wifi -> DownloadRequirement.WIFI
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
     // Unknown battery state fails closed when explicitly requested. Charging
@@ -36,10 +43,12 @@ internal fun blockedDownloadRequirement(
 }
 
 internal const val DOWNLOAD_ITEM_CONNECTIONS = "itemConnections"
-internal val downloadConnectionChoices = listOf(1,2,4,8,16)
+internal const val DOWNLOAD_MAX_HTTP_CONNECTIONS = 32
+internal val downloadConnectionChoices = listOf(1,2,4,8,16,32)
 
 internal fun downloadConnectionCount(global: String?, override: Int): Int =
-    if (override in downloadConnectionChoices) override else (global?.toIntOrNull() ?: 4).coerceIn(1,16)
+    if (override in downloadConnectionChoices) override else
+        (global?.toIntOrNull() ?: 4).coerceIn(1,DOWNLOAD_MAX_HTTP_CONNECTIONS)
 
 internal const val DOWNLOAD_MINIMUM_SPLIT_MIB = "downloads.min_split_mib"
 internal val downloadMinimumSplitChoices = listOf("4", "16", "32", "64")
@@ -48,6 +57,16 @@ internal fun meetsDownloadSplitThreshold(totalBytes: Long, preference: String?):
     val mib = preference?.takeIf { it in downloadMinimumSplitChoices }?.toInt() ?: 4
     return totalBytes >= mib * 1024L * 1024L
 }
+
+internal fun serverConfirmsParallelRanges(
+    status: Int, acceptRanges: String?, initialRange: DownloadHttp.Range?,
+    total: Long, contentLength: Long,
+): Boolean =
+    acceptRanges.equals("bytes", true) ||
+        (status == 206 && initialRange?.let {
+            it.start == 0L && it.total == total &&
+                contentLength == it.end - it.start + 1
+        } == true)
 
 /** Explicit per-file compatibility mode begins with a plain GET, not a speculative range. */
 internal fun preferNewDownloadRange(offset: Long, connectionOverride: Int): Boolean =
