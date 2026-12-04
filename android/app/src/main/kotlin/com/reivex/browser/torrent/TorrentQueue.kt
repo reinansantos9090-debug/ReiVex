@@ -14,6 +14,7 @@ import com.reivex.browser.downloads.DOWNLOAD_CHARGING_ONLY
 import com.reivex.browser.downloads.ReiVexPreferences
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,9 +32,12 @@ import org.json.JSONObject
 
 internal enum class TorrentPhase { QUEUED, DOWNLOADING, PAUSED, READY, SAVED, ERROR }
 internal data class TorrentJob(val id:String, val title:String, val phase:TorrentPhase, val downloaded:Long=0L,
-    val total:Long=0L, val rate:Int=0, val error:String="")
+    val total:Long=0L, val rate:Int=0, val error:String="", val identities: Set<TorrentIdentity> = emptySet())
 
-internal class TorrentQueue private constructor(private val app: Context) {
+internal class TorrentQueue(
+    private val app: Context,
+    private val scheduleWork: (suspend (String) -> Unit)? = null,
+) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
     private val records = MutableStateFlow(loadJobs())
     val jobs = records.asStateFlow()
@@ -54,7 +58,11 @@ internal class TorrentQueue private constructor(private val app: Context) {
         (0 until minOf(list.length(),200)).mapNotNull { i ->
             val obj=list.optJSONObject(i) ?: return@mapNotNull null
             val phase=runCatching { TorrentPhase.valueOf(obj.getString("phase")) }.getOrElse { TorrentPhase.ERROR }
-            TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,obj.optString("error"))
+            val identities = obj.optJSONArray("infoHashes")?.let { hashes ->
+                (0 until hashes.length()).mapNotNull { TorrentIdentity.parse(hashes.optString(it)) }.toSet()
+            }.orEmpty()
+            TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,
+                obj.optString("error"), identities)
         }
     }.getOrDefault(emptyList())
 
@@ -62,6 +70,7 @@ internal class TorrentQueue private constructor(private val app: Context) {
         val list=JSONArray(next.map {
             JSONObject().put("id",it.id).put("title",it.title).put("phase",it.phase.name)
                 .put("done",it.downloaded).put("total",it.total).put("error",it.error)
+                .put("infoHashes", JSONArray(it.identities.map(TorrentIdentity::storedValue)))
         })
         prefs.edit().putString("jobs",list.toString()).apply()
         records.value = next
@@ -86,43 +95,88 @@ internal class TorrentQueue private constructor(private val app: Context) {
 
     suspend fun enqueueMagnet(raw: String) = withContext(Dispatchers.IO) {
         val input= requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
-        add("magnet",input.identity.algorithm + ":" + input.identity.hex) { it.writeText(input.source) }
+        add("magnet", input.identities) { it.writeText(input.source) }
     }
 
     suspend fun enqueueDocument(uri: Uri) = withContext(Dispatchers.IO) {
+        check(Build.VERSION.SDK_INT >= 26)
         require(uri.scheme == "content") { "Selecione um arquivo .torrent." }
-        val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
-            val output = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(16*1024)
-            while (true) {
-                val n=input.read(buffer)
-                if (n < 0) break
-                currentCoroutineContext().ensureActive()
-                require(output.size()+n <= MAX_TORRENT_METADATA_BYTES)
-                output.write(buffer,0,n)
-            }
-            output.toByteArray()
-        } ?: throw IOException("Não foi possível ler o arquivo.")
-        require(bytes.isNotEmpty())
-        val digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        add("file",digest) { it.writeBytes(bytes) }
+        val bytes = app.contentResolver.openInputStream(uri)?.use { readDescriptor(it) }
+            ?: throw IOException("Não foi possível ler o arquivo.")
+        val identities = try {
+            TorrentNativeRunner.descriptorIdentities(bytes)
+        } catch (error: LinkageError) {
+            throw IOException("O motor nativo não está disponível neste aparelho.", error)
+        }
+        add("file", identities) { it.writeBytes(bytes) }
     }
 
-    private suspend fun add(mode:String, identity:String, copy:(File)->Unit) {
+    private suspend fun readDescriptor(input: InputStream): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            currentCoroutineContext().ensureActive()
+            require(output.size() + count <= MAX_TORRENT_METADATA_BYTES)
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
+
+    private suspend fun legacyDescriptorIdentities(file: File): Set<TorrentIdentity> = try {
+        file.inputStream().use { TorrentNativeRunner.descriptorIdentities(readDescriptor(it)) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptySet()
+    } catch (_: LinkageError) {
+        emptySet()
+    }
+
+    private suspend fun legacyIdentities(job: TorrentJob): Set<TorrentIdentity> = try {
+        val dir = folder(job.id)
+        val source = File(dir, "source")
+        when (File(dir, "mode").readText()) {
+            "file" -> legacyDescriptorIdentities(source)
+            "magnet" -> {
+                val input = if (source.length() in 1..(4L * MAX_TORRENT_MAGNET_CHARS))
+                    torrentMagnetInput(source.readText()) else null
+                val declared = input?.identities ?: File(dir, "identity").takeIf { it.length() in 1..69 }
+                    ?.readText()?.let(TorrentIdentity::parse)?.let(::setOf).orEmpty()
+                val metadata = File(dir, "metadata")
+                if (declared.isEmpty() || !metadata.isFile) declared else {
+                    val cached = legacyDescriptorIdentities(metadata)
+                    if (cached.containsAll(declared)) cached else declared
+                }
+            }
+            else -> emptySet()
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptySet()
+    }
+
+    private suspend fun add(mode:String, identities: Set<TorrentIdentity>, copy:(File)->Unit) {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
-            val current=records.value
-            if (current.any { File(folder(it.id),"identity").let { file -> file.isFile && file.readText()==identity } })
+            val stored = records.value
+            val current = stored.map { job ->
+                if (job.identities.isEmpty()) job.copy(identities = legacyIdentities(job)) else job
+            }
+            if (current.any { job -> job.identities.any { it in identities } }) {
+                if (current != stored) saveJobs(current)
                 throw IOException("Este torrent já está na fila.")
+            }
             require(current.size < 200)
             val id=UUID.randomUUID().toString()
             val dir=folder(id)
             check(dir.mkdirs())
             try {
                 copy(File(dir,"source"))
-                File(dir,"identity").writeText(identity)
                 File(dir,"mode").writeText(mode)
-                saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED))+current)
+                saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED, identities = identities))+current)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e
@@ -134,7 +188,7 @@ internal class TorrentQueue private constructor(private val app: Context) {
 
     private suspend fun scheduleOrMarkError(id: String) {
         try {
-            schedule(id)
+            scheduleWork?.invoke(id) ?: schedule(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -211,6 +265,13 @@ internal class TorrentQueue private constructor(private val app: Context) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
                     File(dir,"metadata"),readOptions(),
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
+                    onMetadata = { identities ->
+                        lock.withLock {
+                            val current = records.value
+                            val next = current.map { if (it.id == id) it.copy(identities = identities) else it }
+                            if (next != current) saveJobs(next)
+                        }
+                    },
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->

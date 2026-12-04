@@ -85,7 +85,9 @@ private fun mediaRequestKey(url:String):String = runCatching {
 class DownloadBrowserActivity: ComponentActivity() {
     private val paneMotion = ReiVexPaneMotion(this)
     private val tabs=mutableStateListOf<BrowserTab>()
-    private val recentlyClosed = RecentlyClosedBrowserPages()
+    private val recentlyClosed = ClosedNormalBrowserTabs()
+    // The tab overview disposes the WebView before a tab is closed.
+    private val committedNormalTabs = mutableSetOf<String>()
     private var canReopenTab by mutableStateOf(false)
     private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
@@ -100,6 +102,17 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
         BrowserTab(url, headers).apply { desktopMode = desktop }
+
+    private fun addNormalTab(url: String, headers: Map<String, String> = emptyMap(), desktop: Boolean = defaultDesktop): Boolean {
+        if (tabs.size >= MAX_NORMAL_BROWSER_TABS) {
+            Toast.makeText(this, "Limite de guias abertas. Feche uma guia para continuar.", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val tab = createNormalTab(url, headers, desktop)
+        tabs.add(tab)
+        activeTabId = tab.id
+        return true
+    }
 
     private var browserHomeUrl by mutableStateOf<String?>(null)
 
@@ -155,7 +168,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             runCatching { JSONArray(searchPreferences.getString("normal_tabs", "[]")) }.getOrNull()
             else null
         val restored = savedInstanceState?.getStringArrayList("browser.urls")
-            ?: diskTabs?.let { list -> (0 until minOf(list.length(), 24)).map { list.optString(it) } }
+            ?: diskTabs?.let { list -> (0 until minOf(list.length(), MAX_NORMAL_BROWSER_TABS)).map { list.optString(it) } }
             ?: emptyList()
         val desktopFlags = if (savedInstanceState != null) savedInstanceState.getString("browser.desktop_modes")
             else if (diskTabs != null) searchPreferences.getString("normal_tab_desktop_modes", null) else null
@@ -168,6 +181,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val selected = savedInstanceState?.getInt("browser.selected")
             ?: if (diskTabs != null) searchPreferences.getInt("normal_tab_selected", 0) else 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
+        if (requested.isNotBlank() && tabs.none { it.initialUrl == requested }) addNormalTab(requested, sourceHeaders)
         setContent { ReiVexComposeTheme { BrowserShell() } }
     }
     override fun finish() {
@@ -180,7 +194,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onNewIntent(intent);accept(intent)
         if(requested.isNotBlank()) {
             privateOpen = false
-            val tab=createNormalTab(requested,sourceHeaders);tabs.add(tab);activeTabId=tab.id
+            addNormalTab(requested, sourceHeaders)
         }
     }
     private fun accept(intent: Intent) {
@@ -202,8 +216,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     private fun normalTabSnapshot(): Pair<List<BrowserNormalTabState>, Int> {
         val selected = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
-        val start = if (selected < 24) 0 else selected - 23
-        return tabs.drop(start).take(24).map { tab ->
+        val start = (selected - MAX_NORMAL_BROWSER_TABS + 1).coerceAtLeast(0)
+        return tabs.drop(start).take(MAX_NORMAL_BROWSER_TABS).map { tab ->
             val address = if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
             BrowserNormalTabState(address, tab.desktopMode)
         } to (selected - start)
@@ -229,22 +243,22 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
-        fun newTab(url:String=browserHomeUrl.orEmpty(), headers:Map<String,String> = emptyMap()) {
-            val tab=createNormalTab(url,headers)
-            tabs.add(tab);activeTabId=tab.id;overview=false
+        fun newTab(url: String = browserHomeUrl.orEmpty(), desktop: Boolean = defaultDesktop): Boolean {
+            if (!addNormalTab(url, desktop = desktop)) return false
+            overview = false
+            return true
         }
-        LaunchedEffect(incomingGeneration) {
-            overview=false
-            if(requested.isNotBlank() && tabs.none {it.initialUrl==requested})newTab(requested, sourceHeaders)
-        }
+        LaunchedEffect(incomingGeneration) { overview = false }
         fun rememberClosed(tab: BrowserTab) {
-            if (!tab.home) recentlyClosed.record(tab.url)
-            canReopenTab = recentlyClosed.isNotEmpty
+            val committed = committedNormalTabs.remove(tab.id)
+            if (!tab.home && committed) {
+                recentlyClosed.record(tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode)
+                canReopenTab = recentlyClosed.hasEntries
+            }
         }
         fun reopenLatest() {
-            val page = recentlyClosed.takeLatest()
-            canReopenTab = recentlyClosed.isNotEmpty
-            if (page != null) newTab(page)
+            recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop) }
+            canReopenTab = recentlyClosed.hasEntries
         }
         if (privateOpen) {
             BrowserPrivateScreen(searchEngine) { privateOpen = false }
@@ -380,6 +394,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         var progress by remember { mutableIntStateOf(0) }
         var manuallyStopped by remember { mutableStateOf(false) }
         var pageLoading by remember { mutableStateOf(false) }
+        var mainFrameFailed by remember { mutableStateOf(false) }
+        fun navigate(action: () -> Unit) {
+            committedNormalTabs.remove(tab.id)
+            action()
+        }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
         var preparingSiteDownload by remember {mutableStateOf(false)}
@@ -572,9 +591,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         if(request.url.scheme !in setOf("http","https")) { return true }
                         if(BrowserAdBlock.blocked(request,tab.url))return true
+                        if (request.isForMainFrame) committedNormalTabs.remove(tab.id)
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        committedNormalTabs.remove(tab.id)
+                        mainFrameFailed = false
                         if (showPageFind) closePageFind()
                         siteDownloadRequest = null
                         sitePromptSeen = false
@@ -600,7 +622,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                         showMedia=false;candidates=emptyList()
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        if (view.url == url) committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
+                        if (view.url == url) {
+                            committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
+                            if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
+                        }
                     }
                     override fun onPageFinished(view: WebView,url: String) {
                         if (manuallyStopped || url != view.url) return
@@ -616,7 +641,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(restoreScroll) {restoreScroll=false;view.post {view.scrollTo(tab.scrollX,tab.scrollY)}}
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
-                        if(request.isForMainFrame && !manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
+                        if (request.isForMainFrame) {
+                            mainFrameFailed = true
+                            committedNormalTabs.remove(tab.id)
+                            if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
+                        }
+                    }
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                        if (request.isForMainFrame) {
+                            mainFrameFailed = true
+                            committedNormalTabs.remove(tab.id)
+                        }
                     }
 
                 }
@@ -704,7 +739,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     allowed = sourceOrigin != null && sourceOrigin in popupSites &&
                                         BrowserPrivacyPolicy.secureOrigin(target) != null,
                                 )
-                                if (permitted) view.loadUrl(target,mapOf("Referer" to sourcePage))
+                                if (permitted) navigate { view.loadUrl(target,mapOf("Referer" to sourcePage)) }
                                 closePopup(); return true
                             }
                         }
@@ -719,6 +754,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 }
                 setDownloadListener { url,ua,cd,mime,length ->
+                    if (url == tab.url || tab.id !in committedNormalTabs) {
+                        mainFrameFailed = true
+                        committedNormalTabs.remove(tab.id)
+                    }
                     offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
             }
@@ -734,7 +773,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 homeSearch=""
                 tab.home=false
                 browser.onResume()
-                browser.loadUrl(destination)
+                navigate { browser.loadUrl(destination) }
             }
         }
         LaunchedEffect(tab.id) {
@@ -763,7 +802,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
                     if(tab.url.isNotBlank()) {
                         val destination=validatedBrowserPage(tab.url)
-                        if(destination!=null) {tab.home=false;browser.loadUrl(destination)}
+                        if(destination!=null) {tab.home=false;navigate { browser.loadUrl(destination) }}
                         else error="Endereço inválido"
                     }
                 }
@@ -798,7 +837,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
                 } finally {
                     protectionReady=true
-                    if(!tab.home && browser.url!=null)browser.reload()
+                    if(!tab.home && browser.url!=null) navigate { browser.reload() }
                 }
             }
         }
@@ -809,6 +848,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             mediaPermission = null
             mediaWaiting = null
             fullscreen.hide()
+            // A same-document URL change can be newer than the tracked page.
+            if (browser.url?.let { it != tab.url } == true) committedNormalTabs.remove(tab.id)
             tab.saved=Bundle();browser.saveState(tab.saved)
             tab.scrollX=browser.scrollX;tab.scrollY=browser.scrollY
             popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
@@ -877,7 +918,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 pendingOffer!=null -> { if(!submitting)pendingOffer=null }
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
                 showMedia -> showMedia=false
-                browser.canGoBack() -> browser.goBack()
+                browser.canGoBack() -> navigate { browser.goBack() }
                 else -> finish()
             }
         }
@@ -909,7 +950,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         address = destination
                         tab.home = false
                         browser.onResume()
-                        browser.loadUrl(destination)
+                        navigate { browser.loadUrl(destination) }
                     }
                 },
                 onRemove = { link ->
@@ -1087,7 +1128,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     tab.home = false
                                     focusManager.clearFocus()
                                     browser.onResume()
-                                    browser.loadUrl(destination)
+                                    navigate { browser.loadUrl(destination) }
                                 }
                             }),
                             decorationBox = { inner ->
@@ -1149,7 +1190,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     menu=false
                                     if (privateSupported) privateOpen = true else privacyNotice = true
                                 })
-                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir última guia")},onClick={menu=false;captureTab();onReopenTab()})
+                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
                                 DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
                                 DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                                 HorizontalDivider()
@@ -1202,7 +1243,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         tab.desktopMode = !tab.desktopMode
                                         browser.settings.loadWithOverviewMode = tab.desktopMode
                                         browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
-                                        if (!tab.home && !wasLoading && browser.url != null) browser.reload()
+                                        if (!tab.home && !wasLoading && browser.url != null) navigate { browser.reload() }
                                     },
                                 )
                                 if (!tab.home) {
@@ -1282,7 +1323,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             address = destination
                             tab.home = false
                             browser.onResume()
-                            browser.loadUrl(destination)
+                            navigate { browser.loadUrl(destination) }
                         }
                     },
                     onToggleFavorite = { link ->
@@ -1310,7 +1351,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             enabled=backAvailable || (tab.home && tab.url.isNotBlank()),
                             onClick={
                                 if(tab.home){tab.home=false;address=tab.url;browser.onResume()}
-                                else browser.goBack()
+                                else navigate { browser.goBack() }
                             },
                             modifier=Modifier.size(48.dp),
                         ){
@@ -1322,7 +1363,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         IconButton(
                             enabled=forwardAvailable && !tab.home,
-                            onClick={browser.goForward()},
+                            onClick={navigate { browser.goForward() }},
                             modifier=Modifier.size(48.dp),
                         ){
                             Icon(
@@ -1339,7 +1380,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     tab.home=true;address="";browser.onPause()
                                 } else {
                                     tab.home=false;error="";address=home;browser.onResume()
-                                    if (browser.url != home) browser.loadUrl(home)
+                                    if (browser.url != home) navigate { browser.loadUrl(home) }
                                 }
                             },
                             modifier=Modifier.size(48.dp),
@@ -1377,12 +1418,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                                 } else if (pageLoading) {
                                     manuallyStopped = true
+                                    committedNormalTabs.remove(tab.id)
                                     browser.stopLoading()
                                     pageLoading = false
                                     progress = 0
                                 } else {
                                     error = ""
-                                    browser.reload()
+                                    navigate { browser.reload() }
                                 }
                             },
                             modifier = Modifier.size(48.dp),

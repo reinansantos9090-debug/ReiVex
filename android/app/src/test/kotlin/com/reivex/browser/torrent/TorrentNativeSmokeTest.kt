@@ -9,11 +9,38 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /** Opt-in Linux/JNI test using the matching native .so; not an Android emulator. */
 class TorrentNativeSmokeTest {
+    @Test fun descriptorIdentityCoversBothHashesAndIgnoresTrackers() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-torrent-identities").toFile()
+        try {
+            val payload = File(root, "fixture.txt").apply { writeBytes(ByteArray(30_001) { 42 }) }
+            fun descriptor(tracker: String) = TorrentBuilder().path(payload).addTracker(tracker).generate().entry().bencode()
+            val first = descriptor("https://first.invalid/announce")
+            val second = descriptor("https://second.invalid/announce")
+            assertTrue(!first.contentEquals(second))
+            val identities = TorrentNativeRunner.descriptorIdentities(first)
+            assertEquals(identities, TorrentNativeRunner.descriptorIdentities(second))
+            assertEquals(setOf("btih", "btmh"), identities.map { it.algorithm }.toSet())
+            val topics = identities.joinToString("&") {
+                "xt=urn:${it.algorithm}:${if (it.algorithm == "btmh") "1220" else ""}${it.hex}"
+            }
+            assertEquals(identities, checkNotNull(torrentMagnetInput("magnet:?$topics")).identities)
+
+            payload.writeBytes(ByteArray(30_001) { 43 })
+            val different = TorrentNativeRunner.descriptorIdentities(descriptor("https://first.invalid/announce"))
+            assertTrue(identities.intersect(different).isEmpty())
+            assertTrue(runCatching { TorrentNativeRunner.descriptorIdentities("invalid".toByteArray()) }.isFailure)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun verifiesPreviouslyStagedPiecesAndRejectsCorruption() {
         assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
         val root = Files.createTempDirectory("reivex-native-torrent").toFile()

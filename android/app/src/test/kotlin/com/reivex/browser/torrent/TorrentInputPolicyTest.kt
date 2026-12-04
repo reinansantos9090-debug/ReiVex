@@ -8,11 +8,11 @@ class TorrentInputPolicyTest {
         val hash="0123456789abcdef0123456789abcdef01234567"
         val signed="magnet:?xt=urn%3Abtih%3A${hash.uppercase().replace('I','i')}&tr=https%3A%2F%2Ftracker.invalid%2Fannounce%3Ftoken%3Da%252Bb"
         val input=checkNotNull(torrentMagnetInput(signed))
-        assertEquals(TorrentIdentity("btih",hash),input.identity)
+        assertEquals(TorrentIdentity("btih",hash),input.identities.single())
         assertEquals(signed,input.source)
         assertEquals(listOf("https://tracker.invalid/announce?token=a%2Bb"),input.trackers)
-        assertEquals("0".repeat(40),torrentMagnetInput("magnet:?xt=urn:btih:${"A".repeat(32)}")?.identity?.hex)
-        assertEquals("a".repeat(64),torrentMagnetInput("magnet:?xt=urn:btmh:1220${"a".repeat(64)}")?.identity?.hex)
+        assertEquals("0".repeat(40),torrentMagnetInput("magnet:?xt=urn:btih:${"A".repeat(32)}")?.identities?.single()?.hex)
+        assertEquals("a".repeat(64),torrentMagnetInput("magnet:?xt=urn:btmh:1220${"a".repeat(64)}")?.identities?.single()?.hex)
         assertNull(torrentMagnetInput("magnet://tracker.invalid/?xt=urn:btih:$hash"))
         assertNull(torrentMagnetInput("magnet:?xt=urn:btih:missing"))
         assertNull(torrentMagnetInput("magnet:?xt=urn:btih:$hash#private"))
@@ -38,5 +38,18 @@ class TorrentInputPolicyTest {
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("Dir",1),TorrentMember("Dir/A",1))))
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("linked",1,symbolicLink=true))))
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("overflow",Long.MAX_VALUE))))
+    }
+
+    @Test fun retainsOnlyAliasesDeclaredByTheMagnet() {
+        val v1 = "urn:btih:" + "A".repeat(32)
+        val v2 = "urn:btmh:1220" + "B".repeat(64)
+        val first = checkNotNull(torrentMagnetInput("magnet:?xt=$v1")).identities
+        val second = checkNotNull(torrentMagnetInput("magnet:?xt=$v2")).identities
+        val hybrid = checkNotNull(torrentMagnetInput("magnet:?xt=$v2&xt=$v1")).identities
+
+        assertTrue(first.intersect(second).isEmpty())
+        assertEquals(setOf(TorrentIdentity("btih", "0".repeat(40))), first)
+        assertEquals(setOf(TorrentIdentity("btmh", "b".repeat(64))), second)
+        assertEquals(first + second, hybrid)
     }
 }

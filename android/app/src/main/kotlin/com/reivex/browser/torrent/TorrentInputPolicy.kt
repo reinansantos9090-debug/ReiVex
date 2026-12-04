@@ -10,11 +10,26 @@ internal const val MAX_TORRENT_METADATA_BYTES = 4 * 1024 * 1024
 private const val MAX_TORRENT_FILES = 2048
 internal const val MAX_TORRENT_BYTES = 4L * 1024 * 1024 * 1024 * 1024
 private val sha1Hex = Regex("[a-fA-F0-9]{40}")
-private val sha256Multihash = Regex("1220[a-fA-F0-9]{64}")
+private val sha256Hex = Regex("[a-fA-F0-9]{64}")
 
-internal data class TorrentIdentity(val algorithm: String, val hex: String)
+internal data class TorrentIdentity(val algorithm: String, val hex: String) {
+    fun storedValue() = "$algorithm:$hex"
 
-internal class TorrentMagnetInput(val identity: TorrentIdentity, val source: String, val trackers: List<String>) {
+    companion object {
+        fun parse(value: String): TorrentIdentity? {
+            val algorithm = value.substringBefore(':').lowercase(Locale.ROOT)
+            val hex = value.substringAfter(':', "")
+            val pattern = when (algorithm) {
+                "btih" -> sha1Hex
+                "btmh" -> sha256Hex
+                else -> return null
+            }
+            return if (pattern.matches(hex)) TorrentIdentity(algorithm, hex.lowercase(Locale.ROOT)) else null
+        }
+    }
+}
+
+internal class TorrentMagnetInput(val identities: Set<TorrentIdentity>, val source: String, val trackers: List<String>) {
     // Trackers may carry credentials. Never include the original URL in logs.
     override fun toString(): String = "TorrentMagnetInput"
 }
@@ -42,14 +57,14 @@ internal fun torrentMagnetInput(input: String): TorrentMagnetInput? = runCatchin
             }
             xt.startsWith("urn:btmh:",true) -> {
                 val token = xt.drop(9)
-                if (!sha256Multihash.matches(token)) return null
-                TorrentIdentity("btmh",token.drop(4).lowercase(Locale.ROOT))
+                if (!token.startsWith("1220")) return null
+                TorrentIdentity.parse("btmh:" + token.drop(4)) ?: return null
             }
             else -> null
         }
-    }.distinct()
+    }.toSet()
     if (hashes.isEmpty() || hashes.groupingBy { it.algorithm }.eachCount().values.any { it > 1 }) return null
-    TorrentMagnetInput(hashes.firstOrNull { it.algorithm == "btih" } ?: hashes.first(),raw,trackers)
+    TorrentMagnetInput(hashes,raw,trackers)
 }.getOrNull()
 
 internal fun torrentTrackerAllowed(url: String): Boolean = runCatching {

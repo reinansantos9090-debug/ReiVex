@@ -14,6 +14,32 @@ internal object BrowserNavigationUxPolicy {
 
     fun linkTarget(url: String?): String? = url?.takeIf { it.length in 1..8192 }?.let(::validatedBrowserPage)
 
+    fun closedNormalTabTarget(
+        committedAddress: String?,
+        homeAddress: String?,
+        hasExternalHeaders: Boolean,
+        desktop: Boolean,
+    ): BrowserNormalTabState? {
+        val address = committedAddress?.takeIf { it.length in 1..8192 }
+            ?.let { BrowserPrivacyPolicy.restorableAddress(it, hasExternalHeaders) } ?: return null
+        val parsed = URI(address)
+        // Path parameters can carry URL-rewritten session credentials.
+        if (';' in parsed.path) return null
+        val page = parsed.normalize()
+        // WebView can append a slash or canonicalize the case/default port of the home URL.
+        val home = homeAddress?.let(::homePage)?.let { URI(it).normalize() }
+        if (home != null && page.scheme.equals(home.scheme, true) && page.host.equals(home.host, true) &&
+            (page.port.takeIf { it != -1 } ?: 443) == (home.port.takeIf { it != -1 } ?: 443) &&
+            page.path.ifEmpty { "/" } == home.path.ifEmpty { "/" }) return null
+
+        val path = page.path
+        val extension = DownloadFileKind.extension(path)
+        if (DownloadSourceSelection.kind(address) != DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ||
+            extension in setOf("meta4", "metalink") ||
+            (extension !in setOf("html", "htm") && DownloadFileKind.isOrdinaryFileName(path))) return null
+        return BrowserNormalTabState(address, desktop)
+    }
+
     fun mobileUserAgent(base: String): String = base.replace("; wv", "").replace("Version/4.0 ", "")
 
     fun desktopUserAgent(base: String): String? = chromeVersion.find(base)?.groupValues?.get(1)?.let { version ->
@@ -24,14 +50,35 @@ internal object BrowserNavigationUxPolicy {
 internal const val BROWSER_NAVIGATION_PREFS = "reivex.browser_navigation"
 internal const val BROWSER_DESKTOP_DEFAULT = "prefer_desktop"
 internal const val BROWSER_TEXT_SCALE = "web_text_scale"
+internal const val MAX_NORMAL_BROWSER_TABS = 24
 
 internal fun browserTextScale(raw: String?): Int =
     raw?.toIntOrNull()?.takeIf { it in listOf(100,115,130,150) } ?: 100
 
 internal data class BrowserNormalTabState(val address: String, val desktop: Boolean)
 
+/** Owned by one Activity instance. Entries contain only a validated address and display mode. */
+internal class ClosedNormalBrowserTabs {
+    private val entries = ArrayDeque<BrowserNormalTabState>()
+    val hasEntries: Boolean get() = entries.isNotEmpty()
+
+    fun record(committedAddress: String?, homeAddress: String?, hasExternalHeaders: Boolean, desktop: Boolean) {
+        val target = BrowserNavigationUxPolicy.closedNormalTabTarget(
+            committedAddress, homeAddress, hasExternalHeaders, desktop,
+        ) ?: return
+        entries.addLast(target)
+        if (entries.size > 5) entries.removeFirst()
+    }
+
+    fun reopen(privateSession: Boolean, open: (BrowserNormalTabState) -> Boolean) {
+        if (privateSession) return
+        val target = entries.lastOrNull() ?: return
+        if (open(target)) entries.removeLast()
+    }
+}
+
 internal fun restoreNormalBrowserTabs(addresses: List<String>, flags: String?): List<BrowserNormalTabState> {
-    val bounded = addresses.take(24)
+    val bounded = addresses.take(MAX_NORMAL_BROWSER_TABS)
     val matchedFlags = flags?.takeIf { it.length == bounded.size && it.all { f -> f == '0' || f == '1' } }
     return bounded.mapIndexed { index, address ->
         BrowserNormalTabState(BrowserPrivacyPolicy.restorableAddress(address, false).orEmpty(),
@@ -40,4 +87,4 @@ internal fun restoreNormalBrowserTabs(addresses: List<String>, flags: String?): 
 }
 
 internal fun encodeDesktopFlags(tabs: List<BrowserNormalTabState>): String =
-    tabs.take(24).joinToString("") { if (it.desktop) "1" else "0" }
+    tabs.take(MAX_NORMAL_BROWSER_TABS).joinToString("") { if (it.desktop) "1" else "0" }

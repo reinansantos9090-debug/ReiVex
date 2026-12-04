@@ -23,8 +23,18 @@ internal data class TorrentOptions(val maxDownloadKiB:Int=0, val maxUploadKiB:In
 internal data class TorrentProgress(val done:Long, val total:Long, val rate:Int)
 internal data class TorrentPayload(val title:String, val files:List<TorrentMember>)
 
-/** All calls are isolated behind the Android/ABI gate in TorrentWorker. */
 internal object TorrentNativeRunner {
+    /** Parse the bounded descriptor locally, without creating a session. */
+    fun descriptorIdentities(bytes: ByteArray): Set<TorrentIdentity> {
+        val info = readTorrentInfo(bytes)
+        try {
+            validatedFiles(info)
+            return torrentIdentities(info)
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,
@@ -32,6 +42,7 @@ internal object TorrentNativeRunner {
         metadataCache: File,
         options: TorrentOptions,
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
+        onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -62,32 +73,20 @@ internal object TorrentNativeRunner {
             val info = if (pendingMagnet != null) {
                 pendingMagnet.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             } else {
-                val bytes = (if (magnet == null) source else metadataCache).readBytes()
-                if (bytes.size !in 1..MAX_TORRENT_METADATA_BYTES) throw IOException("Arquivo .torrent fora do limite.")
-                TorrentInfo(bytes)
+                readTorrentInfo((if (magnet == null) source else metadataCache).readBytes())
             }
-            if (!info.isValid || info.numFiles() !in 1..2048 || info.totalSize() !in 1..MAX_TORRENT_BYTES ||
-                info.trackers().any { !torrentTrackerAllowed(it.url()) }) throw IOException("Torrent incompatível.")
-            if (magnet != null) {
-                val hash = if (magnet.identity.algorithm == "btih") info.infoHashV1()?.toHex() else info.infoHashV2()?.toHex()
-                if (!magnet.identity.hex.equals(hash, true)) throw IOException("O identificador do torrent não confere.")
-            }
+            val exported = validatedFiles(info)
+            val identities = torrentIdentities(info)
+            if (magnet != null && !identities.containsAll(magnet.identities))
+                throw IOException("O identificador do torrent não confere.")
             // Use actual peers, not extra URLs embedded as HTTP web seeds.
             info.setWebSeeds(emptyList())
-            val storage = info.files()
-            val exported = (0 until info.numFiles()).mapNotNull { i ->
-                val flags = storage.fileFlags(i)
-                // The virtual padding in a v2 torrent can appear under the name
-                // of a real single-file payload. Libtorrent never writes it to disk.
-                if (flags.and_(file_storage.flag_pad_file).nonZero()) null
-                else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero())
-            }
-            require(torrentFilePlanIsSafe(exported)) { "Arquivos do torrent inválidos." }
             val parent = staging.canonicalFile
             for (member in exported) {
                 val file = File(parent,member.path).canonicalFile
                 require(file.path.startsWith(parent.path + File.separator))
             }
+            onMetadata(identities)
             val job = pendingMagnet ?: run {
                 val params = AddTorrentParams().apply {
                     torrentInfo(info)
@@ -121,6 +120,31 @@ internal object TorrentNativeRunner {
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { session.stop() }
         }
+    }
+
+    private fun readTorrentInfo(bytes: ByteArray): TorrentInfo {
+        if (bytes.size !in 1..MAX_TORRENT_METADATA_BYTES) throw IOException("Arquivo .torrent fora do limite.")
+        return TorrentInfo(bytes)
+    }
+
+    private fun torrentIdentities(info: TorrentInfo): Set<TorrentIdentity> = buildSet {
+        val hashes = info.infoHashType()
+        if (hashes.has_v1()) TorrentIdentity.parse("btih:${info.infoHashV1()?.toHex()}")?.let(::add)
+        if (hashes.has_v2()) TorrentIdentity.parse("btmh:${info.infoHashV2()?.toHex()}")?.let(::add)
+    }.also { require(it.isNotEmpty()) { "Torrent sem identificador válido." } }
+
+    private fun validatedFiles(info: TorrentInfo): List<TorrentMember> {
+        if (!info.isValid || info.numFiles() !in 1..2048 || info.totalSize() !in 1..MAX_TORRENT_BYTES ||
+            info.trackers().any { !torrentTrackerAllowed(it.url()) }) throw IOException("Torrent incompatível.")
+        val storage = info.files()
+        val files = (0 until info.numFiles()).mapNotNull { i ->
+            val flags = storage.fileFlags(i)
+            // Virtual v2 padding is never written to disk.
+            if (flags.and_(file_storage.flag_pad_file).nonZero()) null
+            else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero())
+        }
+        require(torrentFilePlanIsSafe(files)) { "Arquivos do torrent inválidos." }
+        return files
     }
 
     private suspend fun fetchMagnetMetadata(

@@ -126,6 +126,7 @@ class TorrentLoopbackSmokeTest {
                 }
                 val output = File(root, "received")
                 val metadata = File(root, "metadata")
+                var learned = emptySet<TorrentIdentity>()
                 val result = withTimeout(55_000) {
                     TorrentNativeRunner.run(
                         source, if (fromMagnet) "magnet" else "file", output, metadata, TorrentOptions(dht = false),
@@ -133,9 +134,11 @@ class TorrentLoopbackSmokeTest {
                             params.getSettings().listenInterfaces("127.0.0.1:0")
                             session.start(params)
                         },
+                        onMetadata = { learned = it },
                     ) {}
                 }
                 assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)
+                assertEquals(TorrentNativeRunner.descriptorIdentities(bytes), learned)
                 assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
                 assertArrayEquals(content, File(output, fixture.name).readBytes())
             }
