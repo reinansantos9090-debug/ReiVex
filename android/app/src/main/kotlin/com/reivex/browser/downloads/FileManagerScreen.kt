@@ -2,7 +2,6 @@ package com.reivex.browser.downloads
 
 import android.net.Uri
 import android.content.Intent
-import android.content.ClipData
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
@@ -42,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.medialibrary.video.ExternalVideoActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,20 +76,51 @@ fun FileManagerScreen(
     var loadedDirectory by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableStateOf(0) }
+    var openingUri by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var renameText by rememberSaveable(renameTarget?.entry?.uri?.toString()) { mutableStateOf(renameTarget?.entry?.name.orEmpty()) }
 
-    fun openFile(entry: SafFileEntry) {
-        val target = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(entry.uri, entry.mimeType)
-            clipData = ClipData.newRawUri(entry.name, entry.uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+    fun openWithAnotherApp(entry: SafFileEntry) {
+        val target = Intent.createChooser(
+            fileManagerExternalViewIntent(entry.uri, entry.name, entry.mimeType),
+            "Abrir com outro aplicativo",
+        ).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ExternalVideoActivity::class.java)))
         try {
-            context.startActivity(Intent.createChooser(target, "Abrir arquivo"))
+            context.startActivity(target)
         } catch (_: Exception) {
-            Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Não foi possível abrir este arquivo em outro aplicativo.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openFile(entry: SafFileEntry, externalOnly: Boolean = false) {
+        val activeRepository = repository ?: return
+        if (openingUri != null) return
+        val parentDirectory = directory?.let(Uri::parse) ?: return
+        openingUri = entry.uri.toString()
+        scope.launch {
+            try {
+                val verified = withContext(Dispatchers.IO) {
+                    activeRepository.resolveFileForOpen(entry.uri, parentDirectory)
+                }
+                if (navigation.lastOrNull() != parentDirectory.toString()) return@launch
+                if (externalOnly) {
+                    openWithAnotherApp(verified)
+                } else when (val route = fileManagerOpenRoute(verified.mimeType, verified.name)) {
+                    is FileManagerOpenRoute.Internal -> {
+                        context.startActivity(
+                            FileManagerPreviewActivity.createIntent(context, verified.uri, route.category),
+                        )
+                    }
+                    FileManagerOpenRoute.External -> openWithAnotherApp(verified)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "Não foi possível abrir este arquivo."
+            } finally {
+                openingUri = null
+            }
         }
     }
 
@@ -117,6 +148,7 @@ fun FileManagerScreen(
     BackHandler(enabled = navigation.size > 1) { navigation = navigation.dropLast(1) }
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (treeUri != null && navigation.size > 1) {
                 IconButton(onClick = { navigation = navigation.dropLast(1) }) {
@@ -149,7 +181,7 @@ fun FileManagerScreen(
                         Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
                             contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Column(Modifier.weight(1f)
-                            .clickable(enabled = ready) {
+                            .clickable(enabled = ready && openingUri != entry.uri.toString()) {
                                 if (entry.isDirectory) {
                                     loading = true
                                     navigation = navigation + entry.uri.toString()
@@ -163,9 +195,9 @@ fun FileManagerScreen(
                             expanded = menuOpen,
                             onExpand = { menuOpen = true },
                             onDismiss = { menuOpen = false },
-                            onOpen = {
+                            onOpenWithAnotherApp = {
                                 menuOpen = false
-                                if (ready) openFile(entry)
+                                if (ready) openFile(entry, externalOnly = true)
                             },
                             onRename = {
                                 menuOpen = false
@@ -257,7 +289,7 @@ private fun BoxMenu(
     expanded: Boolean,
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
-    onOpen: () -> Unit,
+    onOpenWithAnotherApp: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     enabled: Boolean,
@@ -265,7 +297,7 @@ private fun BoxMenu(
     androidx.compose.foundation.layout.Box {
         IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Filled.MoreVert, "Ações do arquivo") }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Abrir") }, onClick = onOpen)
+            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, onClick = onOpenWithAnotherApp)
             DropdownMenuItem(text = { Text("Renomear") }, onClick = onRename)
             DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = onDelete)
         }
