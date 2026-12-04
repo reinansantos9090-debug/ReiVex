@@ -21,6 +21,12 @@ class DownloadFailureMessageTest {
         assertTrue(text.contains("destino"))
         assertTrue(text.contains("pasta"))
     }
+    @Test fun temporaryHttpErrorDoesNotClaimTheServerAskedForRetry() {
+        val text = DownloadFailureMessage.pending(DownloadRetryableHttpFailure(500, null),
+            DownloadFailureMessage.Phase.TRANSFER, 1, 10L)
+        assertTrue(text.contains("HTTP 500"))
+        assertFalse(text.contains("solicitou"))
+    }
     @Test fun timeoutAfterPartialDownloadStillAllowsRetry() {
         val text=DownloadFailureMessage.pending(SocketTimeoutException("timeout"),
             DownloadFailureMessage.Phase.TRANSFER,2,9_000_000)

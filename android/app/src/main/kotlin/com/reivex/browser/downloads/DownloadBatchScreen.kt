@@ -6,7 +6,10 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,7 +37,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +70,9 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     var reading by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var excludedLines by remember { mutableStateOf(emptySet<Int>()) }
+    var startAt by remember { mutableStateOf(0L) }
+    var highPriority by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val txtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -126,9 +135,35 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
         if (result == null && review != null) review = null else onBack()
     }
 
+    fun pickStart() {
+        val time = java.util.Calendar.getInstance().apply {
+            if (startAt > System.currentTimeMillis()) timeInMillis = startAt
+        }
+        android.app.DatePickerDialog(context, { _, year, month, day ->
+            android.app.TimePickerDialog(context, { _, hour, minute ->
+                time.set(year, month, day, hour, minute, 0)
+                time.set(java.util.Calendar.MILLISECOND, 0)
+                if (isValidBatchStart(time.timeInMillis, System.currentTimeMillis())) {
+                    startAt = time.timeInMillis
+                    error = ""
+                } else error = "Escolha um horário futuro."
+            }, time.get(java.util.Calendar.HOUR_OF_DAY), time.get(java.util.Calendar.MINUTE),
+                android.text.format.DateFormat.is24HourFormat(context)).show()
+        }, time.get(java.util.Calendar.YEAR), time.get(java.util.Calendar.MONTH),
+            time.get(java.util.Calendar.DAY_OF_MONTH)).apply {
+            datePicker.minDate = System.currentTimeMillis()
+        }.show()
+    }
+
     fun confirm() {
-        val batch = review ?: return
-        if (submitting || reading || !destinationReady || batch.links.isEmpty() || result != null) return
+        val selected = review?.selectedLinks(excludedLines).orEmpty()
+        if (submitting || reading || !destinationReady || selected.isEmpty() || result != null) return
+        val plannedStart = startAt
+        if (!isValidBatchStart(plannedStart, System.currentTimeMillis())) {
+            error = "O horário do lote já passou. Escolha um novo horário ou limpe o agendamento."
+            return
+        }
+        val plannedPriority = highPriority
         submitting = true
         error = ""
         val folder = destination
@@ -140,7 +175,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                     require(folder.isBlank() || selectedDownloadTree(app, folder) != null)
                     val store = DownloadStore(app)
                     val outcomes = submitDownloadBatch(
-                        links = batch.links,
+                        links = selected,
                         enqueue = { link ->
                             val headers = downloadProfileHeaders(store.profile(link.url))
                             val fileName = DownloadIdentity.suggestedName("", link.url, "", headers["Referer"].orEmpty())
@@ -152,9 +187,12 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                                 hashType = "SHA-256",
                                 headers = headers,
                                 automaticName = true,
+                                initialQueueStart = plannedStart,
+                                initialHighPriority = plannedPriority,
+                                preserveExisting = true,
                             )
                         },
-                        schedule = { DownloadScheduling.schedule(app) },
+                        schedule = { DownloadScheduling.schedule(app, userInitiated = plannedStart == 0L, ensureSuccessor = true) },
                     )
                     if (outcomes.accepted > 0) DownloadSnapshots.refresh(app)
                     outcomes
@@ -181,6 +219,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
 
     BackHandler(onBack = ::goBack)
     val reviewed = review
+    val selection = remember(reviewed, excludedLines) { reviewed?.selectedLinks(excludedLines).orEmpty() }
     val finished = result
     Column(Modifier.fillMaxSize().imePadding()) {
         VexScreenHeader(
@@ -287,22 +326,66 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             enabled = !submitting && !reading && destinationReady,
                         ) { Text("Usar Downloads/ReiVex neste lote") }
                     }
+                    if (reviewed.links.isNotEmpty()) item {
+                        HorizontalDivider()
+                        VexSectionLabel("Opções do lote", "O horário e a prioridade valem apenas para novos itens.",
+                            Modifier.padding(top = 12.dp))
+                        val whenLabel = if (startAt == 0L) "Sem horário marcado" else {
+                            val date = java.util.Date(startAt)
+                            "${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às " +
+                                android.text.format.DateFormat.getTimeFormat(context).format(date)
+                        }
+                        Text(whenLabel, modifier = Modifier.padding(top = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = ::pickStart, enabled = !submitting && !reading) {
+                            Text(if (startAt == 0L) "Agendar início" else "Mudar horário")
+                        }
+                        if (startAt > 0L) TextButton(onClick = { startAt = 0L; error = "" },
+                            enabled = !submitting && !reading) { Text("Limpar horário") }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                                value = highPriority, enabled = !submitting && !reading,
+                                role = Role.Checkbox, onValueChange = { highPriority = it },
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = highPriority, onCheckedChange = null)
+                            Text("Prioridade alta")
+                        }
+                    }
                     item {
                         HorizontalDivider()
                         VexSectionLabel(
-                            "Links válidos: " + reviewed.links.size,
+                            "Links selecionados: ${selection.size} de ${reviewed.links.size}",
                             if (reviewed.issues.isEmpty()) null else "As linhas rejeitadas não serão adicionadas.",
                             Modifier.padding(top = 12.dp),
                         )
+                        if (reviewed.links.size > 1) TextButton(
+                            onClick = {
+                                excludedLines = if (excludedLines.isEmpty())
+                                    reviewed.links.map { it.line }.toSet() else emptySet()
+                            },
+                            enabled = !submitting && !reading,
+                        ) { Text(if (excludedLines.isEmpty()) "Desmarcar todos" else "Selecionar todos") }
                     }
                     items(reviewed.links, key = { it.line }) { link ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                "Linha " + link.line + " • " + link.host,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                            )
-                            HorizontalDivider()
+                        val included = link.line !in excludedLines
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                                value = included, enabled = !submitting && !reading, role = Role.Checkbox,
+                                onValueChange = { checked ->
+                                    excludedLines = if (checked) excludedLines - link.line else excludedLines + link.line
+                                },
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = included, onCheckedChange = null)
+                            Text("Linha ${link.line} • ${link.host}", maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                         }
+                        HorizontalDivider()
                     }
                     if (reviewed.issues.isNotEmpty()) {
                         item { VexSectionLabel("Linhas rejeitadas") }
@@ -329,13 +412,16 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         error = ""
                         val candidate = reviewDownloadBatch(text)
                         if (candidate.overLimit) error = "Divida o lote em até 50 linhas preenchidas."
-                        else review = candidate
+                        else {
+                            excludedLines = emptySet()
+                            review = candidate
+                        }
                     }
                 }
             },
             enabled = !reading && !submitting && when {
                 finished != null -> true
-                reviewed != null -> reviewed.links.isNotEmpty() && destinationReady
+                reviewed != null -> selection.isNotEmpty() && destinationReady
                 else -> text.isNotBlank()
             },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -344,6 +430,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                 when {
                     finished != null -> "Voltar"
                     submitting -> "Adicionando…"
+                    reviewed != null && startAt > 0L -> "Confirmar agendamento"
                     reviewed != null -> "Confirmar e adicionar"
                     else -> "Revisar lote"
                 },

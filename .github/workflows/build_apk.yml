@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -137,7 +139,23 @@ jobs:
 
       - name: Test complete Android JVM suite
         if: github.event_name == 'pull_request'
-        run: gradle -p android --no-daemon :app:testDebugUnitTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse this Gradle run for native verification when the torrent
+          # engine, its tests, or its dependency configuration changes.
+          if ! git diff --quiet HEAD^1 HEAD -- ':(glob)**/torrent/**' android/app/build.gradle.kts android/settings.gradle.kts .github/workflows/build_apk.yml; then
+            dir="$RUNNER_TEMP/reivex-torrent-native"
+            mkdir -p "$dir"
+            curl --fail --silent --show-error --location --retry 2 --max-time 45 \
+              'https://dl.frostwire.com/maven/com/frostwire/jlibtorrent-linux-x86_64/2.1.3.0/jlibtorrent-linux-x86_64-2.1.3.0.jar' \
+              -o "$dir/jlibtorrent.jar"
+            echo "dfda2239ce76fea8aa9eb3bc7e8574b9dceef9d4f573e3f08b50dec2fd50d094  $dir/jlibtorrent.jar" | sha256sum --check
+            unzip -jo "$dir/jlibtorrent.jar" lib/x86_64/libjlibtorrent.so -d "$dir"
+            export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
+          fi
+          gradle -p android --no-daemon :app:testDebugUnitTest
 
       - name: Summarize verified JVM test results
         if: github.event_name == 'pull_request'

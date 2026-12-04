@@ -39,6 +39,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.R
+import com.reivex.browser.torrent.TorrentActivity
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -232,6 +233,7 @@ onBack: (() -> Unit)? = null) {
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
@@ -252,7 +254,11 @@ onBack: (() -> Unit)? = null) {
                     else -> store.control(item.id,command)
                 }; DownloadSnapshots.refresh(context) }
                 if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
-            } catch(_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
+            } catch (wait: DownloadRetryWait) {
+                error = wait.message.orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
@@ -301,6 +307,47 @@ onBack: (() -> Unit)? = null) {
                 }) { Text("Salvar") }
             },
             dismissButton = { TextButton(onClick = { rateTarget = null }) { Text("Cancelar") } },
+        )
+    }
+    connectionTarget?.let { item ->
+        var choice by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)) }
+        AlertDialog(
+            onDismissRequest = { connectionTarget = null },
+            title = { Text("Conexões deste download") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text("Vale no próximo início ou retomada de arquivo HTTP. O servidor precisa aceitar a divisão. A opção 1 começa sem pedir uma faixa e ainda permite retomar quando o servidor confirmar a mesma versão.")
+                    (listOf(0) + downloadConnectionChoices).forEach { value ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { choice = value }) {
+                            RadioButton(selected = choice == value, onClick = null)
+                            Text(when (value) {
+                                0 -> "Usar a configuração geral"
+                                1 -> "1 conexão"
+                                else -> "Até $value conexões"
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    connectionTarget = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                store.setIndividualConnections(item.id, choice)
+                                DownloadSnapshots.refresh(context)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "Não foi possível alterar as conexões. Pause o download e tente novamente."
+                        }
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { connectionTarget = null }) { Text("Cancelar") } },
         )
     }
     fun updateEarliest(item: DownloadItem, at: Long) {
@@ -379,6 +426,10 @@ onBack: (() -> Unit)? = null) {
                     Icon(Icons.Filled.MoreVert, "Opções de downloads")
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Torrents") },
+                        onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
+                    )
                     DropdownMenuItem(
                         text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
                         leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -481,7 +532,11 @@ onBack: (() -> Unit)? = null) {
                     val state = item.state
                     val mime = item.mime
                     val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
-                    val primary = downloadCardAction(state)
+                    val httpStatus = item.json.optInt("lastHttpStatus", -1)
+                    val primary = downloadCardAction(state, httpStatus)
+                    val retryDeadline = protectedDownloadRetryUntil(state,item.json.optLong("nextAttempt"),
+                        httpStatus,item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL))
+                    val retryAllowed = retryDeadline <= System.currentTimeMillis()
                     val percent = downloadPercent(item)
                     val progress = remember(state, percent) { downloadCardProgress(state, percent) }
                     DownloadFileCard(
@@ -497,10 +552,13 @@ onBack: (() -> Unit)? = null) {
                                 DownloadCardAction.PAUSE -> DownloadCardPrimaryAction(onClick = { action(item, "pause") }) {
                                     Icon(Icons.Filled.Pause, "Pausar download")
                                 }
-                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }) {
+                                DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }, enabled = retryAllowed) {
                                     Icon(Icons.Filled.PlayArrow, "Retomar download")
                                 }
-                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }) {
+                                DownloadCardAction.RENEW_LINK -> DownloadCardPrimaryAction(onClick = { edit=item; add=true }) {
+                                    Icon(Icons.Filled.Link, "Atualizar link")
+                                }
+                                DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }, enabled = retryAllowed) {
                                     Icon(Icons.Filled.Refresh, "Baixar novamente")
                                 }
                             }
@@ -520,6 +578,11 @@ onBack: (() -> Unit)? = null) {
                                             text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
                                             onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
                                         )
+                                    }
+                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
+                                        !item.json.optBoolean("hls")) {
+                                        DropdownMenuItem(text = { Text("Conexões deste download") },
+                                            onClick = { menu = false; connectionTarget = item })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
                                         DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
@@ -592,6 +655,14 @@ onBack: (() -> Unit)? = null) {
                         }
                         val metrics = if (rate == null) metadata else "$metadata · ${Formatter.formatFileSize(context, rate)}/s"
                         Text(metrics, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!retryAllowed && state in setOf("WAITING","ERROR","PAUSED")) {
+                            val date = java.util.Date(retryDeadline)
+                            val waitingLabel = if (item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL) > 0)
+                                "O servidor pediu aguardar até " else "Nova tentativa disponível em "
+                            Text(waitingLabel + android.text.format.DateFormat.getMediumDateFormat(context).format(date) + " às " +
+                                android.text.format.DateFormat.getTimeFormat(context).format(date),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         val earliest = item.json.optLong("earliestStart")
                         val canSchedule = state == "QUEUED" || state == "WAITING" || state == "PAUSED"
                         if (earliest > System.currentTimeMillis() && canSchedule) {
@@ -676,7 +747,7 @@ onBack: (() -> Unit)? = null) {
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
-                    else store.updateSource(editing.id,url,combined,expected,algorithm,dest)
+                    else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
                 add=false; edit=null
@@ -1165,16 +1236,16 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     Dialog(
         onDismissRequest={ if(!busy) onDismiss() },
-        properties=DialogProperties(usePlatformDefaultWidth=false),
+        properties=DialogProperties(usePlatformDefaultWidth=false, decorFitsSystemWindows=false),
     ) {
         Surface(
-            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth()
-                .fillMaxHeight(0.84f),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
         ) {
-            Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
                         modifier=Modifier.weight(1f))
@@ -1194,9 +1265,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
                         Text("Usar link em um download existente")
                     }
@@ -1226,8 +1297,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         },
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit,
-                        maxLines=6,
-                        minLines=3,
+                        maxLines=3,
+                        minLines=1,
                         colors=lines,
                         textStyle=MaterialTheme.typography.bodyMedium,
                         placeholder={Text("https://…")},
@@ -1265,10 +1336,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             enabled=canEdit
                         ) {Text("Encontrar vídeo no navegador")}
                     }
-                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Text("Nome do arquivo", color = ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        val confirmed=sizeResult?.takeIf { (it.bytes ?: 0L)>0L }
+                        val confirmed=sizeResult?.takeIf { sizeProbeUrl == url.trim() && (it.bytes ?: 0L)>0L }
                         if(sizeLoading) {
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
@@ -1290,8 +1360,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 modifier=Modifier.size(20.dp))
                         }
                     }
-                    val measured = sizeResult?.takeIf { (it.bytes ?: 0L) > 0L }
-                    if (!sizeLoading && measured != null) {
+                    val measured = sizeResult?.takeIf { sizeProbeUrl == url.trim() && (it.bytes ?: 0L) > 0L }
+                    if (measured != null) {
                         val space = storageBytes?.let { " • Livre: " + Formatter.formatFileSize(context, it) }.orEmpty()
                         Text(
                             "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) + space,
@@ -1306,6 +1376,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "hls-preview-live" -> "Transmissão ao vivo sem tamanho final."
                             "hls-preview-missing" -> "O link do vídeo não está mais disponível."
                             "hls-preview-unavailable" -> "Não foi possível estimar o tamanho deste vídeo."
+                            "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
                             else -> "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,

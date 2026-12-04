@@ -74,7 +74,14 @@ private data class TransferQueueView(
 private val queueActionLock = Mutex()
 
 private fun DownloadItem.retryGuardUntil(): Long =
-    transferRetryGuardUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus"))
+    maxOf(
+        transferRetryGuardUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus")),
+        protectedDownloadRetryUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus"),
+            json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL)),
+    )
+
+private fun DownloadItem.needsFreshLink(): Boolean =
+    downloadCardAction(state, json.optInt("lastHttpStatus", -1)) == DownloadCardAction.RENEW_LINK
 
 private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
     val counts = mutableMapOf<TransferBucket, Int>()
@@ -91,7 +98,8 @@ private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
             val guard = item.retryGuardUntil()
             if (guard > now) nextActionAt = minOf(nextActionAt ?: guard, guard)
             TransferQueueAction.entries.forEach { action ->
-                if (action.accepts(state) && (action == TransferQueueAction.PAUSE || guard <= now)) {
+                if (action.accepts(state) && (action == TransferQueueAction.PAUSE || guard <= now) &&
+                    !(action == TransferQueueAction.RETRY && item.needsFreshLink())) {
                     actions.getValue(action).add(item.id)
                 }
             }
@@ -171,8 +179,11 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
                                 null
                             } else applyTransferQueueAction(selection.ids, selection.action,
                                 state = { id ->
-                                    store.get(id)?.takeIf { selection.action == TransferQueueAction.PAUSE ||
-                                        it.retryGuardUntil() <= System.currentTimeMillis() }?.state
+                                    store.get(id)?.takeIf {
+                                        (selection.action == TransferQueueAction.PAUSE ||
+                                            it.retryGuardUntil() <= System.currentTimeMillis()) &&
+                                            !(selection.action == TransferQueueAction.RETRY && it.needsFreshLink())
+                                    }?.state
                                 }, control = store::control,
                                 schedule = { DownloadScheduling.schedule(app) })
                         }
@@ -347,7 +358,9 @@ private fun TransferQueueCard(
         val displayed = if (it.exact) it.bytes else DownloadSizeIntelligence.roundedForDisplay(it.bytes)
         (if (it.exact) "" else "≈ ") + Formatter.formatShortFileSize(context, displayed)
     }
-    val actionForState = TransferQueueAction.entries.firstOrNull { it.accepts(item.state) }
+    val actionForState = TransferQueueAction.entries.firstOrNull {
+        it.accepts(item.state) && !(it == TransferQueueAction.RETRY && item.needsFreshLink())
+    }
     val blockedRetry = item.retryGuardUntil() > now
     val nextAllowed = when (entry.bucket) {
         TransferBucket.RETRYING, TransferBucket.PAUSED -> maxOf(nextAttempt, earliest)

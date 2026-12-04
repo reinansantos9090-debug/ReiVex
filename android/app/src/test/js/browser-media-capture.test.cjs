@@ -21,8 +21,10 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const audio={...node,src:'',currentSrc:'',querySelectorAll:()=>[audioSource]};
   const ordinary=(fixture.links||[]).map(link=>({...node,
     id:link.ad?'banner':'',
+    tagName:'A',
+    textContent:link.label||'',
     getBoundingClientRect:()=>link.hidden?{width:0,height:0}:link.below?{left:0,right:300,top:1000,bottom:1040,width:300,height:40}:rect(),
-    getAttribute:k=>k==='href'?link.url:null,
+    getAttribute:k=>k==='href'?link.url:k==='aria-label'?link.aria||null:k==='rel'?link.rel||null:null,
   }));
   let calls=0;
   const doc={scripts:[],querySelectorAll:s=>s==='a[href]'?ordinary:s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?(fixture.noVideo?[]:[video]):s.includes('source')?(fixture.noVideo?[]:[declared]):[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
@@ -39,7 +41,7 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const context={window:win,document:doc,parent:win,innerWidth:400,innerHeight:800,location:{href:'https://site.example/anime'},URL,Date,Math,Number,Set,Map,TextDecoder,XMLHttpRequest:XHR,
     fetch:(...a)=>win.fetch(...a),getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),setTimeout:f=>timers.push(f),clearTimeout(){},AbortController,MutationObserver:class{observe(){}}};
   vm.runInNewContext(script,context);
-  return {messages,listeners,control,win,XHR,calls:()=>calls,flush:()=>{for(const f of timers.splice(0))f()}};
+  return {messages,listeners,control,win,XHR,ordinary,calls:()=>calls,flush:()=>{for(const f of timers.splice(0))f()}};
 }
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
@@ -207,4 +209,64 @@ test('a real extensionless media response remains eligible',async()=>{
   const p=page(url,{'content-type':'video/mp4'},null,{noVideo:true});
   await p.win.fetch(url);
   assert.equal(p.messages.find(m=>m.url===url)?.origin,'response-media');
+});
+
+
+test('automatically lists visible direct files that are explicitly labelled as download, without opening them',()=>{
+  const signed='https://cdn.example/archive.zip?sig=a%2Bb&x=10';
+  const labelled='https://site.example/book.pdf';
+  const rel='https://site.example/manual.epub';
+  const mismatches=[
+    {url:'https://site.example/archive.zip',label:'Read online'},
+    {url:'https://site.example/watch?file=movie.mp4',label:'Baixar vídeo'},
+    {url:'https://cdn.example/hidden.zip',label:'Download',hidden:true},
+    {url:'https://cdn.example/after.pdf',aria:'Download PDF',below:true},
+    {url:'https://site.example/sponsored.zip',label:'Baixar',ad:true},
+    {url:'https://site.example/chunk.m4s',label:'Download'},
+  ];
+  const p=page(playlist,{},null,{noVideo:true,links:[{url:signed,label:'Baixar ZIP'},
+    {url:labelled,aria:'Download PDF'},{url:rel,rel:'download'},...mismatches]});
+  p.listeners.DOMContentLoaded[0]();
+  p.win.__reiScanPlayers(false);
+  const offers=p.messages.filter(m=>m.kind==='option'&&m.origin==='download-link');
+  assert.deepEqual(offers.map(m=>m.url),[signed,labelled,rel]);
+  assert.equal(p.calls(),0);
+  assert.equal(p.messages.some(m=>m.kind==='download'),false);
+});
+
+
+test('checks a late visible download even when the page goes idle inside the scan interval',()=>{
+  const late='https://site.example/late.zip';
+  const model=page(playlist,{},null,{noVideo:true,links:[{url:late,label:'Baixar arquivo'}]});
+  const p=page(playlist,{},null,{noVideo:true});
+  p.listeners.DOMContentLoaded[0]();
+  p.ordinary.push(model.ordinary[0]);
+  p.win.__reiScanPlayers(false);
+  p.flush();
+  assert.equal(p.messages.filter(m=>m.kind==='option'&&m.url===late).length,1);
+  assert.equal(p.calls(),0);
+});
+
+test('recognizes inline PDF and ZIP already fetched through signed extensionless links', async()=>{
+  for (const mime of ['application/pdf','application/zip']) {
+    const url='https://cdn.example/export?id=42&sig=a%2Bb';
+    const p=page(url,{'content-type':mime,'content-disposition':'inline','content-length':'128000'},null,{noVideo:true});
+    await p.win.fetch(url);p.flush();
+    const found=p.messages.find(m=>m.url===url);
+    assert.equal(found?.format,'file');
+    assert.equal(found?.origin,'response-file');
+    assert.equal(found?.mimeHint,mime);
+    assert.equal(found?.estimatedBytes,128000);
+    assert.equal(p.calls(),1);
+  }
+});
+
+test('never treats POST, generic binary or failed document requests as inline files', async()=>{
+  const url='https://cdn.example/export?id=42';
+  for (const [mime,method,status] of [['application/pdf','POST',200],['application/zip','GET',403],
+    ['application/octet-stream','GET',200],['application/json','GET',200],['text/html','GET',200]]) {
+    const p=page(url,{'content-type':mime},null,{noVideo:true,status});
+    await p.win.fetch(url,{method});p.flush();
+    assert.equal(p.messages.some(m=>m.url===url),false);
+  }
 });

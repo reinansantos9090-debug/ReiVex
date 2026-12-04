@@ -38,6 +38,14 @@ internal object BrowserHlsSize {
             inspect(url, fetch = { target, sizeOnly -> fetch(url, target, headers, sizeOnly) })
         }
 
+    // Same transport for the explicit quality picker. Cancellation closes the
+    // request when the tab changes, and the resolved URL stays the base.
+    suspend fun fetchPlaylist(url: String, headers: Map<String, String>, prefixProbe: Boolean): Reply? =
+        withContext(Dispatchers.IO) {
+            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true, prefixProbe = prefixProbe)
+                ?.takeIf { it.text != null }
+        }
+
     internal suspend fun inspect(
         url: String,
         budgetMs: Long = 6_000,
@@ -85,12 +93,13 @@ internal object BrowserHlsSize {
 
     private suspend fun fetch(
         source: String, target: String, headers: Map<String, String>, sizeOnly: Boolean,
+        allowMediaHttpDowngrade: Boolean = false, prefixProbe: Boolean = false,
     ): Reply? {
         val origin = URL(source)
         var endpoint = target
         repeat(4) {
             val current = URL(endpoint)
-            if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade = false)) return null
+            if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade)) return null
             val builder = Request.Builder().url(DownloadHttp.validateUrl(endpoint).toASCIIString())
                 .header("User-Agent","ReiVex/Downloads").header("Accept-Encoding","identity")
             DownloadHttp.applySessionHeaders(origin, current, headers, DownloadSessionHeaders::cookieForTarget) { key, value ->
@@ -98,16 +107,17 @@ internal object BrowserHlsSize {
                     builder.header(key, value)
             }
             if (sizeOnly) builder.header("Range", "bytes=0-0").header("Connection","close")
-            val response = request(builder.build(), sizeOnly) ?: return null
+            if (prefixProbe) builder.header("Range", "bytes=0-65535")
+            val response = request(builder.build(), sizeOnly, prefixProbe) ?: return null
             val location = response.second ?: return response.first
             endpoint = runCatching { URL(current, location).toString().also { DownloadHttp.validateUrl(it) } }
                 .getOrNull() ?: return null
-            if (!DownloadHttp.canFollowRedirect(current, URL(endpoint), allowMediaHttpDowngrade = false)) return null
+            if (!DownloadHttp.canFollowRedirect(current, URL(endpoint), allowMediaHttpDowngrade)) return null
         }
         return null
     }
 
-    private suspend fun request(request: Request, sizeOnly: Boolean): Pair<Reply, String?>? =
+    private suspend fun request(request: Request, sizeOnly: Boolean, prefixProbe: Boolean): Pair<Reply, String?>? =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -133,7 +143,12 @@ internal object BrowserHlsSize {
                             call.cancel()
                             return@use Reply(code, url, length = bytes) to null
                         }
-                        if (code != 200 || length > MAX_BYTES || type.orEmpty().startsWith("text/html", true)) {
+                        val contentRange = r.header("Content-Range")
+                        val range = if (prefixProbe && code == 206) DownloadHttp.range(contentRange) else null
+                        val validPartial = range != null && range.start == 0L && range.end < 65_536L &&
+                            (length < 0L || length == range.end + 1)
+                        if ((code != 200 && !validPartial) || length > MAX_BYTES ||
+                            type.orEmpty().startsWith("text/html", true)) {
                             call.cancel()
                             return@use Reply(code, url) to null
                         }
@@ -141,7 +156,12 @@ internal object BrowserHlsSize {
                             val body = r.body?.source()
                             if (body != null && body.request(7) &&
                                 body.buffer.snapshot(minOf(64L, body.buffer.size).toInt()).utf8().trimStart().startsWith("#EXTM3U") &&
-                                !body.request(MAX_BYTES + 1)) body.readUtf8() else {
+                                !body.request((range?.let { it.end + 1 } ?: MAX_BYTES) + 1)) {
+                                val bodyBytes = body.buffer.size
+                                if (range == null || bodyBytes == range.end + 1)
+                                    browserPlaylistText(body.readUtf8(), code, contentRange)
+                                else null
+                            } else {
                                 call.cancel()
                                 null
                             }

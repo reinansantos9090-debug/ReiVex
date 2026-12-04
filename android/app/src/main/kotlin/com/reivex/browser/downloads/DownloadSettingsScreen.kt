@@ -12,9 +12,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -31,10 +33,11 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 internal enum class DownloadSettingsPage(val title: String, val summary: String) {
-    TRANSFERS("Fila e transferências", "Downloads simultâneos, novas tentativas, partes e buffer."),
-    NETWORK("Rede e limites", "Conexões sem medição e limite global de velocidade."),
+    TRANSFERS("Fila e transferências", "Arquivos simultâneos, conexões por arquivo e novas tentativas."),
+    NETWORK("Rede e limites", "Rede sem medição, carregamento e velocidade total."),
     DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
     LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
+    BROWSER_APPEARANCE("Visualização de sites", "Modo para computador e tamanho de texto."),
     BROWSER("Bloqueio de anúncios", "Nível de proteção e atualização das listas do navegador."),
 }
 
@@ -53,6 +56,7 @@ internal fun DownloadSettingsScreen(page: DownloadSettingsPage, onBack: () -> Un
         DownloadSettingsPage.DESTINATION -> DestinationSettings(onBack)
         DownloadSettingsPage.LINK_PROFILE -> LinkProfileSettings(onBack)
         DownloadSettingsPage.BROWSER -> BrowserFilterSettings(onBack)
+        DownloadSettingsPage.BROWSER_APPEARANCE -> BrowserAppearanceSettings(onBack)
     }
 }
 
@@ -62,10 +66,12 @@ private fun DownloadSettingsLayout(
     onBack: () -> Unit,
     busy: Boolean = false,
     error: String? = null,
+    title: String = page.title,
+    subtitle: String = page.summary,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(page.title, page.summary, onBack)
+        VexScreenHeader(title, subtitle, onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -93,8 +99,8 @@ private data class DownloadChoice(
 }
 
 private val parallelOption = DownloadChoice(
-    "Downloads simultâneos", "Máximo de arquivos em transferência ao mesmo tempo.",
-    Icons.Filled.Queue, "downloads.parallel", "2", (1..4).map { it.toString() to it.toString() },
+    "Downloads simultâneos", "Limita quantos arquivos podem baixar ao mesmo tempo. Não muda as conexões usadas por cada arquivo.",
+    Icons.Filled.Queue, "downloads.parallel", "2", (1..4).map { it.toString() to if (it == 1) "1 arquivo" else "$it arquivos" },
 )
 private val retriesOption = DownloadChoice(
     "Novas tentativas automáticas", "Vale só para falhas temporárias. Retomar manualmente reinicia a contagem.",
@@ -114,20 +120,45 @@ private val retryDelayOption = DownloadChoice(
     },
 )
 private val connectionsOption = DownloadChoice(
-    "Partes por download", "O ReiVex usa uma conexão quando o servidor não aceita faixas de bytes com segurança. A alteração vale na próxima transferência ou retomada.",
-    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map { it.toString() to it.toString() },
+    "Conexões por arquivo HTTP", "Limita quantas faixas do mesmo arquivo HTTP podem baixar em paralelo. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
+    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map {
+        it.toString() to if (it == 1) "1 conexão" else "Até $it conexões"
+    },
+)
+private val partSizeOption = DownloadChoice(
+    "Tamanho das partes HTTP",
+    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. Com limite de velocidade ativo, o ReiVex mantém partes de 1 MiB. O ajuste vale para o próximo início ou retomada.",
+    Icons.Filled.CallSplit, DOWNLOAD_HTTP_PART_MIB, "1",
+    downloadHttpPartChoices.map { it to if (it == "1") "1 MiB (padrão)" else "Até $it MiB" },
+)
+private val minimumSplitOption = DownloadChoice(
+    "Tamanho mínimo para dividir",
+    "Arquivos HTTP menores usam uma conexão para evitar requisições extras. Acima do limite, a divisão só começa se o servidor confirmar suporte a faixas.",
+    Icons.Filled.CallSplit, DOWNLOAD_MINIMUM_SPLIT_MIB, "4",
+    downloadMinimumSplitChoices.map { it to if (it == "4") "4 MiB (padrão)" else "$it MiB" },
 )
 private val bufferOption = DownloadChoice(
-    "Buffer de transferência", "Buffers maiores reduzem operações de escrita, mas usam mais memória.",
-    Icons.Filled.Memory, "downloads.buffer_kb", "256", listOf(64, 128, 256, 512).map { it.toString() to "$it KB" },
+    "Buffer da conexão única", "Área de leitura por transferência HTTP em conexão única. Valores maiores podem reduzir operações de E/S, mas usam mais memória e não garantem mais velocidade.",
+    Icons.Filled.Memory, "downloads.buffer_kb", "256", listOf(64, 128, 256, 512).map { it.toString() to "$it KiB" },
 )
 private val speedOption = DownloadChoice(
-    "Limite global de velocidade", "Compartilhado entre downloads diretos, segmentados e HLS. Não se aplica à conversão adaptativa do Android.",
+    "Limite de velocidade total", "É compartilhado entre os downloads ativos compatíveis: HTTP direto, segmentado e HLS. Não é um limite separado por arquivo e não se aplica à conversão adaptativa do Android.",
     Icons.Filled.Speed, DOWNLOAD_GLOBAL_RATE, "0",
     listOf("0" to "Sem limite", "256" to "256 KiB/s", "1024" to "1.024 KiB/s", "4096" to "4.096 KiB/s"),
 )
-private val transferChoices = listOf(parallelOption, retriesOption, retryDelayOption, connectionsOption, bufferOption)
 private val networkChoices = listOf(speedOption)
+private enum class TransferSection(
+    val title: String,
+    val summary: String,
+    val icon: ImageVector,
+    val options: List<DownloadChoice>,
+) {
+    CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
+        Icons.Filled.CallSplit, listOf(connectionsOption, partSizeOption, minimumSplitOption, bufferOption)),
+    RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
+        Icons.Filled.Schedule, listOf(retriesOption, retryDelayOption)),
+}
+private val transferChoices = listOf(parallelOption) + TransferSection.entries.flatMap { it.options }
 private const val UNMETERED_ONLY = "downloads.wifi_only"
 
 @Composable
@@ -138,16 +169,22 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     val network = page == DownloadSettingsPage.NETWORK
     val options = if (network) networkChoices else transferChoices
     var values by remember(page) { mutableStateOf(emptyMap<String, String>()) }
+    var nested by rememberSaveable(page) { mutableStateOf<String?>(null) }
+    val section = TransferSection.entries.firstOrNull { it.name == nested }
     var selected by remember(page) { mutableStateOf<DownloadChoice?>(null) }
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember(page) { mutableStateOf(false) }
     var unmetered by remember(page) { mutableStateOf(false) }
+    var chargingOnly by remember(page) { mutableStateOf(false) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
         try {
             values = withContext(Dispatchers.IO) { options.associate { it.key to prefs.getPreference(it.key, it.default) } }
-            if (network) unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
+            if (network) {
+                unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
+                chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -157,13 +194,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 
     fun save(key: String, value: String) {
         if (loading || saving) return
+        val changesConditions = key == UNMETERED_ONLY || key == DOWNLOAD_CHARGING_ONLY
         saving = true
         failure = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
                     prefs.setPreference(key, value)
-                    if (key == UNMETERED_ONLY) {
+                    if (changesConditions) {
                         try {
                             DownloadScheduling.reconfigure(app)
                             true
@@ -174,10 +212,12 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                         }
                     } else true
                 }
-                if (key == UNMETERED_ONLY) {
-                    unmetered = value == "true"
-                    if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
-                } else values = values + (key to value)
+                when (key) {
+                    UNMETERED_ONLY -> unmetered = value == "true"
+                    DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
+                    else -> values = values + (key to value)
+                }
+                if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -187,31 +227,61 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     }
 
     val enabled = !loading && !saving
-    DownloadSettingsLayout(page, onBack, !enabled, failure) {
-        if (network) {
-            VexSectionLabel("Conexão")
-            ListItem(
-                headlineContent = { Text("Somente redes sem medição") },
-                supportingContent = { Text("Use conexões como Wi-Fi quando o Android as classificar como não medidas.") },
-                leadingContent = { Icon(Icons.Filled.Wifi, null) },
-                trailingContent = {
-                    Switch(checked = unmetered, onCheckedChange = null, enabled = enabled)
-                },
-                modifier = Modifier.fillMaxWidth().toggleable(
-                    value = unmetered,
-                    enabled = enabled,
-                    role = Role.Switch,
-                    onValueChange = { save(UNMETERED_ONLY, it.toString()) },
-                ),
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
-            HorizontalDivider()
-            VexSectionLabel("Velocidade")
-        } else VexSectionLabel("Fila e retentativas")
-        options.forEachIndexed { index, option ->
-            if (!network && index == 2) VexSectionLabel("Desempenho")
-            DownloadSettingRow(option, values[option.key], enabled) { selected = option }
-            HorizontalDivider()
+    fun back() {
+        if (saving) return
+        if (section == null) onBack() else nested = null
+    }
+    BackHandler(enabled = saving || section != null, onBack = ::back)
+    key(section) {
+        DownloadSettingsLayout(page, ::back, !enabled, failure,
+            title = section?.title ?: page.title, subtitle = section?.summary ?: page.summary) {
+            when {
+                network -> {
+                    VexSectionLabel("Condições de download")
+                    DownloadConditionSwitch(
+                        title = "Somente redes sem medição",
+                        explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",
+                        icon = Icons.Filled.Wifi,
+                        checked = unmetered,
+                        enabled = enabled,
+                    ) { save(UNMETERED_ONLY, it.toString()) }
+                    HorizontalDivider()
+                    DownloadConditionSwitch(
+                        title = "Somente ao carregar",
+                        explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
+                        icon = Icons.Filled.BatteryChargingFull,
+                        checked = chargingOnly,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
+                    HorizontalDivider()
+                    VexSectionLabel("Velocidade compartilhada")
+                    DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
+                }
+                section != null -> {
+                    section.options.forEachIndexed { index, option ->
+                        if (index != 0) HorizontalDivider()
+                        DownloadSettingRow(option, values[option.key], enabled) { selected = option }
+                    }
+                }
+                else -> {
+                    VexSectionLabel("Fila de downloads")
+                    DownloadSettingRow(parallelOption, values[parallelOption.key], enabled) { selected = parallelOption }
+                    HorizontalDivider()
+                    VexSectionLabel("Opções avançadas")
+                    TransferSection.entries.forEachIndexed { index, entry ->
+                        if (index != 0) HorizontalDivider()
+                        ListItem(
+                            headlineContent = { Text(entry.title) },
+                            supportingContent = { Text(entry.summary) },
+                            leadingContent = { Icon(entry.icon, null, tint = MaterialTheme.colorScheme.primary) },
+                            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button,
+                                onClick = { nested = entry.name }),
+                        )
+                    }
+                }
+            }
         }
     }
     selected?.let { option ->
@@ -244,6 +314,27 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 }
 
 @Composable
+private fun DownloadConditionSwitch(
+    title: String,
+    explanation: String,
+    icon: ImageVector,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(explanation) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
+        ),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+    )
+}
+
+@Composable
 private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(value.name) },
@@ -251,8 +342,8 @@ private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled:
             current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.primary) }
                 ?: Text("Valor ainda não carregado")
         },
-        leadingContent = { Icon(value.icon, null) },
-        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+        leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
@@ -308,7 +399,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
 
     DownloadSettingsLayout(DownloadSettingsPage.DESTINATION, onBack, loading || changing, error) {
         VexSectionLabel(
-            "Local de armazenamento",
+            "Pasta atual",
             when {
                 loading -> "Carregando…"
                 value.isBlank() -> "Downloads/ReiVex"
@@ -316,7 +407,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
             },
         )
         Text(
-            "A pasta padrão vale para novos downloads. Você pode escolher outro local antes de iniciar.",
+            "Esta pasta será sugerida só para novos downloads. Mudar a pasta não move arquivos existentes.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -326,7 +417,11 @@ private fun DestinationSettings(onBack: () -> Unit) {
                 try { folderPicker.launch(selectedDownloadTree(app, value)) }
                 catch (_: ActivityNotFoundException) { error = "O seletor de pastas do Android não está disponível." }
             },
-        ) { Text("Escolher pasta padrão") }
+        ) {
+            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Escolher pasta padrão")
+        }
         if (value.isNotBlank()) TextButton(
             enabled = !loading && !changing,
             onClick = {

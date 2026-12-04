@@ -62,6 +62,30 @@ class DownloadHttpNaviBehaviorTest {
         assertEquals("close",seen[0].get("Connection"))
     }
 
+    @Test fun explicitlySelectingOneConnectionStartsWithAPlainGet() = serve(
+        listOf("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA")
+    ) {url,seen ->
+        DownloadHttp.connect(url,emptyMap(),0,null,
+            preferInitialRange=preferNewDownloadRange(0,1)).withDisconnect {
+            assertEquals("DATA",it.inputStream.bufferedReader().readText())
+        }
+        assertEquals(1,seen.size)
+        assertEquals("",seen.single().get("Range"))
+        assertTrue(preferNewDownloadRange(0,0))
+    }
+
+    @Test fun explicitlySelectingOneConnectionStillResumesWithAValidator() = serve(
+        listOf("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/4\r\nContent-Length: 2\r\nConnection: close\r\n\r\nTA")
+    ) {url,seen ->
+        DownloadHttp.connect(url,emptyMap(),2,"\"known\"",
+            preferInitialRange=preferNewDownloadRange(2,1)).withDisconnect {
+            assertEquals(206,it.responseCode)
+            assertEquals("TA",it.inputStream.bufferedReader().readText())
+        }
+        assertEquals("bytes=2-",seen.single().get("Range"))
+        assertEquals("\"known\"",seen.single().get("If-Range"))
+    }
+
     @Test fun badRangeFallsBackToPlainGetWithSameFirstPartySession() = serve(
         listOf("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\nDATA")

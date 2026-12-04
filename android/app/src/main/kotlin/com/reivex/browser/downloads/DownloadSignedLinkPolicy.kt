@@ -18,14 +18,26 @@ internal object DownloadSignedLinkPolicy {
         "x-amz-expires","x-goog-signature","x-goog-expires",
         "hdntl","hdnts","policy","__token__","awsaccesskeyid"
     )
-    fun avoidPrefetch(url:String):Boolean {
-        val query=runCatching{URI(url).rawQuery}.getOrNull() ?: return false
-        if(query.length>16_384)return true
-        return query.split('&').take(100).any {part ->
-            val key=part.substringBefore('=').lowercase(Locale.ROOT)
+    private const val MAX_QUERY_FIELDS = 100
+
+    private fun signatureEvidence(url: String): Boolean? {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        val query = uri.rawQuery ?: return false
+        if (query.length > 16_384) return null
+        val fields = query.split('&', limit = MAX_QUERY_FIELDS + 1)
+        if (fields.size > MAX_QUERY_FIELDS) return null
+        return fields.any { field ->
+            val key = runCatching {
+                URLDecoder.decode(field.substringBefore('='), StandardCharsets.UTF_8.name()).lowercase(Locale.ROOT)
+            }.getOrNull() ?: return null
             key in signatureKeys
         }
     }
+
+    fun avoidPrefetch(url: String): Boolean = signatureEvidence(url) != false
+
+    /** An uninspectable URL is not positive evidence of a media link. */
+    fun hasSignature(url: String): Boolean = signatureEvidence(url) == true
 
     /**
      * AWS SigV4 presigned video URLs are commonly signed for GET, not HEAD.
@@ -38,7 +50,9 @@ internal object DownloadSignedLinkPolicy {
         if(!uri.scheme.equals("https",true) || uri.host.isNullOrBlank())return@runCatching false
         val raw=uri.rawQuery ?: return@runCatching false
         if(raw.length>16_384)return@runCatching false
-        val values=raw.split('&').take(100).mapNotNull { part ->
+        val fields=raw.split('&', limit=MAX_QUERY_FIELDS+1)
+        if(fields.size>MAX_QUERY_FIELDS)return@runCatching false
+        val values=fields.mapNotNull { part ->
             val separator=part.indexOf('=')
             if(separator<=0)return@mapNotNull null
             val key=URLDecoder.decode(part.substring(0,separator),StandardCharsets.UTF_8.name())

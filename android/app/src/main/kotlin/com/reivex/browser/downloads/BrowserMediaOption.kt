@@ -22,6 +22,9 @@ internal data class BrowserMediaOption(
     val receivedAt: Long = System.nanoTime() / 1_000_000,
     val disposition: String = "",
 ) {
+    val fromObservedResponse: Boolean
+        get() = origin == "attachment" || origin == "response-media" || origin == "response-file"
+
     companion object {
         fun parse(obj: JSONObject): BrowserMediaOption? = runCatching {
             BrowserMediaOption(
@@ -53,13 +56,15 @@ internal data class BrowserMediaOption(
                 value.frame.length in 1..100 &&
                 media.rawUserInfo == null &&
                 value.format in setOf("hls", "video", "dash", "audio", "file") &&
-                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "download-link", "source-audio") &&
-                (value.format != "file" || value.origin in setOf("attachment", "download-link")) &&
+                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "download-link", "source-audio") &&
+                (value.format != "file" || value.origin in setOf("attachment", "download-link", "response-file")) &&
                 (value.origin != "source-audio" || value.format == "audio") &&
                 (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
                 (value.origin != "response-media" || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
-                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "download-link", "source-audio") ||
+                (value.origin != "response-file" || (value.format == "file" &&
+                    value.mimeHint in setOf("application/pdf", "application/zip"))) &&
+                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "download-link", "source-audio") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
                         (value.mimeHint.startsWith("video/") ||
@@ -67,7 +72,7 @@ internal data class BrowserMediaOption(
                             value.mimeHint.contains("dash+xml")))) &&
                 value.quality.none { it == '\r' || it == '\n' || it.isISOControl() } &&
                 BrowserDownloadTargetPolicy.allows(value.url, value.mimeHint, value.disposition,
-                    responseObserved = value.origin in setOf("attachment", "response-media"),
+                    responseObserved = value.fromObservedResponse,
                     declaredAudio = value.origin == "source-audio")
         }.getOrDefault(false)
     }
@@ -103,7 +108,7 @@ internal object BrowserMediaResults {
                 option.estimatedBytes ?: previous?.estimatedBytes,
                 option.mimeHint.ifBlank { previous?.mimeHint.orEmpty() },
                 option.disposition.ifBlank { previous?.disposition.orEmpty() },
-                option.origin in setOf("attachment", "response-media") || previous?.confirmedResponse == true,
+                option.fromObservedResponse || previous?.confirmedResponse == true,
                 option.origin == "source-audio" || previous?.declaredAudio == true,
             )
         }
@@ -154,7 +159,7 @@ internal object BrowserMediaResults {
 internal class BrowserMediaShelf(private val capacity: Int = 96) {
     private val entries = LinkedHashMap<Pair<String, String>, BrowserMediaOption>()
 
-    private fun BrowserMediaOption.fromResponse() = origin == "attachment" || origin == "response-media"
+    private fun BrowserMediaOption.fromResponse() = fromObservedResponse
     private fun BrowserMediaOption.fresh(now: Long) =
         now - receivedAt in 0L..(if (fromResponse()) 600_000L else 60_000L)
 

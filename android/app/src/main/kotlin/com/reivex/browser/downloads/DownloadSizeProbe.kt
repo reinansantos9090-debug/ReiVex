@@ -215,7 +215,12 @@ internal object DownloadSizeProbe {
                 val c=connection
                 val bytes=directLength(c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
                     c.getHeaderField("Content-Range"),c.contentEncoding,c.contentType)
-                Result(bytes,bytes!=null,if(boundedS3Range)"signed-range" else "headers-only",
+                val source=when {
+                    !boundedS3Range && c.responseCode in setOf(405,501) -> "head-not-supported"
+                    boundedS3Range -> "signed-range"
+                    else -> "headers-only"
+                }
+                Result(bytes,bytes!=null,source,
                     DownloadResourceIdentity.bestName(c.getHeaderField("Content-Disposition"),
                         c.url.toString(),c.contentType),c.contentType)
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }

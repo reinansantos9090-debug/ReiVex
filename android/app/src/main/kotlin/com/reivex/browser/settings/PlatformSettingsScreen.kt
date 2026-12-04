@@ -2,6 +2,7 @@ package com.reivex.browser.settings
 
 import android.Manifest
 import android.content.Intent
+import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.History
@@ -63,6 +65,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     DESTINATION(DownloadSettingsPage.DESTINATION),
     LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
     BROWSER(DownloadSettingsPage.BROWSER),
+    BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
     STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD,
 }
 
@@ -90,6 +93,9 @@ internal fun PlatformSettingsScreen(
                     fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
                     fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
                     VexSectionLabel("Downloads")
+                    SettingsRow(Icons.Filled.Download, "Torrents", "Limites de transferência e descoberta de pares.") {
+                        context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+                    }
                     SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
                         page = SettingsPage.TRANSFERS
                     }
@@ -106,6 +112,9 @@ internal fun PlatformSettingsScreen(
                         page = SettingsPage.SMART_DOWNLOAD
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
+                        page = SettingsPage.BROWSER_APPEARANCE
+                    }
                     SettingsRow(Icons.Filled.Shield, downloadRowTitle(SettingsPage.BROWSER), downloadRowSummary(SettingsPage.BROWSER)) {
                         page = SettingsPage.BROWSER
                     }

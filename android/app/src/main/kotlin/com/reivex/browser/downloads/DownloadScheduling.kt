@@ -43,17 +43,23 @@ object DownloadScheduling {
                 }
             }
         }
-        val wifi=ReiVexPreferences(context).getPreference("downloads.wifi_only","false")=="true"
+        val preferences=ReiVexPreferences(context)
+        val unmetered=preferences.getPreference("downloads.wifi_only","false")=="true"
+        val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
         var uidt=hasUserJob(context)
         if(Build.VERSION.SDK_INT>=34 && userInitiated && !uidt) {
             try {
                 val job=JobInfo.Builder(JOB,ComponentName(context,DownloadTransferJob::class.java))
-                    .setUserInitiated(true).setRequiredNetworkType(if(wifi)JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY).build()
+                    .setUserInitiated(true)
+                    .setRequiredNetworkType(if(unmetered)JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiresCharging(chargingOnly).build()
                 uidt=context.getSystemService(JobScheduler::class.java).schedule(job)==JobScheduler.RESULT_SUCCESS
             } catch (_: Exception) { /* Durable framework fallback below. */ }
         }
         val request=OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(if(wifi)NetworkType.UNMETERED else NetworkType.CONNECTED).build())
+            .setConstraints(Constraints.Builder()
+                .setRequiredNetworkType(if(unmetered)NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiresCharging(chargingOnly).build())
             .setInitialDelay(0,TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.SECONDS).build()
         // A successor closes the enqueue-versus-runner-finish race. A KEEP-only queue can
@@ -218,7 +224,6 @@ class DownloadTransferJob: JobService() {
             try {
                 retry=DownloadEngine(applicationContext).run({ text ->
                     setNotification(params,DownloadScheduling.NOTICE,DownloadScheduling.notification(this@DownloadTransferJob,text),JOB_END_NOTIFICATION_POLICY_REMOVE)
-                    DownloadSnapshots.refresh(this@DownloadTransferJob)
                     DownloadScheduling.publish(this@DownloadTransferJob)
                 })
             } catch(cancelled: CancellationException) { throw cancelled }
@@ -256,7 +261,6 @@ class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWo
             val again=DownloadEngine(applicationContext).run({ text ->
                 runCatching { applicationContext.getSystemService(NotificationManager::class.java)
                     .notify(DownloadScheduling.NOTICE,DownloadScheduling.notification(applicationContext,text)) }
-                DownloadSnapshots.refresh(applicationContext)
                 DownloadScheduling.publish(applicationContext)
             }, if(Build.VERSION.SDK_INT>=34) 8*60_000L else Long.MAX_VALUE)
             if(again) Result.retry() else Result.success()

@@ -65,6 +65,16 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
+private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
+    row.optString("state"), row.optLong("nextAttempt"), row.optInt("lastHttpStatus"),
+    row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
+)
+
+/** Use the same eligibility for the runner's candidate scan and transaction. */
+internal fun downloadQueueEligible(row: JSONObject, now: Long): Boolean =
+    row.optString("state") in DownloadState.pending &&
+        downloadEligible(row.optLong("earliestStart"), maxOf(row.optLong("nextAttempt"),serverRetryDeadline(row)), now)
+
 /** Queue records live in ReiVex's private download database. */
 class DownloadStore(context: Context) {
     private val context = context.applicationContext
@@ -94,8 +104,12 @@ class DownloadStore(context: Context) {
                 check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
             }
             oldState = data.optString("state", "QUEUED")
+            val previousSignature = data.optString("signature")
             change(data)
-            connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
+            connection.update("native_downloads", ContentValues().apply {
+                put("data", data.toString())
+                if (data.optString("signature") != previousSignature) put("signature", queueSignature(data))
+            }, "id=?", arrayOf(id))
             DownloadItem(data)
         }
         if (oldState != item.state) {
@@ -113,10 +127,13 @@ class DownloadStore(context: Context) {
     suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
-        detectedSize: Long? = null, detectedExact: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
+        detectedSize: Long? = null, detectedExact: Boolean = false,
+        initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
+        preserveExisting: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         DownloadHttp.validateUrl(url)
         require(url.length<=16384) { "O link é longo demais" }
+        require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
         require(name.isNotBlank() && name.length <= 200 && name !in setOf(".", "..") && name.none { it == '/' || it == '\\' || it.code < 32 }) { "Nome de arquivo inválido" }
         require(hashType in setOf("SHA-256", "SHA-1", "MD5"))
@@ -136,6 +153,10 @@ class DownloadStore(context: Context) {
             .put("sourceHost",DownloadHttp.validateUrl(url).host.orEmpty().take(255))
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(name)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+        // Batch placement must be written with the row, before a running worker
+        // can claim it. A link already in the store retains its own settings.
+        if (initialQueueStart > 0L) data.put("earliestStart", initialQueueStart)
+        if (initialHighPriority) data.put("priority", 1)
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.
         detectedSize?.takeIf { it>0L }?.let { size ->
@@ -146,21 +167,10 @@ class DownloadStore(context: Context) {
         // creating a duplicate file, restarting bytes, or throwing an error.
         // The decision and insertion are atomic in the same SQLite transaction.
         val existingId=db.transaction { connection ->
-            val duplicate = connection.rawQuery("SELECT data FROM native_downloads", null).use { c ->
-                var found: String? = null
-                while(c.moveToNext()) {
-                    val old=JSONObject(c.getString(0))
-                    if(old.optString("signature")==signature &&
-                        old.optString("state") !in setOf("CANCELLED","CORRUPT","ERROR")) {
-                        found=old.optString("id")
-                        break
-                    }
-                }
-                found
-            }
+            val duplicate = findExistingDownloadId(connection, signature)
             if(duplicate==null) {
                 connection.insertOrThrow("native_downloads", null, ContentValues().apply {
-                    put("id", id); put("data", data.toString())
+                    put("id", id); put("data", data.toString()); put("signature", signature)
                 })
             }
             duplicate
@@ -170,6 +180,7 @@ class DownloadStore(context: Context) {
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
+            if (preserveExisting) return@withContext earlier
             if(earlier.state !in setOf("COMPLETE","CANCELLED","CORRUPT","ERROR")) {
                 // New metadata from the originating app can improve the displayed
                 // size for an existing job. Never change the transfer's total.
@@ -181,10 +192,13 @@ class DownloadStore(context: Context) {
                         it.put("detectedSize",detectedSize)
                             .put("detectedSizeExact",detectedExact)
                     }
-                    if(earlier.state in setOf("WAITING","PAUSED")) {
+                    if (it.optString("state") in setOf("WAITING","PAUSED")) {
+                        val deadline = serverRetryDeadline(it)
                         it.put("secret",DownloadSecrets.encrypt(payload.toString()))
-                            .put("state","QUEUED").put("nextAttempt",0)
-                            .put("attempts",0).put("message","")
+                        if (deadline <= System.currentTimeMillis()) {
+                            it.put("state","QUEUED").put("nextAttempt",0)
+                                .put("attempts",0).put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                        }
                     }
                 }
             }
@@ -226,8 +240,7 @@ class DownloadStore(context: Context) {
     internal fun claimPending(id: String, now: Long): DownloadItem? {
         var claimed = false
         val item = mutate(id) {
-            if (it.optString("state") in DownloadState.pending &&
-                downloadEligible(it.optLong("earliestStart"), it.optLong("nextAttempt"), now)) {
+            if (downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
@@ -257,6 +270,19 @@ class DownloadStore(context: Context) {
         }
     }
 
+    internal fun setIndividualConnections(id: String, connections: Int) {
+        require(connections == 0 || connections in downloadConnectionChoices)
+        mutate(id) {
+            require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
+            if (connections == 0) it.remove(DOWNLOAD_ITEM_CONNECTIONS)
+            else it.put(DOWNLOAD_ITEM_CONNECTIONS, connections)
+        }
+    }
+
+    private fun checkServerRetryDeadline(row: JSONObject) {
+        if (serverRetryDeadline(row) > System.currentTimeMillis()) throw DownloadRetryWait()
+    }
+
     fun control(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
@@ -265,7 +291,9 @@ class DownloadStore(context: Context) {
             "resume" -> {
                 mutate(id) {
                     if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {
+                        checkServerRetryDeadline(it)
                         it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
+                            .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     }
                 }
             }
@@ -290,8 +318,9 @@ class DownloadStore(context: Context) {
                 require(before.state !in setOf("DOWNLOADING","SAVING","VERIFYING","COMPLETE"))
                 mutate(id) {
                     require(it.optString("state") in setOf("PAUSED","ERROR","CORRUPT","CANCELLED"))
+                    checkServerRetryDeadline(it)
                     it.put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
-                        .put("attempts",0).put("nextAttempt",0)
+                        .put("attempts",0).put("nextAttempt",0).remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                 }
             }
         }
@@ -331,8 +360,11 @@ class DownloadStore(context: Context) {
                 it.remove("detectedSize");it.remove("detectedSizeExact")
             }
             if(newHlsHint) it.put("hls",true)
+            val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",digest(url.toByteArray())).put("expectedHash",normalized)
-                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",0)
+                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
+                .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
+            if (deadline == 0L) it.put("lastHttpStatus",-1)
         }
         if(previousOutput.isNotBlank()) runCatching {
             val uri=Uri.parse(previousOutput)

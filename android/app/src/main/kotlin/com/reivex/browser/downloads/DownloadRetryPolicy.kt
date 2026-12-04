@@ -11,6 +11,17 @@ internal val DOWNLOAD_RETRY_INTERVALS_SECONDS = listOf(0,10,30,60,120,300)
 internal fun readDownloadRetryMinimum(raw: String?): Long =
     raw?.toIntOrNull()?.takeIf { it in DOWNLOAD_RETRY_INTERVALS_SECONDS }?.times(1000L) ?: 0L
 
+internal const val DOWNLOAD_SERVER_RETRY_UNTIL = "serverRetryUntil"
+
+internal fun protectedDownloadRetryUntil(state: String, nextAttempt: Long, status: Int, recordedDeadline: Long = 0L): Long {
+    if (state !in setOf("WAITING", "PAUSED", "ERROR", "QUEUED", "DOWNLOADING")) return 0L
+    if (recordedDeadline > 0L) return recordedDeadline
+    // Older rows recorded 429/503 and their combined next-attempt time only.
+    return if (status == 429 || status == 503) nextAttempt.coerceAtLeast(0L) else 0L
+}
+
+internal class DownloadRetryWait : IllegalStateException("O servidor pediu para aguardar antes de tentar novamente.")
+
 /** Respect standards-defined server retry limits without blocking a transfer thread. */
 internal class DownloadRetryableHttpFailure(
     val status:Int,
