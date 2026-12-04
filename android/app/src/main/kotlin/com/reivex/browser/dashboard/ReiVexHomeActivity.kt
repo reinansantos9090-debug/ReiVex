@@ -55,6 +55,7 @@ import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.nearby.LocalTransferScreen
 import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
+import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.downloads.DownloadsActivity
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.SmartDownloadSuggestion
@@ -340,7 +341,7 @@ private fun ReiVexShell(
                                 NearbyPeerScreen(onBack = ::goBack)
                             }
                             Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
-                            Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)
+                            Destination.BACKUP -> ReiVexSettingsStyle { BrowserFavoritesBackupScreen(onBack = ::goBack) }
                             Destination.SETTINGS -> PlatformSettingsScreen(
                                 onBack = ::goBack, onTool = ::route,
                                 onSmartDownloadChange = onSmartDownloadChange,

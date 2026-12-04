@@ -14,15 +14,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
 
 @Composable
 internal fun BrowserAppearanceSettings(
     onBack: () -> Unit,
     preferencesOverride: android.content.SharedPreferences? = null,
     onChanged: (Boolean, Int) -> Unit = { _, _ -> },
-) {
+) = ReiVexSettingsStyle {
     val app = LocalContext.current.applicationContext
     val preferences = preferencesOverride ?: remember(app) { app.getSharedPreferences(BROWSER_NAVIGATION_PREFS, Context.MODE_PRIVATE) }
     var desktop by remember(preferences) {
@@ -43,7 +45,7 @@ internal fun BrowserAppearanceSettings(
             ListItem(
                 headlineContent = { Text("Preferir versão para computador") },
                 supportingContent = { Text("Vale para novas guias normais. Você pode trocar a versão no menu de cada guia.") },
-                trailingContent = { Switch(checked = desktop, onCheckedChange = null) },
+                trailingContent = { SettingsSwitch(checked = desktop, onCheckedChange = null) },
                 modifier = Modifier.fillMaxWidth().toggleable(value = desktop, role = Role.Switch) { enabled ->
                     preferences.edit().putBoolean(BROWSER_DESKTOP_DEFAULT, enabled).apply()
                     desktop = enabled

@@ -10,7 +10,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
@@ -26,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
 
 /** Focused display options only; they do not change the transfer engine. */
 @Composable
@@ -186,7 +186,7 @@ private fun presentationSwitch(title: String, detail: String, checked: Boolean, 
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(detail) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
+        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
         colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )

@@ -18,7 +18,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,7 +81,7 @@ internal fun AppAppearanceControls() {
         supportingContent = { Text("Desativa as transições entre telas e respeita a redução de movimento do Android.") },
         leadingContent = { Icon(Icons.Filled.MotionPhotosOff, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = {
-            Switch(checked = reduceMotion, onCheckedChange = {
+            SettingsSwitch(checked = reduceMotion, onCheckedChange = {
                 reduceMotion = it
                 preferences.setAnimationsDisabled(it)
             })

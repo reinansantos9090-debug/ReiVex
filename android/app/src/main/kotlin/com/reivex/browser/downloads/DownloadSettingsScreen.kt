@@ -27,8 +27,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -44,8 +46,10 @@ internal enum class DownloadSettingsPage(val title: String, val summary: String)
 /** Entry from the browser's own menu; download preferences live in central Settings. */
 @Composable
 fun DownloadSettingsScreen(onBack: () -> Unit) {
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        DownloadSettingsScreen(DownloadSettingsPage.BROWSER, onBack)
+    ReiVexSettingsStyle {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            DownloadSettingsScreen(DownloadSettingsPage.BROWSER, onBack)
+        }
     }
 }
 
@@ -310,7 +314,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                             headlineContent = { Text(entry.title) },
                             supportingContent = { Text(entry.summary) },
                             leadingContent = { Icon(entry.icon, null, tint = MaterialTheme.colorScheme.primary) },
-                            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary) },
                             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                             modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button,
                                 onClick = { nested = entry.name }),
@@ -362,7 +366,7 @@ private fun DownloadConditionSwitch(
         headlineContent = { Text(title) },
         supportingContent = { Text(explanation) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
         modifier = Modifier.fillMaxWidth().toggleable(
             value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
         ),
@@ -379,7 +383,7 @@ private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled:
                 ?: Text("Valor ainda não carregado")
         },
         leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary) },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
@@ -454,7 +458,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
                 catch (_: ActivityNotFoundException) { error = "O seletor de pastas do Android não está disponível." }
             },
         ) {
-            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
         }

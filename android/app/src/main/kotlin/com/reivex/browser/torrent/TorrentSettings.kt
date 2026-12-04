@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.downloads.persistDownloadTree
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -277,7 +278,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
 @Composable private fun TorrentSwitch(label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     ListItem(headlineContent = { Text(label) }, supportingContent = { Text(note) },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        trailingContent = { Switch(checked, onCheckedChange = change, enabled = enabled,
+        trailingContent = { SettingsSwitch(checked, onCheckedChange = change, enabled = enabled,
             modifier = Modifier.padding(start = 8.dp)) })
 }
 

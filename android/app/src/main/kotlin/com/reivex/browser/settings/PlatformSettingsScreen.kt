@@ -371,7 +371,7 @@ private fun SmartSwitch(title: String, description: String, checked: Boolean, en
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         trailingContent = {
-            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
+            SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = title })
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
@@ -536,7 +536,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
             ListItem(
                 headlineContent = { Text(item.label) },
                 supportingContent = { Text(item.effect) },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+                trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) { control = item },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
