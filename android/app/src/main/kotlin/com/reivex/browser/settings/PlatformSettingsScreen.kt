@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -113,7 +114,7 @@ internal fun PlatformSettingsScreen(
                     SettingsRow(Icons.Filled.Download, "Download inteligente", "Detecte URLs copiadas, escolha filtros e configure as notificações.") {
                         page = SettingsPage.SMART_DOWNLOAD
                     }
-                    SettingsRow(Icons.Filled.Settings, "Configurações avançadas", "Energia, mídia, rede, arquivos e entrada de links.") {
+                    SettingsRow(Icons.Filled.Tune, "Configurações avançadas", "Energia, mídia, rede, arquivos e entrada de links.") {
                         page = SettingsPage.ADVANCED
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))

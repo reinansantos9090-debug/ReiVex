@@ -244,7 +244,8 @@ onBack: (() -> Unit)? = null) {
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
-    LaunchedEffect(store) {
+    LaunchedEffect(store, showScheduleCenter) {
+        if (showScheduleCenter) return@LaunchedEffect
         try {
             withContext(Dispatchers.IO) { store.ready() }
             initialized=true

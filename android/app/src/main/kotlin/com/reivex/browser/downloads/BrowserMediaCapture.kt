@@ -272,10 +272,10 @@ internal object BrowserMediaCapture {
         if(!/^(subtitles|captions)$/i.test(t.kind))continue;
         const url=new URL(t.src,location.href);
         if(!/\.(vtt|srt|ass|ssa|ttml)$/i.test(url.pathname)||badUrl(url.href))continue;
-        const key='subtitle:'+url.href;
-        if(emittedOptions.has(key))continue;
-        if(emittedOptions.size>=96)emittedOptions.delete(emittedOptions.keys().next().value);
-        emittedOptions.set(key,Date.now());
+        const key='subtitle:'+url.href, now=Date.now();
+        if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)continue;
+        if(emittedOptions.size>=96&&!emittedOptions.has(key))emittedOptions.delete(emittedOptions.keys().next().value);
+        emittedOptions.set(key,now);
         message({kind:'option',url:url.href,format:'subtitle',origin:'subtitle-track',
           quality:String(t.label||t.srclang||'Legenda').slice(0,48)});
       }catch(e){}
