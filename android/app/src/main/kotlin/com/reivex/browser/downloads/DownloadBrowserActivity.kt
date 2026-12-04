@@ -259,7 +259,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             BrowserPrivateScreen(
                 searchEngine, window,
                 onOpenDownloads = {
-                    startReiVexPane(this, Intent(this, DownloadsActivity::class.java))
+                    startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                 },
                 onClose = { privateOpen = false },
             )
@@ -1327,7 +1327,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     onTabs = { captureTab(); onTabs() },
                     onAction = {
                         if (tab.home) {
-                            startReiVexPane(this, Intent(this, DownloadsActivity::class.java))
+                            startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                         } else if (pageLoading) {
                             manuallyStopped = true
                             committedNormalTabs.remove(tab.id)
