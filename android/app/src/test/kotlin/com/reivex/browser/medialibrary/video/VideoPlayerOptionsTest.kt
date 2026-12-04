@@ -66,7 +66,7 @@ class VideoPlayerOptionsTest {
         assertTrue(store.read(first).isEmpty())
         assertEquals(VideoMarkerRange(0L, 7_000L), store.range(first, VideoMarkerKind.OPENING))
     }
-}
+
     @Test fun openingAShortVideoAtZeroDoesNotClearResumeProgress() {
         assertEquals(
             VideoProgressUpdate.Keep,
@@ -84,3 +84,4 @@ class VideoPlayerOptionsTest {
             videoProgressUpdate(durationMs = 3_000L, positionMs = 3_000L, playbackEnded = true),
         )
     }
+}
