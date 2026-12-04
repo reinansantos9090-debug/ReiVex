@@ -59,7 +59,7 @@ internal object NearbySecurityPolicy {
         received != null && received.length <= 128 && received.equals(expected, ignoreCase = true)
 
     fun validOrigin(received: String?, expectedHost: String): Boolean =
-        received != null && received.length <= 180 && received == "http://$expectedHost"
+        received != null && received.length <= 180 && received == "https://$expectedHost"
 
     fun matchesBearer(received: String?, expected: String): Boolean {
         if (received == null || received.length > 128) return false
@@ -107,5 +107,8 @@ internal object NearbySecurityPolicy {
         return true
     }
 
-    fun validPairCode(input: String?): Boolean = input != null && input.length == 6 && input.all(Char::isDigit)
+    fun validPairCode(input: String?): Boolean = input != null && input.length == 6 && input.all { it in '0'..'9' }
+
+    fun validPairingToken(input: String?): Boolean =
+        input != null && input.length == 43 && input.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
 }

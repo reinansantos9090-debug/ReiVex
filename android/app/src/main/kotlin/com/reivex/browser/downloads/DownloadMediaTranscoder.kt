@@ -10,6 +10,12 @@ import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Clock
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.transformer.DefaultDecoderFactory
+import androidx.media3.transformer.ExoPlayerAssetLoader
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -23,6 +29,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Best-effort codec conversion after the lossless MediaExtractor/MediaMuxer path.
@@ -101,18 +108,18 @@ internal object DownloadMediaTranscoder {
      * The platform decoder must support the input, and sufficient cache space
      * is required for the temporary MP4. No DRM or access-control bypass.
      */
-    suspend fun tryAdaptiveHls(context: Context, source: String): File? =
-        tryAdaptiveStream(context,source,MimeTypes.APPLICATION_M3U8)
+    suspend fun tryAdaptiveHls(context: Context, source: String, dataSources: DataSource.Factory): File? =
+        tryAdaptiveStream(context,source,MimeTypes.APPLICATION_M3U8,dataSources)
 
-    suspend fun tryAdaptiveDash(context: Context, source: String): File? =
-        tryAdaptiveStream(context,source,MimeTypes.APPLICATION_MPD)
+    suspend fun tryAdaptiveDash(context: Context, source: String, dataSources: DataSource.Factory): File? =
+        tryAdaptiveStream(context,source,MimeTypes.APPLICATION_MPD,dataSources)
 
     /**
      * ExoPlayer's media source is selected by the explicit MIME type.
      * DASH requires media3-exoplayer-dash; HLS requires media3-exoplayer-hls.
      * Only unprotected streams supported by the device can be exported.
      */
-    private suspend fun tryAdaptiveStream(context:Context,source:String,mime:String):File? =
+    private suspend fun tryAdaptiveStream(context:Context,source:String,mime:String,dataSources:DataSource.Factory):File? =
         conversionLock.withLock {
             val folder=context.externalCacheDir ?: context.cacheDir
             if(StatFs(folder.absolutePath).availableBytes < 256L*1024*1024)
@@ -123,7 +130,12 @@ internal object DownloadMediaTranscoder {
                 val item=MediaItem.Builder().setUri(source).setMimeType(mime).build()
                 val converted=withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<Boolean> { continuation ->
+                        val mediaSources = if (mime == MimeTypes.APPLICATION_M3U8) HlsMediaSource.Factory(dataSources)
+                            else DashMediaSource.Factory(dataSources)
+                        val loader = ExoPlayerAssetLoader.Factory(context, DefaultDecoderFactory.Builder(context).build(),
+                            Clock.DEFAULT, mediaSources)
                         val transformer=Transformer.Builder(context)
+                            .setAssetLoaderFactory(loader)
                             .setVideoMimeType(MimeTypes.VIDEO_H264)
                             .setAudioMimeType(MimeTypes.AUDIO_AAC)
                             .addListener(object:Transformer.Listener {
@@ -132,7 +144,12 @@ internal object DownloadMediaTranscoder {
                                 }
                                 override fun onError(composition: Composition,result: ExportResult,exception: ExportException) {
                                     Log.i(TAG,"Adaptive export unsupported: "+exception.javaClass.simpleName)
-                                    if(continuation.isActive)continuation.resume(false)
+                                    if(continuation.isActive) {
+                                        val sessionError = generateSequence<Throwable>(exception) { it.cause }.take(12)
+                                            .filterIsInstance<DownloadSessionUnavailableException>().firstOrNull()
+                                        if (sessionError != null) continuation.resumeWithException(sessionError)
+                                        else continuation.resume(false)
+                                    }
                                 }
                             }).build()
                         continuation.invokeOnCancellation {
@@ -158,6 +175,7 @@ internal object DownloadMediaTranscoder {
                 success=true
                 output
             } catch(cancelled:CancellationException) {throw cancelled}
+            catch(unavailable:DownloadSessionUnavailableException) {throw unavailable}
             catch(error:Exception) {
                 Log.i(TAG,"Adaptive export unavailable: "+error.javaClass.simpleName)
                 null

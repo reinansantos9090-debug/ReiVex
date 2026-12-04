@@ -235,12 +235,15 @@ internal object DownloadDashMetadata {
         return null
     }
 
-    suspend fun inspect(url:String,headers:Map<String,String>):DownloadSizeProbe.Result =
+    suspend fun inspect(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):DownloadSizeProbe.Result =
         withContext(Dispatchers.IO) {
             var c:HttpURLConnection?=null
             try {
                 c=DownloadHttp.connect(url,headers,0,null,
-                    connectTimeoutMs=3000,readTimeoutMs=3000)
+                    connectTimeoutMs=3000,readTimeoutMs=3000,
+                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                    browserProfileBound=browserProfileBound)
                 if(c.responseCode!=200 || c.getHeaderFieldLong("Content-Length",-1)>MAX_XML)
                     return@withContext DownloadSizeProbe.Result.Unknown
                 val xml=c.inputStream.use { input ->
@@ -275,7 +278,9 @@ internal object DownloadDashMetadata {
                         try {
                             val c=DownloadHttp.connect(segment.url,headers,0,null,
                                 credentialOrigin=url,probeRange="bytes="+start+"-"+end,
-                                connectTimeoutMs=2000,readTimeoutMs=2000)
+                                connectTimeoutMs=2000,readTimeoutMs=2000,
+                                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                                browserProfileBound=browserProfileBound)
                             indexResponse=c
                             if(c.responseCode!=206){supported=false;break}
                             val data=c.inputStream.use{input->
@@ -310,7 +315,9 @@ internal object DownloadDashMetadata {
                             try {
                                 head=DownloadHttp.connect(segment.url,headers,0,null,
                                     credentialOrigin=url,method="HEAD",
-                                    connectTimeoutMs=2000,readTimeoutMs=2000)
+                                    connectTimeoutMs=2000,readTimeoutMs=2000,
+                                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                                    browserProfileBound=browserProfileBound)
                                 DownloadSizeProbe.directLength(head.responseCode,
                                     head.getHeaderFieldLong("Content-Length",-1),
                                     head.getHeaderField("Content-Range"),

@@ -34,7 +34,7 @@ internal object NearbyWifiNetworks {
     }
 }
 
-/** Binds the HTTP listener to the chosen private Wi‑Fi address and closes it when that link changes. */
+/** Binds the TLS-wrapped transfer listener to the chosen private Wi‑Fi address and closes it when that link changes. */
 internal class NearbyNetworkHost private constructor(
     private val connectivity: ConnectivityManager,
     private val choice: NearbyWifiChoice,
@@ -62,10 +62,15 @@ internal class NearbyNetworkHost private constructor(
 
     val baseUrl: String get() = http.baseUrl
     val hostHeader: String get() = http.hostHeader
+    val fingerprint: String get() = http.fingerprint
+    val certificatePem: String get() = http.certificatePem
+    val pairingToken: String get() = http.pairingToken
+    val pairingUrl: String get() = "${http.baseUrl}#fp=${http.fingerprint}&pair=${http.pairingToken}"
     val pairingCode: String get() = http.pairingCode
     val isRunning: Boolean get() = !stopped.get() && http.isRunning
     fun sessions(): List<NearbyDeviceSession> = http.currentSessions()
     fun revoke(sessionId: String): Boolean = http.revoke(sessionId)
+    fun rotatePairingCredentials(): Boolean = http.rotatePairingCredentials()
 
     init {
         connectivity.registerNetworkCallback(
@@ -93,6 +98,7 @@ internal class NearbyNetworkHost private constructor(
             choice: NearbyWifiChoice,
             catalog: NearbyShareCatalog,
             store: NearbyTransferStore,
+            tlsIdentity: NearbyTlsIdentity,
             onSessionsChanged: (List<NearbyDeviceSession>) -> Unit,
             onTransferChanged: () -> Unit,
             onStopped: (String) -> Unit,
@@ -103,6 +109,7 @@ internal class NearbyNetworkHost private constructor(
             val webPage = context.applicationContext.assets.open("nearby/index.html").use { it.readBytes() }
             require(choice.prefixLength in 1..32) { "Prefixo da rede Wi‑Fi inválido." }
             val server = NearbyHttpServer(choice.address, choice.prefixLength, catalog = catalog, store = store, webPage = webPage,
+                tlsIdentity = tlsIdentity,
                 onSessionsChanged = onSessionsChanged, onTransferChanged = onTransferChanged)
             return try {
                 NearbyNetworkHost(manager, choice, server, onStopped)

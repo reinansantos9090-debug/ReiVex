@@ -15,20 +15,33 @@ class NearbySecurityPolicyTest {
         val expectedHost = "192.168.1.12:43122"
         assertTrue(NearbySecurityPolicy.validApiGetAccess(null, null, expectedHost))
         assertTrue(NearbySecurityPolicy.validApiGetAccess(null, "same-origin", expectedHost))
-        assertTrue(NearbySecurityPolicy.validApiGetAccess("http://$expectedHost", "same-origin", expectedHost))
+        assertTrue(NearbySecurityPolicy.validApiGetAccess("https://$expectedHost", "same-origin", expectedHost))
         assertFalse(NearbySecurityPolicy.validApiGetAccess(null, "cross-site", expectedHost))
         assertFalse(NearbySecurityPolicy.validApiGetAccess(null, "same-site", expectedHost))
-        assertFalse(NearbySecurityPolicy.validApiGetAccess("http://attacker.example", null, expectedHost))
+        assertFalse(NearbySecurityPolicy.validApiGetAccess("https://attacker.example", null, expectedHost))
+        assertFalse(NearbySecurityPolicy.validApiGetAccess("http://$expectedHost", "same-origin", expectedHost))
         assertTrue(NearbySecurityPolicy.validHost(expectedHost, expectedHost))
         assertFalse(NearbySecurityPolicy.validHost("attacker.example", expectedHost))
     }
 
     @Test fun postOriginMustMatchTheExactLocalHost() {
         val host = "192.168.1.12:43122"
-        assertTrue(NearbySecurityPolicy.validOrigin("http://$host", host))
+        assertTrue(NearbySecurityPolicy.validOrigin("https://$host", host))
         assertFalse(NearbySecurityPolicy.validOrigin(null, host))
-        assertFalse(NearbySecurityPolicy.validOrigin("https://$host", host))
-        assertFalse(NearbySecurityPolicy.validOrigin("http://$host.evil", host))
+        assertFalse(NearbySecurityPolicy.validOrigin("http://$host", host))
+        assertFalse(NearbySecurityPolicy.validOrigin("https://$host.evil", host))
+    }
+
+    @Test fun pairingAcceptsShortFallbackOrStrongUrlSafeOneTimeCredentialShape() {
+        assertTrue(NearbySecurityPolicy.validPairCode("123456"))
+        assertFalse(NearbySecurityPolicy.validPairCode("١٢٣٤٥٦"))
+        assertFalse(NearbySecurityPolicy.validPairCode("12345"))
+        assertFalse(NearbySecurityPolicy.validPairCode("1234567"))
+        val token = "a".repeat(43)
+        assertEquals(43, token.length)
+        assertTrue(NearbySecurityPolicy.validPairingToken(token))
+        assertFalse(NearbySecurityPolicy.validPairingToken("123456"))
+        assertFalse(NearbySecurityPolicy.validPairingToken(token + "="))
     }
 
     @Test fun fileNamesLosePathMeaningAndRejectEmptyOrMalformedNames() {

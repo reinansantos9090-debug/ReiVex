@@ -99,9 +99,12 @@ class BrowserProfileRepositoryTest {
         assertEquals(listOf("https://profile.example/start"), separate.recents().map { it.url })
     }
 
-    @Test fun downloadsAreOnlyForwardedFromTheDefaultWorkspace() {
+    @Test fun downloadsAreForwardedFromAvailablePersistentProfilesOnly() {
         assertTrue(BrowserProfileDownloadPolicy.forwardingEnabled(DEFAULT_BROWSER_PROFILE_ID))
-        assertFalse(BrowserProfileDownloadPolicy.forwardingEnabled(requireNotNull(repository.create("Sem downloads")).workspaceKey))
+        val named=requireNotNull(repository.create("Perfil persistente")).workspaceKey
+        assertTrue(BrowserProfileDownloadPolicy.forwardingEnabled(named))
+        assertFalse(BrowserProfileDownloadPolicy.forwardingEnabled(named,profileAvailable=false))
+        assertFalse(BrowserProfileDownloadPolicy.forwardingEnabled("reivex-private-temporary"))
     }
 
     private class FakeApi(

@@ -10,7 +10,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
-import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -22,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import javax.net.ssl.SSLServerSocket
 
 internal data class NearbyDeviceSession(
     val id: String,
@@ -30,7 +30,7 @@ internal data class NearbyDeviceSession(
     val lastSeen: Long,
 )
 
-/** A small, single-request HTTP/1.1 server. It serves only the explicit transfer API. */
+/** A small, TLS-wrapped, single-request HTTP/1.1 server for the explicit transfer API. */
 internal class NearbyHttpServer(
     private val address: Inet4Address,
     private val prefixLength: Int = 24,
@@ -38,16 +38,19 @@ internal class NearbyHttpServer(
     private val catalog: NearbyShareCatalog,
     private val store: NearbyTransferStore,
     private val webPage: ByteArray,
-    pairingCode: String = NearbySecurityPolicy.newPairingCode(),
+    private val tlsIdentity: NearbyTlsIdentity = NearbyTlsIdentity.create(address),
+    pairingCode: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onSessionsChanged: (List<NearbyDeviceSession>) -> Unit = {},
     private val onTransferChanged: () -> Unit = {},
 ) : Closeable {
-    val pairingCode: String = pairingCode.also { require(NearbySecurityPolicy.validPairCode(it)) }
-    private val pairingExpiresAt = clock() + NearbySecurityPolicy.PAIR_CODE_LIFETIME_MS
     private val random = SecureRandom()
+    @Volatile private var activePairingCode = (pairingCode ?: NearbySecurityPolicy.newPairingCode(random))
+        .also { require(NearbySecurityPolicy.validPairCode(it)) }
+    @Volatile private var activePairingToken = NearbySecurityPolicy.newSecret(random)
+    @Volatile private var pairingExpiresAt = clock() + NearbySecurityPolicy.PAIR_CODE_LIFETIME_MS
     private val running = AtomicBoolean(true)
-    private val server = ServerSocket()
+    private val server: SSLServerSocket = tlsIdentity.newServerSocket()
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val activeSessionBySocket = ConcurrentHashMap<Socket, String>()
     private val requestSlots = Semaphore(MAX_CONNECTIONS)
@@ -77,8 +80,12 @@ internal class NearbyHttpServer(
     )
 
     val port: Int get() = server.localPort
-    val baseUrl: String get() = "http://${address.hostAddress}:$port/"
+    val baseUrl: String get() = "https://${address.hostAddress}:$port/"
     val hostHeader: String get() = NearbySecurityPolicy.expectedHost(address, port)
+    val fingerprint: String get() = tlsIdentity.fingerprint
+    val certificatePem: String get() = tlsIdentity.certificatePem
+    val pairingCode: String get() = activePairingCode
+    val pairingToken: String get() = activePairingToken
     val isRunning: Boolean get() = running.get()
 
     init {
@@ -93,6 +100,14 @@ internal class NearbyHttpServer(
     fun currentSessions(): List<NearbyDeviceSession> = synchronized(sessionLock) {
         pruneExpiredLocked()
         sessions.values.map { NearbyDeviceSession(it.id, it.device, it.connectedAt, it.lastSeen) }
+    }
+
+    fun rotatePairingCredentials(): Boolean = synchronized(sessionLock) {
+        if (!running.get()) return@synchronized false
+        activePairingCode = NearbySecurityPolicy.newPairingCode(random)
+        activePairingToken = NearbySecurityPolicy.newSecret(random)
+        pairingExpiresAt = clock() + NearbySecurityPolicy.PAIR_CODE_LIFETIME_MS
+        true
     }
 
     fun revoke(sessionId: String): Boolean {
@@ -126,12 +141,12 @@ internal class NearbyHttpServer(
                 return
             }
             if (!isSameSubnet(socket.inetAddress as? Inet4Address)) {
-                runCatching { writeSimple(socket.getOutputStream(), 403, "Forbidden", "Origem fora da rede Wi‑Fi selecionada.") }
+                // Do not start a TLS handshake on the accept thread for an ineligible peer.
                 runCatching { socket.close() }
                 continue
             }
             if (!requestSlots.tryAcquire()) {
-                runCatching { writeSimple(socket.getOutputStream(), 503, "Service Unavailable", "Muitas conexões ativas.") }
+                // A TLS response would wait for the peer's handshake and could stall accept().
                 runCatching { socket.close() }
                 continue
             }
@@ -244,7 +259,11 @@ internal class NearbyHttpServer(
             val now = clock()
             pruneExpiredLocked()
             if (now < retryAfterMillis) return@synchronized PairResult.Blocked
-            if (now > pairingExpiresAt || !NearbySecurityPolicy.validPairCode(code) || code != pairingCode) {
+            val matchesCode = NearbySecurityPolicy.validPairCode(code) &&
+                NearbySecurityPolicy.matchesBearer(code, activePairingCode)
+            val matchesToken = NearbySecurityPolicy.validPairingToken(code) &&
+                NearbySecurityPolicy.matchesBearer(code, activePairingToken)
+            if (now >= pairingExpiresAt || !(matchesCode || matchesToken)) {
                 failedPairAttempts++
                 if (failedPairAttempts >= MAX_PAIR_ATTEMPTS) {
                     failedPairAttempts = 0
@@ -258,6 +277,9 @@ internal class NearbyHttpServer(
             val token = NearbySecurityPolicy.newSecret(random)
             val session = Session(sessionId, token, deviceName, now, now + NearbySecurityPolicy.SESSION_LIFETIME_MS, now)
             sessions[sessionId] = session
+            activePairingCode = NearbySecurityPolicy.newPairingCode(random)
+            activePairingToken = NearbySecurityPolicy.newSecret(random)
+            pairingExpiresAt = now + NearbySecurityPolicy.PAIR_CODE_LIFETIME_MS
             PairResult.Accepted(session)
         }
         when (result) {

@@ -142,51 +142,52 @@ internal object DownloadSizeProbe {
         return total.takeIf { it.isFinite() && it in 1.0..Long.MAX_VALUE.toDouble() }?.toLong()
     }
 
-    suspend fun inspect(url: String, headers: Map<String,String>, hlsHint: Boolean = false): Result =
+    suspend fun inspect(url: String, headers: Map<String,String>, hlsHint: Boolean = false,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Result =
         withContext(Dispatchers.IO) {
             val hint=DownloadResourceIdentity.bestName(null,url,null)
             try {
                 DownloadHttp.validateUrl(url)
                 val path=URL(url).path.lowercase(Locale.ROOT)
                 if(DownloadSpecialMetadata.isManifest(url))
-                    return@withContext DownloadSpecialMetadata.inspectManifest(url,headers)
+                    return@withContext DownloadSpecialMetadata.inspectManifest(url,headers,cookieProvider,browserProfileBound)
                         ?: Result.Unknown
                 val manifest=hlsHint || path.endsWith(".m3u8")
                 if(path.endsWith(".mpd"))
-                    return@withContext DownloadDashMetadata.inspect(url,headers).copy(name=hint)
-                if(manifest) return@withContext inspectHls(url,headers).copy(name=hint)
+                    return@withContext DownloadDashMetadata.inspect(url,headers,cookieProvider,browserProfileBound).copy(name=hint)
+                if(manifest) return@withContext inspectHls(url,headers,cookieProvider,browserProfileBound).copy(name=hint)
                 trustedUrlLength(url)?.let { return@withContext Result(it,true,"googlevideo-clen",hint) }
                 // Public Google Cloud Storage objects have an authoritative
                 // metadata endpoint. Ask it before spending several seconds
                 // on generic range/HEAD retries against chunked media gateways.
-                DownloadSpecialMetadata.inspectCloud(url)?.let {
+                (if(browserProfileBound)null else DownloadSpecialMetadata.inspectCloud(url))?.let {
                     return@withContext it.copy(name=it.name ?: hint)
                 }
-                val response=probe(url,headers)
-                if(response.dash) return@withContext DownloadDashMetadata.inspect(url,headers)
+                val response=probe(url,headers,cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
+                if(response.dash) return@withContext DownloadDashMetadata.inspect(url,headers,cookieProvider,browserProfileBound)
                     .copy(name=response.name ?: hint, mime=response.mime)
-                if(response.manifest) return@withContext inspectHls(url,headers)
+                if(response.manifest) return@withContext inspectHls(url,headers,cookieProvider,browserProfileBound)
                     .copy(name=response.name ?: hint, mime=response.mime)
                 if(response.length!=null)
                     return@withContext Result(response.length,true,response.source,
                         response.name ?: hint,response.mime,response.resolvedUrl)
-                if(response.page) DownloadSpecialMetadata.inspectPage(url,headers)?.let {
+                if(response.page) DownloadSpecialMetadata.inspectPage(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
                 // Only after the fast, low-cost strategies fail: the advanced
                 // bounded probes cover 416, suffix, multipart and validated
                 // same-origin metadata. A vendor hint is not exact.
-                val advanced=DownloadAdvancedHttp.inspect(url,headers)
+                val advanced=DownloadAdvancedHttp.inspect(url,headers,cookieProvider,browserProfileBound)
                 if(advanced?.exact==true)
                     return@withContext advanced.copy(name=advanced.name ?: response.name ?: hint,
                         mime=advanced.mime ?: response.mime)
-                val native=DownloadContainerMetadata.inspect(url,headers)
+                val native=DownloadContainerMetadata.inspect(url,headers,cookieProvider,browserProfileBound)
                 if(native!=null && native.exact)
                     return@withContext Result(native.bytes,true,native.source,response.name ?: hint,response.mime)
                 if(advanced!=null) return@withContext advanced.copy(name=advanced.name ?: response.name ?: hint,
                     mime=advanced.mime ?: response.mime)
                 native?.let {return@withContext Result(it.bytes,false,it.source,response.name ?: hint,response.mime)}
-                DownloadSpecialMetadata.inspectWebDav(url,headers)?.let {
+                DownloadSpecialMetadata.inspectWebDav(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
                 Result(null,false,"unknown",response.name ?: hint,response.mime,
@@ -200,7 +201,8 @@ internal object DownloadSizeProbe {
      * reject HEAD, so a narrowly validated one-byte Range GET reads only the
      * authoritative response headers and immediately disconnects.
      */
-    suspend fun inspectDirectHeaders(url: String, headers: Map<String,String>): Result =
+    suspend fun inspectDirectHeaders(url: String, headers: Map<String,String>,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Result =
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
             try {
@@ -211,7 +213,8 @@ internal object DownloadSizeProbe {
                     probeRange=if(boundedS3Range)"bytes=0-0" else null,
                     closeAfterResponse=boundedS3Range,
                     connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
-                    redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                    browserProfileBound=browserProfileBound)
                 val c=connection
                 val bytes=directLength(c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
                     c.getHeaderField("Content-Range"),c.contentEncoding,c.contentType)
@@ -239,7 +242,8 @@ internal object DownloadSizeProbe {
      * Plain GET is disconnected after headers; the video is NOT downloaded here.
      * Name and MIME remain useful even when size is unavailable.
      */
-    private fun probe(url: String, headers: Map<String,String>, credentialOrigin: String = url): Headers {
+    private fun probe(url: String, headers: Map<String,String>, credentialOrigin: String = url,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Headers {
         var bestName=DownloadResourceIdentity.bestName(null,url,null)
         var bestMime:String?=null
         var manifest=false
@@ -258,7 +262,8 @@ internal object DownloadSizeProbe {
                     connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
                     retryHtmlWithSelfReferer=(phase=="GET_OPEN_RANGE"),
                     allowMediaHttpDowngrade=true,
-                    redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                    browserProfileBound=browserProfileBound)
                 val code=c.responseCode
                 val mime=c.contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
                 val endpoint=c.url.toString()
@@ -294,11 +299,13 @@ internal object DownloadSizeProbe {
             resolvedUrl=resolvedMediaUrl)
     }
 
-    private suspend fun inspectHls(url: String, headers: Map<String,String>,redirectDepth:Int=0): Result {
-        val first=readManifest(url,headers,url) ?: return inspectHlsFallback(url,headers,redirectDepth)
+    private suspend fun inspectHls(url: String, headers: Map<String,String>,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false,redirectDepth:Int=0): Result {
+        val first=readManifest(url,headers,url,cookieProvider,browserProfileBound) ?:
+            return inspectHlsFallback(url,headers,redirectDepth,cookieProvider,browserProfileBound)
         val choice=parseMaster(first,url)
         val mediaUrl=choice?.url ?: url
-        val playlist=if(choice!=null) readManifest(mediaUrl,headers,url) else first
+        val playlist=if(choice!=null) readManifest(mediaUrl,headers,url,cookieProvider,browserProfileBound) else first
         val richer=playlist?.let {DownloadHlsMetadata.parse(it,mediaUrl)}
         // Exact source bytes for HLS BYTERANGE and EXT-X-MAP are available
         // from the manifest, but remux/crypto may change final MP4 bytes.
@@ -324,7 +331,7 @@ internal object DownloadSizeProbe {
             indices.map { index -> async(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
                     DownloadHlsMetadata.cachedSize(segments[index]) ?:
-                        probeSegmentLength(segments[index],headers,url)?.also {
+                        probeSegmentLength(segments[index],headers,url,cookieProvider,browserProfileBound)?.also {
                             DownloadHlsMetadata.rememberSize(segments[index],it)
                         }
                 }}.awaitAll()
@@ -336,7 +343,8 @@ internal object DownloadSizeProbe {
             }.toMap()
             val rawTotal=richer?.let { DownloadHlsMetadata.weightedEstimate(it.pieces,estimates) }
                 ?: (successes.average()*segments.size).toLong()
-            val initSize=plan.init?.let {probe(it,headers,credentialOrigin=url).length}
+            val initSize=plan.init?.let {probe(it,headers,credentialOrigin=url,
+                cookieProvider=cookieProvider,browserProfileBound=browserProfileBound).length}
             if(plan.init!=null && initSize==null)return Result(
                 bitrate ?: rawTotal,false,"hls-estimate")
             // AES-128/CBC PKCS#7 adds 1..16 bytes of ciphertext padding
@@ -364,7 +372,7 @@ internal object DownloadSizeProbe {
         val sampleSizes=coroutineScope {
             sampleIndices.map { index -> async(Dispatchers.IO) {
                 currentCoroutineContext().ensureActive()
-                sampleCompleteSegment(segments[index],headers,url)
+                sampleCompleteSegment(segments[index],headers,url,cookieProvider,browserProfileBound)
             }}.awaitAll()
         }
         val sampled=sampledSegmentEstimate(sampleSizes,segments.size)
@@ -372,7 +380,7 @@ internal object DownloadSizeProbe {
         val tsRate=segments.firstOrNull()?.takeIf {
             it.substringBefore('?').endsWith(".ts",true) ||
                 it.substringBefore('?').endsWith(".m2ts",true)
-        }?.let {sampleTransportBitrate(it,headers,url)}
+        }?.let {sampleTransportBitrate(it,headers,url,cookieProvider,browserProfileBound)}
         return bitrateEstimate(plan.durationSeconds,tsRate)?.let{
             Result(it,false,"hls-transport-pcr")
         } ?: Result.Unknown
@@ -380,18 +388,20 @@ internal object DownloadSizeProbe {
 
     /** A browser may label a redirecting media endpoint HLS even when the
      * endpoint ultimately serves a direct file or a provider HTML wrapper. */
-    private suspend fun inspectHlsFallback(url:String,headers:Map<String,String>,redirectDepth:Int):Result {
-        val response=probe(url,headers)
+    private suspend fun inspectHlsFallback(url:String,headers:Map<String,String>,redirectDepth:Int,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):Result {
+        val response=probe(url,headers,cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
         if(response.length!=null)return Result(response.length,true,response.source,
             response.name,response.mime,response.resolvedUrl)
-        if(response.dash)return DownloadDashMetadata.inspect(url,headers)
+        if(response.dash)return DownloadDashMetadata.inspect(url,headers,cookieProvider,browserProfileBound)
             .copy(name=response.name,mime=response.mime)
-        if(response.page)DownloadSpecialMetadata.inspectPage(url,headers)?.let {
+        if(response.page)DownloadSpecialMetadata.inspectPage(url,headers,cookieProvider,browserProfileBound)?.let {
             return it.copy(name=response.name ?: it.name)
         }
         val final=response.resolvedUrl?.takeIf {it!=url &&
             runCatching {DownloadHttp.validateUrl(it)}.isSuccess}
-        if(response.manifest && final!=null && redirectDepth<2)return inspectHls(final,headers,redirectDepth+1)
+        if(response.manifest && final!=null && redirectDepth<2)return inspectHls(final,headers,
+            cookieProvider,browserProfileBound,redirectDepth+1)
             .copy(name=response.name)
         return Result.Unknown
     }
@@ -405,13 +415,15 @@ internal object DownloadSizeProbe {
     }
 
     /** One bounded Range request per HLS fragment; never reads the media body. */
-    private fun probeSegmentLength(url:String,headers:Map<String,String>,origin:String):Long? {
+    private fun probeSegmentLength(url:String,headers:Map<String,String>,origin:String,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):Long? {
         var connection:HttpURLConnection?=null
         return try {
             connection=DownloadHttp.connect(url,headers,0,null,credentialOrigin=origin,
                 method="GET",probeRange="bytes=0-",closeAfterResponse=true,
                 connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             val c=connection
             directLength(c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
                 c.getHeaderField("Content-Range"),c.getHeaderField("Content-Encoding"),c.contentType)
@@ -419,11 +431,14 @@ internal object DownloadSizeProbe {
         finally{connection?.disconnect()}
     }
 
-    private fun sampleTransportBitrate(url:String,headers:Map<String,String>,origin:String):Long? {
+    private fun sampleTransportBitrate(url:String,headers:Map<String,String>,origin:String,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):Long? {
         var c:HttpURLConnection?=null
         return try {
             c=DownloadHttp.connect(url,headers,0,null,credentialOrigin=origin,
-                probeRange="bytes=0-65535",connectTimeoutMs=1800,readTimeoutMs=1900)
+                probeRange="bytes=0-65535",connectTimeoutMs=1800,readTimeoutMs=1900,
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             if(c.responseCode !in setOf(200,206))return null
             val bytes=ByteArray(65536)
             var count=0
@@ -440,11 +455,14 @@ internal object DownloadSizeProbe {
         finally{c?.disconnect()}
     }
 
-    private fun sampleCompleteSegment(url: String, headers: Map<String,String>, origin: String): Long? {
+    private fun sampleCompleteSegment(url: String, headers: Map<String,String>, origin: String,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Long? {
         var connection: HttpURLConnection?=null
         return try {
             connection=DownloadHttp.connect(url,headers,0,null,credentialOrigin=origin,
-                connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS)
+                connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             if(connection.responseCode!=200 || connection.contentType.orEmpty().startsWith("text/") ||
                 connection.getHeaderFieldLong("Content-Length",-1)>MAX_SAMPLE_BYTES) return null
             var total=0L
@@ -463,12 +481,14 @@ internal object DownloadSizeProbe {
         finally {connection?.disconnect()}
     }
 
-    private suspend fun readManifest(url: String,headers: Map<String,String>,credentialOrigin: String): String? =
+    private suspend fun readManifest(url: String,headers: Map<String,String>,credentialOrigin: String,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): String? =
         withContext(Dispatchers.IO) {
             val conn=DownloadHttp.connect(url,headers,0,null,credentialOrigin=credentialOrigin,
                 connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
                 allowMediaHttpDowngrade=true,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             try {
                 if(conn.responseCode!=200 ||
                     conn.getHeaderFieldLong("Content-Length",-1)>MAX_MANIFEST_BYTES) return@withContext null

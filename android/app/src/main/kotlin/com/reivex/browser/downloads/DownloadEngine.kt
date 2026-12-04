@@ -113,6 +113,12 @@ class DownloadEngine(private val context: Context) {
             val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val sourceUrl=secret.getString("url")
+            val binding=downloadSessionBinding(secret)
+            val workspaceId=binding.workspaceId
+            val browserProfileBound=binding.browserProfileBound
+            val cookieProvider=DownloadSessionHeaders.cookieProviderSuspending(
+                context,workspaceId,browserProfileBound,
+            )
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             val target=DownloadTransferFile(context,store,id)
             target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
@@ -125,7 +131,8 @@ class DownloadEngine(private val context: Context) {
             val offset=minOf(item.bytes,target.size())
             target.open().use { it.setLength(offset); it.sync() }
             val requestHeaders=DownloadSessionHeaders.resolve(
-                context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)}
+                context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)},
+                cookieProvider,browserProfileBound,
             )
             store.mutate(id) {
                 it.put("requestHeaderNames",requestHeaders.keys.sorted().joinToString(",").take(512))
@@ -140,7 +147,8 @@ class DownloadEngine(private val context: Context) {
             if(!isDownloading(id)) return
             if(hls) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer)) {
+                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
+                        cookieProvider,browserProfileBound)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -149,7 +157,7 @@ class DownloadEngine(private val context: Context) {
             if(dash) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,secret.getString("url"),target)) {
+                    id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -163,7 +171,8 @@ class DownloadEngine(private val context: Context) {
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(resume==0L),
                 allowMediaHttpDowngrade=true,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget, useOkHttp = useOkHttp)
+                redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
+                browserProfileBound=browserProfileBound)
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
             store.mutate(id) {
@@ -207,7 +216,8 @@ class DownloadEngine(private val context: Context) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 connection.disconnect(); connection=null
                 restart(id,target); store.mutate(id){it.put("hls",true)}
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer)) verifyAndSave(id,target)
+                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
+                        cookieProvider,browserProfileBound)) verifyAndSave(id,target)
                 return
             }
             if(contentType.contains("dash+xml",true)) {
@@ -216,7 +226,8 @@ class DownloadEngine(private val context: Context) {
                 restart(id,target)
                 store.mutate(id){it.put("adaptiveDash",true)}
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,secret.getString("url"),target))verifyAndSave(id,target)
+                    id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound))
+                    verifyAndSave(id,target)
                 return
             }
             if(total>0) {
@@ -300,7 +311,8 @@ class DownloadEngine(private val context: Context) {
                         resume,total,newValidator,connections,pacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
-                        rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp)
+                        rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp,
+                        redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -432,11 +444,12 @@ class DownloadEngine(private val context: Context) {
             // invalid destinations and rejected captured media are terminal.
             val storageFailure=isDownloadStorageFailure(error,phase)
             val retryable=(error is IOException && error !is PermanentFailure &&
-                error !is DownloadCaptureGuard.Rejected) || storageFailure
+                error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected) || storageFailure
             val preferences = ReiVexPreferences(context)
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
+                error is DownloadSessionUnavailableException ||
                 (error is SecurityException && !storageFailure) || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
             val minimumRetryMs = if(retryable && !permanent)
@@ -462,6 +475,7 @@ class DownloadEngine(private val context: Context) {
                     .put("message",if(storageFailure && exhausted) DownloadFailureMessage.storageExhausted() else when(error) {
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message
+                        is DownloadSessionUnavailableException -> error.message
                         is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                             else "Permissão de destino indisponível. Escolha novamente a pasta."
                         else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
@@ -471,8 +485,13 @@ class DownloadEngine(private val context: Context) {
             }
         } finally { connection?.disconnect() }
     }
-    private suspend fun receiveHls(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, pacer: DownloadChunkPacer): Boolean = try {
-        DownloadHls(context,store).receive(id,url,headers,target,pacer)
+    private suspend fun receiveHls(
+        id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
+        pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
+    ): Boolean = try {
+        DownloadHls(context,store).receive(
+            id,url,headers,target,pacer,cookieProvider,browserProfileBound,
+        )
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"

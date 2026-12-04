@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.nearby.LocalTransferScreen
+import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.downloads.DownloadsActivity
 import com.reivex.browser.downloads.SmartDownloadClipboard
@@ -203,6 +204,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     LINK_CHECK("Checar link", Icons.Filled.Link),
     ACTIVITY("Atividades", Icons.Filled.History),
     DEVICES("Entre dispositivos", Icons.Filled.Devices),
+    DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
     SETTINGS("Configurações", Icons.Filled.Settings),
     BACKUP("Backup de favoritos", Icons.Filled.Backup),
     MORE("Mais", Icons.Filled.MoreHoriz),
@@ -238,6 +240,7 @@ internal fun selectedPrimaryRoute(route: Destination): Destination? = when (visi
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
+        Destination.DEVICE_PEER -> Destination.DEVICES
         Destination.ACTIVITY, Destination.TRANSFER, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
         Destination.LINK_CHECK, Destination.DEVICES, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
         else -> Destination.HOME
@@ -313,7 +316,10 @@ private fun ReiVexShell(
                             Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
                             Destination.DEVICES -> if (page == destination) {
                                 // Never retain a live network session in an outgoing animated page.
-                                LocalTransferScreen(onBack = ::goBack)
+                                LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
+                            }
+                            Destination.DEVICE_PEER -> if (page == destination) {
+                                NearbyPeerScreen(onBack = ::goBack)
                             }
                             Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
                             Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)

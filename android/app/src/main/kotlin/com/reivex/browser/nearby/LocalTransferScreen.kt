@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LocalTransferScreen(onBack: () -> Unit) {
+internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -90,6 +90,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
     val catalog = remember { NearbyShareCatalog() }
     val store = remember(context) { NearbyTransferStore(context) }
     val hostState = remember { mutableStateOf<NearbyNetworkHost?>(null) }
+    var preparedTlsIdentity by remember { mutableStateOf<NearbyTlsIdentity?>(null) }
+    var preparingTlsIdentity by remember { mutableStateOf(false) }
     var wifiChoices by remember { mutableStateOf<List<NearbyWifiChoice>>(emptyList()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var offers by remember { mutableStateOf(catalog.all()) }
@@ -103,6 +105,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
     var showStartWarning by remember { mutableStateOf(false) }
     var isStarting by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<NearbyReceivedFile?>(null) }
+    var pendingCertificatePem by remember { mutableStateOf<String?>(null) }
+    var pairingRefresh by remember { mutableStateOf(0) }
     var pendingDeleteFile by remember { mutableStateOf<NearbyReceivedFile?>(null) }
     var shownMessage by remember { mutableStateOf<String?>(null) }
     var visibleFiles by remember { mutableStateOf(20) }
@@ -111,6 +115,9 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
 
     val host = hostState.value
     val selectedNetwork = wifiChoices.firstOrNull { it.key == selectedKey }
+    val pairingUrl = remember(host, pairingRefresh) { host?.pairingUrl.orEmpty() }
+    val pairingCode = remember(host, pairingRefresh) { host?.pairingCode.orEmpty() }
+    val pairingToken = remember(host, pairingRefresh) { host?.pairingToken.orEmpty() }
 
     fun refreshStore() {
         history = store.history()
@@ -131,6 +138,25 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
             .onFailure { message = "Não foi possível ler as redes Wi‑Fi atuais." }
             .getOrDefault(emptyList())
         if (selectedKey !in wifiChoices.map { it.key }) selectedKey = null
+    }
+
+    LaunchedEffect(selectedNetwork?.key, host != null) {
+        if (host != null) {
+            preparedTlsIdentity = null
+            return@LaunchedEffect
+        }
+        preparedTlsIdentity = null
+        val choice = selectedNetwork ?: return@LaunchedEffect
+        preparingTlsIdentity = true
+        try {
+            preparedTlsIdentity = withContext(Dispatchers.IO) { NearbyTlsIdentity.create(choice.address) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            message = error.message ?: "Não foi possível preparar o certificado TLS local."
+        } finally {
+            preparingTlsIdentity = false
+        }
     }
 
     val openFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -182,6 +208,21 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
             message = if (result.isSuccess) "Arquivo exportado para o destino escolhido." else "Falha ao exportar o arquivo privado."
         }
     }
+    val exportCertificate = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { destination ->
+        val pem = pendingCertificatePem
+        pendingCertificatePem = null
+        if (destination == null || pem == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(destination, "wt")?.use { output ->
+                        output.write(pem.toByteArray(Charsets.US_ASCII))
+                    } ?: error("Não foi possível abrir o destino escolhido.")
+                }
+            }
+            message = if (result.isSuccess) "Certificado público exportado. Ele corresponde à rede e à impressão digital exibidas; a chave privada não foi incluída." else "Não foi possível exportar o certificado público."
+        }
+    }
 
     LaunchedEffect(Unit) { refreshNetworks() }
 
@@ -194,8 +235,9 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
             }
             if (event == Lifecycle.Event.ON_STOP) {
                 screenStarted.set(false)
+                val wasHosting = hostState.value != null
                 stopHost()
-                message = "Sessão encerrada ao sair do ReiVex."
+                if (wasHosting) message = "Sessão encerrada ao sair do ReiVex."
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -253,14 +295,18 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
     if (showStartWarning) {
         AlertDialog(
             onDismissRequest = { showStartWarning = false },
-            title = { Text("Conexão HTTP na rede local") },
+            title = { Text("Conexão TLS na rede local") },
             text = {
-                Text("Os dados não serão criptografados. Inicie somente em uma rede Wi‑Fi confiável. O servidor escuta no endereço IPv4 privado escolhido e restringe clientes à sub-rede quando disponível. O encaminhamento de portas do roteador pode alterar esse limite; encerre ao sair ou se a rede mudar.")
+                Text("Os dados serão protegidos por TLS com um certificado próprio desta sessão. O ReiVex não usa HTTP como alternativa. Confira a impressão digital por QR ou por outro canal confiável; não ignore avisos de certificado no navegador. O servidor escuta no endereço IPv4 privado escolhido e restringe clientes à sub-rede quando disponível. Encerre ao sair ou se a rede mudar.")
             },
             confirmButton = {
                 Button(onClick = {
                     showStartWarning = false
                     val choice = selectedNetwork ?: return@Button
+                    val tlsIdentity = preparedTlsIdentity ?: run {
+                        message = "A identidade TLS ainda está sendo preparada."
+                        return@Button
+                    }
                     isStarting = true
                     message = null
                     coroutineScope.launch {
@@ -274,8 +320,12 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
                                         choice = choice,
                                         catalog = catalog,
                                         store = store,
+                                        tlsIdentity = tlsIdentity,
                                         onSessionsChanged = { snapshot -> mainHandler.post {
-                                            if (hostState.value === createdRef.get()) sessions = snapshot
+                                            if (hostState.value === createdRef.get()) {
+                                                sessions = snapshot
+                                                pairingRefresh++
+                                            }
                                         } },
                                         onTransferChanged = { mainHandler.post { if (hostState.value === createdRef.get()) refreshStore() } },
                                         onStopped = { reason ->
@@ -300,6 +350,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
                                     created.isRunning && stoppedReason.get() == null
                                 if (canInstall) {
                                     hostState.value = created
+                                    preparedTlsIdentity = null
                                     sessions = created.sessions()
                                     refreshStore()
                                     if (!created.isRunning) {
@@ -342,11 +393,15 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(16.dp)) {
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
                 Text(
-                    "HTTP local sem criptografia: use apenas uma rede Wi‑Fi confiável. O servidor escuta somente no endereço IPv4 privado escolhido e limita os clientes à sub-rede correspondente quando o Android informa o prefixo. O encaminhamento de portas do roteador pode alterar esse limite; encerre a sessão após o uso.",
-                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer,
+                    "HTTPS/TLS local protege os dados em trânsito. O certificado muda a cada sessão; clientes ReiVex confirmam a impressão digital do QR antes de enviar o segredo. Um navegador só funciona se confiar legitimamente no certificado. Não ignore avisos; se não confiar, use um cliente ReiVex com pin.",
+                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
+            }
+
+            OutlinedButton(onClick = onConnectToPeer, modifier = Modifier.fillMaxWidth()) {
+                Text("Conectar a outro ReiVex")
             }
 
             SectionCard(title = "1 · Escolha a rede Wi‑Fi") {
@@ -370,6 +425,31 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
                 if (host == null) {
                     OutlinedButton(onClick = { refreshNetworks() }, modifier = Modifier.padding(top = 4.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Atualizar redes")
+                    }
+                }
+                if (host == null && selectedNetwork != null) {
+                    Text("Impressão digital SHA-256 do certificado TLS", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                    when {
+                        preparingTlsIdentity -> Text("Preparando identidade segura…")
+                        preparedTlsIdentity != null -> {
+                            SelectionContainerText(preparedTlsIdentity!!.fingerprint.chunked(4).joinToString(" "), monospace = true, size = 12)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = {
+                                    copyToClipboard(context, "Impressão digital TLS ReiVex", preparedTlsIdentity?.fingerprint)
+                                    message = "Impressão digital copiada por sua ação."
+                                }) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar impressão")
+                                }
+                                OutlinedButton(onClick = {
+                                    pendingCertificatePem = preparedTlsIdentity?.certificatePem
+                                    exportCertificate.launch("reivex-local-transfer.pem")
+                                }, enabled = preparedTlsIdentity != null) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Exportar PEM público")
+                                }
+                            }
+                            Text("Exporte antes de iniciar se o computador precisar do certificado. O listener permanece desligado durante a exportação e usará esta mesma identidade ao iniciar. O PEM contém somente a parte pública; outra rede ou endereço gera outra impressão digital.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        else -> Text("O certificado ainda não está pronto.")
                     }
                 }
             }
@@ -430,7 +510,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
             if (host == null) {
                 Button(
                     onClick = { showStartWarning = true },
-                    enabled = selectedNetwork != null && !isStarting && !preparingFolder,
+                    enabled = selectedNetwork != null && preparedTlsIdentity != null && !preparingTlsIdentity && !isStarting && !preparingFolder,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Default.Send, contentDescription = null)
@@ -439,23 +519,41 @@ internal fun LocalTransferScreen(onBack: () -> Unit) {
                 }
             } else {
                 SectionCard(title = "Sessão ativa nesta rede") {
-                    Text("Abra este endereço em outro celular ou computador conectado à mesma rede.")
+                    Text("Use o QR com um cliente ReiVex que valide a impressão digital por TLS. Um navegador só pode continuar quando o certificado já é confiável no sistema; nunca ignore avisos.")
                     SelectionContainerText(host.baseUrl, monospace = true)
-                    OutlinedButton(onClick = { copyToClipboard(context, "Endereço ReiVex", host.baseUrl); message = "Endereço copiado por sua ação." }) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar endereço")
+                    OutlinedButton(onClick = { copyToClipboard(context, "Link de pareamento ReiVex", host.pairingUrl); message = "Link seguro de pareamento copiado por sua ação." }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar link de pareamento")
                     }
-                    LocalPairingQr(value = host.baseUrl + "#pair=" + host.pairingCode, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                    Text("Código de pareamento", style = MaterialTheme.typography.titleSmall)
-                    SelectionContainerText(host.pairingCode, monospace = true, size = 24)
+                    LocalPairingQr(value = pairingUrl, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                    Text("Impressão digital SHA-256 do certificado", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainerText(host.fingerprint.chunked(4).joinToString(" "), monospace = true, size = 12)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = { copyToClipboard(context, "Código de pareamento", host.pairingCode); message = "Código copiado por sua ação." }) {
+                        OutlinedButton(onClick = { copyToClipboard(context, "Impressão digital do certificado ReiVex", host.fingerprint); message = "Impressão digital copiada por sua ação." }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar impressão")
+                        }
+                    }
+                    TextButton(onClick = { copyToClipboard(context, "Certificado público PEM ReiVex", host.certificatePem); message = "Certificado PEM público copiado por sua ação." }) { Text("Copiar PEM público") }
+                    Text("O certificado PEM contém somente a parte pública. Para obter um arquivo, exporte-o antes de iniciar a sessão; o cliente de desktop também pode conferir o pin visível sem instalar uma CA.", style = MaterialTheme.typography.bodySmall)
+                    Text("Código manual de pareamento", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainerText(pairingCode, monospace = true, size = 24)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = { copyToClipboard(context, "Código de pareamento", pairingCode); message = "Código copiado por sua ação." }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar código")
                         }
                         Button(onClick = { stopHost(); message = "Sessão local encerrada." }) {
                             Icon(Icons.Default.StopCircle, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Encerrar")
                         }
                     }
-                    Text("O código expira em 5 minutos. Cada pareamento recebe um token aleatório que expira após 45 minutos sem atividade; tokens não são salvos no histórico.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(onClick = { copyToClipboard(context, "Segredo de pareamento ReiVex", pairingToken); message = "Segredo de pareamento copiado por sua ação." }) { Text("Copiar segredo do QR") }
+                        TextButton(onClick = {
+                            if (host.rotatePairingCredentials()) {
+                                pairingRefresh++
+                                message = "QR e código renovados; os anteriores foram invalidados."
+                            }
+                        }) { Text("Renovar QR e código") }
+                    }
+                    Text("O segredo aleatório do QR e o código manual expiram em 5 minutos e são renovados após um pareamento. Cada sessão usa um token forte que expira após 45 minutos sem atividade; tokens não são salvos no histórico. Encerrar a sessão revoga os dispositivos e tíquetes ativos.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 SectionCard(title = "Dispositivos desta sessão") {
                     if (sessions.isEmpty()) Text("Nenhum dispositivo pareado.")

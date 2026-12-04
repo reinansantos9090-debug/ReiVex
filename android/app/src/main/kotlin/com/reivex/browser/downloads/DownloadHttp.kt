@@ -21,8 +21,11 @@ object DownloadHttp {
         preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
         retryHtmlWithSelfReferer: Boolean = false,
         allowMediaHttpDowngrade: Boolean = false,
-        redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false): HttpURLConnection {
+        redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
+        browserProfileBound: Boolean = false): HttpURLConnection {
         require(method in setOf("GET","HEAD"))
+        if(browserProfileBound && redirectCookieProvider==null)
+            throw DownloadSessionUnavailableException()
         val origin=URL(validateUrl(credentialOrigin).toASCIIString())
         var target=URL(validateUrl(url).toASCIIString())
         // A full-file initial range is common in download managers, but some
@@ -42,7 +45,8 @@ object DownloadHttp {
             connection.setRequestProperty("Accept-Encoding","identity")
             connection.setRequestProperty("User-Agent","ReiVex/Downloads")
             if(closeAfterResponse)connection.setRequestProperty("Connection","close")
-            applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty)
+            applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
+                browserProfileBound=browserProfileBound)
             // Navi's metadata discovery retries some HTML landing responses
             // with the original source as Referer. Only the original same
             // origin receives the full referer; never resend a signed query to
@@ -107,7 +111,10 @@ object DownloadHttp {
         throw IOException("Limite de tentativas HTTP excedido")
     }
     internal fun applySessionHeaders(origin: URL, target: URL, headers: Map<String,String>,
-        redirectCookieProvider: ((String)->String?)?, put: (String,String)->Unit) {
+        redirectCookieProvider: ((String)->String?)?, put: (String,String)->Unit,
+        browserProfileBound: Boolean = false) {
+        if(browserProfileBound && redirectCookieProvider==null)
+            throw DownloadSessionUnavailableException()
         // Preserve legitimate source-session request headers on the exact
         // origin only. Never override transport-managed HTTP fields or
         // forward authorization/cookies/custom headers after a redirect.
@@ -116,21 +123,25 @@ object DownloadHttp {
             val safeName=key.length in 1..64 && key.all {
                 it.isLetterOrDigit() || it=='-'
             }
-            if(safeName && value.length<=16384 && value.none {
+            // A profile provider applies CookieManager URL/path/Secure scoping
+            // independently for every request, including same-origin redirects.
+            if(safeName && !(k=="cookie" && browserProfileBound) &&
+                value.length<=16384 && value.none {
                 it=='\r'||it=='\n'
             } && k !in setOf("host","content-length","transfer-encoding",
                 "accept-encoding","range","if-range","connection","upgrade",
                 "proxy-authorization","proxy-connection","te","trailer"))
                 put(key,value)
         }
-        if(!sameOrigin(origin,target)) {
-            // Cookies are fetched *for this redirect target*, never
-            // forwarded from the original server. This matches Navi's
-            // per-domain CookieManager policy.
+        // Browser-bound items read cookies for every exact target URL from
+        // their stored profile. Legacy jobs preserve an explicit same-origin
+        // Cookie and consult the default store only for cross-origin redirects.
+        if(browserProfileBound || !sameOrigin(origin,target))
             redirectCookieProvider?.invoke(target.toString())
                 ?.takeIf {it.isNotBlank() && it.length<=16384 &&
                     it.none{c->c=='\r'||c=='\n'}}
                 ?.let{put("Cookie",it)}
+        if(!sameOrigin(origin,target)) {
             headers.entries.firstOrNull {it.key.equals("user-agent",true)}
                 ?.value?.takeIf {it.length<=1024 && it.none {c->c=='\r'||c=='\n'}}
                 ?.let {put("User-Agent",it)}

@@ -38,12 +38,12 @@
 <body>
 <main>
   <header><div class="eyebrow">ReiVex · Wi‑Fi local</div><h1>Entre dispositivos</h1><p>Conecte este navegador ao aparelho que iniciou a sessão.</p></header>
-  <section class="notice">Esta conexão usa HTTP na rede local e não criptografa os dados. Use somente uma rede Wi‑Fi confiável e pareie apenas um dispositivo que você reconhece.</section>
+  <section class="notice">A conexão usa HTTPS/TLS local e o ReiVex apresenta um certificado próprio para esta sessão. O navegador só pode continuar se o certificado já for confiável no sistema. Não ignore avisos de certificado; se o navegador não confiar nele, use um cliente ReiVex que confirme a impressão digital por QR.</section>
   <section id="pairPanel">
     <h2>Parear este dispositivo</h2>
-    <p>Digite o código mostrado no ReiVex. Ele expira em poucos minutos.</p>
+    <p>Use o segredo do QR ou o código curto mostrado no ReiVex. O segredo de pareamento é válido uma vez e expira em poucos minutos.</p>
     <label for="deviceName">Nome deste dispositivo</label><input id="deviceName" maxlength="48" autocomplete="off" placeholder="Ex.: notebook da sala">
-    <label for="pairCode">Código de pareamento</label><input id="pairCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+    <label for="pairCode">Segredo ou código de pareamento</label><input id="pairCode" autocomplete="one-time-code" maxlength="128" pattern="[A-Za-z0-9_-]{6,128}" placeholder="Leia o QR ou digite o código">
     <button id="pairButton">Conectar</button><div id="pairStatus" class="status" role="status"></div>
   </section>
   <div id="transferPanel" hidden>
@@ -70,11 +70,15 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
+  if (location.protocol !== 'https:') {
+    document.querySelector('main').textContent = 'Esta conexão exige HTTPS/TLS. O ReiVex não aceita HTTP como alternativa.';
+    return;
+  }
   const pairPanel = $('pairPanel');
   const transferPanel = $('transferPanel');
   let token = '';
   const hashCode = new URLSearchParams(location.hash.slice(1)).get('pair');
-  if (hashCode && /^[0-9]{6}$/.test(hashCode)) $('pairCode').value = hashCode;
+  if (hashCode && /^[A-Za-z0-9_-]{6,128}$/.test(hashCode)) $('pairCode').value = hashCode;
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
   async function api(path, options = {}) {
@@ -94,7 +98,7 @@
   $('pairButton').addEventListener('click', async () => {
     const code = $('pairCode').value.trim();
     const deviceName = $('deviceName').value.trim() || 'Navegador';
-    if (!/^[0-9]{6}$/.test(code)) { message('pairStatus', 'Informe os seis dígitos do código.'); return; }
+    if (!/^[A-Za-z0-9_-]{6,128}$/.test(code)) { message('pairStatus', 'Informe o código curto ou leia um segredo de pareamento válido.'); return; }
     $('pairButton').disabled = true;
     try {
       const response = await fetch('/api/pair', {

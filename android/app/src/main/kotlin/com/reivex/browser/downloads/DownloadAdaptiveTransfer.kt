@@ -15,8 +15,11 @@ internal class DownloadAdaptiveTransfer(
     private val store:DownloadStore
 ) {
     class Unsupported(message:String):IllegalArgumentException(message)
-    suspend fun receiveDash(id:String,url:String,target:DownloadTransferFile):Boolean {
-        val converted=DownloadMediaTranscoder.tryAdaptiveDash(context,url)
+    @androidx.media3.common.util.UnstableApi
+    suspend fun receiveDash(id:String,url:String,target:DownloadTransferFile,
+        requestHeaders:Map<String,String>,cookieProvider:DownloadCookieProvider,browserProfileBound:Boolean):Boolean {
+        val source = ProfileBoundMediaDataSource.factory(url, requestHeaders, cookieProvider, browserProfileBound)
+        val converted=DownloadMediaTranscoder.tryAdaptiveDash(context,url,source)
             ?: throw Unsupported("Esta fonte DASH não pôde ser convertida em MP4 neste aparelho. Escolha outra qualidade compatível.")
         try {
             if(store.get(id)?.state!="DOWNLOADING")return false

@@ -9,6 +9,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import com.reivex.browser.profiles.BrowserProfileRepository
+import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
+import com.reivex.browser.profiles.isProfileId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -65,6 +68,21 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
+internal data class DownloadSessionBinding(val workspaceId:String,val browserProfileBound:Boolean)
+
+/** Parse one already-decrypted request secret without silently downgrading a damaged binding. */
+internal fun downloadSessionBinding(payload:JSONObject):DownloadSessionBinding {
+    val bound=payload.optBoolean("browserProfileBound",false)
+    val raw=payload.optString("workspaceId")
+    val workspace=when {
+        raw==DEFAULT_BROWSER_PROFILE_ID -> DEFAULT_BROWSER_PROFILE_ID
+        bound && isProfileId(raw) -> raw
+        !bound && raw.isBlank() -> DEFAULT_BROWSER_PROFILE_ID // old queue entries
+        else -> throw DownloadSessionUnavailableException()
+    }
+    return DownloadSessionBinding(workspace,bound)
+}
+
 private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
     row.optString("state"), row.optLong("nextAttempt"), row.optInt("lastHttpStatus"),
     row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
@@ -80,7 +98,9 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
 )
 
 /** Queue records live in ReiVex's private download database. */
-class DownloadStore(context: Context) {
+class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
+    constructor(context: Context) : this(context, DownloadSecrets)
+
     private val context = context.applicationContext
     private val db = ReiVexDownloadsDatabase(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
@@ -133,8 +153,12 @@ class DownloadStore(context: Context) {
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
-        preserveExisting: Boolean = false, initialPaused: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
+        preserveExisting: Boolean = false, initialPaused: Boolean = false,
+        sessionWorkspaceId: String? = null): DownloadItem = withContext(Dispatchers.IO) {
         ready()
+        val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
+        val browserProfileBound = sessionWorkspaceId != null
+        validateDownloadWorkspace(context, workspaceId, browserProfileBound)
         DownloadHttp.validateUrl(url)
         require(url.length<=16384) { "O link é longo demais" }
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
@@ -150,11 +174,13 @@ class DownloadStore(context: Context) {
             smartDistinctFilename(name, detectedSize, names)
         } else name
         val id = UUID.randomUUID().toString()
-        val payload = JSONObject().put("url", url).put("headers", JSONObject(headers))
-        val signature = digest(url.toByteArray())
+        val storedHeaders = downloadHeadersForStorage(headers, browserProfileBound)
+        val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
+            .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        val signature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val data = JSONObject().put("id", id).put("name", effectiveName).put("state", if (initialPaused) "PAUSED" else "QUEUED").put("bytes", 0)
             .put("total", -1).put("generation", 0).put("destination", destination).put("expectedHash", hash)
-            .put("hashType", hashType).put("secret", DownloadSecrets.encrypt(payload.toString())).put("signature", signature)
+            .put("hashType", hashType).put("secret", secretCodec.encrypt(payload.toString())).put("signature", signature)
             .put("created", System.currentTimeMillis()).put("automaticName",automaticName && effectiveName == name)
             .put("hls",hlsHint)
             // Domain-only diagnostics. The URL path, query and tokens stay
@@ -205,7 +231,7 @@ class DownloadStore(context: Context) {
                     }
                     if (it.optString("state") in setOf("WAITING","PAUSED")) {
                         val deadline = serverRetryDeadline(it)
-                        it.put("secret",DownloadSecrets.encrypt(payload.toString()))
+                        it.put("secret",secretCodec.encrypt(payload.toString()))
                         if (deadline <= System.currentTimeMillis()) {
                             it.put("state","QUEUED").put("nextAttempt",0)
                                 .put("attempts",0).put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
@@ -219,14 +245,18 @@ class DownloadStore(context: Context) {
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
-    internal fun existingForUrl(url: String): DownloadItem? {
-        val signature = digest(url.toByteArray())
+    internal fun existingForUrl(
+        url: String,
+        sessionWorkspaceId: String = DEFAULT_BROWSER_PROFILE_ID,
+        browserProfileBound: Boolean = false,
+    ): DownloadItem? {
+        val signature = downloadSourceSignature(url, sessionWorkspaceId, browserProfileBound)
         val id = db.read { findExistingDownloadId(it, signature) } ?: return null
         return get(id)
     }
     fun profile(url: String): JSONObject = db.read { c ->
         c.rawQuery("SELECT secret FROM native_download_profiles WHERE id=?",arrayOf(digest(url.trim().toByteArray()))).use {
-            if(it.moveToFirst()) JSONObject(DownloadSecrets.decrypt(it.getString(0))) else JSONObject()
+            if(it.moveToFirst()) JSONObject(secretCodec.decrypt(it.getString(0))) else JSONObject()
         }
     }
     fun saveProfile(url: String,data: JSONObject) {
@@ -236,10 +266,13 @@ class DownloadStore(context: Context) {
         val size=when(data.optString("hashType","SHA-256")) { "MD5"->32; "SHA-1"->40; else->64 }
         require(hash.isBlank() || hash.matches(Regex("[0-9a-f]{$size}"))) { "Hash de referência inválido" }
         db.transaction { c -> c.insertWithOnConflict("native_download_profiles",null,ContentValues().apply {
-            put("id",digest(url.trim().toByteArray())); put("secret",DownloadSecrets.encrypt(data.toString()))
+            put("id",digest(url.trim().toByteArray())); put("secret",secretCodec.encrypt(data.toString()))
         },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) }
     }
-    fun secret(item: DownloadItem): JSONObject = JSONObject(DownloadSecrets.decrypt(item.json.getString("secret")))
+    fun secret(item: DownloadItem): JSONObject = JSONObject(secretCodec.decrypt(item.json.getString("secret")))
+    internal fun sessionBinding(item:DownloadItem):DownloadSessionBinding = downloadSessionBinding(secret(item))
+    fun sessionWorkspaceId(item: DownloadItem): String = sessionBinding(item).workspaceId
+    fun browserProfileBound(item: DownloadItem): Boolean = sessionBinding(item).browserProfileBound
     fun complete(id: String, output: Uri, finalBytes: Long = -1L) {
         db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
@@ -341,7 +374,11 @@ class DownloadStore(context: Context) {
             }
         }
     }
-    fun updateSource(id: String,url: String,headers: Map<String,String>,hash: String,hashType: String,destination: String, newHlsHint: Boolean = false, selectedTask: DownloadItem? = null) {
+    fun updateSource(
+        id: String, url: String, headers: Map<String,String>, hash: String, hashType: String, destination: String,
+        newHlsHint: Boolean = false, selectedTask: DownloadItem? = null,
+        sessionWorkspaceId: String? = null,
+    ) {
         DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
@@ -350,8 +387,22 @@ class DownloadStore(context: Context) {
         val length=when(hashType) { "MD5"->32; "SHA-1"->40; else->64 }
         require(normalized.isBlank() || normalized.matches(Regex("[0-9a-f]{$length}"))) { "Hash inválido" }
         require(url.length<=16384 && headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Link ou cabeçalho inválido" }
-        val previousUrl=runCatching { secret(item).getString("url") }.getOrNull()
-        val encrypted=DownloadSecrets.encrypt(JSONObject().put("url",url).put("headers",JSONObject(headers)).toString())
+        val previousPayload = secret(item)
+        val previousUrl = previousPayload.optString("url").takeIf { it.isNotBlank() }
+        val previousBinding = downloadSessionBinding(previousPayload)
+        val previousWorkspaceId = previousBinding.workspaceId
+        val previousProfileBound = previousBinding.browserProfileBound
+        val workspaceId = sessionWorkspaceId ?: previousWorkspaceId
+        val browserProfileBound = sessionWorkspaceId != null || previousProfileBound
+        if (sessionWorkspaceId != null && sessionWorkspaceId != previousWorkspaceId)
+            throw DownloadProfileMismatchException()
+        validateDownloadWorkspace(context, workspaceId, browserProfileBound)
+        val sourceChanged = previousUrl != url || previousWorkspaceId != workspaceId ||
+            previousProfileBound != browserProfileBound
+        val newSignature = downloadSourceSignature(url, workspaceId, browserProfileBound)
+        val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
+        val encrypted=secretCodec.encrypt(JSONObject().put("url",url).put("headers",JSONObject(storedHeaders))
+            .put("workspaceId",workspaceId).put("browserProfileBound",browserProfileBound).toString())
         var previousOutput=""
         var previousTransfer=""
         var destinationChanged=false
@@ -368,7 +419,7 @@ class DownloadStore(context: Context) {
                 it.put("destination",destination).put("output","").remove("transferUri")
                 it.put("restart",true).put("bytes",0).put("total",-1)
             }
-            if(previousUrl!=url) {
+            if(sourceChanged) {
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as
@@ -377,7 +428,7 @@ class DownloadStore(context: Context) {
             }
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
-            it.put("secret",encrypted).put("signature",digest(url.toByteArray())).put("expectedHash",normalized)
+            it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)
                 .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
                 .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
             if (deadline == 0L) it.put("lastHttpStatus",-1)
@@ -409,8 +460,31 @@ class DownloadStore(context: Context) {
     }
 }
 
+internal fun downloadSourceSignature(url: String, workspaceId: String, browserProfileBound: Boolean): String =
+    if (workspaceId == DEFAULT_BROWSER_PROFILE_ID && !browserProfileBound)
+        DownloadStore.digest(url.toByteArray())
+    else DownloadStore.digest((url + "\u0000" + workspaceId).toByteArray())
+
+/** Browser cookies are resolved from the encrypted profile reference per URL. */
+internal fun downloadHeadersForStorage(
+    headers: Map<String, String>,
+    browserProfileBound: Boolean,
+): Map<String, String> = if (!browserProfileBound) headers.toMap()
+    else headers.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+
+private fun validateDownloadWorkspace(context: Context, workspaceId: String, browserProfileBound: Boolean) {
+    if (workspaceId == DEFAULT_BROWSER_PROFILE_ID) return
+    if (!browserProfileBound || !isProfileId(workspaceId) || BrowserProfileRepository(context).profile(workspaceId) == null)
+        throw DownloadSessionUnavailableException()
+}
+
+internal interface DownloadSecretCodec {
+    fun encrypt(text: String): String
+    fun decrypt(text: String): String
+}
+
 /** Credential-bearing URLs and headers never appear in logs, WorkData or plaintext preferences. */
-internal object DownloadSecrets {
+internal object DownloadSecrets : DownloadSecretCodec {
     @Synchronized private fun key(): SecretKey {
         val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val currentAlias = "reivex.downloads"
@@ -420,11 +494,11 @@ internal object DownloadSecrets {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    fun encrypt(text: String): String {
+    override fun encrypt(text: String): String {
         val cipher=Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE,key())
         return Base64.encodeToString(cipher.iv+cipher.doFinal(text.toByteArray(Charsets.UTF_8)),Base64.NO_WRAP)
     }
-    fun decrypt(text: String): String {
+    override fun decrypt(text: String): String {
         val bytes=Base64.decode(text,Base64.NO_WRAP)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
         return String(cipher.doFinal(bytes.copyOfRange(12,bytes.size)),Charsets.UTF_8)

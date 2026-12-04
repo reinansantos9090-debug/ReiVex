@@ -32,5 +32,6 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.MORE, shellParentRoute(Destination.SCHEDULED, Destination.MORE))
         assertEquals(Destination.MORE, shellParentRoute(Destination.DEVICES, Destination.MORE))
         assertEquals(Destination.MORE, shellParentRoute(Destination.DEVICES))
+        assertEquals(Destination.DEVICES, shellParentRoute(Destination.DEVICE_PEER, Destination.DEVICES))
     }
 }

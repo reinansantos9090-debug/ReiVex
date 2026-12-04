@@ -1,7 +1,7 @@
 package com.reivex.browser.profiles
 
-/** Downloads still resolve redirect cookies through the process-default manager. */
+/** Browser downloads are available only when their persistent WebView profile is available. */
 internal object BrowserProfileDownloadPolicy {
-    fun forwardingEnabled(workspaceKey: String): Boolean =
-        workspaceKey == DEFAULT_BROWSER_PROFILE_ID
+    fun forwardingEnabled(workspaceKey: String, profileAvailable: Boolean = true): Boolean =
+        profileAvailable && (workspaceKey == DEFAULT_BROWSER_PROFILE_ID || isProfileId(workspaceKey))
 }

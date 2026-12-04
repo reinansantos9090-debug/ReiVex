@@ -73,6 +73,7 @@ import java.util.concurrent.ConcurrentHashMap
 private data class BrowserDownloadOffer(
     val url: String,
     val headers: Map<String,String>,
+    val workspaceId: String,
     val title: String,
     val filename: String,
     val capture: PlayerMediaCandidate?,
@@ -549,7 +550,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
-        val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId)
+        val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)
         var candidateRefreshJob by remember { mutableStateOf<Job?>(null) }
         var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
@@ -623,12 +624,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val provided=mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
                         if(provided.keys.none {it.equals("Referer",true)})provided["Referer"]=source.page
                         web?.settings?.userAgentString?.let {provided["User-Agent"]=it}
-                        val headers=DownloadSessionHeaders.resolve(applicationContext,source.url,provided)
+                        val cookieProvider=DownloadSessionHeaders.cookieProvider(
+                            applicationContext,activeProfileId,browserProfileBound=true,
+                        )
+                        val headers=DownloadSessionHeaders.resolve(applicationContext,source.url,provided,
+                            cookieProvider,browserProfileBound=true)
                         val variants=hlsProbeSlots.withPermit {
                             if (generation != discoveryGeneration || !sourceOptions.contains(source))
                                 emptyList()
                             else withTimeoutOrNull(8_000) {
-                                BrowserHlsDiscovery.inspect(source,headers)
+                                BrowserHlsDiscovery.inspect(source,headers,cookieProvider,browserProfileBound=true)
                             }.orEmpty()
                         }
                         if(generation==discoveryGeneration && sourceOptions.contains(source)) {
@@ -1075,8 +1080,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val provided = mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
                         if (provided.keys.none { it.equals("Referer", true) }) provided["Referer"] = source.page
                         provided["User-Agent"] = browser.settings.userAgentString
-                        val headers = DownloadSessionHeaders.resolve(applicationContext, source.url, provided)
-                        withTimeoutOrNull(8000) { BrowserHlsDiscovery.inspect(source, headers) }
+                        val cookieProvider=DownloadSessionHeaders.cookieProvider(
+                            applicationContext,activeProfileId,browserProfileBound=true,
+                        )
+                        val headers = DownloadSessionHeaders.resolve(applicationContext, source.url, provided,
+                            cookieProvider,browserProfileBound=true)
+                        withTimeoutOrNull(8000) { BrowserHlsDiscovery.inspect(source, headers,
+                            cookieProvider,browserProfileBound=true) }
                             .orEmpty().firstOrNull { it.quality == source.quality }
                     }
                     if (!current() || pendingOffer != null) return@launch
@@ -1536,7 +1546,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
                 )
                 if (!browserDownloadsEnabled && !tab.home) Text(
-                    "Downloads e captura de mídia estão desativados neste perfil.",
+                    "Downloads indisponíveis: a sessão deste perfil não pôde ser aberta.",
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1626,7 +1636,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                     listError=false
                     try {
                         eligibleTasks=withContext(Dispatchers.IO) {
-                            downloadStore.all().filter { BrowserLinkRenewalPolicy.canReplace(it.state) }
+                            downloadStore.all().filter { task ->
+                                BrowserLinkRenewalPolicy.canReplace(task.state) &&
+                                    (runCatching { downloadStore.sessionBinding(task) }.getOrNull()
+                                        ?.let { binding -> binding.workspaceId == offer.workspaceId &&
+                                            (offer.workspaceId == DEFAULT_BROWSER_PROFILE_ID || binding.browserProfileBound) } == true)
+                            }
                                 .sortedByDescending { it.name.equals(offer.filename,true) }
                         }
                     } catch(c: CancellationException) { throw c }
@@ -1664,6 +1679,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 initialHeaders=offer.headers,
                 initialTitle=offer.title,
                 initialName=offer.filename,
+                sessionWorkspaceId=offer.workspaceId,
                 editing=replacementChoice,
                 replaceWithInitialSource=replacementChoice!=null,
                 onChooseExisting=if(replacementChoice!=null) null else ({ choosingReplacement=true }),
@@ -1687,9 +1703,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         },
                                         hlsHint=offer.hlsHint && url==offer.url,
                                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
+                                        sessionWorkspaceId=offer.workspaceId,
                                     )
                                     else downloadStore.updateSource(task.id,url,headers,hash,hashType,destination,
-                                        newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task)
+                                        newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task,
+                                        sessionWorkspaceId=offer.workspaceId)
                                     DownloadSnapshots.refresh(applicationContext)
                                 }
                                 DownloadScheduling.schedule(applicationContext)
@@ -1813,27 +1831,34 @@ class DownloadBrowserActivity: ComponentActivity() {
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,
         providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false) {
-        if (!BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId)) {
+        if (!BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)) {
             Toast.makeText(this,
-                "Downloads não recebem captura ou credenciais de perfis nomeados. Troque para o perfil padrão para baixar.",
+                "A sessão deste perfil não está disponível. Feche e reabra o navegador no mesmo perfil para proteger o download.",
                 Toast.LENGTH_LONG).show()
             return
         }
         if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) return
-        CookieManager.getInstance().flush()
+        try {
+            DownloadSessionHeaders.flush(applicationContext, activeProfileId)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Não foi possível preparar a sessão deste perfil para baixar.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
         val headers=Bundle().apply {
-            CookieManager.getInstance().getCookie(url)?.let {putString("Cookie",it)}
             if(!agent.isNullOrBlank())putString("User-Agent",agent)
             if(page.isNotBlank())putString("Referer",page)
             // Only use headers actually observed for this exact URL, never those of another CDN.
             mediaRequests[mediaRequestKey(url)]?.takeIf {android.os.SystemClock.elapsedRealtime()-it.first<120000}?.second?.forEach { (key,value) ->
-                val canonical=when(key.lowercase()) {"origin"->"Origin";"referer"->"Referer";"user-agent"->"User-Agent";"authorization"->"Authorization";"cookie"->"Cookie";else->key}
+                if(key.equals("Cookie",true))return@forEach
+                val canonical=when(key.lowercase()) {"origin"->"Origin";"referer"->"Referer";"user-agent"->"User-Agent";"authorization"->"Authorization";else->key}
                 putString(canonical,value)
             }
             val sameSource=runCatching {
                 DownloadHttp.sameOrigin(java.net.URL(tabs.firstOrNull {it.id==activeTabId}?.initialUrl.orEmpty()),java.net.URL(url))
             }.getOrDefault(false)
             if(sameSource)tabs.firstOrNull {it.id==activeTabId}?.headers.orEmpty().forEach {(key,value)->
+                if(key.equals("Cookie",true))return@forEach
                 // Observed WebView request headers take precedence for their
                 // exact resource; Nuvio's headers fill missing values.
                 if(!keySet().any{it.equals(key,true)})putString(key,value)
@@ -1856,7 +1881,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         offerError=""
         pendingOffer=BrowserDownloadOffer(
             url=url,headers=headers.keySet().associateWith {headers.getString(it).orEmpty()},
-            title=pageTitle.ifBlank { title },filename=filename,capture=capture,
+            workspaceId=activeProfileId,title=pageTitle.ifBlank { title },filename=filename,capture=capture,
             hlsHint=mime?.contains("mpegurl",ignoreCase=true)==true,
             browserLength=browserLength?.takeIf{
                 val extension=url.substringBefore('?').lowercase()
