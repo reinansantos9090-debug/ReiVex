@@ -1,0 +1,20 @@
+# Auditoria de bibliotecas de download
+
+Base do ReiVex: [221fc7e](https://github.com/reinansantos9090-debug/ReiVex/tree/221fc7e84779e29234fd4cc9804b101798ad147c). A comparação abaixo considera os manifests e usos relevantes das dependências, não apenas o README ou a semelhança entre nomes.
+
+| Projeto e fontes fixadas | Dependências relevantes | Decisão no ReiVex |
+| --- | --- | --- |
+| Maglev [JavaScript](https://github.com/Kaos599/Maglev/blob/6a34bc265c43768fd803dbaa2294092855e12189/package.json) · [Rust](https://github.com/Kaos599/Maglev/blob/6a34bc265c43768fd803dbaa2294092855e12189/native/maglev-core/Cargo.toml) | `reqwest`/Rustls para HTTP, `librqbit` + Tokio para torrent, roxmltree para DASH, RustCrypto para AES-CBC, LAME para MP3, React Native/Expo, react-native-webview e FlashList. | Manter OkHttp/HttpURLConnection, FrostWire jlibtorrent, XML/cripto nativos, FFmpeg/Media3 e Compose/WebView. Um segundo runtime ou motor nativo não prova mais velocidade; codificação MP3 dedicada exigiria um escopo próprio. |
+| Download Navi [Gradle](https://github.com/TachibanaGeneralLaboratories/download-navi/blob/10c7f9e5b306f66b122782e4878446d0ff2ac9b9/app/build.gradle) · [uso em arquivos](https://github.com/TachibanaGeneralLaboratories/download-navi/blob/10c7f9e5b306f66b122782e4878446d0ff2ac9b9/app/src/main/java/com/tachibana/downloader/core/archive/ArchiveExtractor.java) | Commons Compress 1.23.0 e XZ 1.9 para manipular compactados; Room/RxJava/RecyclerView, WorkManager, ACRA e detector de charset. | Commons Compress 1.28.0 direto do Apache, com código próprio para prévia de ZIP por URI, sem copiar o extrator GPL nem sua versão antiga. Não adicionar XZ/extração, telemetria, outra camada de persistência ou reatividade. |
+| Gopeed [go.mod](https://github.com/GopeedLab/gopeed/blob/6ed7780c372ad215226010a96fae74045df5cc5d/go.mod) | mholt/archives, bodgit/sevenzip, anacrolix/torrent, imroc/req/v3, dnscache, Goja/Wazero, bbolt e integração de mídia. | A tarefa de lidar com arquivos compactados é útil; as bibliotecas Go exigiriam outro runtime/JNI. Não adotar extensões executáveis, armazenamento duplicado, IA, DNS cache próprio nem HTTP alternativo por semelhança. |
+| AB Download Manager [catálogo Gradle](https://github.com/amir1376/ab-download-manager/blob/f96b168721dd82ab1163df7d8f7ac219fe0e2200/gradle/libs.versions.toml) e [motor](https://github.com/amir1376/ab-download-manager/tree/f96b168721dd82ab1163df7d8f7ac219fe0e2200/downloader) | OkHttp, OkHttp DoH, Ktor, Koin, JNA e logging próprios do aplicativo. | OkHttp já existe. Não injetar DNS próprio sem estudar o efeito em DNS privado do Android/VPN, nem incluir Ktor, Koin ou JNA só para portar arquitetura. |
+
+O [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/) usa Apache-2.0. A [versão 1.28.0](https://commons.apache.org/proper/commons-compress/dependency-info.html) é fixada e traz Commons IO, Lang e Codec. Os quatro avisos e licenças são empacotados, sem binários nativos novos.
+
+## O que muda no app
+
+Em um download concluído ou em **Arquivos**, abra ⋮ → **Ver conteúdo do arquivo**. A prévia mostra nomes, pastas, tamanhos declarados e se um item está criptografado. Ela não solicita senha, não abre nem extrai membros. ZIP, APK, JAR, EPUB, CBZ e AAB podem usar esse índice. ZIP64, volumes separados e formatos não ZIP não entram nesta entrega.
+
+A prévia requer Android 8+ e um descritor de arquivo local que permita pular para o índice. A leitura é iniciada só pelo usuário, fora da interface principal e sem rede nem nova permissão. Limites: 1.500 entradas, diretório central de 2 MiB e janela de busca final de até 64 KiB + 22 bytes. O parser recebe uma cópia limitada apenas do índice, nunca os dados dos membros nem os nomes como destinos de escrita. Um índice válido não verifica a integridade do conteúdo compactado.
+
+Verificação física no Galaxy A15: testar a prévia de um ZIP/CBZ na lista de Downloads e em Arquivos, nos destinos padrão e selecionado pelo Android. Conferir nomes longos / rolagem e o retorno ao menu após fechar a prévia.
