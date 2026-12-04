@@ -30,6 +30,7 @@ class DownloadEngine(private val context: Context) {
                 store.mutate(item.id) { it.put("state","QUEUED") }
             }
             val started=android.os.SystemClock.elapsedRealtime()
+            var waitingForRequirement=false
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
                 val preferences=ReiVexPreferences(context)
@@ -40,12 +41,27 @@ class DownloadEngine(private val context: Context) {
                     val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
                     val wifiOnly=preferences.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY,"false")=="true"
-                    val network = if (unmeteredOnly || wifiOnly) context.getSystemService(android.net.ConnectivityManager::class.java)
+                    val pauseOnLowBattery=preferences.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY,"false")=="true"
+                    val requireVpn=preferences.getPreference(DOWNLOAD_REQUIRE_VPN,"false")=="true"
+                    val network = if (unmeteredOnly || wifiOnly || requireVpn) context.getSystemService(android.net.ConnectivityManager::class.java)
                         ?.let { it.getNetworkCapabilities(it.activeNetwork) } else null
                     val unmetered=network?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true
                     val wifi=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true
-                    val charging=chargingOnly && context.getSystemService(android.os.BatteryManager::class.java)?.isCharging==true
-                    val blocked=blockedDownloadRequirement(unmeteredOnly,unmetered,chargingOnly,charging,wifiOnly,wifi)
+                    val vpnActive=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true
+                    val batteryManager = if (chargingOnly || pauseOnLowBattery)
+                        context.getSystemService(android.os.BatteryManager::class.java) else null
+                    val charging=batteryManager?.isCharging==true
+                    val batteryPercent = if (pauseOnLowBattery && !charging) runCatching {
+                        batteryManager?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                            ?.takeIf { it in 0..100 }
+                    }.getOrNull() else null
+                    val blocked=blockedDownloadRequirement(
+                        unmeteredOnly=unmeteredOnly, unmetered=unmetered,
+                        chargingOnly=chargingOnly, charging=charging,
+                        wifiOnly=wifiOnly, wifi=wifi,
+                        pauseOnLowBattery=pauseOnLowBattery, batteryPercent=batteryPercent,
+                        requireVpn=requireVpn, vpnActive=vpnActive,
+                    )
                     if(blocked!=null) {
                         val hadActive=active.isNotEmpty()
                         active.values.forEach {it.cancel()};active.values.joinAll();active.clear()
@@ -53,11 +69,11 @@ class DownloadEngine(private val context: Context) {
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
                         if(current.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
-                        // Job constraints already track network cost and charging. For the Wi-Fi
-                        // transport gate, release the worker and let its durable backoff retry.
+                        // Release the worker rather than polling while any opt-in transfer
+                        // requirement is unmet. Durable scheduling retries when conditions change.
                         onProgress(blocked.message)
-                        if (blocked == DownloadRequirement.WIFI) break
-                        delay(1000); continue
+                        waitingForRequirement=true
+                        break
                     }
                     val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
                     val queueTime = System.currentTimeMillis()
@@ -78,7 +94,7 @@ class DownloadEngine(private val context: Context) {
                 active.values.forEach { it.cancel() }
                 active.values.joinAll()
             }
-            store.all().any { it.state in DownloadState.pending &&
+            waitingForRequirement || store.all().any { it.state in DownloadState.pending &&
                 it.json.optLong("earliestStart") <= System.currentTimeMillis() }
         } finally { try {DownloadSnapshots.refresh(context);runCatching {DownloadScheduling.publish(context)}} finally {guards.close();runner.unlock()} }
     }

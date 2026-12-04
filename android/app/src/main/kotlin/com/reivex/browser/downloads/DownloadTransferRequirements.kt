@@ -3,21 +3,42 @@ package com.reivex.browser.downloads
 internal const val DOWNLOAD_WIFI_TRANSPORT_ONLY = "downloads.wifi_transport_only"
 
 internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
+internal const val DOWNLOAD_PAUSE_LOW_BATTERY = "downloads.pause_low_battery"
+internal const val DOWNLOAD_REQUIRE_VPN = "downloads.require_vpn"
+internal const val DOWNLOAD_LOW_BATTERY_PERCENT = 20
 
 internal enum class DownloadRequirement(val message: String) {
     WIFI("Aguardando conexão Wi-Fi"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
+    LOW_BATTERY("Aguardando bateria acima de 20%"),
+    VPN("Aguardando uma VPN ativa"),
 }
 
-/** Both preferences are opt-in and do not infer a connection type from network cost. */
+/** Transfer constraints are opt-in; network cost, battery and VPN state stay distinct. */
 internal fun blockedDownloadRequirement(
-    unmeteredOnly: Boolean, unmetered: Boolean, chargingOnly: Boolean, charging: Boolean,
-    wifiOnly: Boolean = false, wifi: Boolean = false,
+    unmeteredOnly: Boolean,
+    unmetered: Boolean,
+    chargingOnly: Boolean,
+    charging: Boolean,
+    // Keep Wi-Fi in the fifth and sixth positions for existing callers.
+    wifiOnly: Boolean = false,
+    wifi: Boolean = false,
+    pauseOnLowBattery: Boolean = false,
+    batteryPercent: Int? = null,
+    requireVpn: Boolean = false,
+    vpnActive: Boolean = false,
 ): DownloadRequirement? = when {
     wifiOnly && !wifi -> DownloadRequirement.WIFI
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
+    // Unknown battery state fails closed when explicitly requested. Charging
+    // is an exception so an unavailable percentage cannot strand a plugged-in device.
+    pauseOnLowBattery && !charging && (batteryPercent == null || batteryPercent < DOWNLOAD_LOW_BATTERY_PERCENT) ->
+        DownloadRequirement.LOW_BATTERY
+    // This verifies Android's active network transport only; it cannot establish
+    // that a split-tunnel VPN routes this particular app through its tunnel.
+    requireVpn && !vpnActive -> DownloadRequirement.VPN
     else -> null
 }
 

@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TorrentInputPolicyTest {
+    @Test fun descriptorRevisionBindsReviewToTheExactFileBytes() {
+        val original = "descriptor-with-first-tracker".toByteArray()
+        val changed = original.clone().apply { this[lastIndex] = 0 }
+        org.junit.Assert.assertEquals(torrentDescriptorRevision(original), torrentDescriptorRevision(original.clone()))
+        org.junit.Assert.assertNotEquals(torrentDescriptorRevision(original), torrentDescriptorRevision(changed))
+    }
+
     @Test fun recognizesCanonicalMagnetIdsWithoutRewritingTrackerArguments() {
         val hash="0123456789abcdef0123456789abcdef01234567"
         val signed="magnet:?xt=urn%3Abtih%3A${hash.uppercase().replace('I','i')}&tr=https%3A%2F%2Ftracker.invalid%2Fannounce%3Ftoken%3Da%252Bb"
@@ -38,6 +45,20 @@ class TorrentInputPolicyTest {
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("Dir",1),TorrentMember("Dir/A",1))))
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("linked",1,symbolicLink=true))))
         assertFalse(torrentFilePlanIsSafe(listOf(TorrentMember("overflow",Long.MAX_VALUE))))
+    }
+
+    @Test fun fileSelectionKeepsNativeIndicesAndRequiresAtLeastOneSafeFile() {
+        val files = listOf(
+            TorrentMember("folder/video.mp4", 100, index = 2),
+            TorrentMember("folder/subtitle.srt", 10, index = 4),
+        )
+        assertEquals(files, selectTorrentMembers(files, null)) // existing all-files behavior
+        assertEquals(listOf(files[1]), selectTorrentMembers(files, setOf(4)))
+        assertThrows(IllegalArgumentException::class.java) { selectTorrentMembers(files, emptySet()) }
+        assertThrows(IllegalArgumentException::class.java) { selectTorrentMembers(files, setOf(3)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectTorrentMembers(listOf(TorrentMember("empty", 0, index = 0)), setOf(0))
+        }
     }
 
     @Test fun retainsOnlyAliasesDeclaredByTheMagnet() {

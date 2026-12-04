@@ -6,6 +6,7 @@ import com.frostwire.jlibtorrent.SessionParams
 import com.frostwire.jlibtorrent.AnnounceEntry
 import com.frostwire.jlibtorrent.TorrentFlags
 import com.frostwire.jlibtorrent.TorrentHandle
+import com.frostwire.jlibtorrent.Priority
 import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
@@ -21,6 +22,12 @@ import java.io.IOException
 internal data class TorrentProgress(val done:Long, val total:Long, val rate:Int)
 internal data class TorrentSeedProgress(val bytes: Long, val millis: Long, val rate: Int)
 internal data class TorrentPayload(val title:String, val files:List<TorrentMember>)
+internal data class TorrentManifest(
+    val title: String,
+    val files: List<TorrentMember>,
+    val identities: Set<TorrentIdentity>,
+    val descriptorRevision: String,
+)
 
 internal object TorrentNativeRunner {
     /** Parse the bounded descriptor locally, without creating a session. */
@@ -34,12 +41,24 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /** Read safe file metadata locally so the user can choose files before any peer connection starts. */
+    fun descriptorManifest(bytes: ByteArray): TorrentManifest {
+        val info = readTorrentInfo(bytes)
+        try {
+            return TorrentManifest(info.name().trim().take(120).ifBlank { "Torrent" }, validatedFiles(info),
+                torrentIdentities(info), torrentDescriptorRevision(bytes))
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,
         staging: File,
         metadataCache: File,
         options: TorrentOptions,
+        selectedFiles: Set<Int>? = null,
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         pool: TorrentSessionPool = TorrentSessionPool(),
@@ -60,7 +79,8 @@ internal object TorrentNativeRunner {
             } else {
                 readTorrentInfo((if (magnet == null) source else metadataCache).readBytes())
             }
-            val exported = validatedFiles(info)
+            val allFiles = validatedFiles(info)
+            val exported = selectTorrentMembers(allFiles, selectedFiles)
             val identities = torrentIdentities(info)
             if (magnet != null && !identities.containsAll(magnet.identities))
                 throw IOException("O identificador do torrent não confere.")
@@ -81,6 +101,15 @@ internal object TorrentNativeRunner {
                     flags(if (seed != null) initial.or_(TorrentFlags.UPLOAD_MODE) else initial)
                 }
                 addHandle(session, params).also { added = it }
+            }
+            if (selectedFiles != null) {
+                // Skip unselected files before resume. Pieces shared with a selected file can still be fetched,
+                // but unselected files are never included in the returned/exported manifest.
+                val selected = allFiles.asSequence().map { it.index }.filter { it in selectedFiles }.toHashSet()
+                val priorities = Array(info.numFiles()) { index ->
+                    if (index in selected) Priority.NORMAL else Priority.IGNORE
+                }
+                job.prioritizeFiles(priorities)
             }
             if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
             else {
@@ -165,7 +194,7 @@ internal object TorrentNativeRunner {
             val flags = storage.fileFlags(i)
             // Virtual v2 padding is never written to disk.
             if (flags.and_(file_storage.flag_pad_file).nonZero()) null
-            else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero())
+            else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero(), i)
         }
         require(torrentFilePlanIsSafe(files)) { "Arquivos do torrent inválidos." }
         return files

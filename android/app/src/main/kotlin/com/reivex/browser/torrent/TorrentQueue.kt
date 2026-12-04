@@ -37,7 +37,9 @@ internal enum class TorrentPhase { QUEUED, DOWNLOADING, PAUSED, READY, SAVED, ER
 internal data class TorrentJob(val id:String, val title:String, val phase:TorrentPhase, val downloaded:Long=0L,
     val total:Long=0L, val rate:Int=0, val error:String="", val identities: Set<TorrentIdentity> = emptySet(),
     val seedPending: Boolean = false, val seedBytes: Long = 0, val seedMillis: Long = 0,
-    val seedingNow: Boolean = false, val uploadRate: Int = 0)
+    val seedingNow: Boolean = false, val uploadRate: Int = 0,
+    /** Null means the original all-files behavior; an explicit set is persisted for descriptor torrents. */
+    val selectedFiles: Set<Int>? = null)
 
 internal class TorrentQueue(
     private val app: Context,
@@ -71,9 +73,13 @@ internal class TorrentQueue(
             val identities = obj.optJSONArray("infoHashes")?.let { hashes ->
                 (0 until hashes.length()).mapNotNull { TorrentIdentity.parse(hashes.optString(it)) }.toSet()
             }.orEmpty()
+            val selected = obj.optJSONArray("selectedFiles")?.let { files ->
+                (0 until minOf(files.length(), 2048)).mapNotNull { files.optInt(it, -1).takeIf { index -> index >= 0 } }.toSet()
+            }
             TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,
                 obj.optString("error"), identities, obj.optBoolean("seedPending"),
-                obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0))
+                obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0),
+                selectedFiles = selected)
         }
     }.getOrDefault(emptyList())
 
@@ -83,6 +89,7 @@ internal class TorrentQueue(
                 .put("done",it.downloaded).put("total",it.total).put("error",it.error)
                 .put("infoHashes", JSONArray(it.identities.map(TorrentIdentity::storedValue)))
                 .put("seedPending", it.seedPending).put("seedBytes", it.seedBytes).put("seedMillis", it.seedMillis)
+                .put("selectedFiles", it.selectedFiles?.let { selected -> JSONArray(selected.sorted()) })
         })
         val edit = prefs.edit().putString("jobs", list.toString())
         if (durable) check(edit.commit()) { "Não foi possível gravar a fila." } else edit.apply()
@@ -139,18 +146,37 @@ internal class TorrentQueue(
         add("magnet", input.identities) { it.writeText(input.source) }
     }
 
-    suspend fun enqueueDocument(uri: Uri, expectedWatchTree: String? = null) = withContext(Dispatchers.IO) {
+    /** Preflight a local descriptor without opening a session or contacting peers. */
+    suspend fun inspectDocument(uri: Uri): TorrentManifest = withContext(Dispatchers.IO) {
+        check(uri.scheme == "content") { "Selecione um arquivo .torrent." }
+        val bytes = app.contentResolver.openInputStream(uri)?.use { readDescriptor(it) }
+            ?: throw IOException("Não foi possível ler o arquivo.")
+        try { TorrentNativeRunner.descriptorManifest(bytes) }
+        catch (error: LinkageError) { throw IOException("O motor nativo não está disponível neste aparelho.", error) }
+    }
+
+    suspend fun enqueueDocument(
+        uri: Uri,
+        expectedWatchTree: String? = null,
+        selectedFiles: Set<Int>? = null,
+        expectedDescriptorRevision: String? = null,
+    ) = withContext(Dispatchers.IO) {
         check(Build.VERSION.SDK_INT >= 26)
         checkAdding()
         require(uri.scheme == "content") { "Selecione um arquivo .torrent." }
         val bytes = app.contentResolver.openInputStream(uri)?.use { readDescriptor(it) }
             ?: throw IOException("Não foi possível ler o arquivo.")
-        val identities = try {
-            TorrentNativeRunner.descriptorIdentities(bytes)
+        val parsed = try {
+            TorrentNativeRunner.descriptorManifest(bytes)
         } catch (error: LinkageError) {
             throw IOException("O motor nativo não está disponível neste aparelho.", error)
         }
-        add("file", identities, expectedWatchTree) { it.writeBytes(bytes) }
+        if (selectedFiles != null) require(parsed.descriptorRevision == expectedDescriptorRevision) {
+            "O arquivo mudou depois da revisão. Abra-o novamente para escolher os arquivos."
+        }
+        val selected = selectTorrentMembers(parsed.files, selectedFiles).mapTo(linkedSetOf()) { it.index }
+            .takeIf { selectedFiles != null }
+        add("file", parsed.identities, expectedWatchTree, selected) { it.writeBytes(bytes) }
     }
 
     private suspend fun readDescriptor(input: InputStream): ByteArray {
@@ -201,7 +227,8 @@ internal class TorrentQueue(
     }
 
     private suspend fun add(
-        mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null, copy: (File) -> Unit,
+        mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null,
+        selectedFiles: Set<Int>? = null, copy: (File) -> Unit,
     ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
@@ -226,7 +253,7 @@ internal class TorrentQueue(
                 copy(File(dir,"source"))
                 File(dir,"mode").writeText(mode)
                 saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED,
-                    identities = identities)) + current, durable = true)
+                    identities = identities, selectedFiles = selectedFiles)) + current, durable = true)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e
@@ -323,6 +350,7 @@ internal class TorrentQueue(
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
                     File(dir,"metadata"),readOptions(),
+                    selectedFiles = records.value.firstOrNull { it.id == id }?.selectedFiles,
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                     pool = engine,
                     onMetadata = { identities ->
@@ -426,6 +454,7 @@ internal class TorrentQueue(
                     val ran = withTimeoutOrNull(7 * 60_000L) {
                         TorrentNativeRunner.run(File(dir,"source"), File(dir,"mode").readText(), File(dir,"data"),
                             File(dir,"metadata"), options,
+                            selectedFiles = initial.selectedFiles,
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
                             seed = { progress ->

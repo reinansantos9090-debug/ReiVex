@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -84,6 +85,9 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var magnet by remember { mutableStateOf("") }
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
+    var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
+    val selectedFiles = remember { mutableStateSetOf<Int>() }
+    var reviewError by remember { mutableStateOf<String?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -102,6 +106,22 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val id=exportId; exportId=null
         if (uri!=null && id!=null) perform("Não foi possível salvar na pasta escolhida.") { queue.export(id,uri) }
+    }
+    LaunchedEffect(documentUri(incoming, pendingFile), options.mayDownload) {
+        if (!options.mayDownload) return@LaunchedEffect
+        val uri = documentUri(incoming, pendingFile) ?: return@LaunchedEffect
+        manifest = null
+        reviewError = null
+        selectedFiles.clear()
+        try {
+            val parsed = queue.inspectDocument(uri)
+            manifest = parsed
+            selectedFiles.addAll(parsed.files.map { it.index })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            reviewError = "Não foi possível ler a lista de arquivos deste torrent."
+        }
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item {
@@ -187,7 +207,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         text = { Text("Ative o suporte e o download nas configurações de torrent.") },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
     )
-    if (options.mayDownload && (link!=null || document!=null)) {
+    if (options.mayDownload && link!=null) {
         fun dismiss() { pendingMagnet=null;pendingFile=null;onDismiss() }
         AlertDialog(onDismissRequest=::dismiss,title={Text("Adicionar torrent?")},
             text={Text("A transferência usa P2P. Ao confirmar, você permite que o motor se conecte aos participantes e possa enviar partes do arquivo.")},
@@ -195,9 +215,67 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             confirmButton={TextButton(enabled=!busy,onClick={
                 dismiss()
                 perform("Não foi possível adicionar. Confira o magnet ou o arquivo .torrent.") {
-                    if (link!=null) {queue.enqueueMagnet(link);magnet=""}
-                    else document?.let {queue.enqueueDocument(it)}
+                    queue.enqueueMagnet(link)
+                    magnet=""
                 }
             }){Text("Adicionar")}})
     }
+    if (options.mayDownload && document != null) {
+        val parsed = manifest
+        AlertDialog(
+            onDismissRequest = { pendingFile = null; onDismiss() },
+            title = { Text(parsed?.title ?: "Revisar arquivos") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        reviewError != null -> Text(reviewError!!, color = MaterialTheme.colorScheme.error)
+                        parsed == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else -> {
+                            val selectedBytes = parsed.files.filter { it.index in selectedFiles }.sumOf { it.length }
+                            Text("Escolha os arquivos antes de iniciar. A seleção evita baixar os itens desmarcados. A conexão P2P pode compartilhar seu endereço IP.")
+                            Text("${selectedFiles.size} de ${parsed.files.size} arquivos • ${Formatter.formatShortFileSize(context, selectedBytes)}")
+                            TextButton(enabled = parsed.files.isNotEmpty(), onClick = {
+                                if (selectedFiles.size == parsed.files.size) selectedFiles.clear()
+                                else selectedFiles.addAll(parsed.files.map { it.index })
+                            }) { Text(if (selectedFiles.size == parsed.files.size) "Desmarcar todos" else "Selecionar todos") }
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                                items(parsed.files, key = { it.index }) { file ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            if (!selectedFiles.add(file.index)) selectedFiles.remove(file.index)
+                                        }.padding(vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(checked = file.index in selectedFiles, onCheckedChange = { checked ->
+                                            if (checked) selectedFiles.add(file.index) else selectedFiles.remove(file.index)
+                                        })
+                                        Column(Modifier.weight(1f)) {
+                                            Text(file.path, style = MaterialTheme.typography.bodyMedium)
+                                            Text(Formatter.formatShortFileSize(context, file.length), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingFile = null; onDismiss() }) { Text("Cancelar") } },
+            confirmButton = {
+                TextButton(enabled = parsed != null && selectedFiles.isNotEmpty() &&
+                    parsed.files.any { it.index in selectedFiles && it.length > 0L } && !busy, onClick = {
+                    val chosen = selectedFiles.toSet()
+                    val revision = parsed?.descriptorRevision ?: return@TextButton
+                    perform("Não foi possível adicionar. Confira o arquivo .torrent.") {
+                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision)
+                        pendingFile = null
+                        onDismiss()
+                    }
+                }) { Text("Baixar selecionados") }
+            },
+        )
+    }
 }
+
+private fun documentUri(incoming: Uri?, pending: Uri?): Uri? = incoming?.takeIf { it.scheme == "content" } ?: pending

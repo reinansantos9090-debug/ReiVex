@@ -42,6 +42,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
 import com.reivex.browser.torrent.TorrentActivity
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
@@ -263,6 +264,7 @@ onBack: (() -> Unit)? = null) {
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -708,6 +710,10 @@ onBack: (() -> Unit)? = null) {
                                     if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
                                     if (item.state == "COMPLETE") {
                                         DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                        if (fileCategory == DownloadCategory.VIDEO) DropdownMenuItem(
+                                            text = { Text("Adicionar legenda por link") },
+                                            onClick = { menu = false; subtitleTarget = item },
+                                        )
                                         DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
                                     }
                                     if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
@@ -868,6 +874,7 @@ onBack: (() -> Unit)? = null) {
         },
         confirmButton={TextButton(onClick={sourcePicker=false}){Text("Manter sugerido")}}
     )
+    subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id) {
         val sameOrigin=runCatching {
             DownloadHttp.sameOrigin(java.net.URL(initialUrl),java.net.URL(selectedSource))
@@ -986,6 +993,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
     var categoryName by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var categoryMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
@@ -1149,6 +1157,10 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                                         menu = false
                                         perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
                                     })
+                                if (file.category == DownloadCategory.VIDEO) DropdownMenuItem(
+                                    text = { Text("Adicionar legenda por link") },
+                                    onClick = { menu = false; subtitleTarget = file.item },
+                                )
                                 DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
                                     menu = false
                                     confirmRemovalId = file.item.id
@@ -1165,6 +1177,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
             }
         }
     }
+    subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
         AlertDialog(
             onDismissRequest = { confirmRemovalId = null },

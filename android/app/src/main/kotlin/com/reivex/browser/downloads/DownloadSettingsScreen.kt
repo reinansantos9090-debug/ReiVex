@@ -177,6 +177,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var wifiOnly by remember(page) { mutableStateOf(false) }
     var unmetered by remember(page) { mutableStateOf(false) }
     var chargingOnly by remember(page) { mutableStateOf(false) }
+    var pauseOnLowBattery by remember(page) { mutableStateOf(false) }
+    var requireVpn by remember(page) { mutableStateOf(false) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
@@ -186,6 +188,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 wifiOnly = prefs.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY, "false") == "true"
                 unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
                 chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
+                pauseOnLowBattery = prefs.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY, "false") == "true"
+                requireVpn = prefs.getPreference(DOWNLOAD_REQUIRE_VPN, "false") == "true"
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -196,7 +200,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 
     fun save(key: String, value: String) {
         if (loading || saving) return
-        val changesConditions = key in setOf(UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY)
+        val changesConditions = key in setOf(
+            UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY,
+            DOWNLOAD_PAUSE_LOW_BATTERY, DOWNLOAD_REQUIRE_VPN,
+        )
         saving = true
         failure = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -218,6 +225,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     DOWNLOAD_WIFI_TRANSPORT_ONLY -> wifiOnly = value == "true"
                     UNMETERED_ONLY -> unmetered = value == "true"
                     DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
+                    DOWNLOAD_PAUSE_LOW_BATTERY -> pauseOnLowBattery = value == "true"
+                    DOWNLOAD_REQUIRE_VPN -> requireVpn = value == "true"
                     else -> values = values + (key to value)
                 }
                 if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
@@ -264,6 +273,22 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                         checked = chargingOnly,
                         enabled = enabled,
                     ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
+                    HorizontalDivider()
+                    DownloadConditionSwitch(
+                        title = "Pausar com bateria baixa",
+                        explanation = "Pausa abaixo de 20%. Retoma ao atingir 20%; enquanto carrega, não bloqueia por bateria baixa.",
+                        icon = Icons.Filled.BatteryAlert,
+                        checked = pauseOnLowBattery,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
+                    HorizontalDivider()
+                    DownloadConditionSwitch(
+                        title = "Exigir VPN ativa",
+                        explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
+                        icon = Icons.Filled.VpnKey,
+                        checked = requireVpn,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                     HorizontalDivider()
                     VexSectionLabel("Velocidade compartilhada")
                     DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }

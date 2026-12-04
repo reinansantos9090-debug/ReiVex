@@ -28,13 +28,20 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   }));
   let calls=0;
   const doc={scripts:[],querySelectorAll:s=>s==='a[href]'?ordinary:s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?(fixture.noVideo?[]:[video]):s.includes('source')?(fixture.noVideo?[]:[declared]):[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
-  const response={url:responseUrl,status:fixture.status??200,headers:{get:k=>responseHeaders[k]??(k==='content-type'?'image/jpeg':k==='content-length'?String(body.length):null)},clone:()=>({body:{getReader:()=>{
-    let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(body)}),releaseLock(){}};
-  }}})};
-  const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async()=>{calls++;return response}};
+  const responseFor=(url=responseUrl)=>{
+    const configured=fixture.responses?.[url]||{},headers=configured.headers||responseHeaders,text=configured.body??fixture.body??body;
+    return {url:configured.url||url,status:configured.status??fixture.status??200,
+      headers:{get:k=>headers[k.toLowerCase()]??(k==='content-type'?'image/jpeg':k==='content-length'?String(text.length):null)},
+      clone:()=>({body:{getReader:()=>{
+        let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(text)}),releaseLock(){}};
+      }}})};
+  };
+  const response=responseFor(responseUrl);
+  const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async(input)=>{calls++;return responseFor(typeof input==='string'?input:input?.url||responseUrl)}};
   win.top=win;win.parent=win;
   class XHR extends EventTarget {
     open(){}
+    setRequestHeader(name,value){(this.headers??={})[name]=value}
     getResponseHeader(name){return response.headers.get(name)}
     complete(){this.responseURL=responseUrl;this.status=response.status;this.responseType='blob';this.dispatchEvent(new Event('load'))}
   }
@@ -209,6 +216,68 @@ test('a real extensionless media response remains eligible',async()=>{
   const p=page(url,{'content-type':'video/mp4'},null,{noVideo:true});
   await p.win.fetch(url);
   assert.equal(p.messages.find(m=>m.url===url)?.origin,'response-media');
+});
+
+test('classifies extensionless generic media only after an explicit media Accept and matching byte range',async()=>{
+  const url='https://cdn.example/get?id=42&sig=a%2Bb';
+  const p=page(url,{'content-type':'application/octet-stream','content-range':'bytes 0-255/1048576','content-length':'256'},null,{noVideo:true,status:206});
+  await p.win.fetch(url,{headers:{Accept:'video/mp4',Range:'bytes=0-255'}});
+  const found=p.messages.find(m=>m.url===url&&m.origin==='range-media');
+  assert.equal(found?.format,'video');
+  assert.equal(found?.mimeHint,'video/mp4');
+  assert.equal(found?.estimatedBytes,1048576);
+  assert.equal(found?.url,url,'signature and query parameters remain intact');
+});
+
+test('does not promote extensionless generic responses without a valid explicit media range',async()=>{
+  const url='https://cdn.example/get?id=42';
+  const invalid=[
+    {status:206,range:'bytes 0-255/1048576',length:'256',headers:{Accept:'video/mp4'}},
+    {status:206,range:'bytes 0-255/1048576',length:'256',headers:{Accept:'*/*',Range:'bytes=0-255'}},
+    {status:206,range:'bytes 0-255/1048576',length:'256',headers:{Accept:'video/mp4',Range:'bytes=256-511'}},
+    {status:206,range:'bytes 0-255/*',length:'256',headers:{Accept:'video/mp4',Range:'bytes=0-255'}},
+    {status:206,range:'bytes 0-255/1048576',length:'128',headers:{Accept:'video/mp4',Range:'bytes=0-255'}},
+    {status:200,range:'',length:'1048576',headers:{Accept:'video/mp4',Range:'bytes=0-255'}},
+  ];
+  for(const entry of invalid){
+    const p=page(url,{'content-type':'application/octet-stream','content-range':entry.range,'content-length':entry.length},null,{noVideo:true,status:entry.status});
+    await p.win.fetch(url,{headers:entry.headers});
+    assert.equal(p.messages.some(m=>m.url===url),false,JSON.stringify(entry));
+  }
+});
+
+test('XHR must carry the same explicit Accept and valid Range evidence',()=>{
+  const url='https://cdn.example/audio?id=7&sig=x';
+  const p=page(url,{'content-type':'application/octet-stream','content-range':'bytes 0-99/9000','content-length':'100'},null,{noVideo:true,status:206});
+  const xhr=new p.XHR();
+  xhr.open('GET',url);
+  xhr.setRequestHeader('Accept','audio/mpeg');
+  xhr.setRequestHeader('Range','bytes=0-99');
+  xhr.complete();
+  const found=p.messages.find(m=>m.url===url&&m.origin==='range-media');
+  assert.equal(found?.format,'audio');
+  assert.equal(found?.mimeHint,'audio/mpeg');
+  assert.equal(found?.estimatedBytes,9000);
+});
+
+test('suppresses a TS response only when its exact signed URL appears in a loaded HLS manifest',async()=>{
+  const manifest='https://cdn.example/hls/media.m3u8?token=playlist';
+  const segment='https://cdn.example/hls/part-1.ts?sig=segment%2Bone';
+  const unrelated='https://cdn.example/hls/part-2.ts?sig=other';
+  const playlistText='#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\npart-1.ts?sig=segment%2Bone\n#EXT-X-ENDLIST\n';
+  const responses={
+    [manifest]:{headers:{'content-type':'application/vnd.apple.mpegurl'},body:playlistText},
+    [segment]:{headers:{'content-type':'video/mp4'}},
+    [unrelated]:{headers:{'content-type':'video/mp4'}},
+  };
+  const p=page(manifest,{},null,{noVideo:true,responses});
+  await p.win.fetch(manifest);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  await p.win.fetch(segment);
+  await p.win.fetch(unrelated);
+  assert.equal(p.messages.some(m=>m.url===segment),false);
+  assert.equal(p.messages.find(m=>m.url===unrelated)?.origin,'response-media');
 });
 
 

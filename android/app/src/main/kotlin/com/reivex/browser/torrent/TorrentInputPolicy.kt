@@ -93,7 +93,24 @@ private fun base32Sha1(token: String): String? {
     return output.toString().takeIf { it.length == 40 && bits == 0 }
 }
 
-internal data class TorrentMember(val path: String, val length: Long, val symbolicLink: Boolean = false)
+internal data class TorrentMember(
+    val path: String,
+    val length: Long,
+    val symbolicLink: Boolean = false,
+    /** Original file_storage index (padding files can make this differ from display-list position). */
+    val index: Int = -1,
+)
+
+internal fun selectTorrentMembers(files: List<TorrentMember>, selectedIndices: Set<Int>?): List<TorrentMember> {
+    require(torrentFilePlanIsSafe(files)) { "Arquivos do torrent inválidos." }
+    if (selectedIndices == null) return files
+    require(selectedIndices.isNotEmpty()) { "Selecione pelo menos um arquivo." }
+    val available = files.mapTo(hashSetOf()) { it.index }
+    require(selectedIndices.all { it in available }) { "A seleção de arquivos não corresponde ao torrent." }
+    val selected = files.filter { it.index in selectedIndices }
+    require(selected.any { it.length > 0L }) { "Selecione pelo menos um arquivo com dados." }
+    return selected
+}
 
 internal fun torrentFilePlanIsSafe(members: List<TorrentMember>): Boolean {
     if (members.size !in 1..MAX_TORRENT_FILES) return false
@@ -120,3 +137,7 @@ internal fun torrentFilePlanIsSafe(members: List<TorrentMember>): Boolean {
     }
     return bytes > 0L
 }
+
+/** Binds descriptor trackers and file indices to the exact bytes the user reviewed. */
+internal fun torrentDescriptorRevision(bytes: ByteArray): String = java.security.MessageDigest
+    .getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }

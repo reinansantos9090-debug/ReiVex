@@ -32,7 +32,7 @@ import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED }
+    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED, SELECTED_DESCRIPTOR }
 
     @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(Input.DESCRIPTOR)
 
@@ -42,9 +42,12 @@ class TorrentLoopbackSmokeTest {
 
     @Test fun uploadsVerifiedStagedDataUsingTheAppSeedRunner() = download(Input.APP_SEED)
 
+    @Test fun downloadsAndReturnsOnlySelectedFilesFromALocalMultiFileTorrent() = download(Input.SELECTED_DESCRIPTOR)
+
     private fun download(input: Input) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
         val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET
+        val selective = input == Input.SELECTED_DESCRIPTOR
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
@@ -85,10 +88,16 @@ class TorrentLoopbackSmokeTest {
         }
         try {
             val seedDir = File(root, "seed").apply { mkdir() }
-            val fixture = File(seedDir, "fixture.txt").apply { writeBytes(content) }
+            val multiFileRoot = File(seedDir, "bundle").apply { mkdir() }
+            val fixture = File(if (selective) multiFileRoot else seedDir, if (selective) "selected.bin" else "fixture.txt")
+                .apply { writeBytes(content) }
+            if (selective) File(multiFileRoot, "omitted.bin").apply {
+                writeBytes(ByteArray(70_011) { (it xor (it ushr 5)).toByte() })
+            }
             val trackerUrl = "http://127.0.0.1:${tracker.localPort}/announce"
             // Libtorrent does not serve ut_metadata for private torrents.
-            val builder = TorrentBuilder().path(fixture).setPrivate(!fromMagnet).addTracker(trackerUrl)
+            val builder = TorrentBuilder().path(if (selective) multiFileRoot else fixture)
+                .setPrivate(!fromMagnet).addTracker(trackerUrl)
             if (input == Input.V2_MAGNET) builder.flags(TorrentBuilder.V2_ONLY)
             val bytes = builder.generate().entry().bencode()
             val torrent = TorrentInfo(bytes)
@@ -142,6 +151,9 @@ class TorrentLoopbackSmokeTest {
                     }
                     val output = File(root, "received")
                     val metadata = File(root, "metadata")
+                    val manifest = TorrentNativeRunner.descriptorManifest(bytes)
+                    val selected = if (selective) manifest.files.single { it.path.endsWith("selected.bin") } else null
+                    val omittedMember = if (selective) manifest.files.single { it.path.endsWith("omitted.bin") } else null
                     var learned = emptySet<TorrentIdentity>()
                     val result = withTimeout(55_000) {
                         TorrentNativeRunner.run(
@@ -151,12 +163,19 @@ class TorrentLoopbackSmokeTest {
                                 session.start(params)
                             },
                             onMetadata = { learned = it },
+                            selectedFiles = selected?.let { setOf(it.index) },
                         ) {}
                     }
                     assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)
                     assertEquals(TorrentNativeRunner.descriptorIdentities(bytes), learned)
-                    assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
-                    assertArrayEquals(content, File(output, fixture.name).readBytes())
+                    if (selected == null) {
+                        assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong(), index = 0)), result.files)
+                        assertArrayEquals(content, File(output, fixture.name).readBytes())
+                    } else {
+                        assertEquals(listOf(selected), result.files)
+                        assertArrayEquals(content, File(output, selected.path).readBytes())
+                        assertTrue("an unselected file must not be staged", !File(output, omittedMember!!.path).exists())
+                    }
                     if (activeSeed != null) withTimeout(5_000) {
                         while (sent.get() < content.size) delay(100)
                     }

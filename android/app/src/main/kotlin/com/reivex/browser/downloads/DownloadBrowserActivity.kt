@@ -428,6 +428,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
+        var candidateRefreshJob by remember { mutableStateOf<Job?>(null) }
         var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
         val sourceOptions=remember { BrowserMediaShelf() }
@@ -474,6 +475,19 @@ class DownloadBrowserActivity: ComponentActivity() {
             val visible=sourceOptions.available(now)
             candidates=BrowserMediaResults.combine(main,visible)
         }
+        fun refreshCandidates(immediate: Boolean = false) {
+            if (immediate) {
+                candidateRefreshJob?.cancel()
+                candidateRefreshJob = null
+                updateCandidates()
+            } else if (candidateRefreshJob?.isActive != true) {
+                candidateRefreshJob = scope.launch {
+                    delay(150)
+                    candidateRefreshJob = null
+                    updateCandidates()
+                }
+            }
+        }
         fun discoverHls() {
             if(!discoveryRequested)return
             val generation=discoveryGeneration
@@ -497,11 +511,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         if(generation==discoveryGeneration && sourceOptions.contains(source)) {
                             variants.forEach(sourceOptions::record)
-                            updateCandidates()
+                            refreshCandidates()
                         }
                     } catch(c:CancellationException) {throw c}
                     catch(_:Exception) { /* Keep other resolved sources; allow a new toolbar retry. */ }
                     finally {if(generation==discoveryGeneration)discoveringHls--}
+                }
+            }
+        }
+        // Candidates are short-lived page observations. Keep the toolbar count
+        // in sync while the browser is idle so expired sources do not linger.
+        LaunchedEffect(tab.id, tab.url, tab.home, candidates.isNotEmpty()) {
+            if (!tab.home && candidates.isNotEmpty()) {
+                while (true) {
+                    delay(5_000)
+                    updateCandidates()
                 }
             }
         }
@@ -516,6 +540,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     onMedia = { frame,item ->
                         if(item==null)observed.remove(frame)
                         else if(observed.size<20 || observed.containsKey(frame))observed[frame]=item
+                        refreshCandidates()
                     },
                     // A WebMessage is page data and cannot authorize native network activity.
                     onDownload = { source, downloadTitle ->
@@ -534,7 +559,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 .enabled(AdvancedDownloadFlag.SUBTITLES)) {
                             sourceOptions.record(item)
                             discoverHls()
-                            if(showMedia)updateCandidates()
+                            refreshCandidates()
                         }
                     },
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
@@ -1130,11 +1155,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                     httpsLoaded = !tab.home && committedOrigin != null &&
                         committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
                 ) {
-                    IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
+                    BadgedBox(badge = {
+                        if (!tab.home) BrowserDiscoveryBadge.text(candidates.size)?.let { count ->
+                            Badge { Text(count) }
+                        }
+                    }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
                         if (tab.home) {
                             startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                             return@IconButton
                         }
+                    refreshCandidates(immediate = true)
                     discoveryGeneration++
                     hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
                     discoveryRequested=true
@@ -1153,18 +1183,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(detected.isNotBlank())title=detected
                         browser.postDelayed({
                             if(generation==discoveryGeneration) {
-                                discoverHls();updateCandidates();showMedia=true
+                                discoverHls();refreshCandidates(immediate = true);showMedia=true
                             }
                         },700)
                         // A same-origin HLS master can finish loading after
                         // the first results. Update the open list without a
                         // second user tap or starting video playback.
                         browser.postDelayed({ if(showMedia && generation==discoveryGeneration) {
-                            discoverHls();updateCandidates()
+                            discoverHls();refreshCandidates(immediate = true)
                         } },2600)
                     }
-                }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                    else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
+                    }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                    else Icon(Icons.Filled.Download, BrowserDiscoveryBadge.description(tab.home, candidates.size)) } }
                     Box {
                         IconButton(onClick={menu=true}) {
                             Icon(Icons.Filled.MoreVert,"Menu do navegador")
@@ -1522,6 +1552,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         val mediaKind=DownloadSourceSelection.kind(item.url)
                                         val sourceLabel=when {
                                             item.capture!=null -> "Player confirmado"
+                                            item.origin=="range-media" -> "Mídia reconhecida por tipo e intervalo"
                                             item.confirmedResponse -> "Identificado na resposta"
                                             item.format=="audio" -> "Fonte de áudio"
                                             item.format=="subtitle" -> "Legenda"

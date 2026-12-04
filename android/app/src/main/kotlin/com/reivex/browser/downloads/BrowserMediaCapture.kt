@@ -49,12 +49,14 @@ internal object BrowserMediaCapture {
   const frameId=Math.random().toString(36).slice(2)+Date.now().toString(36);
   let frame={known:window===window.top,allowed:window===window.top,width:innerWidth,height:innerHeight};
   let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0,lastIntentAnchorScan=0;
-  const manifests=new Map(),masters=new Map(),emittedOptions=new Map(),directMedia=new Map();
+  const manifests=new Map(),masters=new Map(),hlsSegments=new Map(),emittedOptions=new Map(),directMedia=new Map();
   const badUrl=raw=>{try{const u=new URL(raw,location.href),d=/(?:^|[\/_.-])(\d{2,4})x(\d{2,4})(?=[\/_. -]|${'$'})/i.exec(u.pathname);
     const landing=/(?:^|\/)(?:pre)?landers?(?:\/|$)/i.test(u.pathname)&&/\.(?:php|aspx|jsp|html?)$/i.test(u.pathname);
     return landing||!/^https?:${'$'}/.test(u.protocol)||/(^|\.)(doubleclick\.net|googlesyndication\.com|adnxs\.com|adsterra\.com|popads\.net)${'$'}/.test(u.hostname)||/(?:^|\/)(ads?|advert(isement)?s?|banners?|preroll)(?:\/|[_.-]|${'$'})/i.test(u.pathname)||(d&&Number(d[1])/Number(d[2])>4);
   }catch(e){return true}};
   const transportFragment=url=>/\.(?:m4s|cmfa|cmfv|cmft|cmf)$/i.test(url.pathname);
+  const hlsSegmentKey=raw=>{try{const u=new URL(raw,location.href);u.hash='';return u.href;}catch(e){return '';}};
+  const isManifestSegment=raw=>{const key=hlsSegmentKey(raw);return !!key&&hlsSegments.has(key);};
   const cleanMime=value=>String(value||'').split(';',1)[0].trim().toLowerCase();
   const supportedAudio=mime=>/^audio\/(?:mpeg|mp4|aac|ogg|opus|wav|x-wav|flac|webm)$/.test(mime);
   const audioTypes={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',
@@ -529,8 +531,27 @@ internal object BrowserMediaCapture {
     if(key===lastKey&&Date.now()-lastSent<5000)return;
     lastKey=key;lastSent=Date.now();message({kind:'player',url,source,duration:v.duration,width:v.videoWidth,height:v.videoHeight,renderedWidth:Math.min(p.r.width,frame.width),renderedHeight:Math.min(p.r.height,frame.height)});
   }catch(e){clear();}};
+  const rememberManifestSegments=(manifestUrl,text)=>{try{
+    let awaitingSegment=false,count=0;
+    for(const line of String(text||'').split(/\r?\n/).slice(0,8192)){
+      const value=line.trim();
+      if(/^#EXTINF:/i.test(value)){awaitingSegment=true;continue;}
+      if(!awaitingSegment||!value||value.startsWith('#'))continue;
+      awaitingSegment=false;
+      try{
+        const segment=new URL(value,manifestUrl);
+        if(!/^https?:$/.test(segment.protocol)||segment.username||segment.password||segment.href.length>4096||!/\.ts$/i.test(segment.pathname))continue;
+        segment.hash='';
+        const key=segment.href;
+        if(hlsSegments.size>=2048&&!hlsSegments.has(key))hlsSegments.delete(hlsSegments.keys().next().value);
+        hlsSegments.set(key,Date.now());
+        if(++count>=2048)break;
+      }catch(e){}
+    }
+  }catch(e){}};
   const inspect=(raw,text)=>{try{
     const url=new URL(raw,location.href).href;if(badUrl(url)||typeof text!=='string'||text.length>1048576||!text.trimStart().startsWith('#EXTM3U'))return;
+    rememberManifestSegments(url,text);
     // A playlist can be fetched before any <video> exists. Forward the
     // confirmed manifest itself so native discovery can expand its variants.
     emitEmbedded(url,'','application/vnd.apple.mpegurl');
@@ -563,7 +584,7 @@ internal object BrowserMediaCapture {
       'video/x-m4v','video/3gpp'].includes(mime))return;
     if(status!==200&&status!==206)return;
     const target=new URL(raw,location.href),url=target.href;
-    if(target.username||target.password||transportFragment(target)||badUrl(url)||url.length>16384)return;
+    if(target.username||target.password||transportFragment(target)||isManifestSegment(url)||badUrl(url)||url.length>16384)return;
     const players=Array.from(document.querySelectorAll('video')).filter(v=>{
       const r=rect(v);return r&&r.width>=200&&r.height>=110&&
         !adElement(v)&&!(v.autoplay&&v.muted&&v.loop);
@@ -580,6 +601,38 @@ internal object BrowserMediaCapture {
   // Observe responses the page already fetched. Do not replay POSTs, probe
   // unknown servers, read attachment bodies or treat transport segments as files.
   const successfulGet=(status,method)=>String(method).toUpperCase()==='GET'&&(status===200||status===206);
+  const headerValue=(headers,name)=>{try{
+    if(!headers)return '';
+    if(typeof headers.get==='function')return String(headers.get(name)||'').slice(0,512);
+    if(Array.isArray(headers)){
+      const pair=headers.slice(0,64).find(entry=>Array.isArray(entry)&&String(entry[0]).toLowerCase()===name);
+      return pair?String(pair[1]||'').slice(0,512):'';
+    }
+    if(typeof headers==='object'){
+      const key=Object.keys(headers).slice(0,64).find(value=>value.toLowerCase()===name);
+      return key?String(headers[key]||'').slice(0,512):'';
+    }
+  }catch(e){}return '';};
+  const fetchHeader=(input,init,name)=>{
+    const headers=init&&Object.prototype.hasOwnProperty.call(init,'headers')?init.headers:input&&input.headers;
+    return headerValue(headers,name);
+  };
+  const rangeMediaType=(accept,requestRange,status,contentRange,length)=>{try{
+    if(status!==206)return '';
+    const media=String(accept||'').split(',',1)[0].split(';',1)[0].trim().toLowerCase();
+    if(!media.startsWith('video/')&&!media.startsWith('audio/'))return '';
+    const requested=/^bytes=(\d+)-(\d*)$/i.exec(String(requestRange||'').trim());
+    const returned=/^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/i.exec(String(contentRange||'').trim());
+    if(!requested||!returned)return '';
+    const start=Number(requested[1]),requestedEnd=requested[2]?Number(requested[2]):null;
+    const first=Number(returned[1]),last=Number(returned[2]),total=Number(returned[3]);
+    if(!Number.isSafeInteger(start)||requestedEnd!==null&&!Number.isSafeInteger(requestedEnd)||
+      !Number.isSafeInteger(first)||!Number.isSafeInteger(last)||!Number.isSafeInteger(total)||
+      first!==start||first>last||last>=total||(requestedEnd!==null&&last>requestedEnd)||
+      !Number.isFinite(length)||length<0||(length>0&&last-first+1!==length))return '';
+    return media;
+  }catch(e){return '';}};
+  const extensionless=path=>{const name=String(path||'').split('/').pop()||'';return !!name&&!/\.[^./]+$/.test(name);};
   const responseSize=(status,length,range)=>{
     if(status===200)return Number.isSafeInteger(length)&&length>0?length:0;
     const match=/^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/i.exec(String(range||'').trim());
@@ -587,27 +640,32 @@ internal object BrowserMediaCapture {
     const [,first,last,total]=match.map(Number);
     return first<=last&&last<total&&(!length||last-first+1===length)?total:0;
   };
-  const observeDownloadable=(raw,type,header,status,length,range)=>{try{
+  const observeDownloadable=(raw,type,header,status,length,range,accept='',requestRange='')=>{try{
     if(!frame.known||!frame.allowed)return;
     const url=new URL(raw,location.href),mime=cleanMime(type),
       disposition=String(header||'').slice(0,512);
     if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return;
     const attachment=disposition.split(';',1)[0].trim().toLowerCase()==='attachment';
+    if(!attachment&&isManifestSegment(url.href))return;
     if(!attachment&&transportFragment(url))return;
     const audio=supportedAudio(mime);
     const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
     const ordinaryFile=mime==='application/pdf'||mime==='application/zip';
-    if(!attachment&&!audio&&!video&&!ordinaryFile)return;
+    const genericResponse=!mime||mime==='application/octet-stream'||mime==='binary/octet-stream';
+    const rangedType=!attachment&&!audio&&!video&&!ordinaryFile&&extensionless(url.pathname)&&genericResponse
+      ?rangeMediaType(accept,requestRange,status,range,length):'';
+    if(!attachment&&!audio&&!video&&!ordinaryFile&&!rangedType)return;
+    const resolvedMime=rangedType||mime;
     const format=ordinaryFile?'file':mediaFormat(url.href)==='hls'?'hls':mediaFormat(url.href)==='dash'?'dash':
-      audio?'audio':video?'video':'file';
-    const origin=attachment?'attachment':ordinaryFile?'response-file':'response-media';
+      audio||rangedType.startsWith('audio/')?'audio':video||rangedType.startsWith('video/')?'video':'file';
+    const origin=attachment?'attachment':ordinaryFile?'response-file':rangedType?'range-media':'response-media';
     const key='response|'+url.href+'|'+format,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
     if(emittedOptions.size>=96)emittedOptions.clear();
     emittedOptions.set(key,now);
     const estimatedBytes=format!=='hls'&&format!=='dash'?responseSize(status,length,range):0;
     message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin,
-      mimeHint:mime,disposition:attachment?disposition:'',estimatedBytes});
+      mimeHint:resolvedMime,disposition:attachment?disposition:'',estimatedBytes});
   }catch(e){}};
   const readManifest=async response=>{let reader;try{
     const clone=response.clone();if(!clone.body||!clone.body.getReader)return;
@@ -626,7 +684,7 @@ internal object BrowserMediaCapture {
       if(downloadable){
         observeDirect(response.url,type,response.status);
         observeDownloadable(response.url,type,response.headers.get('content-disposition'),response.status,
-          length,response.headers.get('content-range'));
+          length,response.headers.get('content-range'),fetchHeader(args[0],args[1],'accept'),fetchHeader(args[0],args[1],'range'));
       }
       if(downloadable&&/dash\+xml/i.test(type)){
         emitEmbedded(response.url,'','application/dash+xml');
@@ -638,7 +696,8 @@ internal object BrowserMediaCapture {
         readSmallText(response,262144);
     }catch(e){}return response;
   });};
-  const openOriginal=XMLHttpRequest.prototype.open,xhrMethods=new WeakMap();
+  const openOriginal=XMLHttpRequest.prototype.open,setHeaderOriginal=XMLHttpRequest.prototype.setRequestHeader,
+    xhrMethods=new WeakMap(),xhrRequestHeaders=new WeakMap();
   function onXhrLoad(){
     try{
       const type=this.getResponseHeader('content-type')||'',
@@ -647,8 +706,10 @@ internal object BrowserMediaCapture {
         inspect(this.responseURL,this.responseText);
       if(downloadable){
         observeDirect(this.responseURL,type,this.status);
+        const requestHeaders=xhrRequestHeaders.get(this)||{};
         observeDownloadable(this.responseURL,type,this.getResponseHeader('content-disposition'),this.status,
-          Number(this.getResponseHeader('content-length')||0),this.getResponseHeader('content-range'));
+          Number(this.getResponseHeader('content-length')||0),this.getResponseHeader('content-range'),
+          requestHeaders.accept||'',requestHeaders.range||'');
       }
       if(downloadable&&/dash\+xml/i.test(type)){
         emitEmbedded(this.responseURL,'','application/dash+xml');
@@ -668,6 +729,18 @@ internal object BrowserMediaCapture {
     const result=openOriginal.apply(this,args);
     if(!xhrMethods.has(this))this.addEventListener('load',onXhrLoad);
     xhrMethods.set(this,args[0]);
+    xhrRequestHeaders.set(this,{});
+    return result;
+  };
+  if(setHeaderOriginal)XMLHttpRequest.prototype.setRequestHeader=function(name,value){
+    const result=setHeaderOriginal.apply(this,arguments);
+    const key=String(name||'').toLowerCase();
+    if(key==='accept'||key==='range'){
+      const current=xhrRequestHeaders.get(this)||{};
+      const header=String(value||'').slice(0,512);
+      current[key]=current[key]?(current[key]+', '+header).slice(0,512):header;
+      xhrRequestHeaders.set(this,current);
+    }
     return result;
   };
   window.addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')return;
