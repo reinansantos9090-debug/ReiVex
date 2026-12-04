@@ -1552,6 +1552,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         val mediaKind=DownloadSourceSelection.kind(item.url)
                                         val sourceLabel=when {
                                             item.capture!=null -> "Player confirmado"
+                                            item.origin=="range-media" -> "Mídia reconhecida por tipo e intervalo"
                                             item.confirmedResponse -> "Identificado na resposta"
                                             item.format=="audio" -> "Fonte de áudio"
                                             item.format=="subtitle" -> "Legenda"

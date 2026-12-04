@@ -121,6 +121,15 @@ class BrowserMediaOptionTest {
         assertFalse(BrowserMediaOption.eligible(signed.copy(disposition="inline")))
         assertFalse(BrowserMediaOption.eligible(audio.copy(mimeHint="image/png")))
     }
+
+    @Test fun rangeClassifiedMediaRequiresAUsableMediaTypeAndRemainsResponseEvidence() {
+        val ranged = source("https://cdn.example/get?id=42&sig=a%2Bb", "", "video")
+            .copy(origin = "range-media", mimeHint = "video/mp4", estimatedBytes = 1_048_576L)
+        assertTrue(BrowserMediaOption.eligible(ranged))
+        assertTrue(ranged.fromObservedResponse)
+        assertFalse(BrowserMediaOption.eligible(ranged.copy(mimeHint = "application/octet-stream")))
+        assertFalse(BrowserMediaOption.eligible(ranged.copy(format = "file")))
+    }
     @Test fun acceptsTypedPlayerAudioWithoutALiteralFileExtension() {
         val track = source("https://cdn.example/player/track?sig=a%2Bb", "", "audio")
             .copy(origin="source-audio", mimeHint="audio/mpeg")

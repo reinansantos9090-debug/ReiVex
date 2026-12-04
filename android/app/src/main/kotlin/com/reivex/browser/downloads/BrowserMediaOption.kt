@@ -23,7 +23,7 @@ internal data class BrowserMediaOption(
     val disposition: String = "",
 ) {
     val fromObservedResponse: Boolean
-        get() = origin == "attachment" || origin == "response-media" || origin == "response-file"
+        get() = origin == "attachment" || origin == "response-media" || origin == "response-file" || origin == "range-media"
 
     companion object {
         fun parse(obj: JSONObject): BrowserMediaOption? = runCatching {
@@ -56,17 +56,17 @@ internal data class BrowserMediaOption(
                 value.frame.length in 1..100 &&
                 media.rawUserInfo == null &&
                 value.format in setOf("hls", "video", "dash", "audio", "file", "subtitle") &&
-                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "download-link", "source-audio", "subtitle-track") &&
+                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "range-media", "download-link", "source-audio", "subtitle-track") &&
                 (value.format != "file" || value.origin in setOf("attachment", "download-link", "response-file")) &&
                 (value.origin != "source-audio" || value.format == "audio") &&
                 ((value.origin == "subtitle-track") == (value.format == "subtitle")) &&
                 (value.format != "subtitle" || isDownloadSubtitle(path)) &&
                 (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
-                (value.origin != "response-media" || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
+                (value.origin !in setOf("response-media", "range-media") || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
                 (value.origin != "response-file" || (value.format == "file" &&
                     value.mimeHint in setOf("application/pdf", "application/zip"))) &&
-                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "download-link", "source-audio", "subtitle-track") ||
+                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "range-media", "download-link", "source-audio", "subtitle-track") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
                         (value.mimeHint.startsWith("video/") ||
@@ -93,6 +93,7 @@ internal data class BrowserDownloadChoice(
     val disposition: String = "",
     val confirmedResponse: Boolean = false,
     val declaredAudio: Boolean = false,
+    val origin: String = "",
 )
 
 internal object BrowserMediaResults {
@@ -112,6 +113,7 @@ internal object BrowserMediaResults {
                 option.disposition.ifBlank { previous?.disposition.orEmpty() },
                 option.fromObservedResponse || previous?.confirmedResponse == true,
                 option.origin == "source-audio" || previous?.declaredAudio == true,
+                option.origin.ifBlank { previous?.origin.orEmpty() },
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -128,6 +130,7 @@ internal object BrowserMediaResults {
                 disposition = previous?.disposition.orEmpty(),
                 confirmedResponse = previous?.confirmedResponse == true,
                 declaredAudio = previous?.declaredAudio == true,
+                origin = previous?.origin.orEmpty(),
             )
         }
         // A master selects among these variants; it is not another resolution.
