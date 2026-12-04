@@ -51,7 +51,7 @@ android {
     buildTypes {
         getByName("release") {
             // Release APKs must never silently inherit a changing debug key.
-            // Only PR preview artifacts opt in to debug signing explicitly.
+            // Only PR and explicitly isolated main CI previews opt in to debug signing.
             signingConfig = when {
                 !System.getenv("REIANIX_ANDROID_KEYSTORE_PATH").isNullOrBlank() ->
                     signingConfigs.getByName("ciRelease")
