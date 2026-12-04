@@ -171,16 +171,22 @@ object DownloadScheduling {
     private val posted=java.util.concurrent.ConcurrentHashMap<String,String>()
     fun publish(context: Context) {
         val rows=DownloadSnapshots.items.value
+        val quiet = SmartDownloadClipboard(context).silencesStatus()
         rows.forEach { item ->
             val marker=item.state+":"+item.bytes+":"+item.total+":"+item.json.optLong("detectedSize")+
                 ":"+item.json.optBoolean("detectedSizeExact")+":"+item.json.optLong("hlsEstimatedTotal")+
-                ":"+item.json.optLong("speed")
+                ":"+item.json.optLong("speed")+":"+quiet
             if(posted[item.id]==marker)return@forEach
             val manager=context.getSystemService(NotificationManager::class.java)
             if(item.state in setOf("CANCELLED","CORRUPT")) {
                 manager.cancel(noticeId(item.id))
                 manager.cancel(completedNoticeId(item.id))
                 posted[item.id]=marker
+                return@forEach
+            }
+            if (quiet && item.state in setOf("QUEUED", "ERROR")) {
+                manager.cancel(noticeId(item.id))
+                posted[item.id] = marker
                 return@forEach
             }
             if(item.state=="COMPLETE") {

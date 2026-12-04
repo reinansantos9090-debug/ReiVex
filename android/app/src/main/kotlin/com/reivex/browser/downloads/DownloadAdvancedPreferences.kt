@@ -13,6 +13,7 @@ internal enum class AdvancedDownloadFlag(val key: String, val default: Boolean =
     SCREEN("screen"), CPU("cpu"), WIFI("wifi"), CONVERT_TS("convert_ts", true),
     KEEP_TS("keep_ts", true), INTERNAL_MEDIA("internal_media"), CLEAN_LATER("clean_later"),
     SUBTITLES("subtitles"), SUBTITLE_VIDEO_FOLDER("subtitle_video_folder"),
+    CATEGORY_FOLDERS("category_folders"),
     RANGE_WINDOW("range_window"), OKHTTP("okhttp"), PREALLOCATE("preallocate"),
     SHOW_COUNT("show_count", true), PREFER_SHARED("prefer_shared"),
     DISABLE_APP_URLS("disable_app_urls"), DISABLE_BROWSER_URLS("disable_browser_urls"),

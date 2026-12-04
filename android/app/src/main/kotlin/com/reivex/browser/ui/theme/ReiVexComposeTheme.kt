@@ -1,11 +1,24 @@
 package com.reivex.browser.ui.theme
 
+import android.view.Window
 import androidx.annotation.Keep
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 
 private val ReiVexLightColorScheme = lightColorScheme(
     primary = ReiVexTokens.Colors.lightPrimary,
@@ -85,6 +98,8 @@ private val ReiVexDarkColorScheme = darkColorScheme(
     scrim = ReiVexTokens.Colors.overlay,
 )
 
+private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
+
 /** Shared native theme. The ReiVex entry points use the AMOLED default. */
 @Keep
 @Composable
@@ -92,16 +107,41 @@ fun ReiVexComposeTheme(
     themeMode: String? = null,
     content: @Composable () -> Unit,
 ) {
-    val normalizedMode = themeMode?.trim()?.lowercase().orEmpty()
+    val context = LocalContext.current
+    val preferences = remember(context) { ReiVexAppearancePreferences(context) }
+    var storedMode by remember(preferences) { mutableStateOf(preferences.themeMode()) }
+    DisposableEffect(preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "theme_mode") storedMode = preferences.themeMode()
+        }
+        preferences.addListener(listener)
+        onDispose { preferences.removeListener(listener) }
+    }
+    val normalizedMode = (themeMode ?: storedMode).trim().lowercase()
     val darkTheme = when (normalizedMode) {
         "light" -> false
         "system" -> isSystemInDarkTheme()
         else -> true
     }
-    MaterialTheme(
-        colorScheme = if (darkTheme) ReiVexDarkColorScheme else ReiVexLightColorScheme,
-        typography = ReiVexTokens.typography,
-        shapes = ReiVexTokens.shapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalReiVexDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) ReiVexDarkColorScheme else ReiVexLightColorScheme,
+            typography = ReiVexTokens.typography,
+            shapes = ReiVexTokens.shapes,
+            content = content,
+        )
+    }
+}
+
+/** Only shell windows with transparent system bars need to inherit Compose contrast. */
+@Composable
+internal fun ReiVexApplyLightSystemBars(window: Window) {
+    val darkTheme = LocalReiVexDarkTheme.current
+    val view = LocalView.current
+    SideEffect {
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !darkTheme
+            isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
 }

@@ -1,1 +1,11 @@
-<resources><string name="app_name">ReiVex</string></resources>
+<resources>
+    <string name="app_name">ReiVex</string>
+    <string name="qs_tile_downloads">Downloads ReiVex</string>
+    <string name="qs_tile_downloads_description">Abra o gerenciador de downloads do ReiVex.</string>
+    <string name="qs_tile_browser">Navegador ReiVex</string>
+    <string name="qs_tile_browser_description">Abra o navegador integrado do ReiVex.</string>
+    <string name="qs_tile_torrents">Torrents ReiVex</string>
+    <string name="qs_tile_torrents_description">Abra o módulo de torrents do ReiVex.</string>
+    <string name="qs_tile_home">Início ReiVex</string>
+    <string name="qs_tile_home_description">Abra o painel inicial do ReiVex.</string>
+</resources>

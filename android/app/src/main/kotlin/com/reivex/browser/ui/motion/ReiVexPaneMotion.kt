@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import com.reivex.browser.R
+import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 
 private const val INTERNAL_PANE = "com.reivex.browser.extra.INTERNAL_PANE_MOTION"
 private const val PANE_ORIGIN_STATE = "reivex.pane.has_internal_origin"
@@ -67,6 +68,7 @@ private fun enterAnimation(enabled: Boolean) = if (enabled) R.anim.reivex_pane_e
 private fun exitAnimation(enabled: Boolean) = if (enabled) R.anim.reivex_pane_exit else 0
 
 private fun paneMotionEnabled(context: Context): Boolean {
+    if (ReiVexAppearancePreferences(context).animationsDisabled()) return false
     val motionEnabled = if (Build.VERSION.SDK_INT >= 26) {
         ValueAnimator.areAnimatorsEnabled()
     } else {
