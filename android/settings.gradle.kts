@@ -4,11 +4,16 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // This JVM-only artifact received repeat HTTP 429 responses in Actions.
-        // Use the byte-identical Central mirror for this exact artifact only.
+        // The test artifacts returned HTTP 429 from Maven Central in Actions.
+        // Use its documented mirror for these test groups. Other groups
+        // keep their original repositories and all versions remain pinned.
         exclusiveContent {
             forRepository { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
-            filter { includeVersion("org.robolectric", "nativeruntime-dist-compat", "1.0.16") }
+            filter {
+                includeGroup("junit")
+                includeGroup("org.hamcrest")
+                includeGroup("org.robolectric")
+            }
         }
         exclusiveContent {
             forRepository { maven { url = uri("https://dl.frostwire.com/maven") } }

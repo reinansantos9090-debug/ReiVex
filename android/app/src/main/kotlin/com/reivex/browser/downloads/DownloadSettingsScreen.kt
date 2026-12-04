@@ -120,14 +120,14 @@ private val retryDelayOption = DownloadChoice(
     },
 )
 private val connectionsOption = DownloadChoice(
-    "Conexões por arquivo HTTP", "Limita quantas faixas do mesmo arquivo HTTP podem baixar em paralelo. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
-    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map {
+    "Conexões por arquivo HTTP", "Limita quantas faixas de um arquivo HTTP baixam em paralelo; cada arquivo tem seu próprio limite, mesmo quando vários downloads usam o mesmo servidor. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
+    Icons.Filled.CallSplit, "downloads.connections", "4", downloadConnectionChoices.map {
         it.toString() to if (it == 1) "1 conexão" else "Até $it conexões"
     },
 )
 private val partSizeOption = DownloadChoice(
     "Tamanho das partes HTTP",
-    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. Com limite de velocidade ativo, o ReiVex mantém partes de 1 MiB. O ajuste vale para o próximo início ou retomada.",
+    "Partes maiores podem ajudar em redes com maior demora por requisição, mas usam mais memória. O teto de 16 MiB por onda reduz o máximo para 512 KiB com 32 conexões. Com limite de velocidade, 1 MiB é o tamanho solicitado antes desse ajuste. Vale no próximo início ou retomada.",
     Icons.Filled.CallSplit, DOWNLOAD_HTTP_PART_MIB, "1",
     downloadHttpPartChoices.map { it to if (it == "1") "1 MiB (padrão)" else "Até $it MiB" },
 )

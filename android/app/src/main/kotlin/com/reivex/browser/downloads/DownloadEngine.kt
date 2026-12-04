@@ -249,7 +249,8 @@ class DownloadEngine(private val context: Context) {
             val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             if(connections>1 && newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
-                connection.getHeaderField("Accept-Ranges").equals("bytes",true) &&
+                serverConfirmsParallelRanges(code, connection.getHeaderField("Accept-Ranges"),
+                    range, total, length) &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")) {
                 // Record a preservable prefix only for a clean plan whose
