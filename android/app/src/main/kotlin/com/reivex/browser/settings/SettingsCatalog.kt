@@ -1,7 +1,7 @@
 package com.reivex.browser.settings
 
 internal enum class SettingsTarget(val title: String, val description: String, private val keywords: String = "") {
-    APPEARANCE("Aparência do aplicativo", "Tema, idioma, animações e ícone do aplicativo.", "preto amoled escuro claro idioma português movimento acesso rápido"),
+    APPEARANCE("Aparência do aplicativo", "Tema, idioma e ícone do aplicativo.", "preto amoled escuro claro idioma português acesso rápido"),
     QUICK_TILES("Atalhos no painel do Android", "Configure os blocos de acesso rápido do ReiVex.", "ícones atalhos configurações rápidas"),
     DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
     VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos, biblioteca de vídeos, miniaturas locais.",

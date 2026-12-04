@@ -144,6 +144,19 @@ internal interface SafFileManagerGateway {
     fun delete(uri: Uri): Boolean
 }
 
+/** Extract identity only; the gateway still checks provider-confirmed containment. */
+internal fun safDocumentIdWithinTree(treeUri: Uri, documentUri: Uri): String? {
+    if (documentUri.scheme != "content" || treeUri.authority != documentUri.authority) return null
+    return runCatching {
+        val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+        // Tree-scoped children carry both IDs; only the bare tree URI denotes the root.
+        if (DocumentsContract.isTreeUri(documentUri) &&
+            DocumentsContract.getTreeDocumentId(documentUri) != treeId) null
+        else if (documentUri == treeUri) treeId
+        else DocumentsContract.getDocumentId(documentUri)
+    }.getOrNull()
+}
+
 private class AndroidSafFileManagerGateway(private val context: Context) : SafFileManagerGateway {
     private val resolver: ContentResolver get() = context.contentResolver
 
@@ -152,13 +165,8 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
     }
 
     override fun normalizeWithinTree(treeUri: Uri, documentUri: Uri): Uri? {
-        if (treeUri.authority != documentUri.authority) return null
+        val documentId = safDocumentIdWithinTree(treeUri, documentUri) ?: return null
         val treeId = DocumentsContract.getTreeDocumentId(treeUri)
-        val documentId = runCatching {
-            if (DocumentsContract.isTreeUri(documentUri)) {
-                DocumentsContract.getTreeDocumentId(documentUri).takeIf { it == treeId }
-            } else DocumentsContract.getDocumentId(documentUri)
-        }.getOrNull() ?: return null
         val normalized = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId) }.getOrNull() ?: return null
         val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
         return normalized.takeIf { it == root || runCatching { DocumentsContract.isChildDocument(resolver, root, it) }.getOrDefault(false) }
