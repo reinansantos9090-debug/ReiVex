@@ -1,7 +1,6 @@
 package com.reivex.browser.dashboard
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ReiVexShellNavigationTest {
@@ -10,12 +9,13 @@ class ReiVexShellNavigationTest {
             Destination.FILES, Destination.SETTINGS), primaryRoutes)
         assertEquals(listOf("Downloads", "Navegador", "Ferramentas", "Arquivos", "Configurações"),
             primaryRoutes.map { it.label })
-        assertNull(selectedPrimaryRoute(Destination.HOME))
+        assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.HOME))
         assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.DOWNLOADS))
         assertEquals(Destination.BROWSER, selectedPrimaryRoute(Destination.BROWSER))
         assertEquals(Destination.FILES, selectedPrimaryRoute(Destination.FILES))
-        assertNull(selectedPrimaryRoute(Destination.TRANSFER))
+        assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.TRANSFER))
         assertEquals(Destination.SETTINGS, selectedPrimaryRoute(Destination.BATCH, Destination.SETTINGS))
+        assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(Destination.BATCH, Destination.DOWNLOADS))
         assertEquals(Destination.TOOLS, visibleDownloadRoute(Destination.MORE))
         assertEquals(Destination.TOOLS, selectedPrimaryRoute(Destination.INTEGRITY))
         assertEquals(Destination.TOOLS, selectedPrimaryRoute(Destination.LINK_CHECK))
@@ -25,14 +25,17 @@ class ReiVexShellNavigationTest {
 
     @Test fun retiredStateCannotReopenOldScreensAfterAnUpgrade() {
         for (route in listOf(Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES, Destination.LEGACY)) {
-            assertEquals(Destination.HOME, visibleDownloadRoute(route))
-            assertNull(selectedPrimaryRoute(route))
+            assertEquals(Destination.DOWNLOADS, visibleDownloadRoute(route))
+            assertEquals(Destination.DOWNLOADS, selectedPrimaryRoute(route))
         }
     }
 
     @Test fun backFromToolsReturnsToTheCallingScreen() {
         assertEquals(Destination.SETTINGS, shellParentRoute(Destination.BACKUP))
-        assertEquals(Destination.HOME, shellParentRoute(Destination.TRANSFER, Destination.HOME))
+        assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.TRANSFER, Destination.HOME))
+        assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.BATCH, Destination.DOWNLOADS))
+        assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.SETTINGS, Destination.DOWNLOADS))
+        assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.TOOLS))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.LINK_CHECK, Destination.MORE))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.INTEGRITY, Destination.MORE))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.SCHEDULED, Destination.MORE))

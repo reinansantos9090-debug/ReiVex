@@ -46,10 +46,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import com.reivex.browser.archives.ArchivePreviewDialog
 import com.reivex.browser.archives.canPreviewArchive
 import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
+import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
@@ -61,22 +63,18 @@ import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 import java.util.Locale
 
-data class DownloadSummary(val active: Int, val queued: Int, val completed: Int, val bytesPerSecond: Long)
+data class DownloadSummary(
+    val active: Int,
+    val queued: Int,
+    val completed: Int,
+    val bytesPerSecond: Long,
+    val needsReview: Int = 0,
+)
 
 fun summarizeDownloads(rows: List<DownloadItem>): DownloadSummary {
-    var active = 0
-    var queued = 0
-    var completed = 0
-    var speed = 0L
-    rows.forEach { item ->
-        when (item.state) {
-            "COMPLETE" -> completed++
-            "QUEUED", "WAITING" -> queued++
-            "DOWNLOADING", "VERIFYING", "SAVING" -> active++
-        }
-        if (item.state == "DOWNLOADING") speed += item.json.optLong("speed").coerceAtLeast(0L)
-    }
-    return DownloadSummary(active, queued, completed, speed)
+    val totals = downloadHubTotals(rows)
+    return DownloadSummary(totals.active + totals.finishing, totals.queued - totals.finishing,
+        totals.completed, totals.bytesPerSecond, totals.needsReview)
 }
 
 internal fun formatBitsPerSecond(bytesPerSecond: Long): String {
@@ -247,6 +245,10 @@ fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String>
 initialEstimatedSize:Long?=null,
 initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList(),
 workspaceRequest: Int = 0,
+onWorkspaceRequestConsumed: (() -> Unit)? = null,
+isActive: Boolean = true,
+onImportLinks: (() -> Unit)? = null,
+onOpenSettings: (() -> Unit)? = null,
 onBack: (() -> Unit)? = null) {
     val context=LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -259,7 +261,7 @@ onBack: (() -> Unit)? = null) {
     var showQueueCenter by rememberSaveable { mutableStateOf(false) }
     val downloadListState = rememberLazyListState()
     val workspaceState = rememberSaveableStateHolder()
-    androidx.activity.compose.BackHandler(enabled = showScheduleCenter || showQueueCenter) {
+    androidx.activity.compose.BackHandler(enabled = isActive && (showScheduleCenter || showQueueCenter)) {
         showScheduleCenter = false
         showQueueCenter = false
     }
@@ -297,7 +299,8 @@ onBack: (() -> Unit)? = null) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(initialUrl, initialCandidates, workspaceRequest) {
+    LaunchedEffect(initialUrl, initialCandidates, workspaceRequest, isActive) {
+        if (!isActive) return@LaunchedEffect
         if (initialUrl.isNotBlank()) {
             showScheduleCenter = false
             showQueueCenter = false
@@ -306,25 +309,37 @@ onBack: (() -> Unit)? = null) {
             showScheduleCenter = false
             showQueueCenter = workspaceRequest > 0
         }
+        if (workspaceRequest != 0) onWorkspaceRequestConsumed?.invoke()
     }
-    LaunchedEffect(store, showScheduleCenter, showQueueCenter) {
-        if (showScheduleCenter || showQueueCenter) return@LaunchedEffect
-        try {
-            withContext(Dispatchers.IO) { store.ready() }
-            initialized=true
-            while(isActive) { withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }; delay(1000) }
-        } catch(cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error="Não foi possível acessar os downloads. Abra o app normalmente e tente novamente." }
+    LaunchedEffect(store, showScheduleCenter, showQueueCenter, isActive, lifecycleOwner) {
+        if (!isActive || showScheduleCenter || showQueueCenter) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                withContext(Dispatchers.IO) { store.ready() }
+                initialized=true
+                while (currentCoroutineContext().isActive) {
+                    withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }
+                    delay(1000)
+                }
+            } catch(cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error="Não foi possível acessar os downloads. Abra o app normalmente e tente novamente." }
+        }
     }
     fun action(item: DownloadItem,command: String) {
-        scope.launch {
+        val app = context.applicationContext
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                withContext(Dispatchers.IO) { when(command) {
-                    "forget" -> store.forget(item.id).also { DownloadScheduling.clear(context,item.id) }
-                    "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
-                    else -> store.control(item.id,command)
-                }; DownloadSnapshots.refresh(context) }
-                if(command in setOf("resume","restart")) DownloadScheduling.schedule(context)
+                // The bottom bar stays visible: complete a confirmed change and its
+                // scheduler update even if the user switches destinations immediately.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    when (command) {
+                        "forget" -> store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
+                        "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
+                        else -> store.control(item.id,command)
+                    }
+                    if (command == "resume" || command == "restart") DownloadScheduling.schedule(app)
+                    DownloadSnapshots.refresh(app)
+                }
             } catch (wait: DownloadRetryWait) {
                 error = wait.message.orEmpty()
             } catch (cancelled: CancellationException) {
@@ -518,7 +533,7 @@ onBack: (() -> Unit)? = null) {
         }
         workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
             TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
-                scheduledOnly = showScheduleCenter, workspaceSelector = sections)
+                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive)
         }
         return
     }
@@ -532,10 +547,16 @@ onBack: (() -> Unit)? = null) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
             Box {
-                IconButton(onClick = { queueMenu = true }, enabled = initialized && !busy) {
+                IconButton(onClick = { queueMenu = true }, enabled = !busy) {
                     Icon(Icons.Filled.MoreVert, "Opções de downloads")
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
+                    onImportLinks?.let { open ->
+                        DropdownMenuItem(text = { Text("Importar links") }, onClick = { queueMenu = false; open() })
+                    }
+                    onOpenSettings?.let { open ->
+                        DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
+                    }
                     DropdownMenuItem(
                         text = { Text("Torrents") },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
@@ -567,7 +588,12 @@ onBack: (() -> Unit)? = null) {
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val summaryText = listOf("${summary.active} ativos", "${summary.queued} na fila", "${summary.completed} concluídos")
+            val summaryText = buildList {
+                add("${summary.active} ativos")
+                add("${summary.queued} na fila")
+                add("${summary.completed} concluídos")
+                if (summary.needsReview > 0) add("${summary.needsReview} para revisar")
+            }
             summaryText.forEach {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

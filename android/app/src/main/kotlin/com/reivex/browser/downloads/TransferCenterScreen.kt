@@ -110,6 +110,7 @@ internal fun TransferCenterScreen(
     onBack: () -> Unit,
     scheduledOnly: Boolean = false,
     workspaceSelector: (@Composable (enabled: Boolean) -> Unit)? = null,
+    isActive: Boolean = true,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
@@ -125,7 +126,8 @@ internal fun TransferCenterScreen(
         }.sortedBy { it.first }
     }
     val nextChange = listOfNotNull(view.nextActionAt, scheduledRows.firstOrNull()?.first).minOrNull()
-    LaunchedEffect(nextChange, retryClock) {
+    LaunchedEffect(nextChange, retryClock, isActive) {
+        if (!isActive) return@LaunchedEffect
         nextChange?.let { at ->
             // Only the nearest control becoming available needs a UI wake. No storage read.
             delay((at - System.currentTimeMillis()).coerceAtLeast(1L))
@@ -145,7 +147,8 @@ internal fun TransferCenterScreen(
 
     // The transfer job and its worker already publish progress to DownloadSnapshots.
     // Read storage on entry or explicit refresh, not on another polling loop.
-    LaunchedEffect(store, loadVersion) {
+    LaunchedEffect(store, loadVersion, isActive) {
+        if (!isActive) return@LaunchedEffect
         loading = true
         loadFailed = false
         try {
@@ -222,7 +225,7 @@ internal fun TransferCenterScreen(
         }
     }
 
-    BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
+    BackHandler(enabled = isActive && busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader(when {

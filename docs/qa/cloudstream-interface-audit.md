@@ -27,3 +27,9 @@ Referência: [CloudStream, revisão e8331f5](https://github.com/recloudstream/cl
 - **Entre dispositivos:** parear com outro aparelho por TLS local, enviar arquivo e texto, revogar sessão e voltar à aba de origem.
 - **Configurações:** seis categorias e suas subseções, pesquisa, backups, links repetidos apontando para um único destino, temas existentes, interruptores e redução de movimento. Não mudar preferências no começo dos testes.
 - Logs de CI e testes JVM não substituem a inspeção visual e interações reais no Galaxy A15.
+
+## Central incorporada a Downloads
+
+Em uma abertura a frio, a primeira tela é Downloads, com sua aba selecionada. A antiga Central não é um destino separado: seus dados de fila e revisão aparecem no resumo, e **Importar links** e **Configurações** ficam no menu da tela. Arquivos e Ferramentas continuam na barra. A Fila permanece acessível pelos controles internos de Downloads.
+
+Se o Android restaurar o destino antigo da Fila, ele deve aparecer dentro de Downloads. Teste também Voltar da Fila para a lista e dos atalhos para Downloads; confirme a preservação dos filtros ao alternar para Configurações. Compartilhar uma URL para o ReiVex ainda abre a atividade de revisão autorizada, separada da navegação principal; não deve enfileirar sem seguir a confirmação já existente. Abra o navegador e volte para validar que a lista retoma a atualização sem outro ciclo em segundo plano.

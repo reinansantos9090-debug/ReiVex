@@ -54,6 +54,7 @@ import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.downloads.DownloadsScreen
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.SmartDownloadSuggestion
 import com.reivex.browser.downloads.SmartDownloadNotifications
@@ -184,10 +185,6 @@ class ReiVexHomeActivity : ComponentActivity() {
                     reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
                     ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
                     onSmartDownloadChange = ::smartDownloadSettingsChanged,
-                    openDownloads = { showQueue ->
-                        startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
-                            .putExtra(DownloadsActivity.EXTRA_OPEN_QUEUE, showQueue))
-                    },
                     openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
                     openFiles = {
                         startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
@@ -235,7 +232,7 @@ private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOA
 
 internal fun visibleDownloadRoute(route: Destination): Destination = when {
     route == Destination.MORE -> Destination.TOOLS
-    route in retiredRoutes || route == Destination.TRANSFER -> Destination.HOME
+    route in retiredRoutes || route == Destination.HOME || route == Destination.TRANSFER -> Destination.DOWNLOADS
     else -> route
 }
 
@@ -245,10 +242,13 @@ internal val primaryRoutes = listOf(
 
 internal fun selectedPrimaryRoute(route: Destination, toolParent: Destination? = null): Destination? =
     when (val visible = visibleDownloadRoute(route)) {
-        Destination.HOME -> null
         in primaryRoutes -> visible
         Destination.BACKUP -> Destination.SETTINGS
-        else -> if (toolParent == Destination.SETTINGS) Destination.SETTINGS else Destination.TOOLS
+        else -> when (toolParent?.let(::visibleDownloadRoute)) {
+            Destination.SETTINGS -> Destination.SETTINGS
+            Destination.DOWNLOADS -> Destination.DOWNLOADS
+            else -> Destination.TOOLS
+        }
     }
 
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
@@ -257,14 +257,13 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
         Destination.DEVICE_PEER -> Destination.DEVICES
         Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
         Destination.LINK_CHECK, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
-        Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.HOME
-        else -> Destination.HOME
+        Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
+        else -> Destination.DOWNLOADS
     }
 
 @Composable
 private fun ReiVexShell(
     shellMessages: SnackbarHostState,
-    openDownloads: (Boolean) -> Unit,
     openBrowser: () -> Unit,
     openFiles: () -> Unit,
     copiedDownload: String?,
@@ -274,14 +273,20 @@ private fun ReiVexShell(
     ignoreCopiedDownload: () -> Unit,
     onSmartDownloadChange: () -> Unit,
 ) {
-    var savedDestination by rememberSaveable { mutableStateOf(Destination.HOME) }
+    var savedDestination by rememberSaveable { mutableStateOf(Destination.DOWNLOADS) }
     val destination = visibleDownloadRoute(savedDestination)
+    var openQueueInDownloads by rememberSaveable {
+        mutableStateOf(savedDestination == Destination.TRANSFER)
+    }
     var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
     var settingsParent by rememberSaveable { mutableStateOf<Destination?>(null) }
     val holder = rememberSaveableStateHolder()
+    LaunchedEffect(Unit) {
+        if (savedDestination == Destination.TRANSFER) savedDestination = Destination.DOWNLOADS
+    }
     LaunchedEffect(clipboardShortcut) {
         if (clipboardShortcut != 0) {
-            savedDestination = Destination.HOME
+            savedDestination = Destination.DOWNLOADS
             toolParent = null
             settingsParent = null
         }
@@ -289,13 +294,14 @@ private fun ReiVexShell(
 
     fun route(requested: Destination) {
         if (requested == Destination.TRANSFER) {
-            openDownloads(true)
+            openQueueInDownloads = true
+            savedDestination = Destination.DOWNLOADS
+            toolParent = null
             return
         }
         val next = visibleDownloadRoute(requested)
         if (destination == next) return
         when (next) {
-            Destination.DOWNLOADS -> openDownloads(false)
             Destination.BROWSER -> openBrowser()
             Destination.FILES -> openFiles()
             else -> {
@@ -309,7 +315,7 @@ private fun ReiVexShell(
         }
     }
     fun goBack() { savedDestination = shellParentRoute(destination, if (destination == Destination.SETTINGS) settingsParent else toolParent) }
-    BackHandler(enabled = destination != Destination.HOME, onBack = ::goBack)
+    BackHandler(enabled = destination != Destination.DOWNLOADS, onBack = ::goBack)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -321,7 +327,7 @@ private fun ReiVexShell(
                     ReiVexPageTransition(destination, label = "ReiVex page", modifier = Modifier.fillMaxSize()) { page ->
                         holder.SaveableStateProvider(page.name) {
                             when (page) {
-                                Destination.HOME -> Column(Modifier.fillMaxSize()) {
+                                Destination.DOWNLOADS -> Column(Modifier.fillMaxSize().imePadding()) {
                                     copiedDownload?.let { url ->
                                         SmartDownloadSuggestion(url, when (copiedLinkAction) {
                                             CopiedLinkAction.BROWSER -> "Abrir no navegador"
@@ -329,7 +335,15 @@ private fun ReiVexShell(
                                             CopiedLinkAction.REVIEW -> "Revisar download"
                                         }, reviewCopiedDownload, ignoreCopiedDownload)
                                     }
-                                    Box(Modifier.weight(1f)) { DownloadFocusHub(go = ::route) }
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        DownloadsScreen(
+                                            isActive = page == destination,
+                                            workspaceRequest = if (openQueueInDownloads) 1 else 0,
+                                            onWorkspaceRequestConsumed = { openQueueInDownloads = false },
+                                            onImportLinks = { route(Destination.BATCH) },
+                                            onOpenSettings = { route(Destination.SETTINGS) },
+                                        )
+                                    }
                                 }
                                 Destination.TOOLS -> ToolDirectory(onBack = ::goBack, go = ::route)
                                 Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
@@ -349,7 +363,7 @@ private fun ReiVexShell(
                                     onBack = ::goBack, onTool = ::route,
                                     onSmartDownloadChange = onSmartDownloadChange,
                                 )
-                                else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.
+                                else -> Unit // Browser and file viewer Activities keep their own lifecycle.
                             }
                         }
                     }
