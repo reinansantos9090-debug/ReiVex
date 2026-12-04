@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserP0SecurityPolicyTest {
+    @Test fun privateEntryDoesNotResolveAnImplicitPage() {
+        assertNull(BrowserPrivacyPolicy.privateAddress("", BrowserSearchEngine.GOOGLE))
+        assertNull(BrowserPrivacyPolicy.privateAddress("  ", BrowserSearchEngine.GOOGLE))
+        assertNull(BrowserPrivacyPolicy.privateAddress("about:blank", BrowserSearchEngine.GOOGLE))
+    }
+
     @Test fun privateOnlyNavigatesHttpsAndNeverFallsBackForExplicitHttp() {
         assertEquals("https://example.com/path", BrowserPrivacyPolicy.privateAddress("example.com/path", BrowserSearchEngine.BING))
         assertEquals("https://www.bing.com/search?q=a+pesquisa", BrowserPrivacyPolicy.privateAddress("a pesquisa", BrowserSearchEngine.BING))

@@ -273,6 +273,7 @@ internal fun BrowserStartPage(
     onRemoveRecent: (String) -> Unit,
     onClearRecents: () -> Unit,
     modifier: Modifier = Modifier,
+    privateMode: Boolean = false,
 ) {
     var selectedFavorites by rememberSaveable { mutableStateOf(false) }
     var chooseList by remember { mutableStateOf(false) }
@@ -307,7 +308,7 @@ internal fun BrowserStartPage(
                 keyboardActions = KeyboardActions(onGo = { onSearch() }),
             )
         }
-        item("browse-list") {
+        if (!privateMode) item("browse-list") {
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -330,14 +331,14 @@ internal fun BrowserStartPage(
                 }
             }
         }
-        if (list.isEmpty()) item("empty") {
+        if (!privateMode && list.isEmpty()) item("empty") {
             VexEmptyState(
                 title = if (selectedFavorites) "Sem favoritos" else "Sem páginas recentes",
                 message = if (selectedFavorites) "Salve uma página para acessá-la aqui."
                     else "As páginas visitadas vão aparecer aqui.",
             )
         }
-        items(list, key = { it.url }) { link ->
+        if (!privateMode) items(list, key = { it.url }) { link ->
             BrowserStartPageRow(
                 link = link,
                 isFavorite = link.url in favoriteUrls,

@@ -2,7 +2,7 @@ package com.reivex.browser.downloads
 
 import android.annotation.SuppressLint
 import android.os.Build
-import android.app.Activity
+import android.view.Window
 import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
@@ -21,23 +21,27 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.UUID
+import kotlinx.coroutines.delay
 
 /** Accessed on the WebView/UI thread only. Never opens a named profile through ProfileStore. */
 private object PrivateProfiles {
@@ -79,19 +83,43 @@ internal fun supportsPrivateBrowser(): Boolean = Build.VERSION.SDK_INT >= 28 &&
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Unit) {
+internal fun BrowserPrivateScreen(
+    engine: BrowserSearchEngine,
+    window: Window,
+    onOpenDownloads: () -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val providerSupported = remember { supportsPrivateBrowser() }
     var attempt by remember { mutableIntStateOf(0) }
     var address by remember { mutableStateOf("") } // Deliberately not rememberSaveable.
     var message by remember { mutableStateOf("") }
+    var addressError by remember { mutableStateOf(false) }
+    var home by remember { mutableStateOf(true) }
+    var homeSearch by remember { mutableStateOf("") }
+    var overview by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var privacyNote by remember { mutableStateOf(false) }
+    var downloadNote by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var loading by remember { mutableStateOf(false) }
+    var pageVisible by remember { mutableStateOf(false) }
+    var submission by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
-    val privateView = remember(attempt, providerSupported) {
-        if (!providerSupported) null else runCatching {
+    DisposableEffect(window) {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val wasSecure = window.attributes.flags and flag != 0
+        if (!wasSecure) window.addFlags(flag)
+        onDispose { if (!wasSecure) window.clearFlags(flag) }
+    }
+    var privateView by remember(attempt) { mutableStateOf<PrivateWebSession?>(null) }
+    var initializing by remember(attempt) { mutableStateOf(true) }
+    DisposableEffect(attempt, providerSupported, context) {
+        val sessionForEffect = if (!providerSupported) null else runCatching {
             val name = PrivateProfiles.start()
             var view: WebView? = null
             var storage: WebStorage? = null
@@ -121,6 +149,9 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                     safeBrowsingEnabled = true
                 }
                 browser.webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView, newProgress: Int) {
+                        progress = newProgress
+                    }
                     override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
                     override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
                         callback.invoke(origin, false, false)
@@ -153,10 +184,18 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                         }
                         message = ""
                         loading = true
-                        address = url.take(4096)
+                        if (!home) address = url.take(4096)
+                    }
+                    override fun onPageCommitVisible(view: WebView, url: String) {
+                        if (message.isBlank() && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                            if (!pageVisible) loading = false
+                            pageVisible = true
+                        }
                     }
                     override fun onPageFinished(view: WebView, url: String) {
-                        loading = false
+                        // onPageFinished is not a paint signal. Keep the first-load placeholder
+                        // until a page actually commits or the deadline expires.
+                        if (pageVisible) loading = false
                     }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) {
@@ -200,74 +239,200 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                 throw e
             }
         }.getOrNull()
-    }
-
-    DisposableEffect(context) {
-        val window = (context as? Activity)?.window
-        val viewedOnSecureWindow = window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (window != null && !viewedOnSecureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !viewedOnSecureWindow) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
-    DisposableEffect(privateView) {
-        onDispose { runCatching { privateView?.close(rendererGone) } }
+        privateView = sessionForEffect
+        initializing = false
+        onDispose { runCatching { sessionForEffect?.close() } }
     }
     val browser = privateView?.view?.takeUnless { rendererGone }
-    fun submit() {
-        val url = BrowserPrivacyPolicy.privateAddress(address, engine)
+    LaunchedEffect(browser, submission, pageVisible, loading) {
+        if (browser != null && loading && !pageVisible) {
+            delay(20_000L)
+            if (!rendererGone && loading && !pageVisible) {
+                loading = false
+                message = "A página demorou para responder. Confira sua conexão e tente novamente."
+                browser.stopLoading()
+            }
+        }
+    }
+    fun submit(input: String) {
+        val url = BrowserPrivacyPolicy.privateAddress(input, engine)
         if (url != null && browser != null) {
             focusManager.clearFocus()
+            home = false
+            address = url
+            homeSearch = ""
             message = ""
+            addressError = false
+            loading = true
+            progress = 0
+            submission++
             browser.loadUrl(url)
-        } else message = "Digite um endereço HTTPS válido ou um termo de pesquisa."
+        } else addressError = true
     }
-    BackHandler {
-        if (browser != null && browser.canGoBack()) browser.goBack() else onClose()
+    fun goBack() {
+        if (home && pageVisible) {
+            home = false
+            address = browser?.url.orEmpty()
+            addressError = false
+        } else if (browser?.canGoBack() == true) {
+            browser.goBack()
+        } else onClose()
     }
-
+    fun pageAction() {
+        when {
+            home -> onOpenDownloads()
+            browser == null -> Unit
+            loading -> {
+                loading = false
+                message = if (pageVisible) "" else "Carregamento interrompido."
+                browser.stopLoading()
+            }
+            !pageVisible -> submit(address)
+            else -> {
+                message = ""
+                loading = true
+                progress = 0
+                browser.reload()
+            }
+        }
+    }
+    BackHandler { goBack() }
+    if (overview) {
+        // A placeholder card only. Never pass a private URL or preview into the shared tab model.
+        val card = remember { BrowserTab().apply { title = "Guia privada" } }
+        BrowserTabOverview(
+            tabs = listOf(card), selected = card.id, onSelect = { overview = false },
+            onClose = { onClose() }, onNew = null, onBack = { overview = false },
+            onCloseAll = onClose, onReopen = {}, canReopen = false, privateMode = true,
+        )
+        return
+    }
+    if (privacyNote) AlertDialog(
+        onDismissRequest = { privacyNote = false },
+        title = { Text("Navegação privada") },
+        text = { Text("O ReiVex não grava histórico nem usa os logins das guias normais. Cookies ficam desligados. Sites e redes ainda podem identificar sua visita.") },
+        confirmButton = { TextButton(onClick = { privacyNote = false }) { Text("Entendi") } },
+    )
+    if (downloadNote) AlertDialog(
+        onDismissRequest = { downloadNote = false },
+        title = { Text("Downloads") },
+        text = { Text("A guia privada não encaminha links ou credenciais ao gerenciador.") },
+        confirmButton = { TextButton(onClick = { downloadNote = false; onOpenDownloads() }) { Text("Abrir Downloads") } },
+        dismissButton = { TextButton(onClick = { downloadNote = false }) { Text("Voltar") } },
+    )
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-            VexScreenHeader(title = "Sessão privada") {
-                TextButton(onClick = onClose) { Text("Encerrar") }
-            }
-            Text(
-                "Esta sessão não usa seus logins nem grava histórico no ReiVex. Cookies continuam desligados. Sites e redes ainda podem identificar sua visita.",
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium,
-            )
-            if (browser != null) {
-                OutlinedTextField(
-                    value = address, onValueChange = { address = it.take(4096) },
-                    label = { Text("Endereço HTTPS ou pesquisa") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                    keyboardActions = KeyboardActions(onGo = { submit() }),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(onClick = { browser.goBack() }, enabled = canBack) { Text("Voltar") }
-                    TextButton(onClick = { browser.goForward() }, enabled = canForward) { Text("Avançar") }
-                    TextButton(enabled = loading || browser.url != null, onClick = {
-                        if (loading) { browser.stopLoading(); loading = false }
-                        else { message = ""; browser.reload() }
-                    }) {
-                        Text(if (loading) "Parar" else "Atualizar")
-                    }
-                    TextButton(onClick = { submit() }) { Text("Ir") }
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            BrowserAddressBar(
+                address = address,
+                onAddressChange = { address = it.take(4096); addressError = false },
+                onGo = { submit(address) },
+                httpsLoaded = pageVisible && !home,
+                privateMode = true,
+                enabled = browser != null,
+            ) {
+                IconButton(onClick = { if (home) onOpenDownloads() else downloadNote = true }) {
+                    Icon(Icons.Filled.Download, "Downloads")
                 }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (message.isNotBlank()) Text(message, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                AndroidView(factory = { browser }, modifier = Modifier.fillMaxWidth().weight(1f))
-            } else Column(Modifier.padding(16.dp)) {
-                Text(when {
-                    !providerSupported -> "O WebView não oferece perfis separados. Atualize o Android System WebView e tente novamente."
-                    rendererGone -> "O navegador foi interrompido."
-                    else -> "Não foi possível criar um perfil separado. A guia normal não foi usada."
-                })
-                if (providerSupported) TextButton(onClick = {
-                    rendererGone = false; address = ""; message = ""; loading = false
-                    canBack = false; canForward = false; attempt++
-                }) { Text("Tentar em nova sessão") }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu do navegador") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Sobre a navegação privada") },
+                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
+                            onClick = { menu = false; privacyNote = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Encerrar sessão privada") },
+                            onClick = { menu = false; onClose() },
+                        )
+                    }
+                }
             }
+            BrowserPageProgress(progress, loading = loading && !home)
+            val banner = if (addressError) "Digite um endereço HTTPS válido ou um termo de pesquisa."
+                else if (!home && pageVisible) message else ""
+            if (banner.isNotBlank()) Text(
+                banner, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+            )
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                if (browser != null) {
+                    val visible = pageVisible && !home
+                    // Keep the renderer and its history alive while the native home is displayed.
+                    AndroidView(factory = { browser }, modifier = Modifier.matchParentSize()
+                        .alpha(if (visible) 1f else 0f),
+                        update = {
+                            it.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        },
+                    )
+                    if (home) {
+                        Surface(Modifier.matchParentSize(), color = MaterialTheme.colorScheme.background) {
+                            BrowserStartPage(
+                                search = homeSearch,
+                                onSearchChange = { homeSearch = it.take(4096); addressError = false },
+                                onSearch = { submit(homeSearch) },
+                                recents = emptyList(), favorites = emptyList(),
+                                onOpen = {}, onToggleFavorite = {}, onRemoveRecent = {}, onClearRecents = {},
+                                privateMode = true,
+                            )
+                        }
+                    } else if (!pageVisible) PrivateBrowserPlaceholder(
+                        title = if (loading) "Carregando página" else "Página não aberta",
+                        detail = if (loading) "A página aparecerá aqui assim que estiver pronta." else message,
+                        action = if (loading) null else "Tentar novamente",
+                        onAction = { submit(address) },
+                    )
+                } else {
+                    PrivateBrowserPlaceholder(
+                        title = if (initializing) "Abrindo sessão privada" else "Sessão privada indisponível",
+                        detail = when {
+                            initializing -> "Preparando um perfil separado."
+                            !providerSupported -> "O WebView não oferece perfis separados. Atualize o Android System WebView e tente novamente."
+                            rendererGone -> "O navegador foi interrompido. Abra uma nova sessão para continuar."
+                            else -> "Não foi possível criar um perfil separado. A guia normal não foi usada."
+                        },
+                        action = if (providerSupported && !initializing) "Tentar em nova sessão" else null,
+                        onAction = {
+                            rendererGone = false; address = ""; homeSearch = ""; message = ""; loading = false
+                            home = true; addressError = false; pageVisible = false; submission = 0; progress = 0
+                            canBack = false; canForward = false; attempt++
+                        },
+                    )
+                }
+            }
+            if (!keyboardVisible) BrowserNavigationBar(
+                canBack = (home && pageVisible) || (!home && canBack),
+                canForward = !home && canForward,
+                tabCount = 1,
+                home = home,
+                loading = loading,
+                onBack = ::goBack,
+                onForward = { browser?.goForward() },
+                onHome = { home = true; address = ""; homeSearch = ""; addressError = false },
+                onTabs = { focusManager.clearFocus(); overview = true },
+                onAction = ::pageAction,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrivateBrowserPlaceholder(
+    title: String,
+    detail: String,
+    action: String?,
+    onAction: () -> Unit,
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(detail, style = MaterialTheme.typography.bodyLarge)
+            if (action != null) TextButton(onClick = onAction) { Text(action) }
+
         }
     }
 }
