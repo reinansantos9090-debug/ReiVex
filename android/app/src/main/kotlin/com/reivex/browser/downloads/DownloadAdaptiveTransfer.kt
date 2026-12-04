@@ -65,6 +65,10 @@ internal class DownloadAdaptiveTransfer(
             runCatching {target.syncName()}
             return true
         } catch(cancelled:CancellationException) {throw cancelled}
-        finally {converted.delete()}
+        finally {
+            if (DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.CLEAN_LATER))
+                DownloadAdvancedCleanup.defer(context, converted)
+            else converted.delete()
+        }
     }
 }

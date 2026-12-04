@@ -23,6 +23,7 @@ class DownloadEngine(private val context: Context) {
     private val limiter=DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() }
     suspend fun run(onProgress: (String)->Unit, budgetMs: Long = Long.MAX_VALUE): Boolean = withContext(Dispatchers.IO) {
         runner.lock()
+        val guards = DownloadPowerGuards(context)
         try {
             store.ready()
             store.all().filter { it.state in setOf("DOWNLOADING","VERIFYING","SAVING") }.forEach { item ->
@@ -46,6 +47,7 @@ class DownloadEngine(private val context: Context) {
                     if(blocked!=null) {
                         val hadActive=active.isNotEmpty()
                         active.values.forEach {it.cancel()};active.values.joinAll();active.clear()
+                        guards.update(false)
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
                         if(current.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
@@ -62,6 +64,7 @@ class DownloadEngine(private val context: Context) {
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
                     if(active.isEmpty() && jobs.none { downloadQueueEligible(it.json,queueTime) }) break
+                    guards.update(active.isNotEmpty())
                     DownloadSnapshots.items.value=jobs
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
                     delay(1000)
@@ -71,16 +74,21 @@ class DownloadEngine(private val context: Context) {
             }
             store.all().any { it.state in DownloadState.pending &&
                 it.json.optLong("earliestStart") <= System.currentTimeMillis() }
-        } finally { try {DownloadSnapshots.refresh(context);runCatching {DownloadScheduling.publish(context)}} finally {runner.unlock()} }
+        } finally { try {DownloadSnapshots.refresh(context);runCatching {DownloadScheduling.publish(context)}} finally {guards.close();runner.unlock()} }
     }
     private suspend fun transfer(id: String) {
+        val advanced = DownloadAdvancedPreferences(context)
+        val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
             val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
+            val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
+            val sourceUrl=secret.getString("url")
+            val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             val target=DownloadTransferFile(context,store,id)
-            target.prepare()
+            target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
             val file=store.partial(id) // Only used for previously started legacy transfers.
             if(item.json.optBoolean("restart")) {
                 target.open().use { it.setLength(0); it.sync() }
@@ -89,8 +97,6 @@ class DownloadEngine(private val context: Context) {
             // A crash can leave uncommitted bytes. Only persisted, fsynced bytes are reusable.
             val offset=minOf(item.bytes,target.size())
             target.open().use { it.setLength(offset); it.sync() }
-            val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
-            val sourceUrl=secret.getString("url")
             val requestHeaders=DownloadSessionHeaders.resolve(
                 context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)}
             )
@@ -101,7 +107,6 @@ class DownloadEngine(private val context: Context) {
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
-            val sourcePath=android.net.Uri.parse(secret.getString("url")).path.orEmpty()
             val hls=item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true)
             val dash=item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true)
             if(resume>0 && validator==null && !hls && !dash) { restart(id,target); resume=0 }
@@ -131,7 +136,7 @@ class DownloadEngine(private val context: Context) {
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(resume==0L),
                 allowMediaHttpDowngrade=true,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget, useOkHttp = useOkHttp)
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
             store.mutate(id) {
@@ -248,7 +253,9 @@ class DownloadEngine(private val context: Context) {
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
                         resume,total,newValidator,connections,pacer,expectedResource=knownResource,
-                        partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1")
+                        partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
+                        preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
+                        rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -515,7 +522,9 @@ class DownloadEngine(private val context: Context) {
         val realSourceName=if(actualContainer!=null && originalExtension!=sourceExtension)
             DownloadContainerDetector.outputName(verifiedOriginalName,sourceExtension)
             else verifiedOriginalName
-        val needsRemux=sourceExtension in DownloadContainerDetector.convertibleExtensions
+        val advanced = DownloadAdvancedPreferences(context)
+        val needsRemux=sourceExtension in DownloadContainerDetector.convertibleExtensions &&
+            (sourceExtension !in setOf("ts", "m2ts") || advanced.enabled(AdvancedDownloadFlag.CONVERT_TS))
         // These expectations apply to EVERY conversion path, including the
         // Media3 fallback. Keep audio present and reject truncated timelines.
         val sourceTracks=DownloadMp4Integrity.sourceTracks(context,target.readUri())
@@ -612,6 +621,9 @@ class DownloadEngine(private val context: Context) {
                 }
             }
             val didRemux=publicRemux!=null || privateRemux!=null
+            if (needsRemux && !didRemux && sourceExtension in setOf("ts", "m2ts") &&
+                !advanced.enabled(AdvancedDownloadFlag.KEEP_TS))
+                throw PermanentFailure("Não foi possível converter para MP4. Ative a opção de salvar o TS ou desative a conversão.")
             // HLS fMP4 and Media3 HLS/DASH exports are MP4 before they
             // reach this method. They still need the same final verification.
             if(sourceExtension=="mp4" &&
@@ -677,7 +689,12 @@ class DownloadEngine(private val context: Context) {
             store.mutate(id){it.remove("remuxCandidateUri")}
         } finally {
             privateRemux?.delete()
-            stagedTranscode?.delete()
+            stagedTranscode?.let { staging ->
+                if (committed && advanced.enabled(AdvancedDownloadFlag.CLEAN_LATER) &&
+                    (beforePublication.json.optBoolean("hls") || beforePublication.json.optBoolean("adaptiveDash")))
+                    DownloadAdvancedCleanup.defer(context, staging)
+                else staging.delete()
+            }
             if(!committed && publicRemux!=null) {
                 publicRemux?.let(target::discard)
                 runCatching {store.mutate(id){it.remove("remuxCandidateUri")}}
@@ -695,7 +712,8 @@ class DownloadEngine(private val context: Context) {
                     ?: throw PermanentFailure("Não foi possível criar o arquivo na pasta escolhida")
                 Build.VERSION.SDK_INT>=29 -> context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME,item.name); put(MediaStore.Downloads.MIME_TYPE,item.mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH,"Download/ReiVex"); put(MediaStore.Downloads.IS_PENDING,1)
+                    put(MediaStore.Downloads.RELATIVE_PATH, advancedDownloadPublicDirectory(item.name, DownloadAdvancedPreferences(context)))
+                    put(MediaStore.Downloads.IS_PENDING,1)
                 }) ?: throw PermanentFailure("Não foi possível criar o arquivo em Downloads")
                 else -> {
                     val directory=File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw PermanentFailure("Armazenamento externo indisponível"),"ReiVex").apply { mkdirs() }

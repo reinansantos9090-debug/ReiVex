@@ -5,6 +5,8 @@
   <uses-sdk tools:overrideLibrary="com.frostwire.jlibtorrent" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -16,6 +18,13 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="content" android:mimeType="*/*" />
+    </intent>
+  </queries>
 
   <application
       android:name="com.reivex.browser.ReiVexApplication"
@@ -69,6 +78,10 @@
         <category android:name="android.intent.category.DEFAULT" />
         <data android:mimeType="text/plain" />
       </intent-filter>
+    </activity>
+
+    <activity-alias android:name="com.reivex.browser.BrowserUrlHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadBrowserActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
@@ -76,7 +89,7 @@
         <data android:scheme="http" />
         <data android:scheme="https" />
       </intent-filter>
-    </activity>
+    </activity-alias>
 
     <activity
         android:name="com.reivex.browser.downloads.DownloadsActivity"
@@ -88,6 +101,10 @@
         <category android:name="android.intent.category.DEFAULT" />
         <data android:mimeType="text/plain" />
       </intent-filter>
+    </activity>
+
+    <activity-alias android:name="com.reivex.browser.DownloadsUrlHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadsActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
@@ -100,7 +117,7 @@
         <data android:mimeType="application/x-mpegURL" />
         <data android:mimeType="application/dash+xml" />
       </intent-filter>
-    </activity>
+    </activity-alias>
     <activity android:name="com.reivex.browser.torrent.TorrentActivity"
         android:exported="true" android:launchMode="singleTop" android:label="@string/app_name">
       <intent-filter>

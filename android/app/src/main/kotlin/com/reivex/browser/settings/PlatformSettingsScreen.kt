@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
+import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
@@ -66,7 +68,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
     BROWSER(DownloadSettingsPage.BROWSER),
     BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
-    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD,
+    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED,
 }
 
 @Composable
@@ -84,6 +86,7 @@ internal fun PlatformSettingsScreen(
         when (destination) {
             SettingsPage.SMART_DOWNLOAD -> SmartDownloadSettings(::back, onSmartDownloadChange)
             SettingsPage.STORAGE -> StorageSettings(::back)
+            SettingsPage.ADVANCED -> DownloadAdvancedScreen(::back) { page = SettingsPage.BROWSER }
             SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
             SettingsPage.ABOUT -> AboutSettings(::back)
             SettingsPage.OVERVIEW -> {
@@ -110,6 +113,9 @@ internal fun PlatformSettingsScreen(
                     }
                     SettingsRow(Icons.Filled.Download, "Download inteligente", "Detecte URLs copiadas, escolha filtros e configure as notificações.") {
                         page = SettingsPage.SMART_DOWNLOAD
+                    }
+                    SettingsRow(Icons.Filled.Tune, "Configurações avançadas", "Energia, mídia, rede, arquivos e entrada de links.") {
+                        page = SettingsPage.ADVANCED
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
                     SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {

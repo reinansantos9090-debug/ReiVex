@@ -91,6 +91,7 @@ class DownloadsActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) { finish(); return }
         showIntent(intent)
         setContent { ReiVexComposeTheme {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -118,7 +119,11 @@ class DownloadsActivity: ComponentActivity() {
         paneMotion.afterFinish()
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); showIntent(intent) }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) return
+        setIntent(intent); showIntent(intent)
+    }
 
     private fun showIntent(intent: Intent) {
         // Only the plain explicit navigation intent opts into Arquivos. An
@@ -214,6 +219,8 @@ onBack: (() -> Unit)? = null) {
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var queueMenu by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showScheduleCenter by rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = showScheduleCenter) { showScheduleCenter = false }
     var showStatusMenu by remember { mutableStateOf(false) }
     var newestFirst by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
@@ -237,7 +244,8 @@ onBack: (() -> Unit)? = null) {
     var busy by remember { mutableStateOf(false) }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
-    LaunchedEffect(store) {
+    LaunchedEffect(store, showScheduleCenter) {
+        if (showScheduleCenter) return@LaunchedEffect
         try {
             withContext(Dispatchers.IO) { store.ready() }
             initialized=true
@@ -401,16 +409,28 @@ onBack: (() -> Unit)? = null) {
     val (completed, inProgress) = remember(allDownloads) {
         allDownloads.filter { it.state != "CANCELLED" }.partition { it.state == "COMPLETE" }
     }
-    val visible = remember(selectedTab, newestFirst, allDownloads, inProgress, completed) {
-        when (selectedTab) {
-            1 -> inProgress
-            2 -> completed
-            else -> allDownloads
-        }.let { if (newestFirst) it else it.asReversed() }
+    val advanced = remember(context) { DownloadAdvancedPreferences(context) }
+    val availableFilters = remember(advanced) { advanced.filters.sortedBy { it.ordinal } }
+    val showCounts = remember(advanced) { advanced.enabled(AdvancedDownloadFlag.SHOW_COUNT) }
+    val selectedFilter = AdvancedDownloadFilter.entries.getOrNull(selectedTab)?.takeIf { it in availableFilters }
+        ?: availableFilters.first()
+    val failed = remember(allDownloads) { allDownloads.filter { it.state in setOf("ERROR", "CORRUPT") } }
+    val scheduled = remember(allDownloads) {
+        val now = System.currentTimeMillis()
+        allDownloads.filter { scheduledTransferStart(it.state, it.json.optLong("earliestStart"), now) != null }
     }
-    val statusLabels = listOf("Todos", "Não concluídos", "Concluídos")
+    val byFilter = mapOf(AdvancedDownloadFilter.ALL to allDownloads, AdvancedDownloadFilter.PENDING to inProgress,
+        AdvancedDownloadFilter.COMPLETE to completed, AdvancedDownloadFilter.FAILED to failed, AdvancedDownloadFilter.SCHEDULED to scheduled)
+    val matching = byFilter.getValue(selectedFilter)
+    val visible = if (newestFirst) matching else matching.asReversed()
+    fun label(filter: AdvancedDownloadFilter) =
+        if (showCounts) "${filter.label} (${byFilter.getValue(filter).size})" else filter.label
     fun newDownload() {
         usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
+    }
+    if (showScheduleCenter) {
+        TransferCenterScreen(onBack = { showScheduleCenter = false }, scheduledOnly = true)
+        return
     }
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader(
@@ -429,6 +449,10 @@ onBack: (() -> Unit)? = null) {
                     DropdownMenuItem(
                         text = { Text("Torrents") },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
+                    )
+                    if (AdvancedDownloadFilter.SCHEDULED in availableFilters) DropdownMenuItem(
+                        text = { Text("Agendador") },
+                        onClick = { queueMenu = false; showScheduleCenter = true },
                     )
                     DropdownMenuItem(
                         text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
@@ -467,13 +491,13 @@ onBack: (() -> Unit)? = null) {
         ) {
             Box {
                 OutlinedButton(onClick = { showStatusMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(statusLabels[selectedTab])
+                    Text(label(selectedFilter))
                     Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                 }
                 DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
-                    listOf(allDownloads.size, inProgress.size, completed.size).forEachIndexed { i, count ->
-                        DropdownMenuItem(text = { Text("${statusLabels[i]} ($count)") }, onClick = {
-                            selectedTab = i; showStatusMenu = false
+                    availableFilters.forEach { filter ->
+                        DropdownMenuItem(text = { Text(label(filter)) }, onClick = {
+                            selectedTab = filter.ordinal; showStatusMenu = false
                         })
                     }
                 }
@@ -773,6 +797,12 @@ private suspend fun launchCompletedFile(context: Context, item: DownloadItem, sh
         else setDataAndType(uri, mime)
         clipData = ClipData.newRawUri(item.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    if (!share) DownloadAdvancedPreferences(context).defaultOpener?.let { chosen ->
+        val preferred = Intent(target).setComponent(chosen)
+        val matches = context.packageManager.queryIntentActivities(target, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            .any { it.activityInfo.packageName == chosen.packageName && it.activityInfo.name == chosen.className && it.activityInfo.exported }
+        if (matches && runCatching { context.startActivity(preferred) }.isSuccess) return
     }
     context.startActivity(Intent.createChooser(target, if (share) "Compartilhar arquivo" else "Abrir arquivo"))
 }

@@ -14,6 +14,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadLinkCheckTest {
+    @Test fun optionalOkHttpClientUsesTheSameRangeAndOriginRules() = runBlocking {
+        val calls = Collections.synchronizedList(mutableListOf<Request>())
+        fixture({ r -> calls += r; Reply(206, mapOf("Content-Range" to "bytes 1-1/8"), "*") }) { target ->
+            fixture({ r -> calls += r; Reply(302, mapOf("Location" to target)) }) { source ->
+                val c = DownloadHttp.connect(source, mapOf("Authorization" to "test", "Cookie" to "a=b"),
+                    1, "\"fixture\"", end = 1, useOkHttp = true)
+                try {
+                    assertEquals(206, c.responseCode)
+                    assertEquals("bytes 1-1/8", c.getHeaderField("Content-Range"))
+                    assertEquals('*'.code, c.inputStream.read())
+                } finally { c.disconnect() }
+            }
+        }
+        assertEquals(2, calls.size)
+        assertEquals("test", calls[0].header("Authorization"))
+        assertNull(calls[1].header("Authorization"))
+        assertNull(calls[1].header("Cookie"))
+        assertEquals("bytes=1-1", calls[1].header("Range"))
+    }
+
     @Test fun validatesOnlyOneHttpUrlWithoutInlineCredentialsOrControls() {
         assertEquals("example.test", validateLinkCheckUrl("https://example.test/video?x=y").host)
         listOf("file:///a", "https://user:pass@example.test/video", "https://example.test/\nhttps://other.test/",

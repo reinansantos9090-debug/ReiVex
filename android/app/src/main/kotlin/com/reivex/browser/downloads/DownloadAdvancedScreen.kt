@@ -1,0 +1,216 @@
+package com.reivex.browser.downloads
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ContextWrapper
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class AdvancedControl(val flag: AdvancedDownloadFlag, val title: String, val detail: String)
+
+private val advancedGroups = listOf(
+    "Energia" to listOf(
+        AdvancedControl(AdvancedDownloadFlag.SCREEN, "Manter tela ligada", "Só enquanto uma tela do ReiVex está em primeiro plano."),
+        AdvancedControl(AdvancedDownloadFlag.CPU, "Manter CPU ativa durante downloads", "Não mantém a tela ligada e pode aumentar o consumo de bateria."),
+        AdvancedControl(AdvancedDownloadFlag.WIFI, "Manter Wi-Fi ativo durante downloads", "Solicita o bloqueio enquanto há uma transferência por Wi-Fi. O Android pode limitar seu efeito."),
+    ),
+    "Vídeos e legendas" to listOf(
+        AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Converter TS para MP4", "Usa conversão compatível com as faixas disponíveis. A sincronia de legendas externas pode variar."),
+        AdvancedControl(AdvancedDownloadFlag.KEEP_TS, "Salvar TS se a conversão falhar", "Preserva o formato original, sem renomear o arquivo para MP4."),
+        AdvancedControl(AdvancedDownloadFlag.INTERNAL_MEDIA, "Priorizar armazenamento interno para playlists", "Usa espaço interno para HLS/DASH quando não há um destino específico."),
+        AdvancedControl(AdvancedDownloadFlag.CLEAN_LATER, "Limpar temporários de mídia em segundo plano", "Adia a remoção dos arquivos auxiliares de conversão, sem tocar em downloads concluídos."),
+        AdvancedControl(AdvancedDownloadFlag.SUBTITLES, "Detectar legendas no navegador", "Mostra legendas vinculadas a players visíveis, sem baixar automaticamente."),
+        AdvancedControl(AdvancedDownloadFlag.SUBTITLE_VIDEO_FOLDER, "Salvar legendas na subpasta Vídeos", "Usa Downloads/ReiVex/Vídeos, a menos que você escolha outra pasta."),
+    ),
+    "Transferência HTTP" to listOf(
+        AdvancedControl(AdvancedDownloadFlag.RANGE_WINDOW, "Método de download antecipado", "Reabastece a fila de partes sem esperar toda a rodada. Mantém o número máximo de conexões e exige suporte a faixas."),
+        AdvancedControl(AdvancedDownloadFlag.OKHTTP, "Usar OkHttp nas transferências", "Aplica-se às novas requisições do motor HTTP e HLS. Não altera o motor do navegador."),
+        AdvancedControl(AdvancedDownloadFlag.PREALLOCATE, "Reservar tamanho do arquivo antecipadamente", "Prepara a extensão do arquivo em HTTP segmentado quando o tamanho é conhecido. Não antecipa progresso."),
+    ),
+    "Guias e entrada de links" to listOf(
+        AdvancedControl(AdvancedDownloadFlag.SHOW_COUNT, "Mostrar contagem nas guias", "Exibe a quantidade de downloads ao lado do filtro."),
+        AdvancedControl(AdvancedDownloadFlag.PREFER_SHARED, "Revisar links compartilhados no gerenciador", "Prioriza Downloads do ReiVex ao receber um link compartilhado no navegador; não inicia sozinho."),
+        AdvancedControl(AdvancedDownloadFlag.DISABLE_APP_URLS, "Desativar abertura de URLs em Downloads", "Retira o gerenciador da lista de abertura de links HTTP/HTTPS do Android."),
+        AdvancedControl(AdvancedDownloadFlag.DISABLE_BROWSER_URLS, "Desativar abertura de URLs no navegador", "Retira o navegador integrado da lista de abertura de links HTTP/HTTPS do Android."),
+    ),
+)
+
+@Composable
+internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { DownloadAdvancedPreferences(context) }
+    val scope = rememberCoroutineScope()
+    var revision by remember { mutableIntStateOf(0) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var hostCount by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf("") }
+    var delayText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    fun task(failure: String, action: suspend () -> Unit) {
+        if (busy) return
+        busy = true; note = null
+        scope.launch {
+            try { action() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { note = failure }
+            finally { busy = false }
+        }
+    }
+    LaunchedEffect(Unit) { hostCount = withContext(Dispatchers.IO) { BrowserCustomHosts.load(context) } }
+    val importHosts = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) task("Não foi possível importar. Use uma lista de domínios ou um arquivo hosts de até 2 MB.") {
+            hostCount = withContext(Dispatchers.IO) { BrowserCustomHosts.replace(context, uri) }
+        }
+    }
+    val names by produceState(emptyList<Pair<ComponentName, String>>(), menu) {
+        if (menu == "opener") value = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val probe = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://${context.packageName}.downloads/completed/example"), "*/*")
+            pm.queryIntentActivities(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                .filter { it.activityInfo.packageName != context.packageName && it.activityInfo.exported }
+                .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) to it.loadLabel(pm).toString() }
+                .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+        }
+    }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        VexScreenHeader("Configurações avançadas", onBack = onBack)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                AdvancedHeading("Arquivos e filtros")
+                AdvancedRow("Aplicativo padrão para abrir arquivos", remember(revision) { prefs.defaultOpener }?.let { opener ->
+                    runCatching { context.packageManager.getActivityInfo(opener, 0).loadLabel(context.packageManager).toString() }
+                        .getOrDefault("Aplicativo selecionado")
+                } ?: "Perguntar ao abrir") { menu = "opener" }
+                AdvancedRow("Gerenciar hosts e filtros", "$hostCount domínios importados") { menu = "hosts" }
+            }
+            advancedGroups.forEach { (group, controls) ->
+                item(key = group) { AdvancedHeading(group) }
+                controls.forEach { item(key = it.flag.key) {
+                    val checked = remember(revision) { prefs.enabled(it.flag) }
+                    val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||
+                        remember(revision) { prefs.enabled(AdvancedDownloadFlag.CONVERT_TS) }
+                    ListItem(headlineContent = { Text(it.title) }, supportingContent = { Text(it.detail) },
+                        trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
+                        modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { active ->
+                            runCatching {
+                                prefs.set(it.flag, active)
+                                revision++
+                                if (it.flag == AdvancedDownloadFlag.SCREEN) {
+                                    var wrapper = context
+                                    while (wrapper is ContextWrapper && wrapper !is Activity && wrapper.baseContext !== wrapper) wrapper = wrapper.baseContext
+                                    (wrapper as? Activity)?.let(prefs::applyScreenPolicy)
+                                }
+                            }.onFailure { note = "O Android não conseguiu aplicar essa opção." }
+                        }), colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+                } }
+            }
+            item {
+                AdvancedRow("Adicionar novos links ao agendamento", if (remember(revision) { prefs.scheduleMinutes } > 0)
+                    "Aguardar ${prefs.scheduleMinutes} min após adicionar" else "Começar normalmente") {
+                    delayText = prefs.scheduleMinutes.toString(); menu = "delay"
+                }
+                AdvancedRow("Selecionar guias visíveis", remember(revision) { prefs.filters }.joinToString(", ") { it.label }) { menu = "visibility" }
+                AdvancedRow("Remover sobras de arquivos", "Limpa apenas temporários já separados da transferência.") { menu = "cleanup" }
+            }
+        }
+    }
+
+    when (menu) {
+        "opener" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Aplicativo para abrir arquivos") },
+            text = { Column(Modifier.heightIn(max = 360.dp)) {
+                TextButton(onClick = { prefs.defaultOpener = null; revision++; menu = "" }) { Text("Sempre perguntar") }
+                LazyColumn {
+                    items(names.size) { i ->
+                        val (component, title) = names[i]
+                        TextButton(onClick = { prefs.defaultOpener = component; revision++; menu = "" }) { Text(title) }
+                    }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { menu = "" }) { Text("Fechar") } })
+        "hosts" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Hosts e filtros") },
+            text = { Text("Importe domínios, um por linha, arquivos hosts ou regras de domínio no formato ||domínio^. O bloqueio não se aplica a páginas principais ou verificações essenciais.") },
+            confirmButton = { TextButton(onClick = { menu = ""; importHosts.launch(arrayOf("text/*", "application/octet-stream")) }) { Text("Importar lista") } },
+            dismissButton = {
+                Row {
+                    if (hostCount > 0) TextButton(onClick = { menu = "remove-hosts" }) { Text("Remover lista") }
+                    TextButton(onClick = { menu = ""; onFilters() }) { Text("Filtros integrados") }
+                }
+            })
+        "remove-hosts" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover lista importada?") },
+            text = { Text("Os filtros integrados do ReiVex serão mantidos.") },
+            dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } },
+            confirmButton = { TextButton(onClick = {
+                menu = ""
+                task("Não foi possível remover a lista.") {
+                    withContext(Dispatchers.IO) { BrowserCustomHosts.clear(context) }; hostCount = 0
+                }
+            }) { Text("Remover") } })
+        "delay" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Agendar novos links") },
+            text = {
+                OutlinedTextField(delayText, { delayText = it.filter(Char::isDigit).take(4) }, singleLine = true,
+                    label = { Text("Minutos de espera (0 = desativado)") })
+            },
+            confirmButton = { TextButton(enabled = (delayText.toIntOrNull() ?: -1) in 0..1440, onClick = {
+                prefs.scheduleMinutes = delayText.toInt(); revision++; menu = ""
+            }) { Text("Salvar") } },
+            dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } })
+        "visibility" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Guias visíveis em Downloads") },
+            text = {
+                Column {
+                    AdvancedDownloadFilter.entries.forEach { filter ->
+                        val selected = remember(revision) { prefs.filters }
+                        val checked = filter in selected
+                        ListItem(headlineContent = { Text(filter.label) },
+                            trailingContent = { Checkbox(checked, onCheckedChange = { active ->
+                                val current = prefs.filters
+                                if (active || current.size > 1) {
+                                    prefs.filters = if (active) current + filter else current - filter
+                                    revision++
+                                }
+                            }, enabled = !checked || selected.size > 1) })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menu = "" }) { Text("Concluir") } })
+        "cleanup" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover sobras?") },
+            text = { Text("Arquivos concluídos, itens pausados e partes em uso serão preservados.") },
+            confirmButton = { TextButton(onClick = {
+                menu = ""
+                task("Não foi possível limpar os temporários.") {
+                    val deleted = withContext(Dispatchers.IO) { DownloadAdvancedCleanup.clear(context) }
+                    note = if (deleted == 0) "Nenhuma sobra encontrada." else "$deleted arquivo(s) temporário(s) removido(s)."
+                }
+            }) { Text("Limpar") } },
+            dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } })
+    }
+}
+
+@Composable private fun AdvancedHeading(title: String) {
+    VexSectionLabel(title, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 4.dp))
+}
+
+@Composable private fun AdvancedRow(title: String, detail: String, action: () -> Unit) {
+    ListItem(headlineContent = { Text(title) }, supportingContent = { Text(detail) },
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+}

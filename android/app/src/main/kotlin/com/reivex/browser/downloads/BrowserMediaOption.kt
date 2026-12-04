@@ -55,16 +55,18 @@ internal data class BrowserMediaOption(
                 value.masterUrl.length<=16384 &&
                 value.frame.length in 1..100 &&
                 media.rawUserInfo == null &&
-                value.format in setOf("hls", "video", "dash", "audio", "file") &&
-                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "download-link", "source-audio") &&
+                value.format in setOf("hls", "video", "dash", "audio", "file", "subtitle") &&
+                value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "download-link", "source-audio", "subtitle-track") &&
                 (value.format != "file" || value.origin in setOf("attachment", "download-link", "response-file")) &&
                 (value.origin != "source-audio" || value.format == "audio") &&
+                ((value.origin == "subtitle-track") == (value.format == "subtitle")) &&
+                (value.format != "subtitle" || isDownloadSubtitle(path)) &&
                 (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
                 (value.origin != "response-media" || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
                 (value.origin != "response-file" || (value.format == "file" &&
                     value.mimeHint in setOf("application/pdf", "application/zip"))) &&
-                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "download-link", "source-audio") ||
+                (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "download-link", "source-audio", "subtitle-track") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
                         (value.mimeHint.startsWith("video/") ||

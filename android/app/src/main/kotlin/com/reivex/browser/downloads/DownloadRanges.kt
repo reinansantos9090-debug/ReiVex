@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -24,12 +25,17 @@ internal object DownloadRanges {
         limiter: DownloadChunkPacer,
         expectedResource: String? = null,
         partPreference: String = "1",
+        preallocate: Boolean = false,
+        rolling: Boolean = false,
+        useOkHttp: Boolean = false,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
+        if (preallocate) runCatching { out.setLength(total) }
         out.seek(start)
         val transfer = Transfer(
             url, headers, start, total, validator, limiter, expectedResource,
             redirectCookieProvider = DownloadSessionHeaders::cookieForTarget,
+            useOkHttp = useOkHttp,
             isDownloading = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
             sync = out::sync,
@@ -39,9 +45,11 @@ internal object DownloadRanges {
                 DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
             },
         )
-        receive(transfer, android.os.SystemClock::elapsedRealtime) { position ->
+        val wave: (Long) -> List<LongRange> = { position ->
             downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited)
         }
+        if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections, wave)
+        else receive(transfer, android.os.SystemClock::elapsedRealtime, wave)
     }
 
     internal suspend fun receive(
@@ -61,6 +69,36 @@ internal object DownloadRanges {
         true
     }
 
+    /** Starts a queued range as soon as a committed slot is free, without exceeding the wave budget. */
+    internal suspend fun receiveRolling(
+        transfer: Transfer, elapsedMillis: () -> Long, connections: Int, wave: (Long) -> List<LongRange>,
+    ): Boolean = coroutineScope {
+        val pending = ArrayDeque<Deferred<Part>>()
+        val max = connections.coerceIn(1, 16)
+        var next = transfer.position
+        fun fill() {
+            while (next < transfer.total && pending.size < max) {
+                val range = wave(next).first()
+                next = range.last + 1
+                pending.addLast(async(Dispatchers.IO) { transfer.read(range) })
+            }
+        }
+        try {
+            if (!transfer.isDownloading()) return@coroutineScope false
+            fill()
+            while (pending.isNotEmpty()) {
+                ensureActive()
+                if (!transfer.isDownloading()) return@coroutineScope false
+                val began = elapsedMillis()
+                val parts = mutableListOf(pending.removeFirst().await())
+                while (pending.firstOrNull()?.isCompleted == true) parts += pending.removeFirst().await()
+                if (!transfer.commit(parts, began)) return@coroutineScope false
+                fill()
+            }
+            transfer.position == transfer.total
+        } finally { pending.forEach { it.cancel() } }
+    }
+
     /** Common transport and checkpoint boundary for the wave receiver and its JVM experiments. */
     internal class Transfer(
         private val url: String,
@@ -75,6 +113,7 @@ internal object DownloadRanges {
         private val write: (ByteArray) -> Unit,
         private val sync: () -> Unit,
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
+        private val useOkHttp: Boolean = false,
     ) {
         var position = start
             private set
@@ -84,7 +123,7 @@ internal object DownloadRanges {
             val end = range.last
             val connection = DownloadHttp.connect(
                 url, headers, offset, validator, end, allowMediaHttpDowngrade = true,
-                redirectCookieProvider = redirectCookieProvider,
+                redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
             )
             try {
                 val status = connection.responseCode
