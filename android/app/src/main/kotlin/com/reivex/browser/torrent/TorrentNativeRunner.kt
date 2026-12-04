@@ -66,7 +66,7 @@ internal object TorrentNativeRunner {
                 if (bytes.size !in 1..MAX_TORRENT_METADATA_BYTES) throw IOException("Arquivo .torrent fora do limite.")
                 TorrentInfo(bytes)
             }
-            if (!info.isValid || info.numFiles() !in 1..2048 ||
+            if (!info.isValid || info.numFiles() !in 1..2048 || info.totalSize() !in 1..MAX_TORRENT_BYTES ||
                 info.trackers().any { !torrentTrackerAllowed(it.url()) }) throw IOException("Torrent incompatível.")
             if (magnet != null) {
                 val hash = if (magnet.identity.algorithm == "btih") info.infoHashV1()?.toHex() else info.infoHashV2()?.toHex()
@@ -75,17 +75,16 @@ internal object TorrentNativeRunner {
             // Use actual peers, not extra URLs embedded as HTTP web seeds.
             info.setWebSeeds(emptyList())
             val storage = info.files()
-            val all = (0 until info.numFiles()).map { i ->
-                val flags=storage.fileFlags(i)
-                TorrentMember(storage.filePath(i),storage.fileSize(i),flags.and_(file_storage.flag_symlink).nonZero())
+            val exported = (0 until info.numFiles()).mapNotNull { i ->
+                val flags = storage.fileFlags(i)
+                // The virtual padding in a v2 torrent can appear under the name
+                // of a real single-file payload. Libtorrent never writes it to disk.
+                if (flags.and_(file_storage.flag_pad_file).nonZero()) null
+                else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero())
             }
-            require(torrentFilePlanIsSafe(all)) { "Arquivos do torrent inválidos." }
-            val exported = all.filterIndexed { i,_ ->
-                !storage.fileFlags(i).and_(file_storage.flag_pad_file).nonZero()
-            }
-            require(exported.isNotEmpty() && exported.sumOf { it.length } > 0L)
+            require(torrentFilePlanIsSafe(exported)) { "Arquivos do torrent inválidos." }
             val parent = staging.canonicalFile
-            for (member in all) {
+            for (member in exported) {
                 val file = File(parent,member.path).canonicalFile
                 require(file.path.startsWith(parent.path + File.separator))
             }

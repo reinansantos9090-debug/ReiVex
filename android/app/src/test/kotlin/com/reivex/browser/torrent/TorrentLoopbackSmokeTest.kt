@@ -29,12 +29,17 @@ import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(fromMagnet = false)
+    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET }
 
-    @Test fun downloadsAHybridTorrentFromItsV1Magnet() = download(fromMagnet = true)
+    @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(Input.DESCRIPTOR)
 
-    private fun download(fromMagnet: Boolean) {
+    @Test fun downloadsAHybridTorrentFromItsV1Magnet() = download(Input.HYBRID_MAGNET)
+
+    @Test fun downloadsAV2MagnetWithVirtualPadding() = download(Input.V2_MAGNET)
+
+    private fun download(input: Input) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
+        val fromMagnet = input != Input.DESCRIPTOR
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
@@ -78,15 +83,20 @@ class TorrentLoopbackSmokeTest {
             val fixture = File(seedDir, "fixture.txt").apply { writeBytes(content) }
             val trackerUrl = "http://127.0.0.1:${tracker.localPort}/announce"
             // Libtorrent does not serve ut_metadata for private torrents.
-            val bytes = TorrentBuilder().path(fixture).setPrivate(!fromMagnet)
-                .addTracker(trackerUrl)
-                .generate().entry().bencode()
+            val builder = TorrentBuilder().path(fixture).setPrivate(!fromMagnet).addTracker(trackerUrl)
+            if (input == Input.V2_MAGNET) builder.flags(TorrentBuilder.V2_ONLY)
+            val bytes = builder.generate().entry().bencode()
             val torrent = TorrentInfo(bytes)
             val source = if (fromMagnet) {
-                check(torrent.infoHashV1() != null && torrent.infoHashV2() != null)
                 val trackerParam = URLEncoder.encode(trackerUrl, Charsets.UTF_8.name())
+                val topic = if (input == Input.V2_MAGNET) {
+                    "btmh:1220${checkNotNull(torrent.infoHashV2()).toHex()}"
+                } else {
+                    checkNotNull(torrent.infoHashV2())
+                    "btih:${checkNotNull(torrent.infoHashV1()).toHex()}"
+                }
                 File(root, "magnet").apply {
-                    writeText("magnet:?xt=urn:btih:${torrent.infoHashV1().toHex()}&tr=$trackerParam")
+                    writeText("magnet:?xt=urn:$topic&tr=$trackerParam")
                 }
             } else {
                 File(root, "fixture.torrent").apply { writeBytes(bytes) }

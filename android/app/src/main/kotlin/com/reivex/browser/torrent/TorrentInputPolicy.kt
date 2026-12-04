@@ -8,7 +8,7 @@ import java.util.Locale
 internal const val MAX_TORRENT_MAGNET_CHARS = 16_384
 internal const val MAX_TORRENT_METADATA_BYTES = 4 * 1024 * 1024
 private const val MAX_TORRENT_FILES = 2048
-private const val MAX_TORRENT_BYTES = 4L * 1024 * 1024 * 1024 * 1024
+internal const val MAX_TORRENT_BYTES = 4L * 1024 * 1024 * 1024 * 1024
 private val sha1Hex = Regex("[a-fA-F0-9]{40}")
 private val sha256Multihash = Regex("1220[a-fA-F0-9]{64}")
 
