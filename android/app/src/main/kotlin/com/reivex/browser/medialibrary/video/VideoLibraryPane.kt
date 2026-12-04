@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -114,6 +115,9 @@ import kotlinx.coroutines.isActive
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+
+internal fun shouldCloseVideoOptionsPanelOnBack(panelVisible: Boolean, inPictureInPicture: Boolean): Boolean =
+    panelVisible && !inPictureInPicture
 
 /**
  * Local-only video library. The host should pass completed, authorized content URIs.
@@ -514,6 +518,10 @@ internal fun LocalVideoPlayer(
         showControls = true
         controlInteractionVersion++
     }
+    BackHandler(enabled = shouldCloseVideoOptionsPanelOnBack(moreVisible, inPip)) {
+        moreVisible = false
+        touchControls()
+    }
     LaunchedEffect(controlInteractionVersion, showControls, gestures.locked, inPip, options.controlsSeconds) {
         if (!showControls || gestures.locked || inPip || options.controlsSeconds <= 0) return@LaunchedEffect
         delay(options.controlsSeconds * 1_000L)
@@ -568,7 +576,7 @@ internal fun LocalVideoPlayer(
             }
         },
         onApplySpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = "${value}×" },
-        onRestoreSpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = null },
+        onRestoreSpeed = { feedback = null },
         onFeedback = { value -> feedback = value },
         onTap = {
             if (gestures.locked) {
@@ -657,6 +665,7 @@ internal fun LocalVideoPlayer(
         if (!inPip) {
             ReiVexNativePlayerControls(
                 state = selectedTrackState,
+                seekSeconds = options.seekSeconds.toLong(),
                 onBack = { onExitPlayer(); touchControls() },
                 onPlayPause = {
                     if (player.isPlaying) player.pause() else player.play()
@@ -693,7 +702,12 @@ internal fun LocalVideoPlayer(
                     val panelHeight = minOf(380.dp, (maxHeight - 72.dp).coerceAtLeast(220.dp))
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(top = 56.dp, end = 8.dp)
-                            .width(panelWidth).heightIn(max = panelHeight),
+                            .width(panelWidth).heightIn(max = panelHeight)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
                     ) {
                         ReiVexNativePlayerOptionsPanel(
                             state = selectedTrackState,

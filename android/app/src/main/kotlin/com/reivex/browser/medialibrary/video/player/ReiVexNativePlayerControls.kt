@@ -97,6 +97,7 @@ data class ReiVexNativePlayerUiState(
 @Composable
 fun ReiVexNativePlayerControls(
     state: ReiVexNativePlayerUiState,
+    seekSeconds: Long = 10L,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekRelative: (Long) -> Unit,
@@ -108,26 +109,50 @@ fun ReiVexNativePlayerControls(
 ) {
     if (!state.controlsVisible || state.errorVisible) return
 
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val heights = videoPlayerOverlayHeights(landscape)
     Box(modifier = Modifier.fillMaxSize()) {
         if (!state.locked) {
-            ReiVexNativePlayerTopControls(
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(heights.top),
+            ) {
+                ReiVexNativePlayerTopControls(
+                    state = state,
+                    onBack = onBack,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .height(heights.center),
+            ) {
+                ReiVexNativePlayerCenterControls(
+                    state = state,
+                    seekSeconds = seekSeconds.coerceAtLeast(1L),
+                    onPlayPause = onPlayPause,
+                    onSeekRelative = onSeekRelative,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(heights.bottom),
+        ) {
+            ReiVexNativePlayerBottomControls(
                 state = state,
-                onBack = onBack,
-            )
-            ReiVexNativePlayerCenterControls(
-                state = state,
-                onPlayPause = onPlayPause,
-                onSeekRelative = onSeekRelative,
+                onSeekTo = onSeekTo,
+                onToggleLock = onToggleLock,
+                onResize = onResize,
+                onSource = onSource,
+                onNext = onNext,
             )
         }
-        ReiVexNativePlayerBottomControls(
-            state = state,
-            onSeekTo = onSeekTo,
-            onToggleLock = onToggleLock,
-            onResize = onResize,
-            onSource = onSource,
-            onNext = onNext,
-        )
     }
 }
 
@@ -375,16 +400,15 @@ fun ReiVexNativePlayerBottomControls(
     val timelineSpacerHeight = if (landscape) 0.dp else ReiVexTokens.Spacing.xs / 2
     if (state.locked) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    bottom = safeBottom + ReiVexTokens.PlayerDimensions.lockAffordanceBottomPadding,
-                ),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.BottomCenter,
         ) {
             IconButton(
                 onClick = onToggleLock,
                 modifier = Modifier
+                    .padding(
+                        bottom = safeBottom + ReiVexTokens.PlayerDimensions.lockAffordanceBottomPadding,
+                    )
                     .size(ReiVexTokens.PlayerDimensions.lockAffordanceSize)
                     .background(
                         ReiVexTokens.Colors.playerScrim.copy(alpha = 0.48f),
@@ -435,12 +459,14 @@ fun ReiVexNativePlayerBottomControls(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight()
             .padding(
                 start = ReiVexTokens.PlayerDimensions.bottomHorizontalPadding,
                 end = ReiVexTokens.PlayerDimensions.bottomHorizontalPadding,
                 top = topPadding,
                 bottom = safeBottom + ReiVexTokens.PlayerDimensions.bottomExtraPadding,
             ),
+        verticalArrangement = Arrangement.Bottom,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
