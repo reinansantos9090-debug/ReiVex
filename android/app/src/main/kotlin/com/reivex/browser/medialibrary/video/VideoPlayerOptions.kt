@@ -34,6 +34,25 @@ internal data class VideoPlaybackOptions(
     val embeddedStyle: Boolean = true,
 )
 
+internal sealed interface VideoProgressUpdate {
+    data object Keep : VideoProgressUpdate
+    data object Clear : VideoProgressUpdate
+    data class Save(val positionMs: Long) : VideoProgressUpdate
+}
+
+/** Clear resume state only for a known, actually completed video. */
+internal fun videoProgressUpdate(
+    durationMs: Long,
+    positionMs: Long,
+    playbackEnded: Boolean,
+): VideoProgressUpdate {
+    if (positionMs <= 0L) return VideoProgressUpdate.Keep
+    if (durationMs > 0L && playbackEnded &&
+        positionMs >= (durationMs - 5_000L).coerceAtLeast(0L)
+    ) return VideoProgressUpdate.Clear
+    return VideoProgressUpdate.Save(positionMs)
+}
+
 internal val allowedSpeeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 internal val allowedResolutions = listOf(0, 480, 720, 1080, 1440, 2160)
 internal val allowedFps = listOf(0, 24, 30, 60)
