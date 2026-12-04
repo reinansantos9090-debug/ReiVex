@@ -17,6 +17,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.downloads.persistDownloadTree
 import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,7 +36,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         val next = TorrentOptions.decode(change(old).encode(), old)
         queue.saveOptions(next)
         options = next
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { queue.applyAvailability(old, next) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Não foi possível atualizar a fila. Abra as configurações novamente." }

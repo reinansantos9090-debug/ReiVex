@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.util.Base64
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -42,21 +43,33 @@ internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters
                     val current = queue.readOptions()
                     if (!current.mayWatch || current.watchTree != options.watchTree) break
                     val id = rows.getString(0) ?: continue
-                    val signature = id + "\u0000" + rows.getLong(3) + ":" + rows.getLong(4)
-                    if (signature in signatures) continue
+                    val size = rows.getLong(3)
+                    val modified = rows.getLong(4)
+                    val signature = if (size > 0 && modified > 0) {
+                        Base64.encodeToString(id.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) + ":$size:$modified"
+                    } else null
+                    if (signature != null && signature in signatures) continue
                     val document = DocumentsContract.buildDocumentUriUsingTree(tree, id)
                     try {
-                        val added = queue.enqueueDocument(document)
+                        val added = queue.enqueueDocument(document, expectedWatchTree = tree.toString())
                         inserted++
-                        signatures.add(signature)
+                        signature?.let(signatures::add)
                         val after = queue.readOptions()
                         if (after.mayWatch && after.watchTree == options.watchTree && after.removeImported &&
                             queue.hasScheduledImport(added) &&
-                            resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
-                            runCatching { DocumentsContract.deleteDocument(resolver, document) }
+                            signature != null && resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
+                            // If the provider cannot identify the same version, leave the original in place.
+                            val sameVersion = resolver.query(document, cols, null, null, null)?.use { check ->
+                                check.moveToFirst() && check.getString(0) == id && check.getString(1) == name &&
+                                    check.getLong(3) == size && check.getLong(4) == modified
+                            } == true
+                            val latest = queue.readOptions()
+                            if (sameVersion && latest.mayWatch && latest.removeImported && latest.watchTree == options.watchTree) {
+                                runCatching { DocumentsContract.deleteDocument(resolver, document) }
+                            }
                         }
                     } catch (e: CancellationException) { throw e }
-                    catch (_: TorrentDuplicateException) { signatures.add(signature) }
+                    catch (_: TorrentDuplicateException) { signature?.let(signatures::add) }
                     catch (_: Exception) {
                         // Leave unreadable and invalid descriptors alone; a provider may still be writing them.
                     }

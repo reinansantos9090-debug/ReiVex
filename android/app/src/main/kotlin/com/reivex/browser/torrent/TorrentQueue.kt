@@ -77,14 +77,15 @@ internal class TorrentQueue(
         }
     }.getOrDefault(emptyList())
 
-    private fun saveJobs(next: List<TorrentJob>) {
+    private fun saveJobs(next: List<TorrentJob>, durable: Boolean = false) {
         val list=JSONArray(next.map {
             JSONObject().put("id",it.id).put("title",it.title).put("phase",it.phase.name)
                 .put("done",it.downloaded).put("total",it.total).put("error",it.error)
                 .put("infoHashes", JSONArray(it.identities.map(TorrentIdentity::storedValue)))
                 .put("seedPending", it.seedPending).put("seedBytes", it.seedBytes).put("seedMillis", it.seedMillis)
         })
-        prefs.edit().putString("jobs",list.toString()).apply()
+        val edit = prefs.edit().putString("jobs", list.toString())
+        if (durable) check(edit.commit()) { "Não foi possível gravar a fila." } else edit.apply()
         records.value = next
     }
 
@@ -138,7 +139,7 @@ internal class TorrentQueue(
         add("magnet", input.identities) { it.writeText(input.source) }
     }
 
-    suspend fun enqueueDocument(uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun enqueueDocument(uri: Uri, expectedWatchTree: String? = null) = withContext(Dispatchers.IO) {
         check(Build.VERSION.SDK_INT >= 26)
         checkAdding()
         require(uri.scheme == "content") { "Selecione um arquivo .torrent." }
@@ -149,7 +150,7 @@ internal class TorrentQueue(
         } catch (error: LinkageError) {
             throw IOException("O motor nativo não está disponível neste aparelho.", error)
         }
-        add("file", identities) { it.writeBytes(bytes) }
+        add("file", identities, expectedWatchTree) { it.writeBytes(bytes) }
     }
 
     private suspend fun readDescriptor(input: InputStream): ByteArray {
@@ -199,10 +200,16 @@ internal class TorrentQueue(
         emptySet()
     }
 
-    private suspend fun add(mode:String, identities: Set<TorrentIdentity>, copy:(File)->Unit): String {
+    private suspend fun add(
+        mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null, copy: (File) -> Unit,
+    ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
             checkAdding()
+            if (expectedWatchTree != null) {
+                val currentOptions = readOptions()
+                check(currentOptions.mayWatch && currentOptions.watchTree == expectedWatchTree)
+            }
             val stored = records.value
             val current = stored.map { job ->
                 if (job.identities.isEmpty()) job.copy(identities = legacyIdentities(job)) else job
@@ -218,7 +225,8 @@ internal class TorrentQueue(
             try {
                 copy(File(dir,"source"))
                 File(dir,"mode").writeText(mode)
-                saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED, identities = identities))+current)
+                saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED,
+                    identities = identities)) + current, durable = true)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e
