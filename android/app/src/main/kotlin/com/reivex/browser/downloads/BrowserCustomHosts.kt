@@ -11,11 +11,17 @@ internal object BrowserCustomHosts {
     private fun normalize(raw: String) = raw.lowercase(java.util.Locale.ROOT).trimEnd('.')
     fun parse(text: String): Set<String> = buildSet {
         text.lineSequence().forEach { row ->
-            val line = row.substringBefore('#').trim()
-            val fields = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            // A comment begins a token. Never strip # inside an Adblock
+            // cosmetic rule, which would turn it into a broad host block.
+            val fields = row.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                .takeWhile { !it.startsWith('#') }
             val candidates = when {
                 fields.firstOrNull() in setOf("0.0.0.0", "127.0.0.1", "::", "::1") -> fields.drop(1)
-                fields.size == 1 -> listOf(fields.first().removePrefix("||").removeSuffix("^"))
+                fields.size == 1 -> {
+                    val field = fields.first()
+                    listOf(if (field.startsWith("||") && field.endsWith("^"))
+                        field.removePrefix("||").removeSuffix("^") else field)
+                }
                 else -> emptyList()
             }
             candidates.forEach { raw ->
