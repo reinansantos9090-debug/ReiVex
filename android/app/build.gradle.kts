@@ -58,6 +58,10 @@ android {
                 System.getenv("REIANIX_ALLOW_DEBUG_RELEASE_FOR_PR") == "true" &&
                     System.getenv("GITHUB_EVENT_NAME") == "pull_request" ->
                     signingConfigs.getByName("debug")
+                System.getenv("REIANIX_ALLOW_DEBUG_RELEASE_FOR_CI") == "true" &&
+                    System.getenv("GITHUB_EVENT_NAME") == "push" &&
+                    System.getenv("GITHUB_REF") == "refs/heads/main" ->
+                    signingConfigs.getByName("debug")
                 else -> null // Local release without a key remains unsigned, not debug-signed.
             }
             ndk {
