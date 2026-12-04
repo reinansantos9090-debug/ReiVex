@@ -4,4 +4,4 @@ ReiVex contains two user-facing surfaces: `DownloadBrowserActivity` and `Downloa
 
 The queue uses `reivex_downloads.db`; browser and transfer preferences use the `reivex_preferences` SharedPreferences file. Authentication values are encrypted with the ReiVex-specific Android Keystore alias `reivex.downloads`. None of these stores are shared with ReiAnix.
 
-Only browser, download, and minimal media filename helpers are built into the app. The previous library catalog, scanner, AniList login, organizer, and integrated anime player are not included in this repository's Android source set.
+ReiVex is a browser and download manager with local media playback. The Android app does not include an online media catalog, anime account, media-folder scanner, or organizer. The video list uses local download records and Android-granted file access.

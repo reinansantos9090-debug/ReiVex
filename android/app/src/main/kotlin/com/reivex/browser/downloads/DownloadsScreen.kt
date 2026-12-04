@@ -56,6 +56,16 @@ import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
+import com.reivex.browser.torrent.TorrentQueue
+import com.reivex.browser.torrent.ProgressiveTorrentRegistry
+import com.reivex.browser.medialibrary.video.VideoBookmarkStore
+import com.reivex.browser.medialibrary.video.VideoPlaybackHistory
+import com.reivex.browser.medialibrary.video.VideoPlayerPreferences
+import com.reivex.browser.medialibrary.video.LocalVideoCatalog
+import com.reivex.browser.medialibrary.video.LocalVideoPreview
+import com.reivex.browser.medialibrary.video.VideoLibraryPreferences
+import com.reivex.browser.medialibrary.video.VideoLibrarySortOrder
+import com.reivex.browser.medialibrary.video.formatPlayerTime
 import com.reivex.browser.medialibrary.video.WithVideoPip
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
@@ -1121,11 +1131,18 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var nameQuery by rememberSaveable { mutableStateOf("") }
     var categoryName by rememberSaveable { mutableStateOf("") }
     var searchAll by rememberSaveable { mutableStateOf(false) }
+    var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var viewerFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var partialContentUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var partialTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    val torrentQueue = remember(context) { TorrentQueue.get(context) }
+    val torrentJobs by torrentQueue.jobs.collectAsStateWithLifecycle()
     var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
+    var customVideoSort by rememberSaveable { mutableStateOf<CompletedFilesSort?>(null) }
+    val videoPreferences = remember(context) { VideoLibraryPreferences(context) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
@@ -1137,10 +1154,23 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
+    val currentSort = if (category == FileLibraryCategory.VIDEOS) {
+        customVideoSort ?: when (videoPreferences.defaultSortOrder) {
+            VideoLibrarySortOrder.NAME -> CompletedFilesSort.NAME
+            VideoLibrarySortOrder.RECENT -> CompletedFilesSort.RECENT
+            VideoLibrarySortOrder.LARGEST -> CompletedFilesSort.SIZE
+        }
+    } else sort
     fun goBack() {
-        if (viewerCategory != null) {
+        if (fileManagerOpen) {
+            fileManagerOpen = false
+            refresh++
+        } else if (viewerCategory != null) {
             viewerFileId = null
             viewerCategory = null
+            partialContentUri = null
+            partialTitle = null
+            refresh++
         } else if (category == null && !searchAll) onBack?.invoke()
         else {
             categoryName = ""
@@ -1149,7 +1179,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             extension = ""
         }
     }
-    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null)) { goBack() }
+    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null || fileManagerOpen)) { goBack() }
 
     LaunchedEffect(store, refresh, isActive) {
         if (!isActive) return@LaunchedEffect
@@ -1175,8 +1205,50 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         if (category == null) entries
         else entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == category }
     }
-    val extensions = remember(categoryEntries) {
-        categoryEntries.map { normalizedLibraryExtension(it.name) }.filter { it.isNotEmpty() }.distinct().sorted()
+    // Active videos are listed alongside saved files without exposing a live transfer URI
+    // to Android sharing or external apps. Opening a partial uses the player-only route.
+    val activeVideos = remember(context, snapshots, category) {
+        if (category != FileLibraryCategory.VIDEOS) emptyList()
+        else buildVideoDownloadIndex(
+            snapshots,
+            completedUri = { null },
+            partialUri = { item -> item.virtualUri.takeIf { uri ->
+                uri.authority == "${context.packageName}.downloads" &&
+                    LocalVideoCatalog.isLocalReadableUri(uri)
+            } },
+        )
+    }
+    val torrentVideos by produceState<List<ProgressiveTorrentRegistry.CatalogFile>>(
+        initialValue = emptyList(), category, torrentJobs, isActive,
+    ) {
+        value = if (category != FileLibraryCategory.VIDEOS || !isActive) emptyList()
+        else withContext(Dispatchers.IO) { ProgressiveTorrentRegistry.catalog(context, torrentJobs) }
+    }
+    val indexedTorrentVideos = remember(torrentVideos) {
+        torrentVideos.mapNotNull { entry ->
+            val name = entry.name.substringAfterLast('/').ifBlank { "Vídeo" }
+            val id = "torrent:${entry.handle.key.downloadId}:${entry.index}"
+            val video = LocalVideoCatalog.parse(name, null, entry.handle.uri, entry.length)
+                ?.copy(stableId = id) ?: return@mapNotNull null
+            VideoDownloadIndexRow(id, video, entry.state, downloadVideoProgress(entry.committedBytes, entry.length), 0L)
+        }
+    }
+    val extraVideos = remember(activeVideos, indexedTorrentVideos) { activeVideos + indexedTorrentVideos }
+    val extensions = remember(categoryEntries, extraVideos) {
+        (categoryEntries.asSequence().map { normalizedLibraryExtension(it.name) } +
+            extraVideos.asSequence().map { normalizedLibraryExtension(it.video.displayName) })
+            .filter(String::isNotEmpty).distinct().sorted().toList()
+    }
+    val visibleActiveVideos = remember(extraVideos, nameQuery, extension, currentSort) {
+        val rows = extraVideos.filter { row ->
+            (extension.isBlank() || normalizedLibraryExtension(row.video.displayName) == extension) &&
+                row.video.displayName.contains(nameQuery.trim(), ignoreCase = true)
+        }
+        when (currentSort) {
+            CompletedFilesSort.NAME -> rows.sortedBy { it.video.displayName.lowercase(Locale.ROOT) }
+            CompletedFilesSort.SIZE -> rows.sortedByDescending { it.video.sizeBytes ?: -1L }
+            CompletedFilesSort.RECENT -> rows.sortedByDescending { it.createdAt }
+        }
     }
     val activeViewer = FileLibraryCategory.entries.firstOrNull { it.name == viewerCategory }
     val viewerEntries = remember(context, activeViewer, entries) {
@@ -1193,16 +1265,37 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     }
     val viewerFile = remember(viewerEntries, viewerFileId) { viewerEntries.firstOrNull { it.first == viewerFileId }?.second }
     val viewerFiles = remember(viewerEntries) { viewerEntries.map { it.second } }
-    val visible = remember(categoryEntries, extension, nameQuery, sort) {
+    val visible = remember(categoryEntries, extension, nameQuery, currentSort) {
         val query = nameQuery.trim()
         val filtered = categoryEntries.filter { file ->
             (extension.isEmpty() || extension == normalizedLibraryExtension(file.name)) &&
                 file.name.contains(query, ignoreCase = true)
         }
-        when (sort) {
+        when (currentSort) {
             CompletedFilesSort.RECENT -> filtered // DownloadStore returns newest inserted record first.
             CompletedFilesSort.NAME -> filtered.sortedBy { it.name.lowercase(Locale.getDefault()) }
             CompletedFilesSort.SIZE -> filtered.sortedByDescending { it.bytes ?: -1L }
+        }
+    }
+
+    val watchOptions = videoPreferences.continueWatching()
+    val videoResumeRows = remember(categoryEntries) {
+        categoryEntries.map { it.item.id to it.item.output }
+    }
+    val videoResumePositions by produceState<Map<String, Long>>(
+        initialValue = emptyMap(), category, watchOptions, refresh, videoResumeRows, viewerCategory,
+    ) {
+        value = if (category != FileLibraryCategory.VIDEOS || !watchOptions.enabled) emptyMap()
+        else withContext(Dispatchers.IO) {
+            val videos = categoryEntries.mapNotNull { file ->
+                val uri = completedLibraryUri(context, file.item) ?: return@mapNotNull null
+                LocalVideoCatalog.parse(file.name, file.item.mime, uri, file.bytes)
+                    ?.copy(stableId = file.item.id)
+            }
+            val player = VideoPlayerPreferences(context)
+            VideoPlaybackHistory(context).recent(videos, watchOptions.limit).mapNotNull { video ->
+                player.position(video.uri).takeIf { it > 0 }?.let { video.stableId to it }
+            }.toMap()
         }
     }
 
@@ -1225,6 +1318,47 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         }
     }
 
+    fun openPartial(row: VideoDownloadIndexRow) {
+        if (busyId != null) return
+        scope.launch {
+            busyId = row.downloadId
+            message = null
+            isError = false
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val torrent = torrentVideos.firstOrNull { it.handle.uri == row.video.uri }
+                    if (torrent != null) ProgressiveTorrentRegistry.assess(context, torrent.handle)
+                    else store.get(row.downloadId)?.takeIf(::isProgressiveMediaCandidate)?.let {
+                        ProgressiveMediaContract.assess(context, it)
+                    }
+                }
+                val assessment = result?.assessment
+                val ready = row.isComplete || result?.transferState in setOf("COMPLETE", "READY", "SAVED")
+                val supported = assessment is ProgressiveMediaAssessment.Ready || assessment is ProgressiveMediaAssessment.WaitingForIndex
+                if (!ready && (!supported || !row.canOpen(true))) {
+                    message = localProgressiveUnavailableMessage((assessment as? ProgressiveMediaAssessment.Unsupported)?.reason)
+                    return@launch
+                }
+                partialContentUri = row.video.uri.toString()
+                partialTitle = row.video.displayName
+                viewerFileId = null
+                viewerCategory = FileLibraryCategory.VIDEOS.name
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                isError = true
+                message = "Não foi possível abrir este vídeo. Confira o download e tente novamente."
+            } finally {
+                busyId = null
+            }
+        }
+    }
+
+    if (fileManagerOpen && isActive) {
+        FilesManagerRoute(store, onBack = ::goBack)
+        return
+    }
+
     if (activeViewer != null && isActive && initialized) {
         if (viewerFileId != null && viewerFile == null) {
             Column(Modifier.fillMaxSize()) {
@@ -1232,7 +1366,10 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                 VexEmptyState(title = "Arquivo indisponível", message = COMPLETED_FILE_UNAVAILABLE)
             }
         } else {
-            LocalFileLibraryViewer(activeViewer, viewerFile, viewerFiles, ::goBack, subtitles)
+            val live = partialContentUri?.let { raw ->
+                LocalVideoCatalog.parse(partialTitle.orEmpty(), null, Uri.parse(raw), null)
+            }
+            LocalFileLibraryViewer(activeViewer, viewerFile, viewerFiles, ::goBack, subtitles, selectedPartial = live)
         }
         return
     }
@@ -1242,10 +1379,14 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             title = category?.label ?: "Arquivos",
             onBack = if (!showGrid || onBack != null) ::goBack else null,
             actions = {
+                if (showGrid) IconButton(onClick = { fileManagerOpen = true }) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
+                }
                 if (showGrid) IconButton(onClick = { searchAll = true }) {
                     Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
                 }
-                if (category != null && category in libraryToolCategories && categoryEntries.isNotEmpty()) {
+                if (category != null && category != FileLibraryCategory.VIDEOS &&
+                    category in libraryToolCategories && categoryEntries.isNotEmpty()) {
                     IconButton(onClick = { viewerFileId = null; viewerCategory = category.name }) {
                         Icon(category.icon, contentDescription = "Biblioteca de ${category.label.lowercase(Locale.ROOT)}")
                     }
@@ -1292,8 +1433,11 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 CompletedFilesSort.entries.forEach { order ->
                                     DropdownMenuItem(
                                         text = { Text(order.label) },
-                                        leadingIcon = { if (sort == order) Icon(Icons.Filled.Check, "Selecionado") },
-                                        onClick = { sort = order; sortMenu = false },
+                                        leadingIcon = { if (currentSort == order) Icon(Icons.Filled.Check, "Selecionado") },
+                                        onClick = {
+                                            if (category == FileLibraryCategory.VIDEOS) customVideoSort = order else sort = order
+                                            sortMenu = false
+                                        },
                                     )
                                 }
                             }
@@ -1315,7 +1459,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                 )
             } else if (initialized && showGrid) item(key = "categories") {
                 FileLibraryCategoryGrid { categoryName = it.name; nameQuery = "" }
-            } else if (initialized && visible.isEmpty()) item(key = "empty") {
+            } else if (initialized && visible.isEmpty() && visibleActiveVideos.isEmpty()) item(key = "empty") {
                 val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
                     title = if (filtered) "Nenhum resultado" else "Nenhum arquivo concluído",
@@ -1324,19 +1468,55 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     modifier = Modifier.padding(top = 16.dp),
                 )
             }
+            if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
+                val progress = row.progress
+                val progressing = row.state in setOf("DOWNLOADING", "VERIFYING", "SAVING")
+                DownloadFileCard(
+                    name = row.video.displayName,
+                    category = DownloadCategory.VIDEO,
+                    onOpenFile = if (row.canOpen(true) && busyId == null) ({ openPartial(row) }) else null,
+                    primaryAction = if (row.canOpen(true)) ({
+                        DownloadCardPrimaryAction(onClick = { openPartial(row) }, enabled = busyId == null) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = "Reproduzir vídeo")
+                        }
+                    }) else null,
+                    progress = when {
+                        progress != null -> DownloadCardProgress.Fraction(progress)
+                        progressing -> DownloadCardProgress.Indeterminate
+                        else -> DownloadCardProgress.Hidden
+                    },
+                ) {
+                    val label = if (row.isComplete) "Concluído" else DownloadState.labels[row.state] ?: "Download em andamento"
+                    Text(if (progress == null) label else "$label · ${(progress * 100f).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if (initialized && !showGrid) items(visible, key = { "file:${it.item.id}" }) { file ->
                 var menu by remember { mutableStateOf(false) }
+                val open = {
+                    perform(file, COMPLETED_FILE_UNAVAILABLE) {
+                        val group = FileLibraryCategory.classify(file.item.mime, file.name)
+                        withContext(Dispatchers.IO) { checkNotNull(completedFileUri(context, file.item)) }
+                        viewerFileId = file.item.id
+                        viewerCategory = group.name
+                    }
+                }
+                val video = remember(file.item.id, file.item.output, file.name, file.bytes) {
+                    if (file.category != DownloadCategory.VIDEO) null
+                    else completedLibraryUri(context, file.item)?.let { uri ->
+                        LocalVideoCatalog.parse(file.name, file.item.mime, uri, file.bytes)
+                    }
+                }
                 DownloadFileCard(
                     name = file.name,
                     category = file.category,
+                    onOpenFile = open.takeIf { file.category == DownloadCategory.VIDEO && busyId == null },
+                    preview = if (video != null) {{
+                        LocalVideoPreview(video, Modifier.size(width = 66.dp, height = 42.dp))
+                    }} else null,
                     primaryAction = {
                         DownloadCardPrimaryAction(
-                            onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
-                                val group = FileLibraryCategory.classify(file.item.mime, file.name)
-                                withContext(Dispatchers.IO) { checkNotNull(completedFileUri(context, file.item)) }
-                                viewerFileId = file.item.id
-                                viewerCategory = group.name
-                            } },
+                            onClick = open,
                             enabled = busyId == null,
                         ) {
                             Icon(painterResource(R.drawable.ic_reivex_download_complete_circle),
@@ -1376,6 +1556,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     },
                 ) {
                     Text("Concluído", style = MaterialTheme.typography.labelLarge)
+                    videoResumePositions[file.item.id]?.let {
+                        Text("Continuar em ${formatPlayerTime(it)}", style = MaterialTheme.typography.bodySmall)
+                    }
                     val size = file.bytes?.let { Formatter.formatFileSize(context, it) } ?: "Tamanho não registrado"
                     Text(listOfNotNull(file.category.label, size, file.location).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1873,4 +2056,68 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         }
     }
 
+}
+
+
+private const val FILE_MANAGER_TREE_PREFERENCE = "files.manager_tree"
+
+@Composable
+private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember(context) { ReiVexPreferences(context) }
+    val catalog = remember(context, store) {
+        DownloadStoreFileManagerCatalog(context, store) { oldUri, newUri ->
+            VideoPlayerPreferences(context).migratePosition(oldUri, newUri)
+            VideoPlaybackHistory(context).migrateUri(oldUri, newUri)
+            VideoBookmarkStore(context).migrateUri(oldUri, newUri)
+
+        }
+    }
+    val scope = rememberCoroutineScope()
+    var tree by remember { mutableStateOf<Uri?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(preferences) {
+        try {
+            val saved = preferences.getPreference(FILE_MANAGER_TREE_PREFERENCE, "").orEmpty()
+            tree = saved.takeIf { it.isNotBlank() }?.let(Uri::parse)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            message = "Não foi possível carregar a pasta escolhida."
+        } finally {
+            loaded = true
+        }
+    }
+    val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
+        if (picked != null && !selecting) scope.launch {
+            selecting = true
+            try {
+                withContext(Dispatchers.IO) { persistDownloadTree(context, picked) }
+                preferences.setPreference(FILE_MANAGER_TREE_PREFERENCE, picked.toString())
+                tree = picked
+                message = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Não foi possível usar esta pasta. Escolha uma pasta com permissão de leitura e gravação."
+            } finally {
+                selecting = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        VexScreenHeader("Pastas e arquivos", onBack = onBack)
+        message?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        }
+        if (!loaded || selecting) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else {
+            FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
+        }
+    }
 }

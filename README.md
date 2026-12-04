@@ -16,7 +16,7 @@ ReiVex is an Android browser with an integrated download manager. It is a separa
 - Per-link cookies and authentication details are stored encrypted with an Android Keystore key.
 - Downloads are saved to `Download/ReiVex` by default and can use an Android folder grant when selected.
 
-ReiVex does not include the ReiAnix library, scanner, AniList account, or local anime catalog. Downloaded media is kept in ReiVex's own queue and Android's Downloads storage.
+ReiVex does not include an online media catalog, an anime account, or the ReiAnix library or scanner. Downloaded media is kept in ReiVex's own queue and Android's Downloads storage.
 
 ## Build
 

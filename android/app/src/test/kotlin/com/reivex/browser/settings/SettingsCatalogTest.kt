@@ -23,7 +23,8 @@ class SettingsCatalogTest {
         assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("preto amoled"))
         assertTrue(SettingsTarget.BATCH in findSettingsTargets("lote txt"))
         assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("gestos pip"))
-        assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("metadados anilist"))
+        listOf("miniaturas", "ordenação", "cache de miniaturas", "continuar assistindo", "restaurar padrões")
+            .forEach { assertTrue("Player não encontrado para $it", SettingsTarget.VIDEO_PLAYER in findSettingsTargets(it)) }
         listOf("retomar", "orientação", "margem", "zoom", "picture-in-picture", "pip")
             .forEach { assertTrue("Player não encontrado para $it", SettingsTarget.VIDEO_PLAYER in findSettingsTargets(it)) }
         assertTrue(SettingsTarget.CLEANUP in findSettingsTargets("limpar itens locais"))

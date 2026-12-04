@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -16,11 +17,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import com.reivex.browser.medialibrary.video.player.PlayerLocalMetadataStore
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -76,6 +80,19 @@ internal class VideoBookmarkStore(context: Context) {
         else item.put(kind.name, JSONObject().put("start", range.startMs).put("end", range.endMs))
     }
 
+    fun migrateUri(oldUri: Uri, newUri: Uri) {
+        if (!LocalVideoCatalog.isLocalReadableUri(oldUri) || !LocalVideoCatalog.isLocalReadableUri(newUri)) return
+        val old = key(oldUri)
+        val target = key(newUri)
+        if (old == target) return
+        synchronized(lock) {
+            val raw = prefs.getString(old, null) ?: return
+            if (!prefs.contains(target)) {
+                prefs.edit().putString(target, raw).remove(old).apply()
+            }
+        }
+    }
+
     private fun stored(uri: Uri): JSONObject {
         if (!LocalVideoCatalog.isLocalReadableUri(uri)) return JSONObject()
         return runCatching { JSONObject(prefs.getString(key(uri), "{}") ?: "{}") }.getOrDefault(JSONObject())
@@ -112,14 +129,30 @@ internal class VideoBookmarkStore(context: Context) {
 }
 
 @Composable
-internal fun VideoMarkersAction(player: Player, uri: Uri, onChanged: () -> Unit) {
+internal fun VideoMarkersAction(
+    player: Player,
+    uri: Uri,
+    onChanged: () -> Unit,
+    openSignal: Int = 0,
+    showButton: Boolean = true,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember(context) { VideoBookmarkStore(context) }
+    val annotationStore = remember(context) { PlayerLocalMetadataStore(context) }
     var open by remember(uri) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(openSignal) { if (openSignal > 0) open = true }
     if (open) {
         var marks by remember(uri) { mutableStateOf(store.read(uri)) }
         var name by remember(uri) { mutableStateOf("") }
-        val currentMoment = remember(uri) { player.currentPosition.coerceAtLeast(0) }
+        var annotations by remember(uri) { mutableStateOf(annotationStore.get(uri.toString())) }
+        var noteText by remember(uri) { mutableStateOf("") }
+        var currentMoment by remember(uri) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
+        androidx.compose.runtime.LaunchedEffect(player, open) {
+            while (open) {
+                currentMoment = player.currentPosition.coerceAtLeast(0)
+                delay(500)
+            }
+        }
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text("Marcadores do vídeo") },
@@ -129,8 +162,9 @@ internal fun VideoMarkersAction(player: Player, uri: Uri, onChanged: () -> Unit)
                         label = { Text("Nome opcional") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     TextButton(
                         onClick = {
-                            val mark = VideoBookmark(currentMoment, name.trim())
-                            marks = (marks.filterNot { it.positionMs == currentMoment } + mark).sortedBy { it.positionMs }
+                            val position = player.currentPosition.coerceAtLeast(0)
+                            val mark = VideoBookmark(position, name.trim())
+                            marks = (marks.filterNot { it.positionMs == position } + mark).sortedBy { it.positionMs }
                             store.save(uri, marks)
                             name = ""
                         },
@@ -153,12 +187,47 @@ internal fun VideoMarkersAction(player: Player, uri: Uri, onChanged: () -> Unit)
                             }) { Text("Remover") }
                         }
                     }
+                    HorizontalMarkerDivider()
+                    Text("Anotações com horário")
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it.take(500) },
+                        label = { Text("Anotação") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        onClick = {
+                            annotations = annotationStore.addNote(uri.toString(), player.currentPosition, noteText)
+                            noteText = ""
+                        },
+                        enabled = noteText.isNotBlank(),
+                    ) { Text("Anotar em ${formatPlayerTime(currentMoment)}") }
+                    annotations.notes.forEach { annotation ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = {
+                                if (player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+                                    player.seekTo(annotation.timestampMs)
+                                }
+                                open = false
+                            }, modifier = Modifier.weight(1f)) {
+                                Text("${formatPlayerTime(annotation.timestampMs)} · ${annotation.text}")
+                            }
+                            TextButton(onClick = {
+                                annotations = annotationStore.deleteNote(uri.toString(), annotation.id)
+                            }) { Text("Remover") }
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text("Concluído") } },
         )
     }
-    TextButton(onClick = { open = true }) { Text("Marcadores") }
+    if (showButton) TextButton(onClick = { open = true }) { Text("Marcadores") }
+}
+
+@Composable
+private fun HorizontalMarkerDivider() {
+    androidx.compose.material3.HorizontalDivider(Modifier.fillMaxWidth().padding(vertical = 8.dp))
 }
 
 

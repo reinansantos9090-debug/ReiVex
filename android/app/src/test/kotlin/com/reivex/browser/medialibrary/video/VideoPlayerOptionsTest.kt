@@ -20,11 +20,21 @@ class VideoPlayerOptionsTest {
             autoplay = false, speed = 1.25f, seekSeconds = 30, controlsSeconds = 0,
             maxResolution = 720, maxFps = 30, maxAudioChannels = 2,
             preferredAudio = "ja", preferredText = "pt-BR", captions = VideoCaptionMode.ON,
-            captionScale = 1.5f, captionPaddingPercent = 15, embeddedStyle = false,
-            autoPip = true, mediaNotification = true, rotationMode = "landscape", keepScreenOn = false,
+            captionScale = 1.5f, captionPaddingPercent = 16, embeddedStyle = false,
+            autoPip = true, mediaNotification = true, rotationMode = "landscape", keepScreenOn = false, immersiveMode = "landscape", lockOnOpen = true, pipEnabled = false,
         )
         VideoPlayerPreferences(context).write(requested)
         assertEquals(requested, VideoPlayerPreferences(context).read())
+    }
+
+    @Test fun historicalImmersiveModesDependOnActualOrientation() {
+        val portrait = android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val landscape = android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        assertEquals(true, useVideoImmersiveMode("always", portrait))
+        assertEquals(false, useVideoImmersiveMode("never", landscape))
+        assertEquals(false, useVideoImmersiveMode("landscape", portrait))
+        assertEquals(true, useVideoImmersiveMode("landscape", landscape))
+        assertEquals(listOf(0, 5, 10, 15, 30), allowedControllerTimers)
     }
 
     @Test fun sleepTimerUsesMonotonicDeadlineAndFormattingHandlesHours() {

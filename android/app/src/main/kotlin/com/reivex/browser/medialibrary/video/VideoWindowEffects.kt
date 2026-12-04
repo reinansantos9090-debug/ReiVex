@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -14,9 +16,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 
 /** Window changes belong only to the video view; browsing/downloading keep their own layout. */
 @Composable
-internal fun ApplyLocalVideoWindow(fullscreen: Boolean, pip: Boolean, rotationMode: String = "auto") {
+internal fun ApplyLocalVideoWindow(fullscreen: Boolean, pip: Boolean, rotationMode: String = "auto", immersiveMode: String = "always") {
     val activity = LocalContext.current.videoActivity() ?: return
-    DisposableEffect(activity, fullscreen, pip) {
+    val hide = fullscreen && !pip && useVideoImmersiveMode(immersiveMode, LocalConfiguration.current.orientation)
+    DisposableEffect(activity, hide) {
         val window = activity.window
         val decor = window.decorView
         val controller = WindowCompat.getInsetsController(window, decor)
@@ -25,7 +28,6 @@ internal fun ApplyLocalVideoWindow(fullscreen: Boolean, pip: Boolean, rotationMo
         val previousInsets = ViewCompat.getRootWindowInsets(decor)
         val statusWasVisible = previousInsets?.isVisible(WindowInsetsCompat.Type.statusBars()) != false
         val navigationWasVisible = previousInsets?.isVisible(WindowInsetsCompat.Type.navigationBars()) != false
-        val hide = fullscreen && !pip
         if (hide) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(systemBars)
@@ -40,10 +42,9 @@ internal fun ApplyLocalVideoWindow(fullscreen: Boolean, pip: Boolean, rotationMo
     }
     DisposableEffect(activity, fullscreen, pip, rotationMode) {
         val direction = if (fullscreen && !pip) when (rotationMode) {
-            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            "reverse_landscape" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-            else -> null
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         } else null
         val previous = activity.requestedOrientation
         val changed = direction != null && direction != previous && runCatching {
@@ -64,4 +65,10 @@ internal fun Context.videoActivity(): Activity? {
         current = wrapped
     }
     return null
+}
+
+internal fun useVideoImmersiveMode(setting: String, orientation: Int): Boolean = when (setting) {
+    "never" -> false
+    "landscape" -> orientation == Configuration.ORIENTATION_LANDSCAPE
+    else -> true
 }

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -39,6 +40,8 @@ internal fun DownloadFileCard(
     progressAtBottom: Boolean = true,
     progressHeightDp: Int = 4,
     onOpenQueue: (() -> Unit)? = null,
+    preview: (@Composable () -> Unit)? = null,
+    onOpenFile: (() -> Unit)? = null,
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -74,7 +77,9 @@ internal fun DownloadFileCard(
                     DownloadCategory.APP -> Icons.Filled.Android
                     DownloadCategory.OTHER -> Icons.Filled.InsertDriveFile
                 }
-                if (onOpenQueue != null) {
+                if (preview != null) {
+                    preview()
+                } else if (onOpenQueue != null) {
                     IconButton(onClick = onOpenQueue, modifier = Modifier.size(48.dp)) {
                         Icon(fileIcon, contentDescription = "Abrir fila de downloads", tint = colors.onSurfaceVariant)
                     }
@@ -83,7 +88,9 @@ internal fun DownloadFileCard(
                         tint = colors.onSurfaceVariant)
                 }
                 Text(
-                    text = name, modifier = Modifier.weight(1f),
+                    text = name, modifier = Modifier.weight(1f).then(
+                        if (onOpenFile == null) Modifier else Modifier.clickable(onClick = onOpenFile)
+                    ),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = if (fullFilename) 12 else 3,
                     overflow = if (fullFilename) TextOverflow.Clip else TextOverflow.Ellipsis,
