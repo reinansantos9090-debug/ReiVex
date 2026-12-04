@@ -506,6 +506,9 @@ onBack: (() -> Unit)? = null) {
     val pullToRefreshEnabled = remember(presentation, preferenceRevision) { presentation.pullToRefresh }
     val showFloatingBrowser = remember(presentation, preferenceRevision) { presentation.showFloatingBrowser }
     val swapFloatingButtons = remember(presentation, preferenceRevision) { presentation.swapFloatingButtons }
+    val floatingActions = remember(showFloatingBrowser, swapFloatingButtons) {
+        downloadFloatingActions(showFloatingBrowser, swapFloatingButtons)
+    }
     var refreshing by remember { mutableStateOf(false) }
     val selectedAgeFilter = DownloadAgeFilter.entries.firstOrNull { it.name == selectedAgeName } ?: DownloadAgeFilter.ANY
     val allDownloads = remember(items, category, nameQuery, includeCancelled, showCategoryFilter, showAgeFilter, selectedAgeFilter) {
@@ -926,9 +929,12 @@ onBack: (() -> Unit)? = null) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.End,
             ) {
-                if (showFloatingBrowser && !swapFloatingButtons) browserButton()
-                if (!showFloatingBrowser || swapFloatingButtons) addDownloadButton()
-                if (showFloatingBrowser && swapFloatingButtons) browserButton()
+                floatingActions.forEach { button ->
+                    when (button) {
+                        DownloadFloatingAction.ADD -> addDownloadButton()
+                        DownloadFloatingAction.BROWSER -> browserButton()
+                    }
+                }
             }
         }
     }
