@@ -18,6 +18,33 @@ class SafFileManagerTest {
     private val nestedFile = DocumentsContract.buildDocumentUriUsingTree(tree, "root/nested/inside.mp4")
     private val renamed = DocumentsContract.buildDocumentUriUsingTree(tree, "root/video-renamed.mp4")
 
+
+    @Test fun normalizesSelectedRootAndTreeBackedChildDocumentUris() {
+        val childDocument = DocumentsContract.buildDocumentUriUsingTree(tree, "root/nested")
+        assertTrue(DocumentsContract.isTreeUri(childDocument))
+        assertEquals(
+            DocumentsContract.buildDocumentUriUsingTree(tree, "root"),
+            normalizeSafDocumentWithinTree(tree, tree) { _, _ -> error("root requires no descendant query") },
+        )
+        assertEquals(
+            childDocument,
+            normalizeSafDocumentWithinTree(tree, childDocument) { parent, child ->
+                parent == DocumentsContract.buildDocumentUriUsingTree(tree, "root") && child == childDocument
+            },
+        )
+    }
+
+    @Test fun normalizationRejectsDocumentsOutsideTheSelectedTree() {
+        val outsideSameProvider = DocumentsContract.buildDocumentUriUsingTree(tree, "root2/private.mp4")
+        val outsideProvider = DocumentsContract.buildDocumentUri("other.provider", "root/private.mp4")
+        val descendant = { parent: Uri, child: Uri ->
+            parent == DocumentsContract.buildDocumentUriUsingTree(tree, "root") &&
+                child == file
+        }
+        assertEquals(null, normalizeSafDocumentWithinTree(tree, outsideSameProvider, descendant))
+        assertEquals(null, normalizeSafDocumentWithinTree(tree, outsideProvider, descendant))
+    }
+
     @Test fun missingPersistedWriteGrantIsDenied() {
         val gateway = FakeGateway().apply { hasGrant = false }
         val error = assertThrows(IllegalStateException::class.java) { repository(gateway) }
