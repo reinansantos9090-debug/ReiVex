@@ -90,7 +90,7 @@ class TorrentNativeSmokeTest {
                 val result = withTimeout(12_000) {
                     TorrentNativeRunner.run(descriptor, "file", staged, metadata, options) {}
                 }
-                assertEquals(listOf(TorrentMember(fixture.name, data.size.toLong())), result.files)
+                assertEquals(listOf(TorrentMember(fixture.name, data.size.toLong(), index = 0)), result.files)
                 assertArrayEquals(data, stagedFile.readBytes())
                 val corrupted = data.clone().apply { this[0] = (this[0].toInt() xor 0xff).toByte() }
                 stagedFile.writeBytes(corrupted)

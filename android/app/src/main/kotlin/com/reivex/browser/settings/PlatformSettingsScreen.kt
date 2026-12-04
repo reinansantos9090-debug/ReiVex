@@ -2,6 +2,11 @@ package com.reivex.browser.settings
 
 import android.Manifest
 import android.content.Intent
+import com.reivex.browser.portability.TransferPreferencesBackupScreen
+import com.reivex.browser.downloads.TransferLocalStatsScreen
+import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.feeds.FeedsScreen
+import com.reivex.browser.torrentsearch.TorrentSearchScreen
 import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -68,7 +73,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     LINK_PROFILE(DownloadSettingsPage.LINK_PROFILE),
     BROWSER(DownloadSettingsPage.BROWSER),
     BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
-    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED,
+    STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED, TRANSFER_BACKUP, TRANSFER_STATS, FEEDS, SEARCH_TORRENTS,
 }
 
 @Composable
@@ -80,24 +85,89 @@ internal fun PlatformSettingsScreen(
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.OVERVIEW) }
     val overviewScroll = rememberScrollState()
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
     fun back() { if (page == SettingsPage.OVERVIEW) onBack() else page = SettingsPage.OVERVIEW }
     BackHandler(enabled = page != SettingsPage.OVERVIEW) { back() }
     ReiVexPageTransition(page, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { destination ->
         when (destination) {
             SettingsPage.SMART_DOWNLOAD -> SmartDownloadSettings(::back, onSmartDownloadChange)
             SettingsPage.STORAGE -> StorageSettings(::back)
+            SettingsPage.FEEDS -> {
+                val context = LocalContext.current
+                FeedsScreen(::back) { title, url, _ ->
+                    val target = if (url.startsWith("magnet:", ignoreCase = true))
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url), context, TorrentActivity::class.java)
+                    else Intent(context, DownloadsActivity::class.java)
+                        .putExtra("downloadUrl", url)
+                        .putExtra(Intent.EXTRA_TITLE, title.take(180))
+                    context.startActivity(target)
+                }
+            }
+            SettingsPage.SEARCH_TORRENTS -> {
+                val context = LocalContext.current
+                TorrentSearchScreen(::back) { magnet ->
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), context, TorrentActivity::class.java))
+                }
+            }
+            SettingsPage.TRANSFER_STATS -> TransferLocalStatsScreen(::back)
+            SettingsPage.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
             SettingsPage.ADVANCED -> DownloadAdvancedScreen(::back) { page = SettingsPage.BROWSER }
             SettingsPage.PRIVACY -> BrowserPrivacySettings(::back)
             SettingsPage.ABOUT -> AboutSettings(::back)
             SettingsPage.OVERVIEW -> {
                 val context = LocalContext.current
                 var failure by rememberSaveable { mutableStateOf<String?>(null) }
+                fun openTorrentPreferences() {
+                    context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+                }
                 SettingsPageLayout("Configurações", onBack, scroll = overviewScroll) {
+                    OutlinedTextField(
+                        value = settingsQuery,
+                        onValueChange = { settingsQuery = it.take(120) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Buscar nas configurações") },
+                        singleLine = true,
+                        trailingIcon = if (settingsQuery.isEmpty()) null else ({
+                            TextButton(onClick = { settingsQuery = "" }) { Text("Limpar") }
+                        }),
+                    )
+                    if (settingsQuery.isNotBlank()) {
+                        val static = listOf(
+                            Triple(SettingsPage.SMART_DOWNLOAD, "Download inteligente", "Área de transferência, notificação e links copiados"),
+                            Triple(SettingsPage.ADVANCED, "Configurações avançadas", "Legendas, OkHttp, agendamento, filtros e energia"),
+                            Triple(SettingsPage.SEARCH_TORRENTS, "Buscar torrents", "Provedor personalizado, Torznab, Jackett, Prowlarr, magnet"),
+                            Triple(SettingsPage.FEEDS, "Feeds RSS e Atom", "Fontes, filtros de anexos e atualização periódica"),
+                            Triple(SettingsPage.TRANSFER_STATS, "Estatísticas dos downloads", "Volume local, conclusões e períodos"),
+                            Triple(SettingsPage.TRANSFER_BACKUP, "Backup da transferência", "Exportar, importar, conexões e limites"),
+                            Triple(SettingsPage.PRIVACY, "Privacidade do navegador", "Cookies, dados de sites, cache e histórico"),
+                            Triple(SettingsPage.STORAGE, "Armazenamento", "Espaço e pasta de downloads"),
+                            Triple(SettingsPage.ABOUT, "Sobre o ReiVex", "Versão, licenças e créditos"),
+                        )
+                        val matches = (static + SettingsPage.entries.mapNotNull { target ->
+                            target.downloads?.let {
+                                val extra = when (target) {
+                                    SettingsPage.TRANSFERS -> "conexões partes buffer novas tentativas"
+                                    SettingsPage.NETWORK -> "wifi vpn bateria carregamento velocidade"
+                                    else -> ""
+                                }
+                                Triple(target, it.title, "${it.summary} $extra".trim())
+                            }
+                        }).filter { settingsLookupMatches(settingsQuery,"${it.second} ${it.third}") }
+                        val torrentsMatch = settingsLookupMatches(settingsQuery, "torrents torrent magnet tracker rastreador conexões semeadura")
+                        if (matches.isEmpty() && !torrentsMatch) SettingsMessage("Nenhuma configuração encontrada.")
+                        matches.forEach { (target, title, description) ->
+                            SettingsRow(Icons.Filled.Tune, title, description) { settingsQuery = ""; page = target }
+                        }
+                        if (torrentsMatch) SettingsRow(Icons.Filled.Download, "Torrents", "Conexões, rastreadores e semeadura.") {
+                            settingsQuery = ""
+                            openTorrentPreferences()
+                        }
+                    } else {
                     fun downloadRowTitle(destination: SettingsPage) = requireNotNull(destination.downloads).title
                     fun downloadRowSummary(destination: SettingsPage) = requireNotNull(destination.downloads).summary
                     VexSectionLabel("Downloads")
                     SettingsRow(Icons.Filled.Download, "Torrents", "Limites de transferência e descoberta de pares.") {
-                        context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+                        openTorrentPreferences()
                     }
                     SettingsRow(Icons.Filled.Download, downloadRowTitle(SettingsPage.TRANSFERS), downloadRowSummary(SettingsPage.TRANSFERS)) {
                         page = SettingsPage.TRANSFERS
@@ -116,6 +186,18 @@ internal fun PlatformSettingsScreen(
                     }
                     SettingsRow(Icons.Filled.Tune, "Configurações avançadas", "Energia, mídia, rede, arquivos e entrada de links.") {
                         page = SettingsPage.ADVANCED
+                    }
+                    SettingsRow(Icons.Filled.Download, "Buscar torrents", "Consulte um provedor Torznab que você indicar.") {
+                        page = SettingsPage.SEARCH_TORRENTS
+                    }
+                    SettingsRow(Icons.Filled.Download, "Feeds RSS e Atom", "Adicione fontes e revise seus novos anexos.") {
+                        page = SettingsPage.FEEDS
+                    }
+                    SettingsRow(Icons.Filled.History, "Estatísticas dos downloads", "Veja volume registrado e conclusões por período.") {
+                        page = SettingsPage.TRANSFER_STATS
+                    }
+                    SettingsRow(Icons.Filled.Archive, "Backup da transferência", "Exporte ou restaure conexões, partes, limites e tentativas.") {
+                        page = SettingsPage.TRANSFER_BACKUP
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
                     SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
@@ -144,6 +226,7 @@ internal fun PlatformSettingsScreen(
                     }
                     SettingsRow(Icons.Filled.Info, "Sobre o ReiVex", "Versão, licenças, créditos e uso de dados.") {
                         page = SettingsPage.ABOUT
+                    }
                     }
                 }
             }
@@ -437,11 +520,13 @@ private fun AboutSettings(onBack: () -> Unit) {
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
         TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
+        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }) { Text("Versões oficiais") }
         failure?.let { SettingsMessage(it, error = true) }
         VexSectionLabel("Como o ReiVex trata os dados", modifier = Modifier.padding(top = 12.dp))
         SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
         SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
         SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
-        SettingsMessage("O backup de favoritos não inclui senhas, cookies nem o histórico privado. Escolha com cuidado onde guardar o arquivo.")
+        SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
+        SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
     }
 }

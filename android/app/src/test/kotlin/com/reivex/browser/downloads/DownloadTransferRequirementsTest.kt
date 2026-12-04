@@ -12,6 +12,21 @@ class DownloadTransferRequirementsTest {
         assertEquals(DownloadRequirement.CHARGING,blockedDownloadRequirement(true,true,true,false))
         assertNull(blockedDownloadRequirement(true,true,true,true))
     }
+    @Test fun lowBatteryConstraintPausesAtTwentyPercentAndFailsClosedWhenUnknown() {
+        assertEquals(DownloadRequirement.LOW_BATTERY,
+            blockedDownloadRequirement(false,false,false,false,pauseOnLowBattery=true,batteryPercent=null))
+        assertEquals(DownloadRequirement.LOW_BATTERY,
+            blockedDownloadRequirement(false,false,false,false,pauseOnLowBattery=true,batteryPercent=19))
+        assertNull(blockedDownloadRequirement(false,false,false,false,pauseOnLowBattery=true,batteryPercent=20))
+        assertNull(blockedDownloadRequirement(false,false,false,true,pauseOnLowBattery=true,batteryPercent=5))
+        assertNull(blockedDownloadRequirement(false,false,false,false,batteryPercent=1))
+    }
+    @Test fun vpnConstraintRequiresAndroidToReportAnActiveVpnAndIsOptIn() {
+        assertEquals(DownloadRequirement.VPN,
+            blockedDownloadRequirement(false,false,false,false,requireVpn=true,vpnActive=false))
+        assertNull(blockedDownloadRequirement(false,false,false,false,requireVpn=true,vpnActive=true))
+        assertNull(blockedDownloadRequirement(false,false,false,false,vpnActive=false))
+    }
     @Test fun perFileConnectionsOverrideOnlySupportedValuesAndPreserveExistingDefaults() {
         assertEquals(4,downloadConnectionCount(null,0))
         assertEquals(8,downloadConnectionCount("8",0))

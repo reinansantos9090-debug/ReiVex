@@ -46,6 +46,10 @@ object DownloadScheduling {
         val preferences=ReiVexPreferences(context)
         val unmetered=preferences.getPreference("downloads.wifi_only","false")=="true"
         val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
+        // WorkManager/JobScheduler can represent charging and unmetered-network
+        // constraints, but not this app's exact 20% threshold or active-VPN
+        // transport check. DownloadEngine enforces those before starting and
+        // while transfers run, cancelling HTTP work when a condition is lost.
         var uidt=hasUserJob(context)
         if(Build.VERSION.SDK_INT>=34 && userInitiated && !uidt) {
             try {

@@ -141,7 +141,8 @@ dependencies {
 // Keep the failing assertion and stack trace in CI, not just the test name.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     // Fetch instrumented test SDKs from Apache Maven's documented Central endpoint.
-    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    // Robolectric resolves its Android SDK test fixtures separately from Gradle.
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
