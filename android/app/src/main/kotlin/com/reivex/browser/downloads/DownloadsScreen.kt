@@ -526,8 +526,18 @@ onBack: (() -> Unit)? = null) {
         allDownloads.filter { it.state != "CANCELLED" }.partition { it.state == "COMPLETE" }
     }
     val advanced = remember(context) { DownloadAdvancedPreferences(context) }
-    val availableFilters = remember(advanced) { advanced.filters.sortedBy { it.ordinal } }
-    val showCounts = remember(advanced) { advanced.enabled(AdvancedDownloadFlag.SHOW_COUNT) }
+    // Inline settings can write while this Activity remains resumed.
+    DisposableEffect(advanced) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "visible_filters" || key == AdvancedDownloadFlag.SHOW_COUNT.key) {
+                preferenceRevision++
+            }
+        }
+        advanced.store.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { advanced.store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val availableFilters = remember(advanced, preferenceRevision, isActive) { advanced.filters.sortedBy { it.ordinal } }
+    val showCounts = remember(advanced, preferenceRevision, isActive) { advanced.enabled(AdvancedDownloadFlag.SHOW_COUNT) }
     val selectedFilter = AdvancedDownloadFilter.entries.getOrNull(selectedTab)?.takeIf { it in availableFilters }
         ?: availableFilters.first()
     val failed = remember(allDownloads) { allDownloads.filter { it.state in setOf("ERROR", "CORRUPT") } }

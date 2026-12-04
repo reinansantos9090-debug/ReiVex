@@ -6,17 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsCatalogTest {
-    @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachable() {
+    @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
         assertEquals(listOf("Geral e Aparência", "Downloads e Torrents", "Navegador", "Ferramentas e Rede",
             "Armazenamento e Backup", "Sobre o Aplicativo"), SettingsGroup.entries.map { it.label })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
         assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
-        assertEquals(mapOf(SettingsTarget.SITE_DISPLAY to 2, SettingsTarget.FAVORITES_BACKUP to 2),
-            entries.groupingBy { it }.eachCount().filterValues { it > 1 })
+        assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })
+
+        val generalTargets = SettingsGroup.GENERAL.sections.flatMap(SettingsSection::targets)
+        val browserTargets = SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets)
+        val storageTargets = SettingsGroup.STORAGE.sections.flatMap(SettingsSection::targets)
+        assertFalse(SettingsTarget.SITE_DISPLAY in generalTargets)
+        assertTrue(SettingsTarget.SITE_DISPLAY in browserTargets)
+        assertFalse(SettingsTarget.FAVORITES_BACKUP in browserTargets)
+        assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
     }
 
-    @Test fun searchFindsTheRealTargetOnlyOnceEvenWhenTheMenuHasTwoEntrypoints() {
+    @Test fun searchPreservesLabelsAndTheUnambiguousFormerSectionAlias() {
         assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("visualizacao de sites"))
+        assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("sessao e visualizacao"))
         assertEquals(listOf(SettingsTarget.FAVORITES_BACKUP), findSettingsTargets("backup de favoritos"))
         assertTrue(SettingsTarget.TORRENT in findSettingsTargets("criptografia portas"))
         assertTrue(SettingsTarget.QUEUE in findSettingsTargets("conexoes buffer"))

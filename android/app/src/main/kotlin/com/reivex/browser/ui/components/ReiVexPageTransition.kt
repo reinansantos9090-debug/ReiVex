@@ -54,13 +54,15 @@ internal fun <T> ReiVexPageTransition(
                 if (!animationsEnabled) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    val scale = tween<Float>(220, easing = LinearEasing)
-                    // Let the old text fade before the new page becomes prominent.
-                    // This preserves the zoom on both pages without a strong double image.
-                    val entry = scaleIn(scale, initialScale = 0.90f) +
-                        fadeIn(tween(165, delayMillis = 55, easing = LinearEasing))
-                    val exit = scaleOut(scale, targetScale = 0.90f) +
-                        fadeOut(tween(132, easing = LinearEasing))
+                    // Finish fading the outgoing page before the incoming page appears.
+                    // The parent Surface supplies the current theme background in between.
+                    val exit = scaleOut(
+                        tween<Float>(110, easing = LinearEasing), targetScale = 0.90f
+                    ) + fadeOut(tween(110, easing = LinearEasing))
+                    val entry = scaleIn(
+                        tween<Float>(110, delayMillis = 110, easing = LinearEasing),
+                        initialScale = 0.90f,
+                    ) + fadeIn(tween(110, delayMillis = 110, easing = LinearEasing))
                     entry.togetherWith(exit).using(SizeTransform(clip = true) { _, _ -> snap() })
                 }
             },
