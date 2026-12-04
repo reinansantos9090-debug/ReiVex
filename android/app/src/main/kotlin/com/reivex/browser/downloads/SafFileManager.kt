@@ -155,9 +155,16 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
         if (treeUri.authority != documentUri.authority) return null
         val treeId = DocumentsContract.getTreeDocumentId(treeUri)
         val documentId = runCatching {
-            if (DocumentsContract.isTreeUri(documentUri)) {
-                DocumentsContract.getTreeDocumentId(documentUri).takeIf { it == treeId }
-            } else DocumentsContract.getDocumentId(documentUri)
+            // A child built using a tree URI contains BOTH a tree ID and a document ID.
+            // The document ID must win; the bare tree URI alone represents the root.
+            if (DocumentsContract.isTreeUri(documentUri) &&
+                DocumentsContract.getTreeDocumentId(documentUri) != treeId) {
+                null
+            } else if (documentUri == treeUri) {
+                treeId
+            } else {
+                DocumentsContract.getDocumentId(documentUri)
+            }
         }.getOrNull() ?: return null
         val normalized = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId) }.getOrNull() ?: return null
         val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
