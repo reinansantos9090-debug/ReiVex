@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import android.net.Uri
+import android.content.ComponentName
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -148,7 +149,6 @@ fun FileManagerScreen(
     BackHandler(enabled = navigation.size > 1) { navigation = navigation.dropLast(1) }
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (treeUri != null && navigation.size > 1) {
                 IconButton(onClick = { navigation = navigation.dropLast(1) }) {
