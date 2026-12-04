@@ -1,0 +1,13 @@
+# Sessão privada: tela preta
+
+Na abertura, o modo privado anexava um WebView sem URL inicial e sem conteúdo de boas-vindas na área principal. A página de entrada agora é nativa e não faz uma solicitação de rede. Ao navegar, a tela aguarda o primeiro `onPageCommitVisible`, não apenas `onPageFinished`. Falhas de carregamento, perda do renderizador e falta de suporte têm mensagens distintas. Se o primeiro conteúdo não ficar disponível em 20 segundos, é possível tentar novamente.
+
+A criação e liberação do perfil são vinculadas à vida da tela. A janela privada continua protegida por `FLAG_SECURE`; captura de tela, gravação ou miniatura preta nessa janela é uma proteção esperada e não representa o que o usuário vê no aparelho. A alteração não permite fallback para o perfil normal, HTTP nem cookies.
+
+## Validação física pendente (Galaxy A15, sem emulador)
+
+1. Abra uma guia normal, entre no modo privado pelo menu e confira a tela inicial diretamente no aparelho. Nenhum endereço normal deve aparecer na sessão.
+2. Pesquise um termo e abra um endereço HTTPS. Confira o carregamento, a exibição da página e os controles de voltar e avançar.
+3. Teste sem internet e com um endereço HTTP. Confirme que há feedback e que uma nova tentativa com HTTPS funciona.
+4. Encerre, abra outra sessão e verifique que a sessão anterior não voltou. Confira que a guia normal permanece intacta.
+5. Verifique que a captura continua bloqueada somente enquanto a sessão privada estiver aberta. Se o WebView local não suportar perfis separados, confira o aviso sem fallback para o modo normal.

@@ -2,7 +2,7 @@ package com.reivex.browser.downloads
 
 import android.annotation.SuppressLint
 import android.os.Build
-import android.app.Activity
+import android.view.Window
 import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
@@ -21,12 +21,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -38,6 +42,7 @@ import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.UUID
+import kotlinx.coroutines.delay
 
 /** Accessed on the WebView/UI thread only. Never opens a named profile through ProfileStore. */
 private object PrivateProfiles {
@@ -79,19 +84,31 @@ internal fun supportsPrivateBrowser(): Boolean = Build.VERSION.SDK_INT >= 28 &&
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Unit) {
+internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, window: Window, onClose: () -> Unit) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val addressFocus = remember { FocusRequester() }
     val providerSupported = remember { supportsPrivateBrowser() }
     var attempt by remember { mutableIntStateOf(0) }
     var address by remember { mutableStateOf("") } // Deliberately not rememberSaveable.
     var message by remember { mutableStateOf("") }
+    var addressError by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var pageVisible by remember { mutableStateOf(false) }
+    var submission by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
-    val privateView = remember(attempt, providerSupported) {
-        if (!providerSupported) null else runCatching {
+    DisposableEffect(window) {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val wasSecure = window.attributes.flags and flag != 0
+        if (!wasSecure) window.addFlags(flag)
+        onDispose { if (!wasSecure) window.clearFlags(flag) }
+    }
+    var privateView by remember(attempt) { mutableStateOf<PrivateWebSession?>(null) }
+    var initializing by remember(attempt) { mutableStateOf(true) }
+    DisposableEffect(attempt, providerSupported, context) {
+        val sessionForEffect = if (!providerSupported) null else runCatching {
             val name = PrivateProfiles.start()
             var view: WebView? = null
             var storage: WebStorage? = null
@@ -155,8 +172,16 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                         loading = true
                         address = url.take(4096)
                     }
+                    override fun onPageCommitVisible(view: WebView, url: String) {
+                        if (message.isBlank() && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                            if (!pageVisible) loading = false
+                            pageVisible = true
+                        }
+                    }
                     override fun onPageFinished(view: WebView, url: String) {
-                        loading = false
+                        // onPageFinished is not a paint signal. Keep the first-load placeholder
+                        // until a page actually commits or the deadline expires.
+                        if (pageVisible) loading = false
                     }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) {
@@ -200,74 +225,149 @@ internal fun BrowserPrivateScreen(engine: BrowserSearchEngine, onClose: () -> Un
                 throw e
             }
         }.getOrNull()
-    }
-
-    DisposableEffect(context) {
-        val window = (context as? Activity)?.window
-        val viewedOnSecureWindow = window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (window != null && !viewedOnSecureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (window != null && !viewedOnSecureWindow) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
-    DisposableEffect(privateView) {
-        onDispose { runCatching { privateView?.close(rendererGone) } }
+        privateView = sessionForEffect
+        initializing = false
+        onDispose { runCatching { sessionForEffect?.close() } }
     }
     val browser = privateView?.view?.takeUnless { rendererGone }
+    LaunchedEffect(browser, submission, pageVisible, loading) {
+        if (browser != null && loading && !pageVisible) {
+            delay(20_000L)
+            if (!rendererGone && loading && !pageVisible) {
+                loading = false
+                message = "A página demorou para responder. Confira sua conexão e tente novamente."
+                browser.stopLoading()
+            }
+        }
+    }
     fun submit() {
         val url = BrowserPrivacyPolicy.privateAddress(address, engine)
         if (url != null && browser != null) {
             focusManager.clearFocus()
             message = ""
+            addressError = false
+            loading = true
+            submission++
             browser.loadUrl(url)
-        } else message = "Digite um endereço HTTPS válido ou um termo de pesquisa."
+        } else addressError = true
     }
     BackHandler {
         if (browser != null && browser.canGoBack()) browser.goBack() else onClose()
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
             VexScreenHeader(title = "Sessão privada") {
                 TextButton(onClick = onClose) { Text("Encerrar") }
             }
-            Text(
-                "Esta sessão não usa seus logins nem grava histórico no ReiVex. Cookies continuam desligados. Sites e redes ainda podem identificar sua visita.",
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium,
-            )
             if (browser != null) {
                 OutlinedTextField(
-                    value = address, onValueChange = { address = it.take(4096) },
+                    value = address, onValueChange = {
+                        address = it.take(4096)
+                        addressError = false
+                    },
                     label = { Text("Endereço HTTPS ou pesquisa") }, singleLine = true,
+                    isError = addressError,
+                    supportingText = if (addressError) {
+                        { Text("Digite um endereço HTTPS válido ou um termo de pesquisa.") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onGo = { submit() }),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(addressFocus),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(onClick = { browser.goBack() }, enabled = canBack) { Text("Voltar") }
                     TextButton(onClick = { browser.goForward() }, enabled = canForward) { Text("Avançar") }
-                    TextButton(enabled = loading || browser.url != null, onClick = {
-                        if (loading) { browser.stopLoading(); loading = false }
-                        else { message = ""; browser.reload() }
+                    TextButton(enabled = loading || submission > 0, onClick = {
+                        if (loading) {
+                            loading = false
+                            message = if (pageVisible) "" else "Carregamento interrompido."
+                            browser.stopLoading()
+                        } else if (!pageVisible) {
+                            submit()
+                        } else {
+                            message = ""
+                            loading = true
+                            browser.reload()
+                        }
                     }) {
                         Text(if (loading) "Parar" else "Atualizar")
                     }
                     TextButton(onClick = { submit() }) { Text("Ir") }
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (message.isNotBlank()) Text(message, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                AndroidView(factory = { browser }, modifier = Modifier.fillMaxWidth().weight(1f))
-            } else Column(Modifier.padding(16.dp)) {
-                Text(when {
-                    !providerSupported -> "O WebView não oferece perfis separados. Atualize o Android System WebView e tente novamente."
-                    rendererGone -> "O navegador foi interrompido."
-                    else -> "Não foi possível criar um perfil separado. A guia normal não foi usada."
-                })
-                if (providerSupported) TextButton(onClick = {
-                    rendererGone = false; address = ""; message = ""; loading = false
-                    canBack = false; canForward = false; attempt++
-                }) { Text("Tentar em nova sessão") }
+                if (pageVisible && message.isNotBlank()) {
+                    Text(message, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    // Attach before loading; keep the WebView for navigation history and show only
+                    // real page content once Chromium confirms the main frame can be drawn.
+                    AndroidView(factory = { browser }, modifier = Modifier.matchParentSize()
+                        .alpha(if (pageVisible) 1f else 0f),
+                        update = { it.importantForAccessibility = if (pageVisible)
+                            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS })
+                    if (!pageVisible) PrivateBrowserPlaceholder(
+                        title = when {
+                            loading -> "Carregando página"
+                            message.isNotBlank() -> "Página não aberta"
+                            else -> "Navegação privada"
+                        },
+                        detail = when {
+                            loading -> "A página aparecerá aqui assim que estiver pronta."
+                            message.isNotBlank() -> message
+                            else -> "Digite um endereço HTTPS ou pesquise com ${engine.label}. Nenhum site é aberto automaticamente."
+                        },
+                        action = when {
+                            loading -> null
+                            submission > 0 -> "Tentar novamente"
+                            else -> "Digitar endereço"
+                        },
+                        onAction = { if (submission > 0) submit() else addressFocus.requestFocus() },
+                        showPrivacy = true,
+                    )
+                }
+            } else Box(Modifier.fillMaxWidth().weight(1f)) {
+                PrivateBrowserPlaceholder(
+                    title = if (initializing) "Abrindo sessão privada" else "Sessão privada indisponível",
+                    detail = when {
+                        initializing -> "Preparando um perfil separado."
+                        !providerSupported -> "O WebView não oferece perfis separados. Atualize o Android System WebView e tente novamente."
+                        rendererGone -> "O navegador foi interrompido. Abra uma nova sessão para continuar."
+                        else -> "Não foi possível criar um perfil separado. A guia normal não foi usada."
+                    },
+                    action = if (providerSupported && !initializing) "Tentar em nova sessão" else null,
+                    onAction = {
+                        rendererGone = false; address = ""; message = ""; loading = false
+                        addressError = false; pageVisible = false; submission = 0
+                        canBack = false; canForward = false; attempt++
+                    },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun PrivateBrowserPlaceholder(
+    title: String,
+    detail: String,
+    action: String?,
+    onAction: () -> Unit,
+    showPrivacy: Boolean = false,
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(detail, style = MaterialTheme.typography.bodyLarge)
+            if (action != null) TextButton(onClick = onAction) { Text(action) }
+            if (showPrivacy) Text(
+                "O ReiVex não grava histórico nem usa os logins das guias normais. Cookies ficam desligados. Sites e redes ainda podem identificar sua visita.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

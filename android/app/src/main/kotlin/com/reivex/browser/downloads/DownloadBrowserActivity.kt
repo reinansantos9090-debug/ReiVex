@@ -261,7 +261,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             canReopenTab = recentlyClosed.hasEntries
         }
         if (privateOpen) {
-            BrowserPrivateScreen(searchEngine) { privateOpen = false }
+            BrowserPrivateScreen(searchEngine, window) { privateOpen = false }
             return
         }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
