@@ -11,7 +11,6 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -44,7 +43,6 @@ internal fun AppAppearanceControls() {
     val context = LocalContext.current
     val preferences = remember(context) { ReiVexAppearancePreferences(context) }
     var theme by remember(preferences) { mutableStateOf(preferences.themeMode()) }
-    var reduceMotion by remember(preferences) { mutableStateOf(preferences.animationsDisabled()) }
     var chooseTheme by remember { mutableStateOf(false) }
     val launcher = remember(context) { ReiVexLauncherIcons(context) }
     var launcherIcon by remember(launcher) { mutableStateOf(launcher.current()) }
@@ -56,7 +54,6 @@ internal fun AppAppearanceControls() {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
                 "theme_mode" -> theme = preferences.themeMode()
-                "reduce_motion" -> reduceMotion = preferences.animationsDisabled()
             }
         }
         preferences.addListener(listener)
@@ -74,18 +71,6 @@ internal fun AppAppearanceControls() {
         headlineContent = { Text("Idioma") },
         supportingContent = { Text("Português (Brasil). O ReiVex ainda não oferece outros idiomas.") },
         leadingContent = { Icon(Icons.Filled.Language, null, tint = MaterialTheme.colorScheme.primary) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
-    ListItem(
-        headlineContent = { Text("Reduzir animações") },
-        supportingContent = { Text("Desativa as transições entre telas e respeita a redução de movimento do Android.") },
-        leadingContent = { Icon(Icons.Filled.MotionPhotosOff, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = {
-            SettingsSwitch(checked = reduceMotion, onCheckedChange = {
-                reduceMotion = it
-                preferences.setAnimationsDisabled(it)
-            })
-        },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
     SettingsFlatRow(Icons.Filled.Apps, "Ícone do aplicativo", launcherIcon?.label ?: "Selecione um ícone") {
