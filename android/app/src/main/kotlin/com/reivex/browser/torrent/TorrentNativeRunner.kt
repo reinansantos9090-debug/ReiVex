@@ -3,13 +3,12 @@ package com.reivex.browser.torrent
 import com.frostwire.jlibtorrent.AddTorrentParams
 import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.SessionParams
-import com.frostwire.jlibtorrent.SettingsPack
+import com.frostwire.jlibtorrent.AnnounceEntry
 import com.frostwire.jlibtorrent.TorrentFlags
 import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
-import com.frostwire.jlibtorrent.swig.settings_pack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -19,8 +18,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 
-internal data class TorrentOptions(val maxDownloadKiB:Int=0, val maxUploadKiB:Int=64, val dht:Boolean=true)
 internal data class TorrentProgress(val done:Long, val total:Long, val rate:Int)
+internal data class TorrentSeedProgress(val bytes: Long, val millis: Long, val rate: Int)
 internal data class TorrentPayload(val title:String, val files:List<TorrentMember>)
 
 internal object TorrentNativeRunner {
@@ -43,32 +42,18 @@ internal object TorrentNativeRunner {
         options: TorrentOptions,
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
+        pool: TorrentSessionPool = TorrentSessionPool(),
+        seed: (suspend (TorrentSeedProgress) -> Int?)? = null,
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
         val magnet = if (mode == "magnet") torrentMagnetInput(source.readText())
             ?: throw IOException("Link magnet inválido") else null
-        val settings = SettingsPack()
-            .connectionsLimit(80).activeDownloads(1)
-            .downloadRateLimit(options.maxDownloadKiB * 1024)
-            .uploadRateLimit(options.maxUploadKiB * 1024)
-            .validateHttpsTrackers(true)
-            .listenInterfaces("0.0.0.0:0,[::]:0")
-        settings.setEnableDht(options.dht)
-        settings.setEnableLsd(false)
-        settings.setWebtorrentStunServer("")
-        settings.setMaxMetadataSize(MAX_TORRENT_METADATA_BYTES)
-        settings.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(),false)
-        settings.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false)
-        settings.setBoolean(settings_pack.bool_types.ssrf_mitigation.swigValue(),true)
-        val session = SessionManager()
+        val session = pool.acquire(options, startSession)
+        var added: TorrentHandle? = null
         try {
-            startSession(session, SessionParams(settings))
-            // jlibtorrent 2.1 starts the native session paused. Resuming only
-            // the torrent cannot start hashing existing pieces or announcing.
-            session.resume()
             val pendingMagnet = if (magnet != null && !metadataCache.isFile) {
-                fetchMagnetMetadata(session, magnet, staging)
+                fetchMagnetMetadata(session, magnet, staging) { added = it }
             } else null
             val info = if (pendingMagnet != null) {
                 pendingMagnet.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
@@ -92,33 +77,72 @@ internal object TorrentNativeRunner {
                     torrentInfo(info)
                     if (magnet != null && magnet.trackers.isNotEmpty()) trackers(magnet.trackers)
                     savePath(parent.absolutePath)
-                    flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED))
+                    val initial = flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
+                    flags(if (seed != null) initial.or_(TorrentFlags.UPLOAD_MODE) else initial)
                 }
-                session.swig().async_add_torrent(params.swig())
-                var handle = session.find(info)
-                var remaining = 100
-                while (handle?.isValid != true && remaining-- > 0) {
-                    delay(100)
-                    handle = session.find(info)
-                }
-                handle?.takeIf { it.isValid } ?: throw IOException("Não foi possível iniciar o motor de torrent.")
+                addHandle(session, params).also { added = it }
             }
-            pendingMagnet?.unsetFlags(TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY))
+            if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
+            else {
+                val trackers = job.trackers().map { it.url() }.toHashSet()
+                options.defaultTrackers.filterNot(trackers::contains).forEach { job.addTracker(AnnounceEntry(it)) }
+            }
+            job.swig().set_max_connections(options.effectivePerTorrentConnections)
+            job.swig().set_max_uploads(options.uploadSlots)
+            job.setUploadLimit(if (seed == null) options.maxUploadKiB * 1024 else 1)
+            pendingMagnet?.unsetFlags(if (seed == null) TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY)
+                else TorrentFlags.STOP_WHEN_READY)
             job.resume()
+            val checkStarted = System.nanoTime()
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val status = job.status()
                 if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
                 onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
                 if (status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()) {
-                    job.pause()
                     break
                 }
+                if (seed != null && System.nanoTime() - checkStarted >= 120_000_000_000L)
+                    throw IOException("Não foi possível confirmar os dados completos para semear.")
                 delay(1_000)
             }
-            TorrentPayload(info.name().trim().take(120),exported)
+            val payload = TorrentPayload(info.name().trim().take(120), exported)
+            if (seed == null && magnet != null && !metadataCache.isFile) {
+                // v2 piece layers are only available once a magnet has completed.
+                runCatching {
+                    job.torrentFileWithHashes()?.let { complete ->
+                        try {
+                            // Cache the original magnet trackers, not user defaults (they may change).
+                            complete.clearTrackers()
+                            magnet.trackers.forEach { complete.addTracker(it) }
+                            val bytes = complete.bencode()
+                            if (bytes.size in 1..MAX_TORRENT_METADATA_BYTES) {
+                                val temp = File(metadataCache.parentFile, "metadata.new")
+                                temp.writeBytes(bytes)
+                                if (!temp.renameTo(metadataCache)) temp.delete()
+                            }
+                        } finally { complete.swigParams().delete() }
+                    }
+                }
+            }
+            if (seed != null) {
+                val seedStarted = System.nanoTime()
+                val before = job.status().totalPayloadUpload()
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val status = job.status()
+                    if (status.errorCode().isError || !status.isSeeding) break
+                    val rate = seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
+                        (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate())) ?: break
+                    job.setUploadLimit(rate)
+                    delay(1_000)
+                }
+            }
+            payload
         } finally {
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { session.stop() }
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                try { added?.let { session.remove(it) } } finally { pool.release(session) }
+            }
         }
     }
 
@@ -147,24 +171,29 @@ internal object TorrentNativeRunner {
         return files
     }
 
+    private fun addHandle(session: SessionManager, params: AddTorrentParams): TorrentHandle {
+        val error = error_code()
+        return try {
+            val handle = TorrentHandle(session.swig().add_torrent(params.swig(), error))
+            if (error.value() != 0 || !handle.isValid) throw IOException("Não foi possível iniciar o motor de torrent.")
+            handle
+        } finally {
+            error.delete()
+        }
+    }
+
     private suspend fun fetchMagnetMetadata(
         session: SessionManager,
         magnet: TorrentMagnetInput,
         staging: File,
+        onAdded: (TorrentHandle) -> Unit,
     ): TorrentHandle {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
             savePath(staging.absolutePath)
-            flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED)
+            flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
                 .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY))
         }
-        val error = error_code()
-        val handle = try {
-            val added = TorrentHandle(session.swig().add_torrent(params.swig(), error))
-            if (error.value() != 0 || !added.isValid) throw IOException("Não foi possível abrir o link magnet.")
-            added
-        } finally {
-            error.delete()
-        }
+        val handle = addHandle(session, params).also(onAdded)
         handle.resume()
         // A hybrid torrent can switch its preferred hash when metadata arrives.
         // Keep its handle so v2 piece layers can come from the peer during transfer.

@@ -1,0 +1,82 @@
+package com.reivex.browser.torrent
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Scans only immediate .torrent files in the user-granted tree. Downloads retain their own network constraints. */
+internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < 26) return@withContext Result.success()
+        val queue = TorrentQueue.get(applicationContext)
+        val options = queue.readOptions()
+        if (!options.mayWatch) return@withContext Result.success()
+        val tree = Uri.parse(options.watchTree ?: return@withContext Result.success())
+        val resolver = applicationContext.contentResolver
+        if (resolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission })
+            return@withContext Result.success()
+        try {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val history = applicationContext.getSharedPreferences("reivex.torrent-watch", Context.MODE_PRIVATE)
+            val signatures = LinkedHashSet(history.getStringSet(tree.toString(), emptySet()).orEmpty())
+            var inspected = 0
+            var inserted = 0
+            resolver.query(children, cols, null, null, null)?.use { rows ->
+                while (rows.moveToNext() && inspected++ < 2048 && inserted < 24) {
+                    val name = rows.getString(1).orEmpty()
+                    if (!name.endsWith(".torrent", true) || rows.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR ||
+                        rows.getLong(3) > MAX_TORRENT_METADATA_BYTES) continue
+                    val current = queue.readOptions()
+                    if (!current.mayWatch || current.watchTree != options.watchTree) break
+                    val id = rows.getString(0) ?: continue
+                    val signature = id + "\u0000" + rows.getLong(3) + ":" + rows.getLong(4)
+                    if (signature in signatures) continue
+                    val document = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    try {
+                        val added = queue.enqueueDocument(document)
+                        inserted++
+                        signatures.add(signature)
+                        val after = queue.readOptions()
+                        if (after.mayWatch && after.watchTree == options.watchTree && after.removeImported &&
+                            queue.hasScheduledImport(added) &&
+                            resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
+                            runCatching { DocumentsContract.deleteDocument(resolver, document) }
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: TorrentDuplicateException) { signatures.add(signature) }
+                    catch (_: Exception) {
+                        // Leave unreadable and invalid descriptors alone; a provider may still be writing them.
+                    }
+                }
+            }
+            history.edit().putStringSet(tree.toString(), signatures.toList().takeLast(512).toSet()).apply()
+            Result.success()
+        } catch (e: CancellationException) { throw e }
+        catch (_: SecurityException) { Result.success() }
+        catch (_: Exception) { Result.retry() }
+    }
+
+    companion object {
+        private const val UNIQUE = "reivex.torrent.watch"
+        fun sync(context: Context, options: TorrentOptions) {
+            val manager = WorkManager.getInstance(context)
+            if (options.mayWatch) {
+                manager.enqueueUniquePeriodicWork(UNIQUE, ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<TorrentWatchWorker>(15, TimeUnit.MINUTES).build())
+            } else manager.cancelUniqueWork(UNIQUE)
+        }
+    }
+}

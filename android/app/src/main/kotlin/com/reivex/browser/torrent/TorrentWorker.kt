@@ -15,13 +15,15 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
     override suspend fun doWork(): Result {
         if (Build.VERSION.SDK_INT < 26) return Result.failure()
         val id=inputData.getString("id")?.takeIf { it.matches(Regex("[0-9a-f-]{36}")) } ?: return Result.failure()
+        val seed = inputData.getBoolean("seed", false)
         val manager=applicationContext.getSystemService(NotificationManager::class.java)
-        val notificationId=30_000+(id.hashCode() and 0xFFFF)
+        val notificationId=(if (seed) 100_000 else 30_000)+(id.hashCode() and 0xFFFF)
         val channel="reivex_torrent"
         manager?.createNotificationChannel(NotificationChannel(channel,"Torrents",NotificationManager.IMPORTANCE_LOW))
         fun notification(job: TorrentJob?) = NotificationCompat.Builder(applicationContext,channel)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(job?.title ?: "Preparando torrent")
+            .setContentText(if (seed) "Semeando torrent" else "Baixando torrent")
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .apply {
@@ -32,9 +34,11 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
         if (Build.VERSION.SDK_INT < 34) setForeground(ForegroundInfo(notificationId,notification(null)))
         return try {
             val more = withContext(Dispatchers.IO) {
-                TorrentQueue.get(applicationContext).transfer(id) { progress ->
-                    runCatching { manager?.notify(notificationId,notification(progress)) }
+                val queue = TorrentQueue.get(applicationContext)
+                val notify: (TorrentJob) -> Unit = { progress ->
+                    runCatching { manager?.notify(notificationId, notification(progress)) }
                 }
+                if (seed) queue.seed(id, notify) else queue.transfer(id, notify)
             }
             if (more) Result.retry() else Result.success()
         } finally {
