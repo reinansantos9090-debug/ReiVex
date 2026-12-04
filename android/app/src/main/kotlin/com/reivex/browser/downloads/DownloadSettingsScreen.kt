@@ -121,7 +121,7 @@ private val retryDelayOption = DownloadChoice(
 )
 private val connectionsOption = DownloadChoice(
     "Conexões por arquivo HTTP", "Limita quantas faixas do mesmo arquivo HTTP podem baixar em paralelo. O ReiVex usa uma conexão quando não pode segmentar com segurança. Vale a partir do próximo início ou retomada.",
-    Icons.Filled.CallSplit, "downloads.connections", "4", listOf(1, 2, 4, 8, 16).map {
+    Icons.Filled.CallSplit, "downloads.connections", "4", downloadConnectionChoices.map {
         it.toString() to if (it == 1) "1 conexão" else "Até $it conexões"
     },
 )

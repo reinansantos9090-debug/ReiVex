@@ -17,8 +17,18 @@ class DownloadTransferRequirementsTest {
         assertEquals(8,downloadConnectionCount("8",0))
         assertEquals(1,downloadConnectionCount("8",1))
         assertEquals(16,downloadConnectionCount("2",16))
+        assertEquals(32,downloadConnectionCount("32",0))
+        assertEquals(32,downloadConnectionCount("999",99))
         assertEquals(2,downloadConnectionCount("2",-4))
-        assertEquals(16,downloadConnectionCount("999",99))
+    }
+    @Test fun aCoherentInitialPartialResponseProvesRangeSupportWithoutTheHintHeader() {
+        val range = DownloadHttp.range("bytes 0-99/100")
+        assertTrue(serverConfirmsParallelRanges(206,null,range,100,100))
+        assertFalse(serverConfirmsParallelRanges(206,null,range,100,99))
+        assertFalse(serverConfirmsParallelRanges(206,null,DownloadHttp.range("bytes 1-99/100"),100,99))
+        assertFalse(serverConfirmsParallelRanges(206,null,DownloadHttp.range("bytes 0-99/101"),100,100))
+        assertFalse(serverConfirmsParallelRanges(200,null,null,100,100))
+        assertTrue(serverConfirmsParallelRanges(200,"bytes",null,100,100))
     }
     @Test fun thresholdDoesNotSplitSmallOrUnknownFilesAndPreservesCurrentDefault() {
         val mib = 1024L * 1024L

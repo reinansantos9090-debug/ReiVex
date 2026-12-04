@@ -25,11 +25,14 @@ class DownloadSegmentGeometryTest {
     }
 
     @Test fun capsWaveMemoryAndCoercesUnknownPreferencesToDefault() {
-        for (connections in 1..16) {
+        for (connections in 1..32) {
             val wave=downloadSegmentWave(0,128*mib,connections,"4")
             assertEquals(connections,wave.size)
+            assertTrue(wave.all { it.last >= it.first })
             assertTrue(wave.sumOf { it.last - it.first + 1 } <= 16*mib)
         }
+        val thirtyTwo = downloadSegmentWave(0,128*mib,32,"4")
+        assertEquals(512*1024L, thirtyTwo.first().last - thirtyTwo.first().first + 1)
         val defaults = downloadSegmentWave(0,32*mib,4,"1")
         assertEquals(defaults, downloadSegmentWave(0,32*mib,4,"999"))
         assertEquals(defaults, downloadSegmentWave(0,32*mib,4,"4",rateLimited = true))
