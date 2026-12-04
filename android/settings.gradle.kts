@@ -4,9 +4,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // The test artifacts returned HTTP 429 from Maven Central in Actions.
-        // Use its documented mirror for these test groups. Other groups
-        // keep their original repositories and all versions remain pinned.
+        // Route selected artifacts affected by Maven Central HTTP 429 in Actions
+        // through the documented mirror. Keep other repositories and versions unchanged.
         exclusiveContent {
             forRepository { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
             filter {
@@ -15,6 +14,9 @@ dependencyResolutionManagement {
                 includeGroup("org.robolectric")
                 // Pin the archive containing the local TLS certificate builder to the same mirror.
                 includeVersion("com.squareup.okhttp3", "okhttp-tls", "4.12.0")
+                // ZXing core resolves its matching parent POM during dependency resolution.
+                includeVersion("com.google.zxing", "core", "3.5.4")
+                includeVersion("com.google.zxing", "zxing-parent", "3.5.4")
                 // Robolectric's pinned transitive modules also returned 429.
                 includeVersion("org.bouncycastle", "bcprov-jdk18on", "1.78.1")
                 includeVersion("com.google.auto.value", "auto-value-annotations", "1.11.0")
