@@ -4,6 +4,8 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     APPEARANCE("Aparência do aplicativo", "Tema, idioma, animações e ícone do aplicativo.", "preto amoled escuro claro idioma português movimento acesso rápido"),
     QUICK_TILES("Atalhos no painel do Android", "Configure os blocos de acesso rápido do ReiVex.", "ícones atalhos configurações rápidas"),
     DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
+    VIDEO_PLAYER("Player de vídeo", "Gestos, velocidade, legendas, áudio, tela e notificações.",
+        "pip picture in picture miniplayer metadados anilist kitsu proporção autoplay áudio trilhas enquadramento resolução brilho volume reprodução avanço retrocesso tela cheia"),
     SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom"),
     NOTIFICATIONS("Notificações", "Permissão e categorias de notificação no Android.", "permitir avisos"),
     ACTIVITY("Atividades", "Histórico de downloads e do navegador.", "eventos registro"),
@@ -40,7 +42,7 @@ internal data class SettingsSection(val title: String, val targets: List<Setting
 internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
     GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
         section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
-        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.SITE_DISPLAY),
+        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.SITE_DISPLAY, SettingsTarget.VIDEO_PLAYER),
         section("Notificações e Histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
     )),
     DOWNLOADS("Downloads e Torrents", "Fila • Conexões • Torrents • Download inteligente", listOf(

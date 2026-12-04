@@ -53,7 +53,9 @@ import com.reivex.browser.nearby.LocalTransferScreen
 import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.settings.ReiVexSettingsStyle
-import com.reivex.browser.downloads.DownloadsActivity
+import com.reivex.browser.downloads.CompletedFilesScreen
+import com.reivex.browser.medialibrary.video.LocalVideoPip
+import com.reivex.browser.medialibrary.video.WithVideoPip
 import com.reivex.browser.downloads.DownloadsScreen
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.SmartDownloadSuggestion
@@ -177,20 +179,18 @@ class ReiVexHomeActivity : ComponentActivity() {
         setContent {
             ReiVexComposeTheme {
                 ReiVexApplyLightSystemBars(window)
-                ReiVexShell(
-                    shellMessages = shellMessages,
-                    copiedDownload = copiedDownload,
-                    copiedLinkAction = copiedLinkAction,
-                    clipboardShortcut = clipboardShortcut,
-                    reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
-                    ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
-                    onSmartDownloadChange = ::smartDownloadSettingsChanged,
-                    openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
-                    openFiles = {
-                        startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
-                            .putExtra(DownloadsActivity.EXTRA_FILES_ONLY, true))
-                    },
-                )
+                WithVideoPip(this@ReiVexHomeActivity) {
+                    ReiVexShell(
+                        shellMessages = shellMessages,
+                        copiedDownload = copiedDownload,
+                        copiedLinkAction = copiedLinkAction,
+                        clipboardShortcut = clipboardShortcut,
+                        reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
+                        ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
+                        onSmartDownloadChange = ::smartDownloadSettingsChanged,
+                        openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
+                    )
+                }
             }
         }
     }
@@ -265,7 +265,6 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
 private fun ReiVexShell(
     shellMessages: SnackbarHostState,
     openBrowser: () -> Unit,
-    openFiles: () -> Unit,
     copiedDownload: String?,
     copiedLinkAction: CopiedLinkAction,
     clipboardShortcut: Int,
@@ -273,6 +272,8 @@ private fun ReiVexShell(
     ignoreCopiedDownload: () -> Unit,
     onSmartDownloadChange: () -> Unit,
 ) {
+    val videoPip = LocalVideoPip.current
+    val videoPresentation = videoPip?.inPip == true || videoPip?.fullscreen == true
     var savedDestination by rememberSaveable { mutableStateOf(Destination.DOWNLOADS) }
     val destination = visibleDownloadRoute(savedDestination)
     var openQueueInDownloads by rememberSaveable {
@@ -303,7 +304,6 @@ private fun ReiVexShell(
         if (destination == next) return
         when (next) {
             Destination.BROWSER -> openBrowser()
-            Destination.FILES -> openFiles()
             else -> {
                 if (next == Destination.SETTINGS) settingsParent = destination
                 if (next != Destination.DEVICE_PEER) {
@@ -345,6 +345,9 @@ private fun ReiVexShell(
                                         )
                                     }
                                 }
+                                Destination.FILES -> Box(Modifier.fillMaxSize().imePadding()) {
+                                    CompletedFilesScreen(isActive = page == destination)
+                                }
                                 Destination.TOOLS -> ToolDirectory(onBack = ::goBack, go = ::route)
                                 Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
                                 Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
@@ -363,11 +366,11 @@ private fun ReiVexShell(
                                     onBack = ::goBack, onTool = ::route,
                                     onSmartDownloadChange = onSmartDownloadChange,
                                 )
-                                else -> Unit // Browser and file viewer Activities keep their own lifecycle.
+                                else -> Unit // Browser Activity keeps its own lifecycle.
                             }
                         }
                     }
-                    SnackbarHost(shellMessages, Modifier.align(Alignment.BottomCenter)) { item ->
+                    if (!videoPresentation) SnackbarHost(shellMessages, Modifier.align(Alignment.BottomCenter)) { item ->
                         Snackbar(
                             item,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -383,7 +386,10 @@ private fun ReiVexShell(
                 unselectedIconColor = MaterialTheme.colorScheme.onSurface,
                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (rail) {
+            // Keep the player composition alive when the host resizes into a PiP window.
+            val latestBody by rememberUpdatedState(body)
+            val movableBody = remember { movableContentOf<Modifier> { modifier -> latestBody(modifier) } }
+            if (rail && !videoPresentation) {
                 Row(Modifier.fillMaxSize()) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
                         primaryRoutes.forEach { entry ->
@@ -400,13 +406,13 @@ private fun ReiVexShell(
                             )
                         }
                     }
-                    body(Modifier.weight(1f).fillMaxHeight())
+                    movableBody(Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    body(Modifier.weight(1f).fillMaxWidth())
+                    movableBody(Modifier.weight(1f).fillMaxWidth())
                     // Keep editors/scanners focused, especially while the keyboard is open.
-                    if (destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK)) {
+                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK)) {
                         NavigationBar(
                             modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
                             containerColor = MaterialTheme.colorScheme.background,

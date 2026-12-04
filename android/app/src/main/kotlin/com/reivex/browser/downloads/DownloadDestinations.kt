@@ -55,12 +55,20 @@ internal fun completedLegacyFile(context: Context, item: DownloadItem): File? {
 }
 
 internal fun completedFileUri(context: Context, item: DownloadItem): Uri? {
+    val uri = completedLibraryUri(context, item) ?: return null
+    if (Uri.parse(item.output).scheme == "file") return uri.takeIf { completedLegacyFile(context, item) != null }
+    return context.contentResolver.openFileDescriptor(uri, "r")?.use { uri }
+}
+
+/** File-library identity: the selected item is opened to check readability; other rows are lazy. */
+internal fun completedLibraryUri(context: Context, item: DownloadItem): Uri? {
     if (item.state != "COMPLETE" || item.output.isBlank()) return null
     val uri = Uri.parse(item.output)
-    if (uri.scheme == "file" && completedLegacyFile(context, item) != null) {
-        return Uri.Builder().scheme("content").authority(context.packageName + ".downloads")
+    return when (uri.scheme) {
+        "content" -> uri.takeIf { !it.authority.isNullOrBlank() }
+        "file" -> Uri.Builder().scheme("content").authority(context.packageName + ".downloads")
+            // The app's provider verifies the canonical legacy directory and actual existence for access.
             .appendPath("completed").appendPath(item.id).build()
+        else -> null
     }
-    if (uri.scheme != "content") return null
-    return context.contentResolver.openFileDescriptor(uri, "r")?.use { uri }
 }

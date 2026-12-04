@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.text.format.Formatter
 import android.webkit.*
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -32,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -53,6 +56,7 @@ import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
+import com.reivex.browser.medialibrary.video.WithVideoPip
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -121,7 +125,7 @@ class DownloadsActivity: ComponentActivity() {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                     if (filesOnly) {
-                        CompletedFilesScreen(onBack = ::finish)
+                        WithVideoPip(this@DownloadsActivity) { CompletedFilesScreen(onBack = ::finish) }
                     } else {
                         DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
@@ -1026,6 +1030,47 @@ private enum class CompletedFilesSort(val label: String) {
     RECENT("Adicionados recentemente"), NAME("Nome"), SIZE("Maior tamanho"),
 }
 
+private val FileLibraryCategory.icon: ImageVector
+    get() = when (this) {
+        FileLibraryCategory.VIDEOS -> Icons.Outlined.MovieCreation
+        FileLibraryCategory.MUSIC -> Icons.Outlined.MusicNote
+        FileLibraryCategory.IMAGES -> Icons.Outlined.Collections
+        FileLibraryCategory.DOCUMENTS -> Icons.Outlined.Description
+        FileLibraryCategory.APKS -> Icons.Outlined.ViewInAr
+        FileLibraryCategory.OTHER -> Icons.Outlined.FolderZip
+    }
+
+@Composable
+private fun FileLibraryCategoryGrid(
+    onSelect: (FileLibraryCategory) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FileLibraryCategory.entries.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pair.forEach { category ->
+                    Surface(
+                        onClick = { onSelect(category) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(category.icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
+                            Text(category.label, style = MaterialTheme.typography.titleMedium)
+                            Text(category.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private data class CompletedFileEntry(
     val item: DownloadItem,
     val name: String,
@@ -1068,18 +1113,22 @@ private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, onSel
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompletedFilesScreen(onBack: () -> Unit) {
+internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolean = true) {
     val context = LocalContext.current
     val store = remember(context) { DownloadStore(context) }
     val scope = rememberCoroutineScope()
     val snapshots by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var nameQuery by rememberSaveable { mutableStateOf("") }
     var categoryName by rememberSaveable { mutableStateOf("") }
+    var searchAll by rememberSaveable { mutableStateOf(false) }
+    var extension by rememberSaveable { mutableStateOf("") }
+    var extensionMenu by remember { mutableStateOf(false) }
+    var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewerFileId by rememberSaveable { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
-    var categoryMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -1087,9 +1136,23 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
-    val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+    val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
+    fun goBack() {
+        if (viewerCategory != null) {
+            viewerFileId = null
+            viewerCategory = null
+        } else if (category == null && !searchAll) onBack?.invoke()
+        else {
+            categoryName = ""
+            nameQuery = ""
+            searchAll = false
+            extension = ""
+        }
+    }
+    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null)) { goBack() }
 
-    LaunchedEffect(store, refresh) {
+    LaunchedEffect(store, refresh, isActive) {
+        if (!isActive) return@LaunchedEffect
         loadFailed = false
         try {
             withContext(Dispatchers.IO) {
@@ -1105,12 +1168,36 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
     }
 
     val entries = remember(snapshots) {
-        snapshots.asSequence().filter { it.state == "COMPLETE" }.map(::completedFileEntry).toList()
+        uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
-    val visible = remember(entries, category, nameQuery, sort) {
+    val showGrid = category == null && !searchAll
+    val categoryEntries = remember(entries, category) {
+        if (category == null) entries
+        else entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == category }
+    }
+    val extensions = remember(categoryEntries) {
+        categoryEntries.map { normalizedLibraryExtension(it.name) }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    val activeViewer = FileLibraryCategory.entries.firstOrNull { it.name == viewerCategory }
+    val viewerEntries = remember(context, activeViewer, entries) {
+        if (activeViewer == null) emptyList() else entries.mapNotNull { file ->
+            if (FileLibraryCategory.classify(file.item.mime, file.name) != activeViewer) null
+            else completedLibraryUri(context, file.item)?.let { file.item.id to it }
+        }
+    }
+    val subtitles = remember(activeViewer, entries) {
+        if (activeViewer != FileLibraryCategory.VIDEOS) emptyMap()
+        else completedLibrarySubtitles(context,
+            entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == FileLibraryCategory.VIDEOS }.map { it.item },
+            entries.map { it.item })
+    }
+    val viewerFile = remember(viewerEntries, viewerFileId) { viewerEntries.firstOrNull { it.first == viewerFileId }?.second }
+    val viewerFiles = remember(viewerEntries) { viewerEntries.map { it.second } }
+    val visible = remember(categoryEntries, extension, nameQuery, sort) {
         val query = nameQuery.trim()
-        val filtered = entries.filter { file ->
-            (category == null || file.category == category) && file.name.contains(query, ignoreCase = true)
+        val filtered = categoryEntries.filter { file ->
+            (extension.isEmpty() || extension == normalizedLibraryExtension(file.name)) &&
+                file.name.contains(query, ignoreCase = true)
         }
         when (sort) {
             CompletedFilesSort.RECENT -> filtered // DownloadStore returns newest inserted record first.
@@ -1138,8 +1225,33 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
         }
     }
 
+    if (activeViewer != null && isActive && initialized) {
+        if (viewerFileId != null && viewerFile == null) {
+            Column(Modifier.fillMaxSize()) {
+                VexScreenHeader(activeViewer.label, onBack = ::goBack)
+                VexEmptyState(title = "Arquivo indisponível", message = COMPLETED_FILE_UNAVAILABLE)
+            }
+        } else {
+            LocalFileLibraryViewer(activeViewer, viewerFile, viewerFiles, ::goBack, subtitles)
+        }
+        return
+    }
+
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(title = "Arquivos", subtitle = "Downloads concluídos", onBack = onBack)
+        VexScreenHeader(
+            title = category?.label ?: "Arquivos",
+            onBack = if (!showGrid || onBack != null) ::goBack else null,
+            actions = {
+                if (showGrid) IconButton(onClick = { searchAll = true }) {
+                    Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
+                }
+                if (category != null && category in libraryToolCategories && categoryEntries.isNotEmpty()) {
+                    IconButton(onClick = { viewerFileId = null; viewerCategory = category.name }) {
+                        Icon(category.icon, contentDescription = "Biblioteca de ${category.label.lowercase(Locale.ROOT)}")
+                    }
+                }
+            },
+        )
         LazyColumn(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -1147,7 +1259,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
         ) {
             item(key = "tools") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
+                    if (!showGrid) OutlinedTextField(
                         value = nameQuery, onValueChange = { nameQuery = it.take(200) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Buscar arquivo") }, singleLine = true,
@@ -1156,22 +1268,18 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                             IconButton(onClick = { nameQuery = "" }) { Icon(Icons.Filled.Close, "Limpar busca") }
                         }) else null,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box {
-                            TextButton(onClick = { categoryMenu = true }) {
-                                Text(category?.label ?: "Categorias")
-                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    if (!showGrid) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (extensions.isNotEmpty() || extension.isNotEmpty()) Box {
+                            TextButton(onClick = { extensionMenu = true }) {
+                                Icon(Icons.Filled.FilterList, contentDescription = null)
+                                Text(if (extension.isBlank()) "Formato" else extension.uppercase(Locale.ROOT))
                             }
-                            DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
-                                DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
-                                    categoryName = ""
-                                    categoryMenu = false
-                                })
-                                DownloadCategory.entries.forEach { entry ->
-                                    DropdownMenuItem(text = { Text(entry.label) }, onClick = {
-                                        categoryName = entry.name
-                                        categoryMenu = false
-                                    })
+                            DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
+                                DropdownMenuItem(text = { Text("Todos os formatos") }, onClick = { extension = ""; extensionMenu = false })
+                                extensions.forEach { option ->
+                                    DropdownMenuItem(text = { Text(option.uppercase(Locale.ROOT)) },
+                                        leadingIcon = { if (option == extension) Icon(Icons.Filled.Check, "Selecionado") },
+                                        onClick = { extension = option; extensionMenu = false })
                                 }
                             }
                         }
@@ -1205,16 +1313,18 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(top = 16.dp),
                     action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
                 )
+            } else if (initialized && showGrid) item(key = "categories") {
+                FileLibraryCategoryGrid { categoryName = it.name; nameQuery = "" }
             } else if (initialized && visible.isEmpty()) item(key = "empty") {
-                val filtered = category != null || nameQuery.isNotBlank()
+                val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
                     title = if (filtered) "Nenhum resultado" else "Nenhum arquivo concluído",
-                    message = if (filtered) "Tente outro nome ou escolha uma categoria diferente."
-                        else "Seus downloads aparecem aqui após serem salvos.",
+                    message = if (filtered) "Tente outro nome ou formato."
+                        else "Os downloads desse tipo aparecem aqui após serem salvos.",
                     modifier = Modifier.padding(top = 16.dp),
                 )
             }
-            if (initialized) items(visible, key = { "file:${it.item.id}" }) { file ->
+            if (initialized && !showGrid) items(visible, key = { "file:${it.item.id}" }) { file ->
                 var menu by remember { mutableStateOf(false) }
                 DownloadFileCard(
                     name = file.name,
@@ -1222,7 +1332,10 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                     primaryAction = {
                         DownloadCardPrimaryAction(
                             onClick = { perform(file, COMPLETED_FILE_UNAVAILABLE) {
-                                launchCompletedFile(context, file.item, false)
+                                val group = FileLibraryCategory.classify(file.item.mime, file.name)
+                                withContext(Dispatchers.IO) { checkNotNull(completedFileUri(context, file.item)) }
+                                viewerFileId = file.item.id
+                                viewerCategory = group.name
                             } },
                             enabled = busyId == null,
                         ) {
@@ -1236,6 +1349,10 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
                             }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Abrir em outro app") }, onClick = {
+                                    menu = false
+                                    perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, false) }
+                                })
                                 DropdownMenuItem(text = { Text("Compartilhar arquivo") },
                                     leadingIcon = { Icon(Icons.Filled.Share, null) },
                                     onClick = {

@@ -1,0 +1,59 @@
+package com.reivex.browser.medialibrary.video
+
+import android.net.Uri
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class VideoPlayerOptionsTest {
+    @Test fun persistsPlaybackCapsLanguageAndPresentation() {
+        val context = RuntimeEnvironment.getApplication()
+        val defaults = VideoPlayerPreferences(context).read()
+        assertTrue(defaults.autoplay)
+        val requested = defaults.copy(
+            autoplay = false, speed = 1.25f, seekSeconds = 30, controlsSeconds = 0,
+            maxResolution = 720, maxFps = 30, maxAudioChannels = 2,
+            preferredAudio = "ja", preferredText = "pt-BR", captions = VideoCaptionMode.ON,
+            captionScale = 1.5f, captionPaddingPercent = 15, embeddedStyle = false,
+            autoPip = true, mediaNotification = true, rotationMode = "landscape", keepScreenOn = false,
+        )
+        VideoPlayerPreferences(context).write(requested)
+        assertEquals(requested, VideoPlayerPreferences(context).read())
+    }
+
+    @Test fun sleepTimerUsesMonotonicDeadlineAndFormattingHandlesHours() {
+        assertEquals(10L, remainingVideoSleepMs(deadline = 1000, now = 990))
+        assertEquals(0L, remainingVideoSleepMs(deadline = 1000, now = 1001))
+        assertEquals("1:00:02", formatPlayerTime(3_602_000L))
+    }
+
+    @Test fun acceptsPlaybackMarkerTimesOnlyWithinTheSpecifiedFormat() {
+        assertEquals(62_000L, parseVideoMarkerTime("1:02"))
+        assertEquals(3_602_000L, parseVideoMarkerTime("1:00:02"))
+        assertEquals(null, parseVideoMarkerTime("1:99"))
+        val marker = VideoMarkerRange(0, 7_000L)
+        assertTrue(6_999L in marker)
+        assertTrue(7_000L !in marker)
+    }
+
+    @Test fun privateMarkerStoreKeepsOnePositionPerVideo() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = VideoBookmarkStore(context)
+        val first = Uri.parse("content://local.test/videos/1")
+        val second = Uri.parse("content://local.test/videos/2")
+        store.save(first, listOf(VideoBookmark(2_000, "Início\n"), VideoBookmark(2_000, "Duplicata"),
+            VideoBookmark(500, "Primeiro")))
+        assertEquals(listOf(VideoBookmark(500, "Primeiro"), VideoBookmark(2_000, "Início")), store.read(first))
+        assertTrue(store.read(second).isEmpty())
+        store.saveRange(first, VideoMarkerKind.OPENING, VideoMarkerRange(0L, 7_000L))
+        store.save(first, emptyList())
+        assertTrue(store.read(first).isEmpty())
+        assertEquals(VideoMarkerRange(0L, 7_000L), store.range(first, VideoMarkerKind.OPENING))
+    }
+}

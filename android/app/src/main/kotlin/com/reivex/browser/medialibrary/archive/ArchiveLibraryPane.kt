@@ -1,0 +1,121 @@
+package com.reivex.browser.medialibrary.archive
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.reivex.browser.archives.ArchivePreviewRow
+import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexScreenHeader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var task by remember { mutableStateOf<Job?>(null) }
+    var result by remember { mutableStateOf<String?>(null) }
+    var entries by remember(selected) { mutableStateOf<List<ArchivePreviewRow>>(emptyList()) }
+    var ready by remember(selected) { mutableStateOf(false) }
+    var loading by remember(selected) { mutableStateOf(false) }
+    var name by remember(selected) { mutableStateOf("Arquivo") }
+    var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+
+    fun perform(work: suspend () -> String) {
+        if (task?.isActive == true) return
+        result = null
+        task = scope.launch {
+            try {
+                result = work()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: IllegalArgumentException) {
+                result = e.message ?: "Não foi possível processar o arquivo."
+            } catch (e: Exception) {
+                result = "Não foi possível concluir. Confira o arquivo, o espaço e a pasta escolhida."
+            } finally {
+                task = null
+            }
+        }
+    }
+
+    val extractDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null && selected != null && ready) perform {
+            val count = SafeZipOperations.extract(context, selected, tree)
+            "Extração concluída. ${if (count == 1) "1 item" else "$count itens"} em uma nova pasta ReiVex ZIP."
+        }
+    }
+    val compressDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null && compressFiles.isNotEmpty()) {
+            val picked = compressFiles
+            perform { "Arquivo criado: ${SafeZipOperations.compress(context, picked, tree)}" }
+        }
+    }
+    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        compressFiles = picked.distinct()
+        if (compressFiles.isNotEmpty()) compressDestination.launch(null)
+    }
+    LaunchedEffect(context, selected) {
+        if (selected == null) return@LaunchedEffect
+        name = withContext(Dispatchers.IO) { libraryFileName(context, selected) }
+        if (!name.endsWith(".zip", true)) return@LaunchedEffect
+        loading = true
+        try {
+            entries = SafeZipOperations.list(context, selected)
+            ready = entries.isNotEmpty() && entries.none { it.encrypted }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            result = "Não foi possível ler o índice do ZIP."
+        } finally {
+            loading = false
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        VexScreenHeader("Outros arquivos", selected?.let { name }, onBack = onBack)
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (loading || task != null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            result?.let { message -> item { Text(message) } }
+            if (task != null) item { TextButton(onClick = { task?.cancel() }) { Text("Cancelar operação") } }
+            if (selected == null) item {
+                Text("Compactar arquivos em ZIP", style = MaterialTheme.typography.titleLarge)
+                Text("Selecione os arquivos e a pasta de destino. O ReiVex cria um ZIP novo e mantém os originais.")
+                OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
+                    Text("Selecionar arquivos")
+                }
+            } else if (!name.endsWith(".zip", true)) item {
+                VexEmptyState("Prévia indisponível", "Use “Abrir em outro app” na lista para tipos que o ReiVex não visualiza.")
+            } else {
+                if (ready && selected in files) item {
+                    OutlinedButton(enabled = task == null, onClick = { extractDestination.launch(null) }) {
+                        Text("Extrair para uma pasta")
+                    }
+                    Text("A extração usa uma nova pasta dentro do destino escolhido.")
+                }
+                if (!loading && entries.isEmpty() && result == null) item {
+                    VexEmptyState("ZIP vazio", "Este arquivo não contém itens para extrair.")
+                }
+                items(entries) { entry ->
+                    ListItem(headlineContent = { Text(entry.name) }, supportingContent = {
+                        Text(when {
+                            entry.encrypted -> "Protegido"
+                            entry.directory -> "Pasta"
+                            else -> "${entry.size} bytes"
+                        })
+                    })
+                }
+            }
+        }
+    }
+}

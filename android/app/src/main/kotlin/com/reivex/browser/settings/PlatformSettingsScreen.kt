@@ -93,7 +93,7 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
 
 private fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.APPEARANCE -> Icons.Filled.Palette
-    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED -> Icons.Filled.Tune
+    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED, SettingsTarget.VIDEO_PLAYER -> Icons.Filled.Tune
     SettingsTarget.SITE_DISPLAY, SettingsTarget.PROFILES -> Icons.Filled.Language
     SettingsTarget.NOTIFICATIONS -> Icons.Filled.Notifications
     SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Filled.History
@@ -239,6 +239,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
                     SettingsTarget.APPEARANCE -> AppAppearanceSettings(::back)
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
+                    SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
                     SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
                         previousTarget = SettingsTarget.ADVANCED

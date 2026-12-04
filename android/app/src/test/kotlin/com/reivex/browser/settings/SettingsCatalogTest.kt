@@ -22,6 +22,8 @@ class SettingsCatalogTest {
         assertTrue(SettingsTarget.QUEUE in findSettingsTargets("conexoes buffer"))
         assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("preto amoled"))
         assertTrue(SettingsTarget.BATCH in findSettingsTargets("lote txt"))
+        assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("gestos pip"))
+        assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("metadados anilist"))
         assertTrue(SettingsTarget.CLEANUP in findSettingsTargets("limpar itens locais"))
         assertFalse(findSettingsTargets("    ").isNotEmpty())
     }
