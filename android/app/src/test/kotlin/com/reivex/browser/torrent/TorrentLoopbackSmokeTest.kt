@@ -8,14 +8,15 @@ import com.frostwire.jlibtorrent.TorrentBuilder
 import com.frostwire.jlibtorrent.TorrentFlags
 import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.swig.settings_pack
-import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -32,25 +33,41 @@ class TorrentLoopbackSmokeTest {
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
-        val tracker = HttpServer.create(InetSocketAddress(address, 0), 0)
         val seeder = SessionManager()
-        val announces = AtomicInteger()
-        try {
-            tracker.createContext("/announce") { exchange ->
-                exchange.use {
-                    announces.incrementAndGet()
-                    val peer = byteArrayOf(127, 0, 0, 1, (seedPort shr 8).toByte(), seedPort.toByte())
-                    val response = "d8:intervali60e5:peers6:".toByteArray() + peer + "e".toByteArray()
-                    exchange.sendResponseHeaders(200, response.size.toLong())
-                    exchange.responseBody.write(response)
+        val tracker = ServerSocket(0, 8, address)
+        val content = ByteArray(119_023) { (it * 11 xor (it ushr 4)).toByte() }
+        val downloadAnnounces = AtomicInteger()
+        val trackerThread = thread(name = "torrent-loopback-tracker", isDaemon = true) {
+            val peer = byteArrayOf(127, 0, 0, 1, (seedPort shr 8).toByte(), seedPort.toByte())
+            val body = "d8:intervali60e5:peers6:".toByteArray() + peer + "e".toByteArray()
+            val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
+                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+            try {
+                while (!tracker.isClosed) {
+                    tracker.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val request = reader.readLine().orEmpty()
+                        while (!reader.readLine().isNullOrEmpty()) { /* consume request headers */ }
+                        if (!request.startsWith("GET /announce?")) return@use
+                        val query = request.substringAfter('?').substringBefore(' ')
+                        if ("left=${content.size}" in query.split('&')) downloadAnnounces.incrementAndGet()
+                        socket.getOutputStream().apply {
+                            write(headers.toByteArray(Charsets.US_ASCII))
+                            write(body)
+                            flush()
+                        }
+                    }
                 }
+            } catch (error: SocketException) {
+                if (!tracker.isClosed) throw error
             }
-            tracker.start()
-            val content = ByteArray(119_023) { (it * 11 xor (it ushr 4)).toByte() }
+        }
+        try {
             val seedDir = File(root, "seed").apply { mkdir() }
             val fixture = File(seedDir, "fixture.txt").apply { writeBytes(content) }
             val bytes = TorrentBuilder().path(fixture).setPrivate(true)
-                .addTracker("http://127.0.0.1:${tracker.address.port}/announce")
+                .addTracker("http://127.0.0.1:${tracker.localPort}/announce")
                 .generate().entry().bencode()
             val descriptor = File(root, "fixture.torrent").apply { writeBytes(bytes) }
             val torrent = TorrentInfo(bytes)
@@ -87,13 +104,14 @@ class TorrentLoopbackSmokeTest {
                         },
                     ) {}
                 }
-                assertTrue("the local tracker was not contacted", announces.get() > 0)
+                assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)
                 assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
                 assertArrayEquals(content, File(output, fixture.name).readBytes())
             }
         } finally {
             seeder.stop()
-            tracker.stop(0)
+            tracker.close()
+            trackerThread.join(3_000)
             root.deleteRecursively()
         }
     }
