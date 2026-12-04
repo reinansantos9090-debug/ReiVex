@@ -332,7 +332,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         if (serverRetryDeadline(row) > System.currentTimeMillis()) throw DownloadRetryWait()
     }
 
-    fun control(id: String, action: String) {
+    fun control(id: String, action: String) = withTransferMaintenanceLock(id) { controlLocked(id, action) }
+
+    private fun controlLocked(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
         when(action) {
@@ -340,6 +342,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             "resume" -> {
                 mutate(id) {
                     if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {
+                        check(!it.optBoolean("transferCleanupPending")) { "Aguarde a limpeza antes de retomar." }
                         checkServerRetryDeadline(it)
                         it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
                             .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
@@ -349,7 +352,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             "cancel" -> {
                 var output=""
                 val cancelled=mutate(id) {
-                    if(it.optString("state") !in setOf("SAVING","COMPLETE")) { output=it.optString("output"); it.put("state","CANCELLED").put("speed",0) }
+                    if (markDownloadCancelled(it)) {
+                        output=it.optString("output")
+                    }
                 }
                 if(cancelled.state!="CANCELLED") return
                 if(output.isNotBlank()) {
@@ -358,17 +363,31 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     }.getOrDefault(false)
                     mutate(id) { if(removed) it.put("output","") else it.put("message","Autorize novamente a pasta para remover o arquivo temporário.") }
                 }
-                DownloadTransferFile(context,this,id).let { target ->
-                    target.uri?.let { target.discard(it) }
+                if (DownloadEngine.isTransferActive(id)) {
+                    mutate(id) {
+                        if (it.optString("state") == "CANCELLED")
+                            it.put("message", "Transferência cancelada; o arquivo parcial será limpo quando o worker liberar o acesso.")
+                    }
+                } else {
+                    cleanupCancelledTransferLocked(id)
                 }
-                mutate(id) { it.remove("transferUri") }
             }
             "restart" -> {
                 require(before.state !in setOf("DOWNLOADING","SAVING","VERIFYING","COMPLETE"))
+                check(!DownloadEngine.isTransferActive(id)) {
+                    "Aguarde o worker encerrar a pausa antes de reiniciar."
+                }
+                if (shouldRetryCancelledTransferCleanup(before.state,
+                        before.json.optBoolean("transferCleanupPending"), active = false)) {
+                    cleanupCancelledTransferLocked(id)
+                }
                 mutate(id) {
                     require(it.optString("state") in setOf("PAUSED","ERROR","CORRUPT","CANCELLED"))
+                    check(!it.optBoolean("transferCleanupPending")) {
+                        "O arquivo parcial ainda está na pasta. Autorize novamente a pasta antes de reiniciar."
+                    }
                     checkServerRetryDeadline(it)
-                    it.put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
+                    it.put("generation",it.optLong("generation")+1).put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
                         .put("attempts",0).put("nextAttempt",0).remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                 }
             }
@@ -408,6 +427,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         var destinationChanged=false
         mutate(id) {
             require(BrowserLinkRenewalPolicy.canReplace(it.optString("state"))) { "O download mudou de estado. Pause-o antes de trocar o link." }
+            check(!it.optBoolean("transferCleanupPending")) {
+                "Aguarde a tentativa de limpeza terminar antes de trocar o link."
+            }
             require(selectedTask==null || (selectedTask.id==id && BrowserLinkRenewalPolicy.hasSameSourceAndGeneration(
                 it.optString("signature"),it.optLong("generation"),
                 selectedTask.json.optString("signature"),selectedTask.generation,
@@ -442,22 +464,90 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         if(destinationChanged) partial(id).delete()
     }
-    fun forget(id: String) {
+    internal fun cleanupCancelledTransfer(id: String) =
+        withTransferMaintenanceLock(id) { cleanupCancelledTransferLocked(id) }
+
+    private fun cleanupCancelledTransferLocked(id: String) {
+        val item = get(id) ?: return
+        if (item.state != "CANCELLED" || !item.json.optBoolean("transferCleanupPending")) return
+        val transfer = item.json.optString("transferUri").takeIf(String::isNotBlank)
+        if (transfer == null) {
+            mutate(id) { if (it.optString("state") == "CANCELLED") it.remove("transferCleanupPending") }
+            return
+        }
+        val result = DownloadTransferFile(context, this, id).discardForCleanup(Uri.parse(transfer))
+        mutate(id) {
+            if (it.optString("state") != "CANCELLED" ||
+                it.optString("transferUri") != transfer) return@mutate
+            if (result.resolved) {
+                it.remove("transferCleanupPending")
+                it.remove("transferUri")
+            } else {
+                it.put("message", "O arquivo parcial ainda está na pasta. Autorize novamente a pasta para removê-lo.")
+            }
+        }
+    }
+
+    fun forget(id: String) = withTransferMaintenanceLock(id) { forgetLocked(id) }
+
+    private fun forgetLocked(id: String) {
         val item=get(id) ?: return
         require(item.state in setOf("COMPLETE", "CANCELLED", "ERROR", "CORRUPT"))
         require(item.state=="COMPLETE" || item.output.isBlank()) { "Conclua ou retome o salvamento antes de remover o registro" }
-        db.transaction { connection ->
-            connection.delete("native_downloads","id=?",arrayOf(id))
+        check(!DownloadEngine.isTransferActive(id)) { "Aguarde o worker liberar o arquivo antes de remover o registro." }
+        if (item.state != "COMPLETE") {
+            val transfer = item.json.optString("transferUri").takeIf(String::isNotBlank)
+            if (transfer != null) {
+                mutate(id) {
+                    check(it.optString("state") == item.state &&
+                        it.optString("signature") == item.json.optString("signature") &&
+                        it.optLong("generation") == item.generation) {
+                        "A tarefa mudou; atualize a lista antes de remover o registro."
+                    }
+                    it.put("transferCleanupPending", true)
+                }
+                val result = DownloadTransferFile(context, this, id).discardForCleanup(Uri.parse(transfer))
+                if (!result.resolved) {
+                    mutate(id) {
+                        if (it.optString("transferUri") == transfer) {
+                            if (it.optString("state") != "CANCELLED") it.remove("transferCleanupPending")
+                            it.put("message", "Não foi possível remover o arquivo parcial. Autorize novamente a pasta e tente remover o registro outra vez.")
+                        }
+                    }
+                    throw IllegalStateException("O arquivo parcial ainda está na pasta; a permissão necessária pode ter sido revogada.")
+                }
+            }
         }
-        if(item.state!="COMPLETE") DownloadTransferFile(context,this,id).let { target ->
-            target.uri?.let { target.discard(it) }
+        db.transaction { connection ->
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
+                check(it.moveToFirst()) { "Download não encontrado" }
+                JSONObject(it.getString(0))
+            }
+            check(data.optString("state") == item.state &&
+                data.optString("signature") == item.json.optString("signature") &&
+                data.optLong("generation") == item.generation) {
+                "A tarefa mudou; atualize a lista antes de remover o registro."
+            }
+            connection.delete("native_downloads","id=?",arrayOf(id))
         }
         partial(id).delete()
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
+        private val transferMaintenanceLocks = Array(64) { Any() }
+        private fun <T> withTransferMaintenanceLock(id: String, action: () -> T): T {
+            val lock = transferMaintenanceLocks[(id.hashCode() and Int.MAX_VALUE) % transferMaintenanceLocks.size]
+            return synchronized(lock) { action() }
+        }
         fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
+}
+
+/** Mark pending even before a worker has created and attached its destination URI. */
+internal fun markDownloadCancelled(row: JSONObject): Boolean {
+    if (row.optString("state") in setOf("SAVING", "COMPLETE")) return false
+    row.put("state", "CANCELLED").put("speed", 0).put("transferCleanupPending", true)
+    return true
 }
 
 internal fun downloadSourceSignature(url: String, workspaceId: String, browserProfileBound: Boolean): String =

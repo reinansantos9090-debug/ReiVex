@@ -109,6 +109,8 @@ class DownloadEngine(private val context: Context) {
         var connection: HttpURLConnection?=null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
+        val target = DownloadTransferFile(context, store, id)
+        activeTransfers.add(id)
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
             val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
@@ -121,7 +123,6 @@ class DownloadEngine(private val context: Context) {
                 context,workspaceId,browserProfileBound,
             )
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
-            val target=DownloadTransferFile(context,store,id)
             target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
             progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
                 ?.let { ProgressiveTransferRegistry.forDownload(context, it) }
@@ -544,7 +545,12 @@ class DownloadEngine(private val context: Context) {
                     })
             }
         } finally {
-            connection?.disconnect()
+            try {
+                connection?.disconnect()
+            } finally {
+                activeTransfers.remove(id)
+                if (store.get(id)?.state == "CANCELLED") runCatching { store.cleanupCancelledTransfer(id) }
+            }
             progressiveSession?.let { session ->
                 if (store.get(id)?.state in setOf("COMPLETE", "CANCELLED", "CORRUPT"))
                     ProgressiveTransferRegistry.remove(session)
@@ -965,6 +971,8 @@ class DownloadEngine(private val context: Context) {
     private class PermanentFailure(message: String, val httpStatus: Int? = null): IOException(message)
     companion object {
         private val runner=Mutex()
+        private val activeTransfers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         internal fun isRunning():Boolean=runner.isLocked
+        internal fun isTransferActive(id: String): Boolean = id in activeTransfers
     }
 }

@@ -19,6 +19,24 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
+internal enum class TransferUriCleanupResult {
+    DELETED, MISSING, FAILED;
+    val resolved: Boolean get() = this != FAILED
+}
+
+internal fun classifyTransferUriCleanup(deleteCount: Int, itemExists: Boolean?): TransferUriCleanupResult =
+    when {
+        deleteCount > 0 -> TransferUriCleanupResult.DELETED
+        itemExists == false -> TransferUriCleanupResult.MISSING
+        else -> TransferUriCleanupResult.FAILED
+    }
+
+internal fun mayAttachTransferUri(state: String, generation: Long, expectedGeneration: Long, cleanupPending: Boolean): Boolean =
+    state == "DOWNLOADING" && generation == expectedGeneration && !cleanupPending
+
+internal fun shouldRetryCancelledTransferCleanup(state: String, cleanupPending: Boolean, active: Boolean): Boolean =
+    state == "CANCELLED" && cleanupPending && !active
+
 /**
  * Newly queued downloads use their final public storage volume from the first byte.
  * Previously started private .part files remain readable and resume without a forced
@@ -41,6 +59,7 @@ internal class DownloadTransferFile(private val context: Context, private val st
             return@withDownloadStorageAccess
         }
         val item = store.get(id) ?: throw IOException("Download não encontrado")
+        val expectedGeneration = item.generation
         // A previously started private transfer must continue from its committed bytes.
         if ((item.bytes > 0L || legacyFile.length() > 0L) && legacyFile.exists()) return@withDownloadStorageAccess
         val advanced = DownloadAdvancedPreferences(context)
@@ -77,9 +96,24 @@ internal class DownloadTransferFile(private val context: Context, private val st
                 // The ParcelFileDescriptor owns the FD for this probe.
                 FileOutputStream(descriptor.fileDescriptor).channel.position(0)
             } ?: throw IOException("Destino não permite gravação direta")
-            store.mutate(id) { it.put("transferUri",created.toString()) }
+            store.mutate(id) {
+                if (!mayAttachTransferUri(it.optString("state"), it.optLong("generation"), expectedGeneration,
+                        it.optBoolean("transferCleanupPending"))) {
+                    // An obsolete transfer must not cancel the coroutine processing the queue.
+                    throw IOException("A tarefa de download mudou durante a preparação.")
+                }
+                it.put("transferUri",created.toString())
+            }
         } catch(error:Exception) {
-            runCatching {context.contentResolver.delete(created,null,null)}
+            if (!discardForCleanup(created).resolved) runCatching {
+                store.mutate(id) {
+                    if (it.optLong("generation") == expectedGeneration && it.optString("transferUri").isBlank()) {
+                        it.put("transferUri", created.toString())
+                        if (it.optString("state") == "CANCELLED") it.put("transferCleanupPending", true)
+                        it.put("message", "O arquivo parcial ainda está na pasta. Autorize novamente a pasta para removê-lo.")
+                    }
+                }
+            }
             throw error
         }
     }
@@ -180,7 +214,23 @@ internal class DownloadTransferFile(private val context: Context, private val st
         } else candidate
     }
     fun discard(uri: Uri) {
-        runCatching {context.contentResolver.delete(uri,null,null)}
+        runCatching { context.contentResolver.delete(uri, null, null) }
+    }
+
+    fun discardForCleanup(uri: Uri): TransferUriCleanupResult {
+        val destination = store.get(id)?.json?.optString("destination").orEmpty()
+        if (destination.isNotBlank() && selectedDownloadTree(context, destination) == null)
+            return TransferUriCleanupResult.FAILED
+        return try {
+            val deleted = context.contentResolver.delete(uri, null, null)
+            if (deleted > 0) return TransferUriCleanupResult.DELETED
+            val cursor = context.contentResolver.query(uri, null, null, null, null)
+                ?: return TransferUriCleanupResult.FAILED
+            val exists = cursor.use { it.moveToFirst() }
+            classifyTransferUriCleanup(deleted, exists)
+        } catch (_: Exception) {
+            TransferUriCleanupResult.FAILED
+        }
     }
 }
 
