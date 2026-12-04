@@ -174,6 +174,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var selected by remember(page) { mutableStateOf<DownloadChoice?>(null) }
     var loading by remember(page) { mutableStateOf(true) }
     var saving by remember(page) { mutableStateOf(false) }
+    var wifiOnly by remember(page) { mutableStateOf(false) }
     var unmetered by remember(page) { mutableStateOf(false) }
     var chargingOnly by remember(page) { mutableStateOf(false) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
@@ -182,6 +183,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
         try {
             values = withContext(Dispatchers.IO) { options.associate { it.key to prefs.getPreference(it.key, it.default) } }
             if (network) {
+                wifiOnly = prefs.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY, "false") == "true"
                 unmetered = prefs.getPreference(UNMETERED_ONLY, "false") == "true"
                 chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
             }
@@ -194,7 +196,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
 
     fun save(key: String, value: String) {
         if (loading || saving) return
-        val changesConditions = key == UNMETERED_ONLY || key == DOWNLOAD_CHARGING_ONLY
+        val changesConditions = key in setOf(UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY)
         saving = true
         failure = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -213,6 +215,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     } else true
                 }
                 when (key) {
+                    DOWNLOAD_WIFI_TRANSPORT_ONLY -> wifiOnly = value == "true"
                     UNMETERED_ONLY -> unmetered = value == "true"
                     DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
                     else -> values = values + (key to value)
@@ -238,6 +241,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             when {
                 network -> {
                     VexSectionLabel("Condições de download")
+                    DownloadConditionSwitch(
+                        title = "Somente Wi-Fi",
+                        explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
+                        icon = Icons.Filled.Wifi,
+                        checked = wifiOnly,
+                        enabled = enabled,
+                    ) { save(DOWNLOAD_WIFI_TRANSPORT_ONLY, it.toString()) }
+                    HorizontalDivider()
                     DownloadConditionSwitch(
                         title = "Somente redes sem medição",
                         explanation = "Usa apenas conexões que o Android classifique como sem medição. Inclui Wi-Fi e outras redes que atendam a essa condição.",

@@ -129,7 +129,7 @@ class DownloadStore(context: Context) {
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
-        preserveExisting: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
+        preserveExisting: Boolean = false, initialPaused: Boolean = false): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         DownloadHttp.validateUrl(url)
         require(url.length<=16384) { "O link é longo demais" }
@@ -140,19 +140,24 @@ class DownloadStore(context: Context) {
         val hash = expectedHash.trim().lowercase()
         require(hash.isEmpty() || hash.matches(Regex(when(hashType) { "MD5" -> "[0-9a-f]{32}"; "SHA-1" -> "[0-9a-f]{40}"; else -> "[0-9a-f]{64}" }))) { "Hash de referência inválido" }
         if(playerCapture!=null)require(PlayerMediaCandidate.parse(playerCapture)?.url==url.trim()) {"Não foi possível confirmar o player principal"}
+        val effectiveName = if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
+            val names = all().filter { it.state != "CANCELLED" && it.json.optString("destination") == destination }
+                .map { item -> item.name to item.bytes.takeIf { item.state == "COMPLETE" && it > 0 } }
+            smartDistinctFilename(name, detectedSize, names)
+        } else name
         val id = UUID.randomUUID().toString()
         val payload = JSONObject().put("url", url).put("headers", JSONObject(headers))
         val signature = digest(url.toByteArray())
-        val data = JSONObject().put("id", id).put("name", name).put("state", "QUEUED").put("bytes", 0)
+        val data = JSONObject().put("id", id).put("name", effectiveName).put("state", if (initialPaused) "PAUSED" else "QUEUED").put("bytes", 0)
             .put("total", -1).put("generation", 0).put("destination", destination).put("expectedHash", hash)
             .put("hashType", hashType).put("secret", DownloadSecrets.encrypt(payload.toString())).put("signature", signature)
-            .put("created", System.currentTimeMillis()).put("automaticName",automaticName)
+            .put("created", System.currentTimeMillis()).put("automaticName",automaticName && effectiveName == name)
             .put("hls",hlsHint)
             // Domain-only diagnostics. The URL path, query and tokens stay
             // encrypted with the download request and are never logged here.
             .put("sourceHost",DownloadHttp.validateUrl(url).host.orEmpty().take(255))
-            .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(name)}")
-            .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+            .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(effectiveName)}")
+            .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
         val startsAt = initialQueueStart.takeIf { it > 0L }
@@ -209,6 +214,11 @@ class DownloadStore(context: Context) {
         val created = get(id)!!
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
+    }
+    internal fun existingForUrl(url: String): DownloadItem? {
+        val signature = digest(url.toByteArray())
+        val id = db.read { findExistingDownloadId(it, signature) } ?: return null
+        return get(id)
     }
     fun profile(url: String): JSONObject = db.read { c ->
         c.rawQuery("SELECT secret FROM native_download_profiles WHERE id=?",arrayOf(digest(url.trim().toByteArray()))).use {

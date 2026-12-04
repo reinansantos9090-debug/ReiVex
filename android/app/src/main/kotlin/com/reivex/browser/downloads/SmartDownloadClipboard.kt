@@ -36,6 +36,24 @@ internal class SmartDownloadClipboard(context: Context) {
     fun excludedExtensions(): String = prefs.getString("clipboard_excluded_ext", "").orEmpty()
     fun setExcludedExtensions(value: String) { prefs.edit().putString("clipboard_excluded_ext", value.take(256)).apply() }
 
+    fun opensBrowser(): Boolean = get("open_pages")
+    fun setOpenBrowser(value: Boolean) = set("open_pages", value)
+    fun skipsEditor(): Boolean = get("skip_editor")
+    fun setSkipEditor(value: Boolean) = set("skip_editor", value)
+    fun startsAutomatically(): Boolean = get("auto_start", true)
+    fun setAutoStart(value: Boolean) = set("auto_start", value)
+    fun reviewsDuplicates(): Boolean = get("review_duplicates", true)
+    fun setReviewDuplicates(value: Boolean) = set("review_duplicates", value)
+    fun renamesDistinctFiles(): Boolean = get("rename_distinct")
+    fun setRenameDistinct(value: Boolean) = set("rename_distinct", value)
+    fun silencesStatus(): Boolean = get("quiet_status")
+    fun setQuietStatus(value: Boolean) = set("quiet_status", value)
+    fun vibrates(): Boolean = get("capture_vibration")
+    fun setVibration(value: Boolean) = set("capture_vibration", value)
+
+    private fun get(key: String, fallback: Boolean = false): Boolean = prefs.getBoolean(key, fallback)
+    private fun set(key: String, value: Boolean) { prefs.edit().putBoolean(key, value).apply() }
+
     fun addListener(listener: ClipboardManager.OnPrimaryClipChangedListener) {
         clipboard?.addPrimaryClipChangedListener(listener)
     }
@@ -81,7 +99,7 @@ internal class SmartDownloadClipboard(context: Context) {
 }
 
 @Composable
-internal fun SmartDownloadSuggestion(url: String, accept: () -> Unit, dismiss: () -> Unit) {
+internal fun SmartDownloadSuggestion(url: String, actionLabel: String, accept: () -> Unit, dismiss: () -> Unit) {
     val host = runCatching { URI(url).host }.getOrNull().orEmpty()
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -91,7 +109,7 @@ internal fun SmartDownloadSuggestion(url: String, accept: () -> Unit, dismiss: (
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text("Link de download copiado", style = MaterialTheme.typography.titleMedium)
             Text(host, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            OutlinedButton(onClick = accept) { Text("Revisar download") }
+            OutlinedButton(onClick = accept) { Text(actionLabel) }
             TextButton(onClick = dismiss) { Text("Ignorar link") }
         }
     }

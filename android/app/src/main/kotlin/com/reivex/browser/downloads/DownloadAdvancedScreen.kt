@@ -38,6 +38,7 @@ private val advancedGroups = listOf(
         AdvancedControl(AdvancedDownloadFlag.INTERNAL_MEDIA, "Priorizar armazenamento interno para playlists", "Usa espaço interno para HLS/DASH quando não há um destino específico."),
         AdvancedControl(AdvancedDownloadFlag.CLEAN_LATER, "Limpar temporários de mídia em segundo plano", "Adia a remoção dos arquivos auxiliares de conversão, sem tocar em downloads concluídos."),
         AdvancedControl(AdvancedDownloadFlag.SUBTITLES, "Detectar legendas no navegador", "Mostra legendas vinculadas a players visíveis, sem baixar automaticamente."),
+        AdvancedControl(AdvancedDownloadFlag.CATEGORY_FOLDERS, "Organizar arquivos em pastas por tipo", "Cria subpastas para novos downloads na pasta padrão do Android. Desligado, mantém uma pasta única, salvo opções de destino específicas."),
         AdvancedControl(AdvancedDownloadFlag.SUBTITLE_VIDEO_FOLDER, "Salvar legendas na subpasta Vídeos", "Usa Downloads/ReiVex/Vídeos, a menos que você escolha outra pasta."),
     ),
     "Transferência HTTP" to listOf(
