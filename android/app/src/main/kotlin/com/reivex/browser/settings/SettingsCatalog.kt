@@ -37,32 +37,32 @@ internal enum class SettingsTarget(val title: String, val description: String, p
 
 internal data class SettingsSection(val title: String, val targets: List<SettingsTarget>)
 
-internal enum class SettingsGroup(val label: String, val sections: List<SettingsSection>) {
-    GENERAL("Geral e Aparência", listOf(
+internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
+    GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
         section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
         section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.SITE_DISPLAY),
         section("Notificações e Histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
     )),
-    DOWNLOADS("Downloads e Torrents", listOf(
+    DOWNLOADS("Downloads e Torrents", "Fila • Conexões • Torrents • Download inteligente", listOf(
         section("Torrents", SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
         section("Fila e Conexões", SettingsTarget.QUEUE, SettingsTarget.NETWORK, SettingsTarget.STATS),
         section("Regras, RSS e Autenticação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
         section("Avançado e Pastas", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
     )),
-    BROWSER("Navegador", listOf(
+    BROWSER("Navegador", "Perfis • Privacidade • Bloqueio de anúncios", listOf(
         section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
         section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY),
         section("Favoritos", SettingsTarget.FAVORITES_BACKUP),
     )),
-    TOOLS("Ferramentas e Rede", listOf(
+    TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
         section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
         section("Agendamento e Envio", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
     )),
-    STORAGE("Armazenamento e Backup", listOf(
+    STORAGE("Armazenamento e Backup", "Espaço • Limpeza • Backups", listOf(
         section("Uso de Espaço", SettingsTarget.SPACE),
         section("Limpeza e Restauração", SettingsTarget.CLEANUP, SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
     )),
-    ABOUT("Sobre o Aplicativo", listOf(section("Informações do App", SettingsTarget.ABOUT))),
+    ABOUT("Sobre o Aplicativo", "Versão • Licenças • Créditos", listOf(section("Informações do App", SettingsTarget.ABOUT))),
 }
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())

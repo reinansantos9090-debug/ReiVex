@@ -124,6 +124,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val holder = rememberSaveableStateHolder()
@@ -133,6 +134,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         when {
             target != null -> { target = previousTarget; previousTarget = null }
             group != null -> group = null
+            searchOpen -> { searchOpen = false; query = "" }
             else -> onBack()
         }
     }
@@ -164,30 +166,41 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         }
     }
 
-    BackHandler(enabled = target != null || group != null) { back() }
+    BackHandler(enabled = target != null || group != null || searchOpen) { back() }
     val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
     ReiVexPageTransition(screen, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
-                route == "root" -> SettingsNavLayout("Configurações", onBack = ::back, compactHeader = true) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it.take(120); failure = null },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                        label = { Text("Buscar nas configurações") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        singleLine = true,
-                        trailingIcon = if (query.isBlank()) null else ({ TextButton(onClick = { query = ""; failure = null }) { Text("Limpar") } }),
-                    )
+                route == "root" -> SettingsNavLayout(
+                    "Configurações",
+                    onBack = ::back,
+                    compactHeader = true,
+                    headerActions = {
+                        if (!searchOpen) IconButton(onClick = { searchOpen = true }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Buscar nas configurações",
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                ) {
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it.take(120); failure = null },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            label = { Text("Buscar nas configurações") },
+                            singleLine = true,
+                            trailingIcon = if (query.isBlank()) null else ({
+                                TextButton(onClick = { query = ""; failure = null }) { Text("Limpar") }
+                            }),
+                        )
+                    }
                     failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
+                        Spacer(Modifier.height(16.dp))
                         SettingsGroup.entries.forEach { item ->
-                            SettingsFlatRow(item.icon(), item.label) { failure = null; group = item }
+                            SettingsCategoryRow(item.icon(), item.label, item.preview) { failure = null; group = item }
                         }
-                        Text("ReiVex  •  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 24.dp, bottom = 16.dp))
                     } else {
                         val results = findSettingsTargets(query)
                         if (results.isEmpty()) Text("Nenhuma configuração encontrada.", Modifier.padding(20.dp),
@@ -245,11 +258,12 @@ internal fun SettingsNavLayout(
     title: String,
     onBack: () -> Unit,
     compactHeader: Boolean = false,
+    headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-            SettingsHeader(title, onBack = onBack, compact = compactHeader)
+            SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
         }
         Column(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)

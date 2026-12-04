@@ -1,6 +1,6 @@
 # Configurações do ReiVex
 
-A tela principal reúne seis categorias, na ordem: Geral e Aparência, Downloads e Torrents, Navegador, Ferramentas e Rede, Armazenamento e Backup, Sobre o Aplicativo. As páginas internas usam linhas planas, ícones de 24 dp, a tipografia compacta de referência, cabeçalhos azuis e o fundo preto AMOLED do tema escuro. Os modos Claro e Sistema continuam disponíveis e não são alterados automaticamente.
+A tela principal reúne seis categorias, na ordem: Geral e Aparência, Downloads e Torrents, Navegador, Ferramentas e Rede, Armazenamento e Backup, Sobre o Aplicativo. Na entrada, cada categoria tem um ícone azul em base arredondada, título e uma prévia do conteúdo, sem cartões ou setas. A lupa no cabeçalho abre a mesma busca. As páginas internas usam linhas planas, ícones de 24 dp, a tipografia compacta de referência, cabeçalhos azuis e o fundo preto AMOLED do tema escuro. Os modos Claro e Sistema continuam disponíveis e não são alterados automaticamente.
 
 - A busca e os menus compartilham a mesma lista. Visualização de sites e Backup de favoritos têm dois atalhos intencionais, mas um único destino cada.
 - As ferramentas mantêm suas implementações e os ajustes atuais. Voltar de uma ferramenta retorna à categoria das Configurações que a abriu. A lista conserva a posição ao voltar.
