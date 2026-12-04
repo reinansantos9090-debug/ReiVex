@@ -115,7 +115,7 @@ jobs:
           exit 1
 
       - name: Configure stable Android release signing
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           REIANIX_ANDROID_KEYSTORE_B64: ${{ secrets.REIANIX_ANDROID_KEYSTORE_B64 || secrets[format('{0}{1}', 'REI', 'FLIX_ANDROID_KEYSTORE_B64')] }}
@@ -167,6 +167,17 @@ jobs:
             echo "REIANIX_SIGNING_MODE=pr-debug-preview"
           } >> "$GITHUB_ENV"
           echo "::notice::This PR APK is debug-signed for testing only and cannot update a stable-signed official installation."
+
+      - name: Configure isolated main-push preview signing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "REIANIX_ALLOW_DEBUG_RELEASE_FOR_CI=true"
+            echo "REIANIX_SIGNING_MODE=ci-debug-preview"
+          } >> "$GITHUB_ENV"
+          echo "::notice::This main-push APK is debug-signed for CI preview only; official releases require stable signing."
 
       - name: Write native build identity
         shell: bash
@@ -345,6 +356,11 @@ jobs:
           elif [[ "$REIANIX_SIGNING_MODE" == "pr-debug-preview" && "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             if ! grep -Fq 'CN=Android Debug' <<< "$signer_info"; then
               echo "::error::PR preview APK did not use the expected debug signing identity."
+              exit 1
+            fi
+          elif [[ "$REIANIX_SIGNING_MODE" == "ci-debug-preview" && "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if ! grep -Fq 'CN=Android Debug' <<< "$signer_info"; then
+              echo "::error::Main-push preview APK did not use the expected debug signing identity."
               exit 1
             fi
           else
