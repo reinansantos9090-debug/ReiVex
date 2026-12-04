@@ -1,0 +1,100 @@
+package com.reivex.browser.torrent
+
+import com.frostwire.jlibtorrent.AddTorrentParams
+import com.frostwire.jlibtorrent.SessionManager
+import com.frostwire.jlibtorrent.SessionParams
+import com.frostwire.jlibtorrent.SettingsPack
+import com.frostwire.jlibtorrent.TorrentBuilder
+import com.frostwire.jlibtorrent.TorrentFlags
+import com.frostwire.jlibtorrent.TorrentInfo
+import com.frostwire.jlibtorrent.swig.settings_pack
+import com.sun.net.httpserver.HttpServer
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+/** Requires normal Linux network-interface enumeration; no emulator or external peers. */
+class TorrentLoopbackSmokeTest {
+    @Test fun downloadsAndChecksACompleteFileFromALocalPeer() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
+        val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
+        val address = InetAddress.getByName("127.0.0.1")
+        val seedPort = ServerSocket(0, 1, address).use { it.localPort }
+        val tracker = HttpServer.create(InetSocketAddress(address, 0), 0)
+        val seeder = SessionManager()
+        val announces = AtomicInteger()
+        try {
+            tracker.createContext("/announce") { exchange ->
+                exchange.use {
+                    announces.incrementAndGet()
+                    val peer = byteArrayOf(127, 0, 0, 1, (seedPort shr 8).toByte(), seedPort.toByte())
+                    val response = "d8:intervali60e5:peers6:".toByteArray() + peer + "e".toByteArray()
+                    exchange.sendResponseHeaders(200, response.size.toLong())
+                    exchange.responseBody.write(response)
+                }
+            }
+            tracker.start()
+            val content = ByteArray(119_023) { (it * 11 xor (it ushr 4)).toByte() }
+            val seedDir = File(root, "seed").apply { mkdir() }
+            val fixture = File(seedDir, "fixture.txt").apply { writeBytes(content) }
+            val bytes = TorrentBuilder().path(fixture).setPrivate(true)
+                .addTracker("http://127.0.0.1:${tracker.address.port}/announce")
+                .generate().entry().bencode()
+            val descriptor = File(root, "fixture.torrent").apply { writeBytes(bytes) }
+            val torrent = TorrentInfo(bytes)
+            val seedSettings = SettingsPack().listenInterfaces("127.0.0.1:$seedPort").apply {
+                setEnableDht(false)
+                setEnableLsd(false)
+                setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false)
+                setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false)
+            }
+            seeder.start(SessionParams(seedSettings))
+            seeder.resume()
+            seeder.swig().async_add_torrent(AddTorrentParams().apply {
+                torrentInfo(torrent)
+                savePath(seedDir.absolutePath)
+                flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).and_(TorrentFlags.PAUSED.inv()).or_(TorrentFlags.SEED_MODE))
+            }.swig())
+            runBlocking {
+                withTimeout(8_000) {
+                    while (true) {
+                        val listening = runCatching {
+                            Socket().use { it.connect(InetSocketAddress(address, seedPort), 150) }
+                        }.isSuccess
+                        if (listening && seeder.find(torrent)?.status()?.isSeeding == true) break
+                        delay(100)
+                    }
+                }
+                val output = File(root, "received")
+                val result = withTimeout(30_000) {
+                    TorrentNativeRunner.run(
+                        descriptor, "file", output, File(root, "metadata"), TorrentOptions(dht = false),
+                        startSession = { session, params ->
+                            params.getSettings().listenInterfaces("127.0.0.1:0")
+                            session.start(params)
+                        },
+                    ) {}
+                }
+                assertTrue("the local tracker was not contacted", announces.get() > 0)
+                assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
+                assertArrayEquals(content, File(output, fixture.name).readBytes())
+            }
+        } finally {
+            seeder.stop()
+            tracker.stop(0)
+            root.deleteRecursively()
+        }
+    }
+}
