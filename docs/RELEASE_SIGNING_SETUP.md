@@ -6,24 +6,25 @@ O APK instalável precisa ter a **mesma identidade de assinatura** em todos os l
 
 A correção **não desativa o Google Play Protect** nem garante ausência de avisos. Identidade de assinatura e análise do Play Protect são verificações diferentes.
 
-## Configuração obrigatória — uma vez, antes de mesclar esta PR
+## Configuração obrigatória — uma vez, antes de publicar um release oficial
 
 1. Em um terminal **confiável** com JDK (inclui `keytool`), `openssl`, `base64` e [GitHub CLI](https://cli.github.com/), autentique-se no GitHub com permissão de administrar os segredos e as variáveis de Actions deste repositório (`gh auth login`).
-2. A partir de um clone confiável do repositório, abra **a branch desta PR** (`git fetch origin fix/stable-release-signing-20261110` e `git switch fix/stable-release-signing-20261110`) e execute: `bash scripts/setup_release_signing.sh`. O script ainda não existe na `main` enquanto a PR não for mesclada.
+2. A partir de um clone confiável do repositório atualizado na `main`, execute: `bash scripts/setup_release_signing.sh` (ou informe o caminho do keystore original como argumento).
 3. Escolha e **guarde com segurança** a senha da nova chave. O script cria `$HOME/ReiAnix-release-key.jks` (ou reaproveita o arquivo se já existir), grava **quatro segredos criptografados** e uma variável pública do certificado no repositório.
 4. **Faça uma cópia de segurança privada da chave .jks, em local diferente do terminal usado, e guarde a senha em um gerenciador seguro.** Se gerar a chave em ambiente temporário (incluindo Codespaces), baixe uma cópia privada antes de encerrar o ambiente. Jamais coloque o arquivo, senha ou base64 em um commit, issue, PR, print ou chat.
 5. Confirme em **Settings → Secrets and variables → Actions** que aparecem os seguintes nomes (GitHub não mostra os valores dos segredos):
    - Segredos: `REIANIX_ANDROID_KEYSTORE_B64`, `REIANIX_ANDROID_KEYSTORE_PASSWORD`, `REIANIX_ANDROID_KEY_PASSWORD`, `REIANIX_ANDROID_KEY_ALIAS`.
    - Variável pública: `REIANIX_ANDROID_EXPECTED_CERT_SHA256`.
-6. Depois disso, mescle esta PR. A execução de **push na main** exige a chave estável e confere se o certificado SHA-256 é o já fixado. Se estiver ausente/incorreto, o build oficial **falha antes de gerar ou publicar APK**. Verifique no resultado do GitHub Actions `signing_mode=stable` e `certificate_sha256=...`.
+6. Depois de configurar os segredos, abra **Actions → Build ReiAnix Android APK → Run workflow** e selecione a branch `main`. Esse disparo manual (`workflow_dispatch`) gera e publica o release oficial, exige a chave estável e confere o certificado SHA-256 fixado. Verifique `signing_mode=stable` e `certificate_sha256=...` no resultado do Actions.
 
 É possível passar um caminho explícito para a chave: `bash scripts/setup_release_signing.sh /local/privado/ReiAnix-release-key.jks`. O script não sobrescreve um keystore existente. A variável pública SHA-256 impede a substituição silenciosa por outra chave.
 
-## APKs de PR: testes separados dos lançamentos oficiais
+## Builds de prévia e lançamentos oficiais
 
-- Workflows do evento `pull_request` não recebem os segredos de assinatura e continuam podendo produzir APKs de **prévia**, explicitamente assinados com **Android Debug** (`signing_mode=pr-debug-preview`). Os APKs de prévia **não atualizam** uma instalação assinada pela chave oficial.
-- Em `push` na `main` e `workflow_dispatch` na `main`, a assinatura **estável é obrigatória**. Um disparo manual em outra branch é recusado para não expor a chave privada a código não revisado.
-- Gradle não aplica mais debug signing silenciosamente à variante release. Fora da prévia de PR, um `assembleRelease` local sem keystore produz artefato sem assinatura, não um APK oficial instalável.
+- Eventos `pull_request` produzem APKs de **prévia** assinados com **Android Debug** (`signing_mode=pr-debug-preview`).
+- `push` na `main` também produz um APK de prévia assinado com **Android Debug** (`signing_mode=ci-debug-preview`), sem precisar dos segredos privados. Esse artefato serve para validar a compilação e **não atualiza** uma instalação assinada pela chave oficial.
+- Somente `workflow_dispatch` na `main` usa a assinatura **estável** e publica o release oficial. O disparo manual em outra branch é recusado para não expor a chave privada a código não revisado.
+- Gradle não aplica mais debug signing silenciosamente à variante release. Em builds locais sem configuração e fora dos dois contextos explícitos de prévia, um `assembleRelease` produz artefato sem assinatura, não um APK oficial instalável.
 - Não houve alteração de `applicationId`, configurações do player, biblioteca, SQLite, SAF, artwork ou permissões.
 
 ## Migração da instalação atual
