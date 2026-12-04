@@ -14,6 +14,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URLEncoder
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -28,7 +29,11 @@ import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    @Test fun downloadsAndChecksACompleteFileFromALocalPeer() {
+    @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(fromMagnet = false)
+
+    @Test fun downloadsAHybridTorrentFromItsV1Magnet() = download(fromMagnet = true)
+
+    private fun download(fromMagnet: Boolean) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
@@ -48,10 +53,12 @@ class TorrentLoopbackSmokeTest {
                         while (!reader.readLine().isNullOrEmpty()) { /* consume request headers */ }
                         if (!request.startsWith("GET /announce?")) return@use
                         val query = request.substringAfter('?').substringBefore(' ').split('&')
-                        if ("left=${content.size}" in query) downloadAnnounces.incrementAndGet()
                         // Returning the seeder's own address makes it dial itself and reject
                         // the downloader as a duplicate peer from the same loopback address.
-                        val peers = if ("port=$seedPort" in query) byteArrayOf() else peer
+                        val peers = if ("port=$seedPort" in query) byteArrayOf() else {
+                            if ("event=started" in query) downloadAnnounces.incrementAndGet()
+                            peer
+                        }
                         val body = "d8:intervali60e5:peers${peers.size}:".toByteArray() + peers + "e".toByteArray()
                         val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
                             "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
@@ -69,11 +76,21 @@ class TorrentLoopbackSmokeTest {
         try {
             val seedDir = File(root, "seed").apply { mkdir() }
             val fixture = File(seedDir, "fixture.txt").apply { writeBytes(content) }
-            val bytes = TorrentBuilder().path(fixture).setPrivate(true)
-                .addTracker("http://127.0.0.1:${tracker.localPort}/announce")
+            val trackerUrl = "http://127.0.0.1:${tracker.localPort}/announce"
+            // Libtorrent does not serve ut_metadata for private torrents.
+            val bytes = TorrentBuilder().path(fixture).setPrivate(!fromMagnet)
+                .addTracker(trackerUrl)
                 .generate().entry().bencode()
-            val descriptor = File(root, "fixture.torrent").apply { writeBytes(bytes) }
             val torrent = TorrentInfo(bytes)
+            val source = if (fromMagnet) {
+                check(torrent.infoHashV1() != null && torrent.infoHashV2() != null)
+                val trackerParam = URLEncoder.encode(trackerUrl, Charsets.UTF_8.name())
+                File(root, "magnet").apply {
+                    writeText("magnet:?xt=urn:btih:${torrent.infoHashV1().toHex()}&tr=$trackerParam")
+                }
+            } else {
+                File(root, "fixture.torrent").apply { writeBytes(bytes) }
+            }
             val seedSettings = SettingsPack().listenInterfaces("127.0.0.1:$seedPort").apply {
                 setEnableDht(false)
                 setEnableLsd(false)
@@ -98,9 +115,10 @@ class TorrentLoopbackSmokeTest {
                     }
                 }
                 val output = File(root, "received")
-                val result = withTimeout(30_000) {
+                val metadata = File(root, "metadata")
+                val result = withTimeout(55_000) {
                     TorrentNativeRunner.run(
-                        descriptor, "file", output, File(root, "metadata"), TorrentOptions(dht = false),
+                        source, if (fromMagnet) "magnet" else "file", output, metadata, TorrentOptions(dht = false),
                         startSession = { session, params ->
                             params.getSettings().listenInterfaces("127.0.0.1:0")
                             session.start(params)

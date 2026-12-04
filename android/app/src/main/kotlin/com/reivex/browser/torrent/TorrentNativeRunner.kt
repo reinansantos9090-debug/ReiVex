@@ -5,15 +5,17 @@ import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.SessionParams
 import com.frostwire.jlibtorrent.SettingsPack
 import com.frostwire.jlibtorrent.TorrentFlags
+import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.TorrentInfo
+import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
 import com.frostwire.jlibtorrent.swig.settings_pack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 
@@ -54,22 +56,16 @@ internal object TorrentNativeRunner {
             // jlibtorrent 2.1 starts the native session paused. Resuming only
             // the torrent cannot start hashing existing pieces or announcing.
             session.resume()
-            val bytes = when {
-                magnet == null -> source.readBytes()
-                metadataCache.isFile -> metadataCache.readBytes()
-                else -> {
-                    val fetched = runInterruptible { session.fetchMagnet(magnet.source,45,staging) }
-                        ?: throw IOException("Metadados do torrent indisponíveis.")
-                    if (fetched.size !in 1..MAX_TORRENT_METADATA_BYTES)
-                        throw IOException("Metadados do torrent fora do limite.")
-                    val temp = File(metadataCache.parentFile,"metadata.partial")
-                    temp.writeBytes(fetched)
-                    check(temp.renameTo(metadataCache))
-                    fetched
-                }
+            val pendingMagnet = if (magnet != null && !metadataCache.isFile) {
+                fetchMagnetMetadata(session, magnet, staging)
+            } else null
+            val info = if (pendingMagnet != null) {
+                pendingMagnet.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
+            } else {
+                val bytes = (if (magnet == null) source else metadataCache).readBytes()
+                if (bytes.size !in 1..MAX_TORRENT_METADATA_BYTES) throw IOException("Arquivo .torrent fora do limite.")
+                TorrentInfo(bytes)
             }
-            if (bytes.size !in 1..MAX_TORRENT_METADATA_BYTES) throw IOException("Arquivo .torrent fora do limite.")
-            val info = TorrentInfo(bytes)
             if (!info.isValid || info.numFiles() !in 1..2048 ||
                 info.trackers().any { !torrentTrackerAllowed(it.url()) }) throw IOException("Torrent incompatível.")
             if (magnet != null) {
@@ -93,20 +89,23 @@ internal object TorrentNativeRunner {
                 val file = File(parent,member.path).canonicalFile
                 require(file.path.startsWith(parent.path + File.separator))
             }
-            val params = AddTorrentParams().apply {
-                torrentInfo(info)
-                if (magnet != null && magnet.trackers.isNotEmpty()) trackers(magnet.trackers)
-                savePath(parent.absolutePath)
-                flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED))
+            val job = pendingMagnet ?: run {
+                val params = AddTorrentParams().apply {
+                    torrentInfo(info)
+                    if (magnet != null && magnet.trackers.isNotEmpty()) trackers(magnet.trackers)
+                    savePath(parent.absolutePath)
+                    flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED))
+                }
+                session.swig().async_add_torrent(params.swig())
+                var handle = session.find(info)
+                var remaining = 100
+                while (handle?.isValid != true && remaining-- > 0) {
+                    delay(100)
+                    handle = session.find(info)
+                }
+                handle?.takeIf { it.isValid } ?: throw IOException("Não foi possível iniciar o motor de torrent.")
             }
-            session.swig().async_add_torrent(params.swig())
-            var handle = session.find(info)
-            var remaining = 100
-            while (handle?.isValid != true && remaining-- > 0) {
-                delay(100)
-                handle = session.find(info)
-            }
-            val job = handle?.takeIf { it.isValid } ?: throw IOException("Não foi possível iniciar o motor de torrent.")
+            pendingMagnet?.unsetFlags(TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY))
             job.resume()
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -123,5 +122,37 @@ internal object TorrentNativeRunner {
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { session.stop() }
         }
+    }
+
+    private suspend fun fetchMagnetMetadata(
+        session: SessionManager,
+        magnet: TorrentMagnetInput,
+        staging: File,
+    ): TorrentHandle {
+        val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
+            savePath(staging.absolutePath)
+            flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED)
+                .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY))
+        }
+        val error = error_code()
+        val handle = try {
+            val added = TorrentHandle(session.swig().add_torrent(params.swig(), error))
+            if (error.value() != 0 || !added.isValid) throw IOException("Não foi possível abrir o link magnet.")
+            added
+        } finally {
+            error.delete()
+        }
+        handle.resume()
+        // A hybrid torrent can switch its preferred hash when metadata arrives.
+        // Keep its handle so v2 piece layers can come from the peer during transfer.
+        return withTimeoutOrNull(45_000) {
+            var status = handle.status()
+            while (!status.hasMetadata()) {
+                if (status.errorCode().isError) throw IOException("Não foi possível obter os metadados.")
+                delay(500)
+                status = handle.status()
+            }
+            handle
+        } ?: throw IOException("Metadados do torrent indisponíveis.")
     }
 }
