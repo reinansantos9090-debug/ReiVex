@@ -121,7 +121,7 @@ fun ReiVexPlayerContent(
             },
             onPipError = { errorMessage = "O miniplayer não pôde ser aberto. Verifique se está permitido pelo Android." },
             onViewed = { uri -> history.record(uri); historyVersion++ },
-            onError = { message -> errorMessage = message; onError(message) },
+            onError = { message -> errorMessage = message; message?.let(onError) },
         )
     }
 

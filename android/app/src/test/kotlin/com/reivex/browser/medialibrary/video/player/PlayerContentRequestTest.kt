@@ -48,4 +48,16 @@ class PlayerContentRequestTest {
             ).normalized(),
         )
     }
+
+    @org.junit.Test fun subtitlesStayWithTheirOwnEpisodeOnSelectionChange() {
+        val first = "content://local.test/video/1"
+        val second = "content://local.test/video/2"
+        val foreign = "content://local.test/video/3"
+        val a = PlayerSubtitleContent("content://local.test/subtitle/1", "text/vtt", videoContentUri = first)
+        val b = PlayerSubtitleContent("content://local.test/subtitle/2", "text/vtt", videoContentUri = second)
+        val c = PlayerSubtitleContent("content://local.test/subtitle/3", "text/vtt", videoContentUri = foreign)
+        val request = PlayerContentRequest(second, listOf(PlayerContentItem(first, "1"), PlayerContentItem(second, "2")),
+            listOf(a, b, c))
+        org.junit.Assert.assertEquals(listOf(a, b), request.normalized()?.subtitles)
+    }
 }

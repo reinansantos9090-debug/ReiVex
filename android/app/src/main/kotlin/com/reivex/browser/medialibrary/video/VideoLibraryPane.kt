@@ -94,6 +94,15 @@ import com.reivex.browser.medialibrary.video.player.selectedPlayerTrackLabel
 import com.reivex.browser.medialibrary.video.player.showPlayerSpeedSelection
 import com.reivex.browser.medialibrary.video.player.showPlayerSleepTimerSelection
 import com.reivex.browser.medialibrary.video.player.showPlayerHistory
+import com.reivex.browser.downloads.DownloadSnapshots
+import com.reivex.browser.downloads.ProgressiveReadPausedException
+import com.reivex.browser.downloads.ProgressiveReadUnavailableException
+import com.reivex.browser.downloads.ProgressiveReadUnsupportedException
+import com.reivex.browser.downloads.ProgressiveUnavailableReason
+import com.reivex.browser.downloads.localProgressiveUnavailableMessage
+import com.reivex.browser.torrent.TorrentQueue
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
@@ -132,7 +141,7 @@ internal fun LocalVideoPlayer(
     onHistorySelect: (Uri) -> Unit,
     onPipError: () -> Unit,
     onViewed: (Uri) -> Unit,
-    onError: (String) -> Unit,
+    onError: (String?) -> Unit,
 ) {
     val normalizedRequest = remember(request) { request.normalized() } ?: return
     val playlist = remember(normalizedRequest) { normalizedRequest.items.map { it.toLocalVideo() } }
@@ -180,6 +189,7 @@ internal fun LocalVideoPlayer(
     val currentState = rememberUpdatedState(current)
     val viewedCallback = rememberUpdatedState(onViewed)
     val errorCallback = rememberUpdatedState(onError)
+    var stalledMediaUri by remember { mutableStateOf<Uri?>(null) }
     val playingItemCallback = rememberUpdatedState(onPlayingItem)
     val allowedUrls = remember(context) { AtomicReference<Set<Uri>>(emptySet()) }
     val player = remember(context, localPlayerExtractors) {
@@ -200,7 +210,21 @@ internal fun LocalVideoPlayer(
             .build().apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    errorCallback.value("Não foi possível reproduzir este arquivo neste dispositivo.")
+                    val cause = generateSequence<Throwable>(error) { it.cause }.take(12).firstOrNull {
+                        it is ProgressiveReadPausedException || it is ProgressiveReadUnavailableException ||
+                            it is ProgressiveReadUnsupportedException
+                    }
+                    val reason = when (cause) {
+                        is ProgressiveReadPausedException -> ProgressiveUnavailableReason.PAUSED
+                        is ProgressiveReadUnavailableException -> cause.reason
+                        is ProgressiveReadUnsupportedException -> cause.reason
+                        else -> null
+                    }
+                    if (reason == ProgressiveUnavailableReason.PAUSED || reason == ProgressiveUnavailableReason.READ_TIMEOUT) {
+                        stalledMediaUri = this@apply.currentMediaItem?.localConfiguration?.uri
+                    }
+                    errorCallback.value(reason?.let(::localProgressiveUnavailableMessage)
+                        ?: "Não foi possível reproduzir este arquivo neste dispositivo.")
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -217,6 +241,29 @@ internal fun LocalVideoPlayer(
                     else if (oldPosition.positionMs > 0L) prefs.savePosition(previousUri, oldPosition.positionMs)
                 }
             })
+        }
+    }
+    LaunchedEffect(player, stalledMediaUri) {
+        val stalled = stalledMediaUri ?: return@LaunchedEffect
+        if (stalled.authority != "${context.packageName}.downloads") return@LaunchedEffect
+        val id = stalled.pathSegments.firstOrNull() ?: return@LaunchedEffect
+        if (id == "torrent") {
+            val torrent = stalled.pathSegments.getOrNull(1) ?: return@LaunchedEffect
+            val jobs = TorrentQueue.get(context).jobs
+            val baseline = jobs.value.firstOrNull { it.id == torrent }?.downloaded ?: 0L
+            jobs.drop(1).first { list -> list.any {
+                it.id == torrent && (it.downloaded > baseline || it.phase.name in setOf("READY", "SAVED"))
+            } }
+        } else {
+            val baseline = DownloadSnapshots.items.value.firstOrNull { it.id == id }?.bytes ?: 0L
+            DownloadSnapshots.items.drop(1).first { list -> list.any {
+                it.id == id && (it.bytes > baseline || it.state == "COMPLETE")
+            } }
+        }
+        if (player.currentMediaItem?.localConfiguration?.uri == stalled && player.playerError != null) {
+            stalledMediaUri = null
+            errorCallback.value(null)
+            player.prepare()
         }
     }
     val playlistAllowlist = remember(playlist, subtitleConfigurations) {

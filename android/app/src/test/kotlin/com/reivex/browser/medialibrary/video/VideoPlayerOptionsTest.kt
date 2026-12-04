@@ -27,6 +27,16 @@ class VideoPlayerOptionsTest {
         assertEquals(requested, VideoPlayerPreferences(context).read())
     }
 
+    @Test fun historicalImmersiveModesDependOnActualOrientation() {
+        val portrait = android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val landscape = android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        assertEquals(true, useVideoImmersiveMode("always", portrait))
+        assertEquals(false, useVideoImmersiveMode("never", landscape))
+        assertEquals(false, useVideoImmersiveMode("landscape", portrait))
+        assertEquals(true, useVideoImmersiveMode("landscape", landscape))
+        assertEquals(listOf(0, 5, 10, 15, 30), allowedControllerTimers)
+    }
+
     @Test fun sleepTimerUsesMonotonicDeadlineAndFormattingHandlesHours() {
         assertEquals(10L, remainingVideoSleepMs(deadline = 1000, now = 990))
         assertEquals(0L, remainingVideoSleepMs(deadline = 1000, now = 1001))
