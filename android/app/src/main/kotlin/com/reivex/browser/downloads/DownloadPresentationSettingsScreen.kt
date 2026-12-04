@@ -94,11 +94,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
             ListItem(
                 headlineContent = { Text("Altura da barra") },
                 supportingContent = { Text("${remember(revision) { prefs.progressHeightDp }} dp") },
-                modifier = Modifier.toggleable(
-                    value = false,
-                    role = Role.Button,
-                    onValueChange = { showHeight = true },
-                ),
+                modifier = Modifier.clickable(role = Role.Button) { showHeight = true },
                 colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
         }
