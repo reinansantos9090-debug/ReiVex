@@ -39,9 +39,6 @@ class TorrentLoopbackSmokeTest {
         val downloadAnnounces = AtomicInteger()
         val trackerThread = thread(name = "torrent-loopback-tracker", isDaemon = true) {
             val peer = byteArrayOf(127, 0, 0, 1, (seedPort shr 8).toByte(), seedPort.toByte())
-            val body = "d8:intervali60e5:peers6:".toByteArray() + peer + "e".toByteArray()
-            val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
-                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
             try {
                 while (!tracker.isClosed) {
                     tracker.accept().use { socket ->
@@ -50,8 +47,14 @@ class TorrentLoopbackSmokeTest {
                         val request = reader.readLine().orEmpty()
                         while (!reader.readLine().isNullOrEmpty()) { /* consume request headers */ }
                         if (!request.startsWith("GET /announce?")) return@use
-                        val query = request.substringAfter('?').substringBefore(' ')
-                        if ("left=${content.size}" in query.split('&')) downloadAnnounces.incrementAndGet()
+                        val query = request.substringAfter('?').substringBefore(' ').split('&')
+                        if ("left=${content.size}" in query) downloadAnnounces.incrementAndGet()
+                        // Returning the seeder's own address makes it dial itself and reject
+                        // the downloader as a duplicate peer from the same loopback address.
+                        val peers = if ("port=$seedPort" in query) byteArrayOf() else peer
+                        val body = "d8:intervali60e5:peers${peers.size}:".toByteArray() + peers + "e".toByteArray()
+                        val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
+                            "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
                         socket.getOutputStream().apply {
                             write(headers.toByteArray(Charsets.US_ASCII))
                             write(body)
