@@ -1,6 +1,9 @@
 package com.reivex.browser.downloads
 
 import android.net.Uri
+import android.content.Intent
+import android.content.ClipData
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -69,12 +72,26 @@ fun FileManagerScreen(
     }
     val directory = navigation.lastOrNull()
     var entries by remember { mutableStateOf<List<SafFileEntry>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var loadedDirectory by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableStateOf(0) }
     var renameTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var renameText by rememberSaveable(renameTarget?.entry?.uri?.toString()) { mutableStateOf(renameTarget?.entry?.name.orEmpty()) }
+
+    fun openFile(entry: SafFileEntry) {
+        val target = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(entry.uri, entry.mimeType)
+            clipData = ClipData.newRawUri(entry.name, entry.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            context.startActivity(Intent.createChooser(target, "Abrir arquivo"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Não foi possível abrir este arquivo.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(repository, directory, revision) {
         val activeRepository = repository ?: return@LaunchedEffect
@@ -83,6 +100,7 @@ fun FileManagerScreen(
         error = null
         try {
             entries = withContext(Dispatchers.IO) { activeRepository.list(directoryUri) }
+            loadedDirectory = directory
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -91,6 +109,7 @@ fun FileManagerScreen(
                 else -> failure.message ?: "Não foi possível acessar esta pasta."
             }
             entries = emptyList()
+            loadedDirectory = directory
         } finally {
             loading = false
         }
@@ -120,16 +139,22 @@ fun FileManagerScreen(
             TextButton(onClick = onChooseFolder) { Text("Escolher pasta novamente") }
         } else {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (loading) CircularProgressIndicator()
-            if (!loading && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
+            val ready = !loading && loadedDirectory == directory
+            if (!ready && entries.isEmpty()) CircularProgressIndicator()
+            if (ready && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.uri.toString() }) { entry ->
                     var menuOpen by remember(entry.uri) { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
                             contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)
-                            .then(if (entry.isDirectory) Modifier.clickable { navigation = navigation + entry.uri.toString() } else Modifier)) {
+                        Column(Modifier.weight(1f)
+                            .clickable(enabled = ready) {
+                                if (entry.isDirectory) {
+                                    loading = true
+                                    navigation = navigation + entry.uri.toString()
+                                } else openFile(entry)
+                            }.padding(horizontal = 12.dp, vertical = 10.dp)) {
                             Text(entry.name, style = MaterialTheme.typography.bodyLarge)
                             Text(if (entry.isDirectory) "Pasta" else entry.size?.let { formatFileManagerSize(it) } ?: "Tamanho desconhecido",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -138,6 +163,10 @@ fun FileManagerScreen(
                             expanded = menuOpen,
                             onExpand = { menuOpen = true },
                             onDismiss = { menuOpen = false },
+                            onOpen = {
+                                menuOpen = false
+                                if (ready) openFile(entry)
+                            },
                             onRename = {
                                 menuOpen = false
                                 renameTarget = FileManagerEntryTarget(entry, Uri.parse(directory ?: requireNotNull(treeUri).toString()))
@@ -147,7 +176,7 @@ fun FileManagerScreen(
                                 menuOpen = false
                                 deleteTarget = FileManagerEntryTarget(entry, Uri.parse(directory ?: requireNotNull(treeUri).toString()))
                             },
-                            enabled = !entry.isDirectory,
+                            enabled = ready && !entry.isDirectory,
                         )
                     }
                 }
@@ -228,6 +257,7 @@ private fun BoxMenu(
     expanded: Boolean,
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
+    onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     enabled: Boolean,
@@ -235,6 +265,7 @@ private fun BoxMenu(
     androidx.compose.foundation.layout.Box {
         IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Filled.MoreVert, "Ações do arquivo") }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+            DropdownMenuItem(text = { Text("Abrir") }, onClick = onOpen)
             DropdownMenuItem(text = { Text("Renomear") }, onClick = onRename)
             DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = onDelete)
         }

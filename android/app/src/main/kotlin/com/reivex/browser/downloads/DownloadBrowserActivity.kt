@@ -13,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
@@ -110,7 +111,6 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var profileCatalogRevision by mutableIntStateOf(0)
     private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
-    private var restoreNormalTabs by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
@@ -253,29 +253,30 @@ class DownloadBrowserActivity: ComponentActivity() {
             else -> "O Android System WebView não conseguiu abrir o armazenamento deste perfil."
         }
         searchEngine = BrowserSearchEngine.fromId(profileSessionPreferences.getString("search_engine", null))
-        restoreNormalTabs = profileSessionPreferences.getBoolean("restore_tabs", false)
         loadPagePreferences()
         browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
         val savedProfileId = savedInstanceState?.getString("browser.profile_id")
         val savedProfileMatches = savedProfileId == activeProfileId ||
             (savedProfileId == null && activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
-        val restoreProfileAfterSwitch = savedProfileId != null && savedProfileId != activeProfileId
-        val diskTabs = if ((savedInstanceState == null && restoreNormalTabs || restoreProfileAfterSwitch) && requested.isBlank())
+        val stateUrls = if (savedProfileMatches) savedInstanceState?.getStringArrayList("browser.urls") else null
+        val diskTabs = if (stateUrls == null)
             runCatching { JSONArray(profileSessionPreferences.getString("normal_tabs", "[]")) }.getOrNull()
             else null
-        val restored = (if (savedProfileMatches) savedInstanceState?.getStringArrayList("browser.urls") else null)
+        val restored = stateUrls
             ?: diskTabs?.let { list -> (0 until minOf(list.length(), MAX_NORMAL_BROWSER_TABS)).map { list.optString(it) } }
             ?: emptyList()
-        val desktopFlags = if (savedProfileMatches) savedInstanceState?.getString("browser.desktop_modes")
+        val desktopFlags = if (stateUrls != null) savedInstanceState?.getString("browser.desktop_modes")
             else if (diskTabs != null) profileSessionPreferences.getString("normal_tab_desktop_modes", null) else null
         restoreNormalBrowserTabs(restored, desktopFlags).forEach { saved ->
-            tabs.add(createNormalTab(saved.address, desktop = saved.desktop))
+            tabs.add(createNormalTab(saved.address, desktop = saved.desktop).apply {
+                if (saved.address.isNotBlank()) title = BrowserAdBlock.host(saved.address)
+            })
         }
         if (tabs.isEmpty()) {
             tabs.add(if (requested.isNotBlank()) createNormalTab(requested, sourceHeaders) else createNormalTab(browserHomeUrl.orEmpty()))
         }
-        val selected = (if (savedProfileMatches) savedInstanceState?.getInt("browser.selected")
+        val selected = (if (stateUrls != null) savedInstanceState?.getInt("browser.selected")
             else if (diskTabs != null) profileSessionPreferences.getInt("normal_tab_selected", 0) else 0) ?: 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
         if (requested.isNotBlank() && tabs.none { it.initialUrl == requested }) addNormalTab(requested, sourceHeaders)
@@ -349,15 +350,21 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (restoreNormalTabs) {
-            val (snapshot, selected) = normalTabSnapshot()
-            profileSessionPreferences.edit().putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
-                .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
-                .putInt("normal_tab_selected", selected).apply()
-        }
+        if (profileAvailable && tabs.isNotEmpty()) persistCurrentProfileTabs()
     }
+
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
+        // Persist normal tabs as they change, not only when Android saves the Activity.
+        // Private tabs live in BrowserPrivateScreen and are never part of this snapshot.
+        LaunchedEffect(profileAvailable) {
+            if (profileAvailable) snapshotFlow { normalTabSnapshot() }.collect { (snapshot, selected) ->
+                if (snapshot.isNotEmpty()) profileSessionPreferences.edit()
+                    .putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
+                    .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
+                    .putInt("normal_tab_selected", selected).apply()
+            }
+        }
         fun newTab(url: String = browserHomeUrl.orEmpty(), desktop: Boolean = defaultDesktop): Boolean {
             if (!addNormalTab(url, desktop = desktop)) return false
             overview = false
@@ -1421,19 +1428,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
-                            DropdownMenuItem(
-                                text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
-                                onClick={
-                                    menu=false
-                                    restoreNormalTabs = !restoreNormalTabs
-                                    profileSessionPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs).apply()
-                                    if (!restoreNormalTabs) profileSessionPreferences.edit()
-                                        .remove("normal_tabs").remove("normal_tab_selected")
-                                        .remove("normal_tab_desktop_modes").apply()
-                                },
-                            )
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
-                                menu=false;captureTab();tab.home=true;address="";browser.onPause()
+                                menu=false;captureTab();onOpenLinkTab("")
                             })
                             if (!tab.home) {
                                 HorizontalDivider()
@@ -1610,12 +1606,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     onHome = {
                         captureTab()
                         val home = browserHomeUrl
-                        if (home == null) {
-                            tab.home = true; address = ""; browser.onPause()
-                        } else {
-                            tab.home = false; error = ""; address = home; browser.onResume()
-                            if (browser.url != home) navigate { browser.loadUrl(home) }
-                        }
+                        if (!tab.home && tab.url != home) onOpenLinkTab(home.orEmpty())
                     },
                     onTabs = { captureTab(); onTabs() },
                     onAction = {

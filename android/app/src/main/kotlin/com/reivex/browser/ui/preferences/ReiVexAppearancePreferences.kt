@@ -13,9 +13,10 @@ internal class ReiVexAppearancePreferences(context: Context) {
         preferences.edit().putString(KEY_THEME, mode).apply()
     }
 
-    fun animationsDisabled(): Boolean = preferences.getBoolean(KEY_REDUCE_MOTION, false)
+    // Reduced motion is now the fixed app-wide behavior, including existing installs.
+    fun animationsDisabled(): Boolean = true
     fun setAnimationsDisabled(disabled: Boolean) {
-        preferences.edit().putBoolean(KEY_REDUCE_MOTION, disabled).apply()
+        preferences.edit().putBoolean(KEY_REDUCE_MOTION, true).apply()
     }
 
     fun addListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) = preferences.registerOnSharedPreferenceChangeListener(listener)
