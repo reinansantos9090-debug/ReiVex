@@ -109,7 +109,11 @@ private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
 }
 
 @Composable
-internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = false) {
+internal fun TransferCenterScreen(
+    onBack: () -> Unit,
+    scheduledOnly: Boolean = false,
+    workspaceSelector: (@Composable (enabled: Boolean) -> Unit)? = null,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
     val store = remember(app) { DownloadStore(app) }
@@ -224,7 +228,11 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
     BackHandler(enabled = busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader(if (scheduledOnly) "Downloads agendados" else "Central da fila",
+        VexScreenHeader(when {
+            scheduledOnly -> "Downloads agendados"
+            workspaceSelector != null -> "Downloads"
+            else -> "Central da fila"
+        }, subtitle = if (workspaceSelector != null) "Acompanhe a fila e encontre seus arquivos." else null,
             onBack = if (busy) null else onBack) {
             IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
                 Icon(Icons.Default.Refresh, "Atualizar fila")
@@ -245,6 +253,7 @@ internal fun TransferCenterScreen(onBack: () -> Unit, scheduledOnly: Boolean = f
                 }
             }
         }
+        workspaceSelector?.invoke(!busy)
         if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

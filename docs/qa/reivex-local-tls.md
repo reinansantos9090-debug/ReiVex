@@ -4,7 +4,7 @@ A transferência usa HTTPS na rede Wi‑Fi local. Não há servidor, conta ou t�
 
 ## Android com ReiVex nos dois aparelhos
 
-1. No aparelho anfitrião, use **Mais → Entre dispositivos**, selecione a rede e inicie a sessão. Mantenha a tela aberta.
+1. No aparelho anfitrião, use **Ferramentas → Entre dispositivos**, selecione a rede e inicie a sessão. Mantenha a tela aberta.
 2. No outro, use **Conectar a outro ReiVex** e leia o QR ou cole o link mostrado. Também é possível digitar o endereço HTTPS, a impressão SHA-256 e o código.
 3. Compare a impressão exibida com a do anfitrião. Só então confirme. O ReiVex confere o certificado, a validade e o endereço antes de enviar o código ou qualquer dado. Não usa uma página HTTP para obter identidade.
 4. Selecione apenas os arquivos/textos que pretende enviar. Os arquivos recebidos no cliente Android ficam em **Entre dispositivos → Recebidos**, de onde podem ser exportados.

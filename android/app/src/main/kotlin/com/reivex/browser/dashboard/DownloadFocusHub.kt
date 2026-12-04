@@ -127,7 +127,7 @@ internal fun DownloadFocusHub(go: (Destination) -> Unit) {
                             Icon(Destination.BATCH.icon, null, modifier = Modifier.padding(end = 8.dp))
                             Text("Importar links")
                         }
-                        OutlinedButton(onClick = { go(Destination.MORE) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        OutlinedButton(onClick = { go(Destination.TOOLS) }, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text("Ferramentas")
                         }
                     }

@@ -14,10 +14,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +29,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -96,10 +99,13 @@ object DownloadSnapshots {
 class DownloadsActivity: ComponentActivity() {
     private val paneMotion = ReiVexPaneMotion(this)
     companion object {
+        internal const val EXTRA_OPEN_QUEUE = "com.reivex.browser.extra.OPEN_QUEUE"
         const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
     }
 
     private var filesOnly by mutableStateOf(false)
+    private var workspaceRequest by mutableIntStateOf(0)
+    private var workspaceRequestVersion = 0
     private var incoming by mutableStateOf("")
     private var incomingTitle by mutableStateOf("")
     private var incomingCapture by mutableStateOf<String?>(null)
@@ -122,7 +128,7 @@ class DownloadsActivity: ComponentActivity() {
                         DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
                             initialEstimatedSize=incomingSizeHint,
-                            initialCandidates=incomingChoices, onBack = ::finish)
+                            initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish)
                     }
                 }
             }
@@ -162,7 +168,15 @@ class DownloadsActivity: ComponentActivity() {
             incomingChoices = emptyList()
             return
         }
+        val explicitWorkspace = intent.action == null && intent.data == null && intent.hasExtra(EXTRA_OPEN_QUEUE)
+        val openQueue = explicitWorkspace && intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false)
+        intent.removeExtra(EXTRA_OPEN_QUEUE)
         accept(intent)
+        // Links always go to the existing review flow, even when the same URL arrives again.
+        if (explicitWorkspace || incoming.isNotBlank()) {
+            val request = ++workspaceRequestVersion
+            workspaceRequest = if (openQueue && incoming.isBlank()) request else -request
+        }
     }
 
     private fun accept(intent: Intent) {
@@ -232,6 +246,7 @@ class DownloadsActivity: ComponentActivity() {
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
 initialCandidates:List<DownloadSourceSelection.Candidate> = emptyList(),
+workspaceRequest: Int = 0,
 onBack: (() -> Unit)? = null) {
     val context=LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -242,6 +257,8 @@ onBack: (() -> Unit)? = null) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showScheduleCenter by rememberSaveable { mutableStateOf(false) }
     var showQueueCenter by rememberSaveable { mutableStateOf(false) }
+    val downloadListState = rememberLazyListState()
+    val workspaceState = rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(enabled = showScheduleCenter || showQueueCenter) {
         showScheduleCenter = false
         showQueueCenter = false
@@ -280,7 +297,16 @@ onBack: (() -> Unit)? = null) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(initialUrl) { if(initialUrl.isNotBlank()) add=true }
+    LaunchedEffect(initialUrl, initialCandidates, workspaceRequest) {
+        if (initialUrl.isNotBlank()) {
+            showScheduleCenter = false
+            showQueueCenter = false
+            add = true
+        } else if (workspaceRequest != 0) {
+            showScheduleCenter = false
+            showQueueCenter = workspaceRequest > 0
+        }
+    }
     LaunchedEffect(store, showScheduleCenter, showQueueCenter) {
         if (showScheduleCenter || showQueueCenter) return@LaunchedEffect
         try {
@@ -487,7 +513,13 @@ onBack: (() -> Unit)? = null) {
         usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
     }
     if (showScheduleCenter || showQueueCenter) {
-        TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false }, scheduledOnly = showScheduleCenter)
+        val sections: (@Composable (Boolean) -> Unit)? = if (showScheduleCenter) null else { enabled ->
+            DownloadsWorkspaceSelector(inQueue = true, enabled = enabled, onSelect = { showQueueCenter = it })
+        }
+        workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
+            TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
+                scheduledOnly = showScheduleCenter, workspaceSelector = sections)
+        }
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -529,6 +561,7 @@ onBack: (() -> Unit)? = null) {
                 }
             }
         }
+        DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, onSelect = { showQueueCenter = it })
         if (initialized) FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -634,6 +667,7 @@ onBack: (() -> Unit)? = null) {
             ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
+                    state = downloadListState,
                     contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 112.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -989,6 +1023,20 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
         bytes = item.bytes.takeIf { it > 0 } ?: item.total.takeIf { it > 0 },
         location = location,
     )
+}
+
+@Composable
+private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(selected = !inQueue, onClick = { onSelect(false) },
+            label = { Text("Downloads") }, enabled = enabled)
+        FilterChip(selected = inQueue, onClick = { onSelect(true) },
+            label = { Text("Fila") }, enabled = enabled)
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -9,8 +9,15 @@ A tela principal reúne seis categorias, na ordem: Geral e Aparência, Downloads
 
 ## Validação no Android
 
-1. Abra **Mais → Configurações** e compare as seis categorias com o mapa. Confirme proporções e alinhamento também com letras grandes e em paisagem, sem texto cortado.
+1. Abra **Configurações na última aba** e compare as seis categorias com o mapa. Confirme proporções e alinhamento também com letras grandes e em paisagem, sem texto cortado.
 2. Busque “lote TXT”, “criptografia portas”, “backup de favoritos” e “preto AMOLED”. Confira que abre a função correta e que o mesmo destino não aparece duas vezes.
 3. De **Ferramentas e Rede**, abra cada ferramenta, volte e confirme que regressa à categoria. Em **Entre dispositivos**, abra **Conectar a outro ReiVex**, volte duas vezes e então volte ao início de Configurações.
 4. Confira que os dois atalhos de Visualização de sites alteram os mesmos valores; faça o mesmo com Backup de favoritos, sem precisar exportar. Verifique Notificações, Perfis e Configurações de torrent enquanto abrem outras telas.
 5. Abra a medição de armazenamento, confira os rótulos e teste cancelar a limpeza. Confira que preferências de itens como downloads simultâneos e atalho rápido permanecem após fechar o app.
+
+## Barra principal e fila
+
+- Confira a ordem **Downloads → Navegador → Ferramentas → Arquivos → Configurações**.
+- Abra **Downloads → Fila** e confira velocidade total, filtros, ações individuais e em lote. Volte à lista de downloads e confira o histórico, busca e filtros. Use o atalho de fila na tela Inicial para abrir a mesma área.
+- Abra uma URL compartilhada com o ReiVex após visitar a fila. O editor de novo download deve aparecer como antes, na área Downloads, sem confirmação extra.
+- Use **Ferramentas** para Agendados, Importar links, Integridade, Checar link, Atividades e Entre dispositivos. A última aba abre Configurações diretamente.

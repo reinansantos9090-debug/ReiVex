@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Language
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityScreen
 import com.reivex.browser.nearby.LocalTransferScreen
@@ -180,7 +182,10 @@ class ReiVexHomeActivity : ComponentActivity() {
                     reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
                     ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
                     onSmartDownloadChange = ::smartDownloadSettingsChanged,
-                    openDownloads = { startReiVexPane(this, Intent(this, DownloadsActivity::class.java)) },
+                    openDownloads = { showQueue ->
+                        startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
+                            .putExtra(DownloadsActivity.EXTRA_OPEN_QUEUE, showQueue))
+                    },
                     openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
                     openFiles = {
                         startReiVexPane(this, Intent(this, DownloadsActivity::class.java)
@@ -207,7 +212,8 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
     SETTINGS("Configurações", Icons.Filled.Settings),
     BACKUP("Backup de favoritos", Icons.Filled.Backup),
-    MORE("Mais", Icons.Filled.MoreHoriz),
+    TOOLS("Ferramentas", Icons.Filled.Build),
+    MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
 
     // Retain serialized enum names so Android can restore a process saved before
     // this product change. No retired workspace screen is composed or linked.
@@ -225,33 +231,37 @@ private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOA
     Destination.LEGACY_ACTIVITY, Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES,
     Destination.SEARCH, Destination.CUSTOMIZE)
 
-internal fun visibleDownloadRoute(route: Destination): Destination =
-    if (route in retiredRoutes) Destination.HOME else route
-
-internal fun selectedPrimaryRoute(route: Destination): Destination? = when (visibleDownloadRoute(route)) {
-    // The overview is not the Downloads tab. Keeping the tab unselected here
-    // exposes its actual open action to accessibility services.
-    Destination.HOME -> null
-    Destination.DOWNLOADS -> Destination.DOWNLOADS
-    Destination.BROWSER, Destination.FILES, Destination.TRANSFER -> route
-    else -> Destination.MORE
+internal fun visibleDownloadRoute(route: Destination): Destination = when {
+    route == Destination.MORE -> Destination.TOOLS
+    route in retiredRoutes || route == Destination.TRANSFER -> Destination.HOME
+    else -> route
 }
+
+internal val primaryRoutes = listOf(
+    Destination.DOWNLOADS, Destination.BROWSER, Destination.TOOLS, Destination.FILES, Destination.SETTINGS,
+)
+
+internal fun selectedPrimaryRoute(route: Destination, toolParent: Destination? = null): Destination? =
+    when (val visible = visibleDownloadRoute(route)) {
+        Destination.HOME -> null
+        in primaryRoutes -> visible
+        Destination.BACKUP -> Destination.SETTINGS
+        else -> if (toolParent == Destination.SETTINGS) Destination.SETTINGS else Destination.TOOLS
+    }
 
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
         Destination.DEVICE_PEER -> Destination.DEVICES
-        Destination.ACTIVITY, Destination.TRANSFER, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.DEVICES, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
+        Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
+        Destination.LINK_CHECK, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
+        Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.HOME
         else -> Destination.HOME
     }
 
-private val primaryRoutes = listOf(Destination.DOWNLOADS, Destination.BROWSER, Destination.TRANSFER,
-    Destination.FILES, Destination.MORE)
-
 @Composable
 private fun ReiVexShell(
-    openDownloads: () -> Unit,
+    openDownloads: (Boolean) -> Unit,
     openBrowser: () -> Unit,
     openFiles: () -> Unit,
     copiedDownload: String?,
@@ -275,16 +285,20 @@ private fun ReiVexShell(
     }
 
     fun route(requested: Destination) {
+        if (requested == Destination.TRANSFER) {
+            openDownloads(true)
+            return
+        }
         val next = visibleDownloadRoute(requested)
         if (destination == next) return
         when (next) {
-            Destination.DOWNLOADS -> openDownloads()
+            Destination.DOWNLOADS -> openDownloads(false)
             Destination.BROWSER -> openBrowser()
             Destination.FILES -> openFiles()
             else -> {
                 if (next == Destination.SETTINGS) settingsParent = destination
                 if (next != Destination.DEVICE_PEER) {
-                    toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
+                    toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
                             Destination.INTEGRITY, Destination.LINK_CHECK, Destination.DEVICES)) destination else null
                 }
                 savedDestination = next
@@ -298,7 +312,7 @@ private fun ReiVexShell(
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             val rail = maxWidth >= 720.dp
             val labels = maxWidth >= 360.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
-            val active = selectedPrimaryRoute(destination)
+            val active = selectedPrimaryRoute(destination, toolParent)
             val body: @Composable (Modifier) -> Unit = { modifier ->
                 ReiVexPageTransition(destination, label = "ReiVex page", modifier = modifier) { page ->
                     holder.SaveableStateProvider(page.name) {
@@ -313,8 +327,7 @@ private fun ReiVexShell(
                                 }
                                 Box(Modifier.weight(1f)) { DownloadFocusHub(go = ::route) }
                             }
-                            Destination.MORE -> ToolDirectory(onBack = ::goBack, go = ::route)
-                            Destination.TRANSFER -> TransferCenterScreen(onBack = ::goBack)
+                            Destination.TOOLS -> ToolDirectory(onBack = ::goBack, go = ::route)
                             Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
                             Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                             Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
@@ -351,7 +364,7 @@ private fun ReiVexShell(
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
                                 icon = { Icon(entry.icon, contentDescription = entry.label) },
-                                label = { Text(entry.label) },
+                                label = { PrimaryRouteLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                     selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -374,7 +387,7 @@ private fun ReiVexShell(
                                 NavigationBarItem(
                                     selected = active == entry, onClick = { route(entry) },
                                     icon = { Icon(entry.icon, contentDescription = if (labels) null else entry.label) },
-                                    label = if (labels) ({ Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                                    label = if (labels) ({ PrimaryRouteLabel(entry) }) else null,
                                     colors = colors,
                                 )
                             }
@@ -384,6 +397,13 @@ private fun ReiVexShell(
             }
         }
     }
+}
+
+@Composable
+private fun PrimaryRouteLabel(entry: Destination) {
+    val style = MaterialTheme.typography.labelMedium
+    Text(entry.label, style = if (entry == Destination.SETTINGS) style.copy(fontSize = 11.sp) else style,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -397,7 +417,6 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
         Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
         Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
-        Destination.SETTINGS to "Conexões, rede, armazenamento e privacidade",
     ),
     onBack = onBack, go = go,
 )
