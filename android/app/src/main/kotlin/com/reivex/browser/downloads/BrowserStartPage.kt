@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.R
+import com.reivex.browser.profiles.isProfileId
 import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.components.VexEmptyState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,11 +49,19 @@ internal data class BrowserStartLink(
 
 internal data class BrowserFavoriteFolder(val id: String, val name: String)
 
-internal class BrowserStartPageStore(context: Context) {
+internal class BrowserStartPageStore(context: Context, workspaceId: String? = null) {
     private val app = context.applicationContext
-    private val prefs = context.getSharedPreferences("reivex.start_page", Context.MODE_PRIVATE)
+    private val workspace = workspaceId?.takeIf(::isProfileId)
+    private val prefs = context.getSharedPreferences(
+        if (workspace == null) "reivex.start_page" else "reivex.start_page.$workspace",
+        Context.MODE_PRIVATE,
+    )
 
-    private val iconDirectory = File(context.filesDir, "browser-favicons")
+    private val iconDirectory = File(context.filesDir, "browser-favicons").let { root ->
+        if (workspace == null) root else File(root, MessageDigest.getInstance("SHA-256")
+            .digest(workspace.toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) })
+    }
 
     private fun iconFile(url: String): File? = runCatching {
         val page = validatedBrowserPage(url) ?: return@runCatching null

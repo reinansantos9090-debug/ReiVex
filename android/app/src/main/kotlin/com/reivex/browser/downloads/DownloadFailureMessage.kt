@@ -11,8 +11,13 @@ import javax.net.ssl.SSLException
 internal object DownloadFailureMessage {
     enum class Phase { DESTINATION, CONNECTION, TRANSFER, FINISHING }
 
+    fun storageExhausted(): String =
+        "As tentativas automáticas foram pausadas por falta de espaço ou acesso ao armazenamento. Libere espaço ou reautorize a pasta e toque em Retomar; o arquivo parcial foi preservado."
+
     fun pending(error:Exception,phase:Phase,attempts:Int,received:Long):String {
         val detail=when {
+            error is DownloadStorageFailure ->
+                "O armazenamento escolhido está indisponível ou sem espaço. Libere espaço ou reconecte a pasta."
             error is DownloadRetryableHttpFailure ->
                 "O servidor respondeu HTTP ${error.status}."
             phase==Phase.DESTINATION ->

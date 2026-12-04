@@ -46,3 +46,10 @@ Local ZIP container preview:
   Official sources: https://commons.apache.org/
   Upstream LICENSE and NOTICE files from the published Maven artifacts
   are packaged under assets/licenses/apache-commons/ without modifications.
+
+Local transfer pairing QR:
+- ZXing Core 3.5.4, Apache License 2.0.
+  Source: https://github.com/zxing/zxing/tree/zxing-3.5.4
+  License: android/app/src/main/assets/licenses/ZXing-Apache-2.0.txt
+  Used only for generating the QR shown locally. No camera SDK, native code
+  or network service is included by this dependency.

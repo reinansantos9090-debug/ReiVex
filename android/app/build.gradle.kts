@@ -134,6 +134,7 @@ dependencies {
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.apache.commons:commons-compress:1.28.0")
+    implementation("com.google.zxing:core:3.5.4")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")

@@ -25,6 +25,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.webkit.ServiceWorkerClientCompat
 import androidx.webkit.ServiceWorkerControllerCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,9 +53,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.reivex.browser.offline.OfflineLimitException
+import com.reivex.browser.offline.OfflinePagesActivity
+import com.reivex.browser.offline.offlineSite
+import com.reivex.browser.offline.saveBrowserOfflinePage
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.profiles.BrowserProfile
+import com.reivex.browser.profiles.BrowserProfileDialog
+import com.reivex.browser.profiles.BrowserProfileDownloadPolicy
+import com.reivex.browser.profiles.BrowserProfileRepository
+import com.reivex.browser.profiles.BrowserProfileUnavailableScreen
+import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 
@@ -85,14 +96,26 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val committedNormalTabs = mutableSetOf<String>()
     private var canReopenTab by mutableStateOf(false)
     private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
+    private val profileRepository by lazy { BrowserProfileRepository(applicationContext) }
+    private val profileSessionPreferences by lazy {
+        if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) searchPreferences
+        else getSharedPreferences("reivex.browser_profile_session.$activeProfileId", MODE_PRIVATE)
+    }
+    private var activeProfileId by mutableStateOf(DEFAULT_BROWSER_PROFILE_ID)
+    private var profileAvailable by mutableStateOf(true)
+    private var profileUnavailableReason by mutableStateOf("")
+    private var profileCatalogRevision by mutableIntStateOf(0)
+    private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var restoreNormalTabs by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
     private var pageTextScale by mutableIntStateOf(100)
+    private var savingOfflinePage by mutableStateOf(false)
+    private var profileSettingsRequested by mutableStateOf(false)
 
     private fun loadPagePreferences() {
-        defaultDesktop = runCatching { searchPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
-        pageTextScale = browserTextScale(runCatching { searchPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
+        defaultDesktop = runCatching { profileSessionPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
+        pageTextScale = browserTextScale(runCatching { profileSessionPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
     }
 
     private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
@@ -109,11 +132,66 @@ class DownloadBrowserActivity: ComponentActivity() {
         return true
     }
 
+    private fun supportsNamedProfiles(): Boolean =
+        runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
+
+    private fun persistCurrentProfileTabs(): Boolean {
+        val (snapshot, selected) = normalTabSnapshot()
+        return profileSessionPreferences.edit()
+            .putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
+            .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
+            .putInt("normal_tab_selected", selected)
+            .commit()
+    }
+
+    private fun selectBrowserProfile(id: String): Boolean {
+        if (id == activeProfileId) return true
+        if (id != DEFAULT_BROWSER_PROFILE_ID && (!supportsNamedProfiles() || profileRepository.profile(id) == null)) return false
+        if (!persistCurrentProfileTabs()) return false
+        if (!profileRepository.select(id)) return false
+        clearConsumedNavigationIntent()
+        recreate()
+        return true
+    }
+
+    private fun createBrowserProfile(label: String): Boolean {
+        if (!supportsNamedProfiles()) return false
+        if (!persistCurrentProfileTabs()) return false
+        val created = profileRepository.create(label) ?: return false
+        if (!profileRepository.select(created.id)) return false
+        clearConsumedNavigationIntent()
+        recreate()
+        return true
+    }
+
+    private fun clearConsumedNavigationIntent() {
+        requested = ""
+        sourceHeaders = emptyMap()
+        intent?.apply {
+            data = null
+            removeExtra(Intent.EXTRA_TEXT)
+            removeExtra(Intent.EXTRA_SUBJECT)
+            removeExtra("url")
+            removeExtra("downloadUrl")
+            removeExtra("mediaUrl")
+        }
+    }
+
+    private fun requestBrowserProfileDeletion(id: String) {
+        if (!profileRepository.requestDeletion(id)) {
+            Toast.makeText(this, "Não foi possível solicitar a exclusão deste perfil.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        profileCatalogRevision++
+        Toast.makeText(this, "Exclusão solicitada. O WebView processará os dados na próxima inicialização.", Toast.LENGTH_LONG).show()
+        if (id == activeProfileId) recreate()
+    }
+
     private var browserHomeUrl by mutableStateOf<String?>(null)
 
     private fun updateBrowserHome(address: String?) {
         browserHomeUrl = address
-        val editor = searchPreferences.edit()
+        val editor = profileSessionPreferences.edit()
         if (address == null) editor.remove("browser_home_url") else editor.putString("browser_home_url", address)
         editor.apply()
     }
@@ -140,7 +218,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     private fun savePopupSitePreferences(sites: Set<String>) {
         popupSites = sites
-        searchPreferences.edit().putStringSet("popup_sites", sites).apply()
+        profileSessionPreferences.edit().putStringSet("popup_sites", sites).apply()
     }
     private var activeTabId by mutableStateOf("")
     private var incomingGeneration by mutableIntStateOf(0)
@@ -149,6 +227,10 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pendingOffer by mutableStateOf<BrowserDownloadOffer?>(null)
     private var offerError by mutableStateOf("")
     private var web: WebView?=null
+    private var webTabId: String = ""
+    internal val browserWorkspaceKey: String get() = activeProfileId
+    internal val currentBrowserWebView: WebView? get() =
+        web?.takeIf { webTabId == activeTabId && !privateOpen && profileAvailable }
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,27 +239,41 @@ class DownloadBrowserActivity: ComponentActivity() {
             finish(); return
         }
         accept(intent)
-        searchEngine = BrowserSearchEngine.fromId(searchPreferences.getString("search_engine", null))
-        restoreNormalTabs = searchPreferences.getBoolean("restore_tabs", false)
+        profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
+        intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+        activeProfileId = profileRepository.selectedId()
+        val profileSupportsIsolation = supportsNamedProfiles()
+        profileAvailable = profileRepository.ensureProfileOpen(activeProfileId)
+        profileUnavailableReason = when {
+            profileAvailable -> ""
+            !profileSupportsIsolation -> "Este Android System WebView não oferece MULTI_PROFILE."
+            else -> "O Android System WebView não conseguiu abrir o armazenamento deste perfil."
+        }
+        searchEngine = BrowserSearchEngine.fromId(profileSessionPreferences.getString("search_engine", null))
+        restoreNormalTabs = profileSessionPreferences.getBoolean("restore_tabs", false)
         loadPagePreferences()
-        browserHomeUrl = searchPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
-        popupSites = searchPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
-        val diskTabs = if (savedInstanceState == null && restoreNormalTabs && requested.isBlank())
-            runCatching { JSONArray(searchPreferences.getString("normal_tabs", "[]")) }.getOrNull()
+        browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
+        popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
+        val savedProfileId = savedInstanceState?.getString("browser.profile_id")
+        val savedProfileMatches = savedProfileId == activeProfileId ||
+            (savedProfileId == null && activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
+        val restoreProfileAfterSwitch = savedProfileId != null && savedProfileId != activeProfileId
+        val diskTabs = if ((savedInstanceState == null && restoreNormalTabs || restoreProfileAfterSwitch) && requested.isBlank())
+            runCatching { JSONArray(profileSessionPreferences.getString("normal_tabs", "[]")) }.getOrNull()
             else null
-        val restored = savedInstanceState?.getStringArrayList("browser.urls")
+        val restored = (if (savedProfileMatches) savedInstanceState?.getStringArrayList("browser.urls") else null)
             ?: diskTabs?.let { list -> (0 until minOf(list.length(), MAX_NORMAL_BROWSER_TABS)).map { list.optString(it) } }
             ?: emptyList()
-        val desktopFlags = if (savedInstanceState != null) savedInstanceState.getString("browser.desktop_modes")
-            else if (diskTabs != null) searchPreferences.getString("normal_tab_desktop_modes", null) else null
+        val desktopFlags = if (savedProfileMatches) savedInstanceState?.getString("browser.desktop_modes")
+            else if (diskTabs != null) profileSessionPreferences.getString("normal_tab_desktop_modes", null) else null
         restoreNormalBrowserTabs(restored, desktopFlags).forEach { saved ->
             tabs.add(createNormalTab(saved.address, desktop = saved.desktop))
         }
         if (tabs.isEmpty()) {
             tabs.add(if (requested.isNotBlank()) createNormalTab(requested, sourceHeaders) else createNormalTab(browserHomeUrl.orEmpty()))
         }
-        val selected = savedInstanceState?.getInt("browser.selected")
-            ?: if (diskTabs != null) searchPreferences.getInt("normal_tab_selected", 0) else 0
+        val selected = (if (savedProfileMatches) savedInstanceState?.getInt("browser.selected")
+            else if (diskTabs != null) profileSessionPreferences.getInt("normal_tab_selected", 0) else 0) ?: 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
         if (requested.isNotBlank() && tabs.none { it.initialUrl == requested }) addNormalTab(requested, sourceHeaders)
         setContent { ReiVexComposeTheme { BrowserShell() } }
@@ -192,6 +288,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onNewIntent(intent)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) return
         accept(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)) {
+            intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+            privateOpen = false
+            profileSettingsRequested = true
+        }
         if(requested.isNotBlank()) {
             privateOpen = false
             addNormalTab(requested, sourceHeaders)
@@ -237,6 +338,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onSaveInstanceState(outState)
         paneMotion.onSaveInstanceState(outState)
         val (snapshot, selected) = normalTabSnapshot()
+        outState.putString("browser.profile_id", activeProfileId)
         outState.putStringArrayList("browser.urls", ArrayList(snapshot.map { it.address }))
         outState.putString("browser.desktop_modes", encodeDesktopFlags(snapshot))
         outState.putInt("browser.selected", selected)
@@ -246,7 +348,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onStop()
         if (restoreNormalTabs) {
             val (snapshot, selected) = normalTabSnapshot()
-            searchPreferences.edit().putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
+            profileSessionPreferences.edit().putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
                 .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
                 .putInt("normal_tab_selected", selected).apply()
         }
@@ -269,6 +371,13 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun reopenLatest() {
             recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop) }
             canReopenTab = recentlyClosed.hasEntries
+        }
+        if (!profileAvailable && activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
+            val label = profileRepository.profile(activeProfileId)?.label ?: "Perfil selecionado"
+            BrowserProfileUnavailableScreen(label, profileUnavailableReason) {
+                if (profileRepository.select(DEFAULT_BROWSER_PROFILE_ID)) recreate()
+            }
+            return
         }
         if (privateOpen) {
             BrowserPrivateScreen(
@@ -317,6 +426,18 @@ class DownloadBrowserActivity: ComponentActivity() {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         var menu by remember {mutableStateOf(false)}
+        var showProfileDialog by remember { mutableStateOf(false) }
+        LaunchedEffect(profileSettingsRequested) {
+            if (profileSettingsRequested) {
+                showProfileDialog = true
+                profileSettingsRequested = false
+            }
+        }
+        val profileList = remember(profileCatalogRevision) { profileRepository.profiles() }
+        val currentProfile = remember(profileCatalogRevision, activeProfileId) {
+            profileRepository.profile(activeProfileId) ?: BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")
+        }
+        val namedProfilesSupported = remember { supportsNamedProfiles() }
         var chooseSearchEngine by remember { mutableStateOf(false) }
         var chooseHome by remember { mutableStateOf(false) }
         var linkActions by remember { mutableStateOf<String?>(null) }
@@ -400,7 +521,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var rememberedMode by remember {mutableStateOf(BrowserAdBlock.mode)}
         var address by remember { mutableStateOf(if(tab.home)"" else tab.url) }
         var homeSearch by remember(tab.id) { mutableStateOf("") }
-        val startPageStore = remember { BrowserStartPageStore(applicationContext) }
+        val startPageStore = remember(activeProfileId) { BrowserStartPageStore(applicationContext, activeProfileId) }
         var recents by remember { mutableStateOf(startPageStore.recents()) }
         var favorites by remember { mutableStateOf(startPageStore.favorites()) }
         var backAvailable by remember {mutableStateOf(false)}
@@ -428,6 +549,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
+        val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId)
         var candidateRefreshJob by remember { mutableStateOf<Job?>(null) }
         var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
@@ -441,7 +563,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var discoveryGeneration by remember {mutableIntStateOf(0)}
         var discoveringHls by remember {mutableIntStateOf(0)}
         fun rememberMediaRequest(request:WebResourceRequest) {
-            if(request.method!="GET" || request.url.scheme !in setOf("http","https"))return
+            if(!browserDownloadsEnabled || request.method!="GET" || request.url.scheme !in setOf("http","https"))return
             val forbidden=setOf("host","content-length","transfer-encoding","accept-encoding",
                 "range","if-range","connection","keep-alive","upgrade","proxy-authorization",
                 "proxy-connection","te","trailer","expect")
@@ -489,7 +611,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun discoverHls() {
-            if(!discoveryRequested)return
+            if(!browserDownloadsEnabled || !discoveryRequested)return
             val generation=discoveryGeneration
             sourceOptions.available().filter {it.masterUrl.isBlank() &&
                 BrowserHlsDiscovery.isProbeCandidate(it)}.sortedBy {it.url}.forEach { source ->
@@ -531,11 +653,19 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         val browser=remember {
             WebView(this).apply {
+                if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
+                    val profileName = requireNotNull(profileRepository.profile(activeProfileId)?.webViewName)
+                    WebViewCompat.setProfile(this, profileName)
+                    check(WebViewCompat.getProfile(this).name == profileName) {
+                        "WebView did not attach to the requested browser profile"
+                    }
+                }
                 web=this
+                webTabId=tab.id
                 try { BrowserAdBlock.install(applicationContext,this,scope) }
                 catch(e:Exception) { android.util.Log.w("ReiVexBrowser","Filtro visual indisponível",e) }
                 catch(e:LinkageError) { android.util.Log.w("ReiVexBrowser","Filtro visual não suportado",e) }
-                BrowserMediaCapture.install(
+                if (browserDownloadsEnabled) BrowserMediaCapture.install(
                     this,
                     onMedia = { frame,item ->
                         if(item==null)observed.remove(frame)
@@ -567,10 +697,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 // Service Worker fetches do not pass through WebViewClient on
                 // every Android WebView. Observe their original request headers
                 // too, while returning null so WebView performs the request.
-                if(WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
+                if (browserDownloadsEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
                     WebViewFeature.isFeatureSupported(
                         WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
-                    ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(
+                    activeServiceWorkerController = ServiceWorkerControllerCompat.getInstance().also { controller ->
+                        controller.setServiceWorkerClient(
                         object:ServiceWorkerClientCompat() {
                             override fun shouldInterceptRequest(
                                 request:WebResourceRequest,
@@ -579,7 +710,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 return null
                             }
                         },
-                    )
+                        )
+                    }
                 }
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
                 settings.setGeolocationEnabled(true)
@@ -615,8 +747,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 settings.setSupportMultipleWindows(true)
                 settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 if (Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this,true)
+                val profileCookies = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
+                    CookieManager.getInstance() else WebViewCompat.getProfile(this).cookieManager
+                profileCookies.setAcceptCookie(true)
+                profileCookies.setAcceptThirdPartyCookies(this,true)
                 webViewClient=object: WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         if(!request.isForMainFrame && BrowserAdBlock.blocked(request,tab.url))
@@ -754,6 +888,20 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if(!isUserGesture) return false
                         val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
+                        if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
+                            val profileName = profileRepository.profile(activeProfileId)?.webViewName
+                            val attached = profileName != null && runCatching {
+                                WebViewCompat.setProfile(popup, profileName)
+                                WebViewCompat.getProfile(popup).name == profileName
+                            }.getOrDefault(false)
+                            if (!attached) {
+                                popup.destroy()
+                                return false
+                            }
+                            val popupCookies = WebViewCompat.getProfile(popup).cookieManager
+                            popupCookies.setAcceptCookie(true)
+                            popupCookies.setAcceptThirdPartyCookies(popup, true)
+                        }
                         popupViews.add(popup)
                         fun closePopup() {
                             if(popupViews.remove(popup)) {popup.stopLoading();popup.destroy()}
@@ -900,10 +1048,15 @@ class DownloadBrowserActivity: ComponentActivity() {
             popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
             browser.onPause();browser.stopLoading()
             (browser.parent as? android.view.ViewGroup)?.removeView(browser)
-            browser.destroy();web=null
+            browser.destroy()
+            if (web === browser) { web=null; webTabId="" }
             mediaRequests.clear();sourceOptions.clear();pendingOffer=null
         }}
         fun confirmSiteDownload(request: SiteDownloadRequest) {
+            if (!browserDownloadsEnabled) {
+                error = "Captura, consulta e encaminhamento de downloads ficam desativados em perfis nomeados."
+                return
+            }
             fun current(): Boolean = request.consent.stillOnPage(
                 browser.url, discoveryGeneration, !tab.home && browser.isShown &&
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
@@ -969,7 +1122,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         if (showAppearance) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                BrowserAppearanceSettings(onBack = { showAppearance = false }) { desktop, scale ->
+                BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences) { desktop, scale ->
                     defaultDesktop = desktop
                     pageTextScale = scale
                 }
@@ -1027,7 +1180,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }) { Text("Abrir em nova guia") }
-                    TextButton(onClick = {
+                    if (browserDownloadsEnabled) TextButton(onClick = {
                         linkActions = null
                         offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
                     }) { Text("Revisar download do link") }
@@ -1048,6 +1201,18 @@ class DownloadBrowserActivity: ComponentActivity() {
             title = { Text("Sessão privada indisponível") },
             text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
             confirmButton = { TextButton(onClick = { privacyNotice = false }) { Text("Fechar") } },
+        )
+        if (showProfileDialog) BrowserProfileDialog(
+            profiles = profileList,
+            selectedId = activeProfileId,
+            supported = namedProfilesSupported,
+            onDismiss = { showProfileDialog = false },
+            onSelect = { id ->
+                if (!selectBrowserProfile(id)) Toast.makeText(this@DownloadBrowserActivity,
+                    "Não foi possível trocar de perfil.", Toast.LENGTH_SHORT).show()
+            },
+            onCreate = ::createBrowserProfile,
+            onDelete = ::requestBrowserProfileDeletion,
         )
         siteDownloadRequest?.let { request ->
             AlertDialog(
@@ -1126,7 +1291,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = engine == searchEngine, onClick = {
                                 searchEngine = engine
-                                searchPreferences.edit().putString("search_engine", engine.id).apply()
+                                profileSessionPreferences.edit().putString("search_engine", engine.id).apply()
                                 chooseSearchEngine = false
                             })
                             Text(engine.label)
@@ -1162,6 +1327,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
                         if (tab.home) {
                             startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+                            return@IconButton
+                        }
+                        if (!browserDownloadsEnabled) {
+                            Toast.makeText(this@DownloadBrowserActivity,
+                                "Captura, consulta e encaminhamento de downloads só estão disponíveis no perfil padrão.",
+                                Toast.LENGTH_LONG).show()
                             return@IconButton
                         }
                     refreshCandidates(immediate = true)
@@ -1207,9 +1378,27 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 menu=false
                                 if (privateSupported) { captureTab(); privateOpen = true } else privacyNotice = true
                             })
+                            DropdownMenuItem(
+                                text = { Text("Perfil: ${currentProfile.label}") },
+                                onClick = { menu = false; showProfileDialog = true },
+                            )
+                            if (!browserDownloadsEnabled) DropdownMenuItem(
+                                text = { Text("Downloads desativados neste perfil") },
+                                onClick = {
+                                    menu = false
+                                    Toast.makeText(this@DownloadBrowserActivity,
+                                        "Captura, consulta e encaminhamento autenticado só estão disponíveis no perfil padrão.",
+                                        Toast.LENGTH_LONG).show()
+                                },
+                            )
                             if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
                             DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                            DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
+                                menu = false
+                                startReiVexPane(this@DownloadBrowserActivity,
+                                    OfflinePagesActivity.intent(this@DownloadBrowserActivity, browserWorkspaceKey))
+                            })
                             HorizontalDivider()
                             BrowserMenuLabel("Preferências")
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
@@ -1222,9 +1411,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 onClick={
                                     menu=false
                                     restoreNormalTabs = !restoreNormalTabs
-                                    val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
-                                    if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected").remove("normal_tab_desktop_modes")
-                                    editor.apply()
+                                    profileSessionPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs).apply()
+                                    if (!restoreNormalTabs) profileSessionPreferences.edit()
+                                        .remove("normal_tabs").remove("normal_tab_selected")
+                                        .remove("normal_tab_desktop_modes").apply()
                                 },
                             )
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
@@ -1233,6 +1423,33 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
+                                DropdownMenuItem(
+                                    text = { Text(if (savingOfflinePage) "Salvando para ler offline…" else "Salvar para ler offline") },
+                                    enabled = !pageLoading && !savingOfflinePage && offlineSite(tab.url) != null,
+                                    onClick = {
+                                        menu = false
+                                        if (!savingOfflinePage) {
+                                            savingOfflinePage = true
+                                            scope.launch {
+                                                try {
+                                                    saveBrowserOfflinePage(browser, browserWorkspaceKey)
+                                                    Toast.makeText(this@DownloadBrowserActivity, "Página salva na biblioteca offline",
+                                                        Toast.LENGTH_SHORT).show()
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: OfflineLimitException) {
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        "Página grande demais ou biblioteca offline cheia.", Toast.LENGTH_LONG).show()
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        "Não foi possível salvar esta página.", Toast.LENGTH_LONG).show()
+                                                } finally {
+                                                    savingOfflinePage = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Encontrar na página") },
                                     leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -1317,6 +1534,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (error.isNotBlank()) Text(
                     error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                )
+                if (!browserDownloadsEnabled && !tab.home) Text(
+                    "Downloads e captura de mídia estão desativados neste perfil.",
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
@@ -1590,6 +1813,12 @@ class DownloadBrowserActivity: ComponentActivity() {
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,
         providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false) {
+        if (!BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId)) {
+            Toast.makeText(this,
+                "Downloads não recebem captura ou credenciais de perfis nomeados. Troque para o perfil padrão para baixar.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
         if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) return
         CookieManager.getInstance().flush()
         val headers=Bundle().apply {
@@ -1646,13 +1875,15 @@ class DownloadBrowserActivity: ComponentActivity() {
         web?.onResume()
     }
     override fun onDestroy() {
-        if(WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST))
-            runCatching {ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(null)}
+        activeServiceWorkerController?.let { controller ->
+            runCatching { controller.setServiceWorkerClient(null) }
+        }
+        activeServiceWorkerController = null
         mediaRequests.clear()
         super.onDestroy()
     }
     companion object {
+        internal const val EXTRA_OPEN_PROFILE_SETTINGS = "profile.settings.open"
         fun isVideoLink(url: String): Boolean {
             val path=Uri.parse(url).path.orEmpty().lowercase()
             return listOf(".mp4",".mkv",".webm",".m4v",".mov",".avi",".ts",".m2ts",".flv",".wmv",".3gp",".m3u8",".mpd").any {path.endsWith(it)}

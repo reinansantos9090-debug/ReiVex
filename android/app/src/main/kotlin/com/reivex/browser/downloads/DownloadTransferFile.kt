@@ -33,16 +33,16 @@ internal class DownloadTransferFile(private val context: Context, private val st
         ?.takeIf(String::isNotBlank)?.let(Uri::parse)
     val isPublic: Boolean get() = uri != null
 
-    fun prepare(adaptiveSource: Boolean = false) {
+    fun prepare(adaptiveSource: Boolean = false) = withDownloadStorageAccess {
         if(uri != null) {
             // Resume downloads created by an older ReiVex build without
             // keeping their MediaStore row hidden under "pending-...part".
             runCatching { syncName() }
-            return
+            return@withDownloadStorageAccess
         }
         val item = store.get(id) ?: throw IOException("Download não encontrado")
         // A previously started private transfer must continue from its committed bytes.
-        if ((item.bytes > 0L || legacyFile.length() > 0L) && legacyFile.exists()) return
+        if ((item.bytes > 0L || legacyFile.length() > 0L) && legacyFile.exists()) return@withDownloadStorageAccess
         val advanced = DownloadAdvancedPreferences(context)
         val adaptive = adaptiveSource || item.json.optBoolean("hls") || item.json.optBoolean("adaptiveDash")
         val stageLocally = item.json.optString("destination").isBlank() && adaptive &&
@@ -51,7 +51,7 @@ internal class DownloadTransferFile(private val context: Context, private val st
             // Android 7-9 continue using the existing private staging/export
             // path; create the old placeholder only for those devices.
             if(!legacyFile.exists()) legacyFile.createNewFile()
-            return
+            return@withDownloadStorageAccess
         }
         val destination=item.json.optString("destination")
         val created = if(destination.isNotBlank()) {
@@ -88,9 +88,9 @@ internal class DownloadTransferFile(private val context: Context, private val st
      * Keep the name in Samsung My Files synchronized when the server later
      * identifies a different extension/filename. The content URI remains stable.
      */
-    fun syncName() {
-        val transfer=uri ?: return
-        val item=store.get(id) ?: return
+    fun syncName() = withDownloadStorageAccess {
+        val transfer=uri ?: return@withDownloadStorageAccess
+        val item=store.get(id) ?: return@withDownloadStorageAccess
         if(transfer.authority==MediaStore.AUTHORITY && Build.VERSION.SDK_INT>=29) {
             val changed=context.contentResolver.update(transfer,ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME,item.name)
@@ -105,9 +105,9 @@ internal class DownloadTransferFile(private val context: Context, private val st
         }
     }
 
-    fun open(write: Boolean=true): DownloadRandomFile {
+    fun open(write: Boolean=true): DownloadRandomFile = withDownloadStorageAccess {
         val target=uri
-        return if(target!=null) {
+        if(target!=null) {
             val descriptor=context.contentResolver.openFileDescriptor(target,if(write) "rw" else "r")
                 ?: throw IOException("O armazenamento público não está acessível")
             DownloadRandomFile.openDescriptor(descriptor,write)
@@ -115,12 +115,14 @@ internal class DownloadTransferFile(private val context: Context, private val st
     }
 
     fun readUri(): Uri = uri ?: Uri.fromFile(legacyFile)
-    fun inputStream(): InputStream = uri?.let {
-        context.contentResolver.openInputStream(it) ?: throw IOException("Falha ao ler download")
-    } ?: FileInputStream(legacyFile)
+    fun inputStream(): InputStream = withDownloadStorageAccess {
+        uri?.let {
+            context.contentResolver.openInputStream(it) ?: throw IOException("Falha ao ler download")
+        } ?: FileInputStream(legacyFile)
+    }
     fun size(): Long = open(false).use {it.length()}
-    fun sizeOf(candidate: Uri):Long {
-        return context.contentResolver.openFileDescriptor(candidate,"r")?.use { descriptor ->
+    fun sizeOf(candidate: Uri):Long = withDownloadStorageAccess {
+        context.contentResolver.openFileDescriptor(candidate,"r")?.use { descriptor ->
             val stat=descriptor.statSize
             if(stat>=0) stat else FileInputStream(descriptor.fileDescriptor).channel.use {it.size()}
         } ?: throw IOException("Não foi possível confirmar o tamanho final")
@@ -129,11 +131,11 @@ internal class DownloadTransferFile(private val context: Context, private val st
         uri?.let {runCatching {context.contentResolver.delete(it,null,null)}} ?: legacyFile.delete()
     }
 
-    fun sibling(suffix: String): Uri {
+    fun sibling(suffix: String): Uri = withDownloadStorageAccess {
         val current=store.get(id) ?: throw IOException("Download não encontrado")
         val destination=current.json.optString("destination")
         val siblingName="ReiVex-$id.$suffix"
-        return if(destination.isNotBlank()) {
+        if(destination.isNotBlank()) {
             val parent=DocumentFile.fromTreeUri(context,Uri.parse(destination))
                 ?: throw IOException("Pasta de download indisponível")
             parent.createFile("video/mp4",siblingName)?.uri
@@ -149,7 +151,7 @@ internal class DownloadTransferFile(private val context: Context, private val st
         }
     }
 
-    fun publish(candidate: Uri, name: String, mime: String): Uri {
+    fun publish(candidate: Uri, name: String, mime: String): Uri = withDownloadStorageAccess {
         if(candidate.authority==MediaStore.AUTHORITY && Build.VERSION.SDK_INT>=29) {
             val changed=context.contentResolver.update(candidate,ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME,name)
@@ -157,13 +159,12 @@ internal class DownloadTransferFile(private val context: Context, private val st
                 put(MediaStore.Downloads.IS_PENDING,0)
             },null,null)
             if(changed<=0) throw IOException("Não foi possível publicar o vídeo no armazenamento público")
-            return candidate
+            candidate
         }
-        if(candidate.scheme=="content") {
-            return DocumentsContract.renameDocument(context.contentResolver,candidate,name)
+        else if(candidate.scheme=="content") {
+            DocumentsContract.renameDocument(context.contentResolver,candidate,name)
                 ?: throw IOException("Não foi possível renomear o arquivo na pasta selecionada")
-        }
-        return candidate
+        } else candidate
     }
     fun discard(uri: Uri) {
         runCatching {context.contentResolver.delete(uri,null,null)}
@@ -179,17 +180,21 @@ internal class DownloadRandomFile private constructor(
 ): Closeable {
     companion object {
         fun openLegacy(file: File,write: Boolean): DownloadRandomFile {
-            val random=RandomAccessFile(file,if(write) "rw" else "r")
-            return DownloadRandomFile(random,null,null,random.channel)
+            return withDownloadStorageAccess {
+                val random=RandomAccessFile(file,if(write) "rw" else "r")
+                DownloadRandomFile(random,null,null,random.channel)
+            }
         }
         fun openDescriptor(pfd: ParcelFileDescriptor,write: Boolean): DownloadRandomFile {
-            val handle: Closeable = if(write) FileOutputStream(pfd.fileDescriptor) else FileInputStream(pfd.fileDescriptor)
-            val channel=if(write) (handle as FileOutputStream).channel else (handle as FileInputStream).channel
-            return DownloadRandomFile(null,pfd,handle,channel)
+            return withDownloadStorageAccess {
+                val handle: Closeable = if(write) FileOutputStream(pfd.fileDescriptor) else FileInputStream(pfd.fileDescriptor)
+                val channel=if(write) (handle as FileOutputStream).channel else (handle as FileInputStream).channel
+                DownloadRandomFile(null,pfd,handle,channel)
+            }
         }
     }
-    fun length(): Long = channel.size()
-    fun setLength(length: Long) {
+    fun length(): Long = withDownloadStorageAccess { channel.size() }
+    fun setLength(length: Long) = withDownloadStorageAccess {
         require(length>=0)
         if(length<channel.size()) channel.truncate(length)
         else if(length>channel.size()) {
@@ -197,17 +202,17 @@ internal class DownloadRandomFile private constructor(
             channel.write(ByteBuffer.wrap(byteArrayOf(0)))
         }
     }
-    fun seek(position: Long) {channel.position(position)}
+    fun seek(position: Long) = withDownloadStorageAccess { channel.position(position) }
     val filePointer: Long get() = channel.position()
-    fun write(bytes: ByteArray,offset: Int=0,length: Int=bytes.size-offset) {
+    fun write(bytes: ByteArray,offset: Int=0,length: Int=bytes.size-offset) = withDownloadStorageAccess {
         val buffer=ByteBuffer.wrap(bytes,offset,length)
         while(buffer.hasRemaining()) {
             if(channel.write(buffer)<=0) throw IOException("Destino parou de aceitar dados")
         }
     }
     fun read(bytes: ByteArray,offset: Int,length: Int):Int =
-        channel.read(ByteBuffer.wrap(bytes,offset,length))
-    fun sync() {channel.force(true)}
+        withDownloadStorageAccess { channel.read(ByteBuffer.wrap(bytes,offset,length)) }
+    fun sync() = withDownloadStorageAccess { channel.force(true) }
     override fun close() {
         // The stream/channel and ParcelFileDescriptor share the native FD.
         // Closing one may implicitly close the others; clean up every owner.

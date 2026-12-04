@@ -25,14 +25,14 @@ object DownloadScheduling {
         WorkManager.getInstance(context).cancelUniqueWork("reivex.native-downloads").result.get()
         schedule(context)
     }
-    suspend fun schedule(context: Context, userInitiated: Boolean = true, ensureSuccessor: Boolean = false) {
+    suspend fun scheduleWakes(context: Context) {
         val store = DownloadStore(context)
         store.ready()
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val manager = WorkManager.getInstance(context)
             store.all().filter { it.state in DownloadState.pending }.forEach { item ->
-                val at = item.json.optLong("earliestStart")
+                val at = downloadQueueNextAt(item.json)
                 if (at > now) {
                     val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
                         .setInputData(workDataOf("id" to item.id, "at" to at))
@@ -43,6 +43,9 @@ object DownloadScheduling {
                 }
             }
         }
+    }
+    suspend fun schedule(context: Context, userInitiated: Boolean = true, ensureSuccessor: Boolean = false) {
+        scheduleWakes(context)
         val preferences=ReiVexPreferences(context)
         val unmetered=preferences.getPreference("downloads.wifi_only","false")=="true"
         val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
@@ -289,7 +292,7 @@ class DownloadScheduledWake(context: Context, parameters: WorkerParameters): Cor
             val item = withContext(Dispatchers.IO) {
                 DownloadStore(applicationContext).get(id)
             } ?: return Result.success()
-            if (item.state !in DownloadState.pending || item.json.optLong("earliestStart") != at) {
+            if (item.state !in DownloadState.pending || downloadQueueNextAt(item.json) != at) {
                 return Result.success()
             }
             // A manual system clock change can make Android's elapsed-time wake early.

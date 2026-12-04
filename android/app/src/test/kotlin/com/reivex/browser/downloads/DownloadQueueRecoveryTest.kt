@@ -50,4 +50,27 @@ class DownloadQueueRecoveryTest {
         assertTrue(downloadQueueEligible(queued.json, until))
         assertEquals("DOWNLOADING",store.claimPending(id, until)?.state)
     }
+
+    @Test fun workerWaitsForTheLatestQueueAndLocalRetryDeadline() {
+        val now=System.currentTimeMillis()
+        val (store,id)=seed("WAITING",0L,-1,nextAttempt=now+30_000L)
+        store.mutate(id) { it.put("earliestStart",now+60_000L) }
+        val row=checkNotNull(store.get(id)).json
+
+        assertEquals(now+60_000L,downloadQueueNextAt(row))
+        assertFalse(downloadQueueEligible(row,now+59_999L))
+        assertNull(store.claimPending(id,now+59_999L))
+        assertTrue(downloadQueueEligible(row,now+60_000L))
+        assertEquals("DOWNLOADING",store.claimPending(id,now+60_000L)?.state)
+    }
+
+    @Test fun localBackoffAlsoCreatesTheNextDurableWakeDeadline() {
+        val now=System.currentTimeMillis()
+        val (store,id)=seed("WAITING",0L,-1,nextAttempt=now+45_000L)
+        val row=checkNotNull(store.get(id)).json
+
+        assertEquals(now+45_000L,downloadQueueNextAt(row))
+        assertFalse(downloadQueueEligible(row,now+44_999L))
+        assertTrue(downloadQueueEligible(row,now+45_000L))
+    }
 }

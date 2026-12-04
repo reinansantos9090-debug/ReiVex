@@ -14,6 +14,7 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.INTEGRITY))
         assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.LINK_CHECK))
         assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.SCHEDULED))
+        assertEquals(Destination.MORE, selectedPrimaryRoute(Destination.DEVICES))
     }
 
     @Test fun retiredStateCannotReopenOldScreensAfterAnUpgrade() {
@@ -29,5 +30,7 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.MORE, shellParentRoute(Destination.LINK_CHECK, Destination.MORE))
         assertEquals(Destination.MORE, shellParentRoute(Destination.INTEGRITY, Destination.MORE))
         assertEquals(Destination.MORE, shellParentRoute(Destination.SCHEDULED, Destination.MORE))
+        assertEquals(Destination.MORE, shellParentRoute(Destination.DEVICES, Destination.MORE))
+        assertEquals(Destination.MORE, shellParentRoute(Destination.DEVICES))
     }
 }

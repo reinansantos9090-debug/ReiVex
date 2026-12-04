@@ -68,7 +68,7 @@ class DownloadEngine(private val context: Context) {
                         guards.update(false)
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
-                        if(current.none {it.state in DownloadState.pending && it.json.optLong("earliestStart") <= System.currentTimeMillis()})break
+                        if(current.none {downloadQueueEligible(it.json,System.currentTimeMillis())})break
                         // Release the worker rather than polling while any opt-in transfer
                         // requirement is unmet. Durable scheduling retries when conditions change.
                         onProgress(blocked.message)
@@ -94,9 +94,14 @@ class DownloadEngine(private val context: Context) {
                 active.values.forEach { it.cancel() }
                 active.values.joinAll()
             }
-            waitingForRequirement || store.all().any { it.state in DownloadState.pending &&
-                it.json.optLong("earliestStart") <= System.currentTimeMillis() }
-        } finally { try {DownloadSnapshots.refresh(context);runCatching {DownloadScheduling.publish(context)}} finally {guards.close();runner.unlock()} }
+            waitingForRequirement || store.all().any { downloadQueueEligible(it.json,System.currentTimeMillis()) }
+        } finally {
+            try {
+                DownloadSnapshots.refresh(context)
+                runCatching {DownloadScheduling.publish(context)}
+                runCatching {DownloadScheduling.scheduleWakes(context)}
+            } finally {guards.close();runner.unlock()}
+        }
     }
     private suspend fun transfer(id: String) {
         val advanced = DownloadAdvancedPreferences(context)
@@ -185,13 +190,16 @@ class DownloadEngine(private val context: Context) {
             if(resume>0 && code==200) { restart(id,target); resume=0 }
             val newValidator=connection.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
                 ?: connection.getHeaderField("Last-Modified")
-            if(resume>0 && validator!=null && newValidator!=null && validator!=newValidator) {
-                restart(id,target); throw IOException("O arquivo no servidor mudou; reiniciando com segurança")
-            }
             val length=connection.getHeaderFieldLong("Content-Length",-1)
             if(range!=null && length>=0 && length!=range.end-range.start+1) throw PermanentFailure("O tamanho e a faixa retornados pelo servidor não conferem")
             val responseEnd=range?.end?.plus(1)
             val total=range?.total ?: length
+            if(resume>0 && code==206 && !confirmedDownloadResume(
+                    resume,code,validator,newValidator,item.total,total,
+                )) {
+                restart(id,target)
+                throw IOException("O servidor não confirmou a versão e o tamanho do arquivo salvo; reiniciando com segurança")
+            }
             val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if(item.json.has("playerCapture") && contentType.startsWith("image/"))throw DownloadCaptureGuard.Rejected("A captura retornou uma imagem, não o episódio")
             if(contentType in setOf("text/html","application/xhtml+xml")) throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
@@ -211,10 +219,24 @@ class DownloadEngine(private val context: Context) {
                     id,secret.getString("url"),target))verifyAndSave(id,target)
                 return
             }
-            if(total>0 && (item.json.optString("destination").isBlank() || !target.isPublic) &&
-                StatFs(if(target.isPublic) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path else store.directory.path)
-                    .availableBytes < (total-resume).coerceAtLeast(0)+16L*1024*1024)
-                throw PermanentFailure("Espaço insuficiente para baixar o arquivo")
+            if(total>0) {
+                // Probe only a volume we can identify. A SAF provider may point
+                // at a removable/cloud volume, so its capacity is determined by
+                // the actual write and wrapped as a recoverable storage fault.
+                val knownFreeBytes=runCatching {
+                    when {
+                        !target.isPublic -> StatFs(store.directory.path).availableBytes
+                        target.uri?.authority==MediaStore.AUTHORITY -> StatFs(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path,
+                        ).availableBytes
+                        else -> null
+                    }
+                }.getOrNull()
+                val required=(total-resume).coerceAtLeast(0L)
+                val reserve=16L*1024*1024
+                if(knownFreeBytes!=null && (required>Long.MAX_VALUE-reserve || knownFreeBytes<required+reserve))
+                    throw DownloadStorageFailure(IOException("Espaço insuficiente para baixar o arquivo"))
+            }
             val serverHash=if(resume==0L && (code==200 || range?.end?.plus(1)==range?.total)) serverHash(connection) else null
             val disposition=connection.getHeaderField("Content-Disposition")
             val resolvedUrl=connection.url.toString()
@@ -408,13 +430,14 @@ class DownloadEngine(private val context: Context) {
             // Congestion, network preemption and temporary stalls must remain
             // resumable even after many attempts. Only definitive bad sources,
             // invalid destinations and rejected captured media are terminal.
-            val retryable=error is IOException && error !is PermanentFailure &&
-                error !is DownloadCaptureGuard.Rejected
+            val storageFailure=isDownloadStorageFailure(error,phase)
+            val retryable=(error is IOException && error !is PermanentFailure &&
+                error !is DownloadCaptureGuard.Rejected) || storageFailure
             val preferences = ReiVexPreferences(context)
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
-            val exhausted = retryable && retryLimit > 0 && attempts > retryLimit
+            val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
-                error is SecurityException || error is IllegalArgumentException ||
+                (error is SecurityException && !storageFailure) || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
             val minimumRetryMs = if(retryable && !permanent)
                 readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0")) else 0L
@@ -436,10 +459,11 @@ class DownloadEngine(private val context: Context) {
                     .put("lastHttpStatus",confirmedStatus)
                     .put("lastFailureKind",error.javaClass.simpleName.take(64))
                     .put("lastFailurePhase",phase.name)
-                    .put("message",when(error) {
+                    .put("message",if(storageFailure && exhausted) DownloadFailureMessage.storageExhausted() else when(error) {
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message
-                        is SecurityException -> "Permissão de destino indisponível. Escolha novamente a pasta."
+                        is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
+                            else "Permissão de destino indisponível. Escolha novamente a pasta."
                         else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
                         else if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
                         else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
@@ -462,21 +486,32 @@ class DownloadEngine(private val context: Context) {
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
         store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","VERIFYING") }
-        // Reference-entry UI was removed. Honor a whole-file digest supplied by the server,
-        // but do not hash every unreferenced file merely to display a checksum.
-        val expected=item.json.optString("serverHash")
-        if(expected.isNotBlank()) {
-            val requested=MessageDigest.getInstance(item.json.optString("serverHashType","SHA-256"))
-            target.inputStream().use {input ->
-                val buffer=ByteArray(256*1024)
-                while(true) {
-                    currentCoroutineContext().ensureActive();if(store.get(id)?.state !in DownloadState.pending)return
-                    val n=input.read(buffer);if(n<0)break;requested.update(buffer,0,n)
+        // Hash only when the server supplied a digest or the user attached an
+        // expected one. Read the partial once and compare every available hash.
+        val expectedHashes=listOf(
+            item.json.optString("serverHash") to item.json.optString("serverHashType","SHA-256"),
+            item.json.optString("expectedHash") to item.json.optString("hashType","SHA-256"),
+        ).filter { it.first.isNotBlank() }
+        if(expectedHashes.isNotEmpty()) {
+            val malformed=expectedHashes.any { normalizeExpectedDownloadDigest(it.first,it.second)==null }
+            val algorithms=expectedHashes.mapNotNull { canonicalDownloadHashAlgorithm(it.second) }.toSet()
+            val verificationContext=currentCoroutineContext()
+            val computed=if(malformed) emptyMap() else target.inputStream().use { input ->
+                calculateDownloadDigests(input,algorithms) {
+                    verificationContext.ensureActive()
+                    if(store.get(id)?.state !in DownloadState.pending)
+                        throw CancellationException("Download saiu da etapa de verificação")
                 }
             }
-            val computed=requested.digest().joinToString("") {"%02x".format(it)}
-            if(!computed.equals(expected,true)) {
-                store.mutate(id){it.put("state","CORRUPT").put("message","O arquivo recebido não confere com o servidor. Tente baixar novamente.")}
+            val mismatch=malformed || expectedHashes.any { (expected,algorithm) ->
+                val actual=canonicalDownloadHashAlgorithm(algorithm)?.let(computed::get)
+                val normalized=normalizeExpectedDownloadDigest(expected,algorithm)
+                actual==null || normalized==null || !MessageDigest.isEqual(
+                    actual.toByteArray(Charsets.US_ASCII),normalized.toByteArray(Charsets.US_ASCII),
+                )
+            }
+            if(mismatch) {
+                store.mutate(id){it.put("state","CORRUPT").put("message","O arquivo recebido não confere com o hash esperado. Reinicie o download para obter outra cópia.")}
                 return
             }
         }
@@ -732,47 +767,55 @@ class DownloadEngine(private val context: Context) {
         if(output==null) {
             output=when {
                 tree.isNotBlank() -> DocumentFile.fromTreeUri(context,Uri.parse(tree))?.createFile(item.mime, ".${item.name}.$id.part")?.uri
-                    ?: throw PermanentFailure("Não foi possível criar o arquivo na pasta escolhida")
+                    ?: throw DownloadStorageFailure(IOException("Não foi possível criar o arquivo na pasta escolhida"))
                 Build.VERSION.SDK_INT>=29 -> context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME,item.name); put(MediaStore.Downloads.MIME_TYPE,item.mime)
                     put(MediaStore.Downloads.RELATIVE_PATH, advancedDownloadPublicDirectory(item.name, DownloadAdvancedPreferences(context)))
                     put(MediaStore.Downloads.IS_PENDING,1)
-                }) ?: throw PermanentFailure("Não foi possível criar o arquivo em Downloads")
+                }) ?: throw DownloadStorageFailure(IOException("Não foi possível criar o arquivo em Downloads"))
                 else -> {
-                    val directory=File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw PermanentFailure("Armazenamento externo indisponível"),"ReiVex").apply { mkdirs() }
+                    val directory=File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw DownloadStorageFailure(IOException("Armazenamento externo indisponível")),"ReiVex").apply { mkdirs() }
                     var name=File(directory,item.name); var suffix=1
                     while(name.exists()) { name=File(directory,"${item.name.substringBeforeLast('.',item.name)} (${suffix++}).${item.name.substringAfterLast('.',"bin")}") }
-                    check(name.createNewFile()); Uri.fromFile(name)
+                    if(!name.createNewFile()) throw DownloadStorageFailure(IOException("Não foi possível criar o arquivo de destino"))
+                    Uri.fromFile(name)
                 }
             }
             store.mutate(id) { it.put("output",output.toString()) }
             item=store.get(id)!!
         }
         val target=output!!
-        val stream=if(target.scheme=="file") FileOutputStream(File(target.path!!),false) else context.contentResolver.openOutputStream(target,"wt")
-        (stream ?: throw PermanentFailure("Não foi possível abrir o arquivo de destino")).use { out ->
+        val stream=withDownloadStorageAccess {
+            if(target.scheme=="file") FileOutputStream(File(target.path!!),false)
+            else context.contentResolver.openOutputStream(target,"wt")
+        }
+        (stream ?: throw DownloadStorageFailure(IOException("Não foi possível abrir o arquivo de destino"))).use { out ->
             file.inputStream().use { input ->
                 val buffer=ByteArray(256*1024)
                 while(true) {
                     currentCoroutineContext().ensureActive()
                     // Completion owns this short publish step; pause/cancel before it remains honored.
-                    val n=input.read(buffer); if(n<0) break; out.write(buffer,0,n)
+                    val n=withDownloadStorageAccess { input.read(buffer) }; if(n<0) break
+                    withDownloadStorageAccess { out.write(buffer,0,n) }
                 }
             }
-            out.flush()
+            withDownloadStorageAccess { out.flush() }
         }
-        if(target.scheme=="file") RandomAccessFile(File(target.path!!),"rw").use { it.fd.sync() }
+        if(target.scheme=="file") withDownloadStorageAccess {
+            RandomAccessFile(File(target.path!!),"rw").use { it.fd.sync() }
+        }
         val keys=DownloadFileKeys.fileKeys(context,target.toString())
         store.mutate(id){it.put("outputKeys",org.json.JSONArray(keys.toList())).put("outputKeysAt",System.currentTimeMillis())}
         if(tree.isNotBlank()) {
-            val parent=DocumentFile.fromTreeUri(context,Uri.parse(tree)) ?: throw PermanentFailure("Pasta de destino indisponível")
+            val parent=DocumentFile.fromTreeUri(context,Uri.parse(tree)) ?: throw DownloadStorageFailure(IOException("Pasta de destino indisponível"))
             var finalName=item.name; var suffix=1
             val stem=item.name.substringBeforeLast('.',item.name); val extension=item.name.substringAfterLast('.',"")
             while(parent.findFile(finalName)!=null) {
                 finalName="$stem (${suffix++})"+(if(extension.isBlank()) "" else ".$extension")
                 if(suffix>1000) throw PermanentFailure("Há muitos arquivos com esse nome; escolha outro nome")
             }
-            val renamed=DocumentsContract.renameDocument(context.contentResolver,target,finalName) ?: throw PermanentFailure("Não foi possível concluir o nome do arquivo")
+            val renamed=DocumentsContract.renameDocument(context.contentResolver,target,finalName)
+                ?: throw DownloadStorageFailure(IOException("Não foi possível concluir o nome do arquivo"))
             store.mutate(id) { it.put("output",renamed.toString()) }
             return renamed
         }

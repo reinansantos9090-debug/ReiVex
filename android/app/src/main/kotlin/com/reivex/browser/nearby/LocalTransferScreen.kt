@@ -1,0 +1,573 @@
+package com.reivex.browser.nearby
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.reivex.browser.filehub.ExplicitNearbyClipboard
+import com.reivex.browser.filehub.NearbyFolderArchiveLimit
+import com.reivex.browser.filehub.PreparedNearbyFolder
+import com.reivex.browser.filehub.prepareNearbyFolder
+import com.reivex.browser.ui.components.LocalPairingQr
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LocalTransferScreen(onBack: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val catalog = remember { NearbyShareCatalog() }
+    val store = remember(context) { NearbyTransferStore(context) }
+    val hostState = remember { mutableStateOf<NearbyNetworkHost?>(null) }
+    var wifiChoices by remember { mutableStateOf<List<NearbyWifiChoice>>(emptyList()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var offers by remember { mutableStateOf(catalog.all()) }
+    var sessions by remember { mutableStateOf(emptyList<NearbyDeviceSession>()) }
+    var history by remember { mutableStateOf(store.history()) }
+    var receivedFiles by remember { mutableStateOf(store.receivedFiles()) }
+    var shareText by remember { mutableStateOf("") }
+    val preparedFolders = remember { mutableMapOf<String, PreparedNearbyFolder>() }
+    var preparingFolder by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var showStartWarning by remember { mutableStateOf(false) }
+    var isStarting by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<NearbyReceivedFile?>(null) }
+    var pendingDeleteFile by remember { mutableStateOf<NearbyReceivedFile?>(null) }
+    var shownMessage by remember { mutableStateOf<String?>(null) }
+    var visibleFiles by remember { mutableStateOf(20) }
+    var visibleHistory by remember { mutableStateOf(30) }
+    val screenStarted = remember(lifecycleOwner) { AtomicBoolean(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+
+    val host = hostState.value
+    val selectedNetwork = wifiChoices.firstOrNull { it.key == selectedKey }
+
+    fun refreshStore() {
+        history = store.history()
+        receivedFiles = store.receivedFiles()
+    }
+
+    fun stopHost() {
+        hostState.value?.close()
+        hostState.value = null
+        sessions = emptyList()
+        shownMessage = null
+        store.clearSessionText()
+        refreshStore()
+    }
+
+    fun refreshNetworks() {
+        wifiChoices = runCatching { NearbyWifiNetworks.current(context) }
+            .onFailure { message = "Não foi possível ler as redes Wi‑Fi atuais." }
+            .getOrDefault(emptyList())
+        if (selectedKey !in wifiChoices.map { it.key }) selectedKey = null
+    }
+
+    val openFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        coroutineScope.launch {
+            val added = withContext(Dispatchers.IO) { uris.count { uri -> addFileOffer(context, catalog, uri) } }
+            offers = catalog.all()
+            message = if (added > 0) "$added arquivo(s) autorizado(s) para esta sessão." else "Nenhum arquivo elegível foi adicionado."
+        }
+    }
+    val openFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && !preparingFolder) {
+            preparingFolder = true
+            coroutineScope.launch {
+                try {
+                    val archive = prepareNearbyFolder(context, uri)
+                    val offer = catalog.addFile(archive.name, archive.bytes, "application/zip") { archive.open() }
+                    if (offer == null) {
+                        archive.dispose()
+                        message = "Não há espaço para mais itens nesta sessão."
+                    } else {
+                        preparedFolders[offer.id] = archive
+                        offers = catalog.all()
+                        message = "Pasta preparada como ZIP, com a estrutura original."
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: NearbyFolderArchiveLimit) {
+                    message = "Esta pasta excede o limite de tamanho, profundidade ou número de itens."
+                } catch (_: Exception) {
+                    message = "Não foi possível preparar a pasta. Confira os nomes e as permissões."
+                } finally {
+                    preparingFolder = false
+                }
+            }
+        }
+    }
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { destination ->
+        val source = pendingExport
+        pendingExport = null
+        if (destination == null || source == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(destination, "wt")?.use { output ->
+                        source.file.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("Não foi possível abrir o destino escolhido.")
+                }
+            }
+            message = if (result.isSuccess) "Arquivo exportado para o destino escolhido." else "Falha ao exportar o arquivo privado."
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshNetworks() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                screenStarted.set(true)
+                refreshNetworks()
+                refreshStore()
+            }
+            if (event == Lifecycle.Event.ON_STOP) {
+                screenStarted.set(false)
+                stopHost()
+                message = "Sessão encerrada ao sair do ReiVex."
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            screenStarted.set(false)
+            stopHost()
+            preparedFolders.values.forEach { it.dispose() }
+            preparedFolders.clear()
+        }
+    }
+
+    BackHandler {
+        stopHost()
+        onBack()
+    }
+
+    pendingDeleteFile?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteFile = null },
+            title = { Text("Apagar arquivo recebido?") },
+            text = { Text("O ReiVex apagará a cópia privada de ${item.name}. As cópias já exportadas não serão apagadas.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteFile = null
+                    coroutineScope.launch {
+                        val removed = withContext(Dispatchers.IO) { store.deleteReceivedFile(item.id) }
+                        refreshStore()
+                        message = if (removed) "Arquivo removido." else "Não foi possível remover o arquivo."
+                    }
+                }) { Text("Apagar") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteFile = null }) { Text("Cancelar") } },
+        )
+    }
+    shownMessage?.let { text ->
+        AlertDialog(
+            onDismissRequest = { shownMessage = null },
+            title = { Text("Texto recebido nesta sessão") },
+            text = {
+                Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainerText(text, monospace = false)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (ExplicitNearbyClipboard.copy(context, "Texto recebido", text)) message = "Texto copiado."
+                    shownMessage = null
+                }) { Text("Copiar") }
+            },
+            dismissButton = { TextButton(onClick = { shownMessage = null }) { Text("Fechar") } },
+        )
+    }
+
+    if (showStartWarning) {
+        AlertDialog(
+            onDismissRequest = { showStartWarning = false },
+            title = { Text("Conexão HTTP na rede local") },
+            text = {
+                Text("Os dados não serão criptografados. Inicie somente em uma rede Wi‑Fi confiável. O servidor escuta no endereço IPv4 privado escolhido e restringe clientes à sub-rede quando disponível. O encaminhamento de portas do roteador pode alterar esse limite; encerre ao sair ou se a rede mudar.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showStartWarning = false
+                    val choice = selectedNetwork ?: return@Button
+                    isStarting = true
+                    message = null
+                    coroutineScope.launch {
+                        val createdRef = AtomicReference<NearbyNetworkHost?>(null)
+                        val stoppedReason = AtomicReference<String?>(null)
+                        try {
+                            val result = withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching {
+                                    NearbyNetworkHost.start(
+                                        context = context,
+                                        choice = choice,
+                                        catalog = catalog,
+                                        store = store,
+                                        onSessionsChanged = { snapshot -> mainHandler.post {
+                                            if (hostState.value === createdRef.get()) sessions = snapshot
+                                        } },
+                                        onTransferChanged = { mainHandler.post { if (hostState.value === createdRef.get()) refreshStore() } },
+                                        onStopped = { reason ->
+                                            stoppedReason.set(reason)
+                                            mainHandler.post {
+                                                val expected = createdRef.get()
+                                                if (expected != null && hostState.value === expected) {
+                                                    hostState.value?.close()
+                                                    hostState.value = null
+                                                    sessions = emptyList()
+                                                    message = reason
+                                                }
+                                            }
+                                        },
+                                    ).also(createdRef::set)
+                                }
+                            }
+                            isStarting = false
+                            result.onSuccess { created ->
+                                val canInstall = screenStarted.get() &&
+                                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                                    created.isRunning && stoppedReason.get() == null
+                                if (canInstall) {
+                                    hostState.value = created
+                                    sessions = created.sessions()
+                                    refreshStore()
+                                    if (!created.isRunning) {
+                                        stopHost()
+                                        message = stoppedReason.get() ?: "A rede Wi‑Fi selecionada foi encerrada."
+                                    }
+                                } else {
+                                    created.close()
+                                    message = stoppedReason.get() ?: "A tela saiu do primeiro plano ou a rede mudou antes de iniciar."
+                                }
+                            }.onFailure { error ->
+                                message = error.message ?: "Não foi possível iniciar o servidor local."
+                            }
+                        } finally {
+                            createdRef.get()?.let { created -> if (hostState.value !== created) created.close() }
+                            isStarting = false
+                        }
+                    }
+                }) { Text("Entendi, iniciar") }
+            },
+            dismissButton = { TextButton(onClick = { showStartWarning = false }) { Text("Cancelar") } },
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("Entre dispositivos") },
+            navigationIcon = {
+                IconButton(onClick = { stopHost(); onBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+                }
+            },
+            actions = {
+                IconButton(onClick = { refreshNetworks(); refreshStore() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Atualizar")
+                }
+            },
+        )
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(16.dp)) {
+                Text(
+                    "HTTP local sem criptografia: use apenas uma rede Wi‑Fi confiável. O servidor escuta somente no endereço IPv4 privado escolhido e limita os clientes à sub-rede correspondente quando o Android informa o prefixo. O encaminhamento de portas do roteador pode alterar esse limite; encerre a sessão após o uso.",
+                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+
+            SectionCard(title = "1 · Escolha a rede Wi‑Fi") {
+                Text("A lista vem das conexões Wi‑Fi já reconhecidas pelo Android; o ReiVex não procura outras redes.", style = MaterialTheme.typography.bodySmall)
+                if (wifiChoices.isEmpty()) {
+                    Text("Nenhum endereço IPv4 privado de Wi‑Fi está disponível. Conecte-se a uma rede e atualize.", Modifier.padding(top = 8.dp))
+                } else {
+                    wifiChoices.forEach { choice ->
+                        Row(
+                            Modifier.fillMaxWidth().selectable(
+                                selected = selectedKey == choice.key,
+                                onClick = { if (host == null) selectedKey = choice.key },
+                            ).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selectedKey == choice.key, onClick = { if (host == null) selectedKey = choice.key })
+                            Text(choice.label, Modifier.padding(start = 6.dp))
+                        }
+                    }
+                }
+                if (host == null) {
+                    OutlinedButton(onClick = { refreshNetworks() }, modifier = Modifier.padding(top = 4.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Atualizar redes")
+                    }
+                }
+            }
+
+            SectionCard(title = "2 · Escolha o que compartilhar") {
+                Text("Arquivos e pastas só entram nesta sessão depois da sua escolha pelo seletor do Android. Uma pasta é oferecida como um ZIP com a estrutura original.", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    OutlinedButton(onClick = { openFiles.launch(arrayOf("*/*")) }, enabled = offers.size < NearbySecurityPolicy.MAX_ITEMS) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Arquivos")
+                    }
+                    OutlinedButton(onClick = { openFolder.launch(null) }, enabled = host == null && !preparingFolder && preparedFolders.isEmpty() && offers.size < NearbySecurityPolicy.MAX_ITEMS) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (preparingFolder) "Preparando…" else "Pasta")
+                    }
+                }
+                OutlinedTextField(
+                    value = shareText,
+                    onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= NearbySecurityPolicy.MAX_TEXT_BYTES) shareText = it },
+                    label = { Text("Link ou texto para enviar") },
+                    supportingText = { Text("Só será enviado após tocar em Adicionar.") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    minLines = 2,
+                )
+                TextButton(onClick = {
+                    val pasted = ExplicitNearbyClipboard.text(context, NearbySecurityPolicy.MAX_TEXT_BYTES)
+                    if (pasted != null) shareText = pasted
+                    else message = "Não há texto elegível para colar."
+                }) { Text("Colar texto") }
+                Button(
+                    onClick = {
+                        val item = catalog.addText("Texto compartilhado", shareText)
+                        if (item != null) {
+                            store.recordOutgoingText(shareText, "Compartilhamento local")
+                            shareText = ""
+                            offers = catalog.all()
+                            refreshStore()
+                            message = "Texto adicionado à sessão local."
+                        } else message = "Digite um texto de até 16 KiB."
+                    },
+                    enabled = shareText.isNotBlank() && offers.size < NearbySecurityPolicy.MAX_ITEMS,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) { Icon(Icons.Default.Link, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Adicionar") }
+
+                if (offers.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                    Text("Itens autorizados (${offers.size})", style = MaterialTheme.typography.titleSmall)
+                    offers.forEach { offer ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(offer.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (offer is NearbyOffer.File) formatBytes(offer.bytes) else "Texto", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = { catalog.remove(offer.id); preparedFolders.remove(offer.id)?.dispose(); offers = catalog.all() }) { Text("Remover") }
+                        }
+                    }
+                }
+            }
+
+            if (host == null) {
+                Button(
+                    onClick = { showStartWarning = true },
+                    enabled = selectedNetwork != null && !isStarting && !preparingFolder,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isStarting) "Iniciando…" else "Iniciar sessão local")
+                }
+            } else {
+                SectionCard(title = "Sessão ativa nesta rede") {
+                    Text("Abra este endereço em outro celular ou computador conectado à mesma rede.")
+                    SelectionContainerText(host.baseUrl, monospace = true)
+                    OutlinedButton(onClick = { copyToClipboard(context, "Endereço ReiVex", host.baseUrl); message = "Endereço copiado por sua ação." }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar endereço")
+                    }
+                    LocalPairingQr(value = host.baseUrl + "#pair=" + host.pairingCode, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                    Text("Código de pareamento", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainerText(host.pairingCode, monospace = true, size = 24)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = { copyToClipboard(context, "Código de pareamento", host.pairingCode); message = "Código copiado por sua ação." }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar código")
+                        }
+                        Button(onClick = { stopHost(); message = "Sessão local encerrada." }) {
+                            Icon(Icons.Default.StopCircle, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Encerrar")
+                        }
+                    }
+                    Text("O código expira em 5 minutos. Cada pareamento recebe um token aleatório que expira após 45 minutos sem atividade; tokens não são salvos no histórico.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                SectionCard(title = "Dispositivos desta sessão") {
+                    if (sessions.isEmpty()) Text("Nenhum dispositivo pareado.")
+                    sessions.forEach { session ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(session.deviceName)
+                                Text("Pareado ${formatTime(session.connectedAt)}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = { host.revoke(session.id); sessions = host.sessions(); message = "Sessão do dispositivo revogada." }) {
+                                Text("Revogar")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (receivedFiles.isNotEmpty()) {
+                SectionCard(title = "Recebidos · armazenamento privado") {
+                    Text("Os arquivos ficam no espaço privado do ReiVex. Use Exportar para escolher quando e onde salvá-los.", style = MaterialTheme.typography.bodySmall)
+                    receivedFiles.take(visibleFiles).forEach { item ->
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${formatBytes(item.bytes)} · ${item.device}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = { pendingExport = item; createDocument.launch(item.name) }) { Text("Exportar") }
+                            TextButton(onClick = { pendingDeleteFile = item }) { Text("Apagar") }
+                        }
+                    }
+                    if (receivedFiles.size > visibleFiles) TextButton(onClick = { visibleFiles += 20 }) { Text("Mostrar mais arquivos") }
+                }
+            }
+
+            SectionCard(title = "Histórico local") {
+                TextButton(onClick = {
+                    coroutineScope.launch {
+                        val count = withContext(Dispatchers.IO) { store.purgeAbandonedUploads() }
+                        message = if (count == 0) "Nenhuma transferência antiga incompleta." else "$count temporário(s) removido(s)."
+                    }
+                }) { Text("Limpar temporários antigos") }
+                if (history.isEmpty()) Text("As transferências feitas nesta instalação aparecerão aqui.")
+                history.take(visibleHistory).forEach { entry ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text(
+                            (if (entry.direction == "incoming") "Recebido" else "Enviado") + " · " + entry.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text("${entry.device} · ${formatTime(entry.timeMillis)} · ${formatBytes(entry.bytes)}", style = MaterialTheme.typography.bodySmall)
+                        if (entry.direction == "incoming" && entry.kind in setOf("link", "text") && store.hasSessionText(entry.id)) {
+                            TextButton(onClick = { shownMessage = store.textForExplicitUserAction(entry.id) }) { Text("Revelar conteúdo") }
+                        }
+                    }
+                }
+                if (history.size > visibleHistory) TextButton(onClick = { visibleHistory += 30 }) { Text("Mostrar mais atividades") }
+            }
+
+            message?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 8.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SelectionContainerText(value: String, monospace: Boolean, size: Int = 16) {
+    androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(value, fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default, fontSize = size.sp)
+    }
+}
+
+private fun copyToClipboard(context: Context, label: String, value: String?) {
+    if (value.isNullOrEmpty()) return
+    ExplicitNearbyClipboard.copy(context, label, value)
+}
+
+private fun addFileOffer(context: Context, catalog: NearbyShareCatalog, uri: Uri): Boolean {
+    val resolver = context.contentResolver
+    var name = "Arquivo"
+    var size = -1L
+    runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
+            }
+        }
+    }
+    if (size < 0 || size > NearbySecurityPolicy.MAX_FILE_BYTES) return false
+    val mime = resolver.getType(uri) ?: "application/octet-stream"
+    return catalog.addFile(name, size, mime) { resolver.openInputStream(uri) } != null
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.1f KiB".format(bytes / 1024.0)
+    else -> "%.1f MiB".format(bytes / (1024.0 * 1024.0))
+}
+
+private fun formatTime(timeMillis: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timeMillis))

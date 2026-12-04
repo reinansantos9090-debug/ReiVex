@@ -72,8 +72,12 @@ private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryU
 
 /** Use the same eligibility for the runner's candidate scan and transaction. */
 internal fun downloadQueueEligible(row: JSONObject, now: Long): Boolean =
-    row.optString("state") in DownloadState.pending &&
-        downloadEligible(row.optLong("earliestStart"), maxOf(row.optLong("nextAttempt"),serverRetryDeadline(row)), now)
+    row.optString("state") in DownloadState.pending && downloadQueueNextAt(row) <= now
+
+/** Earliest durable wake for a queued start, retry backoff, or server Retry-After. */
+internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineAt(
+    row.optLong("earliestStart"),row.optLong("nextAttempt"),serverRetryDeadline(row),
+)
 
 /** Queue records live in ReiVex's private download database. */
 class DownloadStore(context: Context) {

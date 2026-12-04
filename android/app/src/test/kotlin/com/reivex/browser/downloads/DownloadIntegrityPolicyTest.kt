@@ -5,6 +5,8 @@ import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadIntegrityPolicyTest {
@@ -73,6 +75,25 @@ class DownloadIntegrityPolicyTest {
         assertEquals(DownloadIntegrityMatch.INVALID_EXPECTED_HASH, compareDownloadSha256(sha, "ca"))
         assertEquals(DownloadIntegrityMatch.MATCH, compareDownloadSha256(sha, sha.uppercase()))
         assertEquals(DownloadIntegrityMatch.MISMATCH, compareDownloadSha256(sha, "a".repeat(64)))
+    }
+
+    @Test fun calculatesUserAndServerHashAlgorithmsInOneRead() {
+        val actual=calculateDownloadDigests("abc".byteInputStream(),setOf("SHA-256","SHA-1","MD5"))
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",actual["SHA-256"])
+        assertEquals("a9993e364706816aba3e25717850c26c9cd0d89d",actual["SHA-1"])
+        assertEquals("900150983cd24fb0d6963f7d28e17f72",actual["MD5"])
+        assertEquals(actual["SHA-256"],normalizeExpectedDownloadDigest(actual.getValue("SHA-256").uppercase(),"sha256"))
+        assertNull(normalizeExpectedDownloadDigest("not-a-hash","MD5"))
+        assertNull(normalizeExpectedDownloadDigest("a".repeat(64),"SHA-512"))
+    }
+
+    @Test fun resumedRangesRequireTheSameValidatorAndEntityLength() {
+        assertTrue(confirmedDownloadResume(2,206,"\"etag-1\"","\"etag-1\"",4,4))
+        assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"","\"etag-2\"",4,4))
+        assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"",null,4,4))
+        assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"","\"etag-1\"",4,5))
+        assertFalse(confirmedDownloadResume(2,206,null,"\"etag-1\"",4,4))
+        assertTrue(confirmedDownloadResume(0,206,null,null,-1,4))
     }
 
     @Test fun providerNameIsPureDisplayAndDoesNotIncludePathOrFormattingControls() {

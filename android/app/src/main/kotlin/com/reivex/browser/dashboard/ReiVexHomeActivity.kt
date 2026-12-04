@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.activity.ActivityScreen
+import com.reivex.browser.nearby.LocalTransferScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.downloads.DownloadsActivity
 import com.reivex.browser.downloads.SmartDownloadClipboard
@@ -200,6 +202,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     INTEGRITY("Integridade", Icons.Filled.Verified),
     LINK_CHECK("Checar link", Icons.Filled.Link),
     ACTIVITY("Atividades", Icons.Filled.History),
+    DEVICES("Entre dispositivos", Icons.Filled.Devices),
     SETTINGS("Configurações", Icons.Filled.Settings),
     BACKUP("Backup de favoritos", Icons.Filled.Backup),
     MORE("Mais", Icons.Filled.MoreHoriz),
@@ -236,7 +239,7 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
         Destination.ACTIVITY, Destination.TRANSFER, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
+        Destination.LINK_CHECK, Destination.DEVICES, Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute) ?: Destination.MORE
         else -> Destination.HOME
     }
 
@@ -275,7 +278,7 @@ private fun ReiVexShell(
             Destination.FILES -> openFiles()
             else -> {
                 toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                        Destination.INTEGRITY, Destination.LINK_CHECK, Destination.SETTINGS)) destination else null
+                        Destination.INTEGRITY, Destination.LINK_CHECK, Destination.DEVICES, Destination.SETTINGS)) destination else null
                 savedDestination = next
             }
         }
@@ -308,6 +311,10 @@ private fun ReiVexShell(
                             Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                             Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
                             Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
+                            Destination.DEVICES -> if (page == destination) {
+                                // Never retain a live network session in an outgoing animated page.
+                                LocalTransferScreen(onBack = ::goBack)
+                            }
                             Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
                             Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)
                             Destination.SETTINGS -> PlatformSettingsScreen(
@@ -379,6 +386,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
         Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
         Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
+        Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
         Destination.SETTINGS to "Conexões, rede, armazenamento e privacidade",
     ),
     onBack = onBack, go = go,

@@ -20,10 +20,11 @@ import com.reivex.browser.ui.components.VexSectionLabel
 @Composable
 internal fun BrowserAppearanceSettings(
     onBack: () -> Unit,
+    preferencesOverride: android.content.SharedPreferences? = null,
     onChanged: (Boolean, Int) -> Unit = { _, _ -> },
 ) {
     val app = LocalContext.current.applicationContext
-    val preferences = remember(app) { app.getSharedPreferences(BROWSER_NAVIGATION_PREFS, Context.MODE_PRIVATE) }
+    val preferences = preferencesOverride ?: remember(app) { app.getSharedPreferences(BROWSER_NAVIGATION_PREFS, Context.MODE_PRIVATE) }
     var desktop by remember(preferences) {
         mutableStateOf(runCatching { preferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false))
     }
