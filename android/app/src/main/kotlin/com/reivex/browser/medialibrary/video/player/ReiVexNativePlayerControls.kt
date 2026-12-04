@@ -90,7 +90,7 @@ data class ReiVexNativePlayerUiState(
 )
 
 /**
- * Full-size convenience composable. NativePlayerActivity currently mounts the
+ * Full-size convenience composable. PR #36 / build #212 mounts the
  * top/center/bottom variants separately so GestureLayer keeps the video touch
  * surface whenever the controls are hidden.
  */
