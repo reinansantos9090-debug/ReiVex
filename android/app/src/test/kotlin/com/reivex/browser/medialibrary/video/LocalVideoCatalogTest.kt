@@ -55,16 +55,6 @@ class LocalVideoCatalogTest {
         assertEquals(listOf(a, alternate, c), episodePlaybackQueue(alternate, listOf(c, b, a)))
     }
 
-    @Test fun sendsLookupTitlesWithoutPathsOrReleaseYearSuffixes() {
-        assertEquals("Um filme", onlineLookupTitle("Um filme (2008)", 2008))
-        assertEquals("Um filme", onlineLookupTitle("Um filme [2008]", 2008))
-        assertNull(onlineLookupTitle("file:///sdcard/Um filme (2008).mp4", 2008))
-        assertNull(onlineLookupTitle("privado/Um filme", null))
-        assertNull(onlineLookupTitle("Arquivo não identificado", null))
-        val movie = LocalVideoCatalog.parse("Um filme (2008).mp4", "video/mp4", Uri.parse("content://downloads/2"), 0)
-        assertEquals(2008, movie?.releaseYear)
-    }
-
     @Test fun clampsResumePositionToKnownPlayableRange() {
         assertEquals(0L, resumePositionFor(-1, 100))
         assertEquals(0L, resumePositionFor(50, 0))

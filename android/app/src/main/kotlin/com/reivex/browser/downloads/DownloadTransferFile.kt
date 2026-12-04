@@ -115,6 +115,19 @@ internal class DownloadTransferFile(private val context: Context, private val st
     }
 
     fun readUri(): Uri = uri ?: Uri.fromFile(legacyFile)
+
+    /** Positional reader over the same partial file; never exposes bytes by file length alone. */
+    fun openReader(): DownloadRandomFile = withDownloadStorageAccess {
+        val transfer = uri
+        if (transfer == null) {
+            DownloadRandomFile.openLegacy(legacyFile, write = false)
+        } else {
+            val descriptor = context.contentResolver.openFileDescriptor(transfer, "r")
+                ?: throw IOException("Destino não permite leitura posicionada")
+            try { DownloadRandomFile.openDescriptor(descriptor, write = false) }
+            catch (error: Exception) { runCatching { descriptor.close() }; throw error }
+        }
+    }
     fun inputStream(): InputStream = withDownloadStorageAccess {
         uri?.let {
             context.contentResolver.openInputStream(it) ?: throw IOException("Falha ao ler download")
@@ -177,7 +190,7 @@ internal class DownloadRandomFile private constructor(
     private val descriptor: ParcelFileDescriptor?,
     private val stream: Closeable?,
     private val channel: FileChannel,
-): Closeable {
+): ProgressiveByteReader {
     companion object {
         fun openLegacy(file: File,write: Boolean): DownloadRandomFile {
             return withDownloadStorageAccess {
@@ -212,6 +225,11 @@ internal class DownloadRandomFile private constructor(
     }
     fun read(bytes: ByteArray,offset: Int,length: Int):Int =
         withDownloadStorageAccess { channel.read(ByteBuffer.wrap(bytes,offset,length)) }
+    override fun readAt(position: Long, bytes: ByteArray, offset: Int, length: Int): Int =
+        withDownloadStorageAccess {
+            require(position >= 0L && offset >= 0 && length >= 0 && offset <= bytes.size - length)
+            channel.read(ByteBuffer.wrap(bytes, offset, length), position)
+        }
     fun sync() = withDownloadStorageAccess { channel.force(true) }
     override fun close() {
         // The stream/channel and ParcelFileDescriptor share the native FD.

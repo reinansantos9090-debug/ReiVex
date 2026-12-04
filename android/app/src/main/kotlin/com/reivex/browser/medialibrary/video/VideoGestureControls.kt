@@ -2,6 +2,7 @@ package com.reivex.browser.medialibrary.video
 
 import android.content.Context
 import android.graphics.Rect
+import android.util.AttributeSet
 import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -71,15 +72,16 @@ internal data class VideoGestureCallbacks(
  * to PlayerView. Native transport buttons and subtitle rendering therefore retain their normal
  * dispatch path. Touches that begin on a visible clickable controller element are excluded.
  */
-internal class VideoGesturePlayerView(
+internal class VideoGesturePlayerView @JvmOverloads constructor(
     context: Context,
-    player: () -> Player,
-    settings: () -> PlayerGestureSettings,
+    attrs: AttributeSet? = null,
+    player: () -> Player? = { null },
+    settings: () -> PlayerGestureSettings = { PlayerGestureSettings() },
     callbacks: VideoGestureCallbacks = VideoGestureCallbacks(),
-) : PlayerView(context) {
+) : PlayerView(context, attrs) {
     private val detector = GestureDetector(context, GestureListener())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private var playerProvider: () -> Player = player
+    private var playerProvider: () -> Player? = player
     private var settingsProvider: () -> PlayerGestureSettings = settings
     private var effects: VideoGestureCallbacks = callbacks
     private var startX = 0f
@@ -143,7 +145,7 @@ internal class VideoGesturePlayerView(
     )
 
     fun updateGestureBindings(
-        player: () -> Player,
+        player: () -> Player?,
         settings: () -> PlayerGestureSettings,
         callbacks: VideoGestureCallbacks,
     ) {
@@ -489,7 +491,7 @@ internal class VideoGesturePlayerView(
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             val options = runCatching(settingsProvider).getOrDefault(PlayerGestureSettings())
-            if (options.locked && !options.inPictureInPicture && tapEligible) effects.onTap()
+            if (!options.inPictureInPicture && tapEligible) effects.onTap()
             return true
         }
 
@@ -538,7 +540,7 @@ internal class VideoGesturePreferences(context: Context) {
         horizontalSeekEnabled = prefs.getBoolean("gesture_horizontal_seek", false),
         doubleTapEnabled = prefs.getBoolean("gesture_double_tap", true),
         longPressEnabled = prefs.getBoolean("gesture_long_press", false),
-        seekSeconds = prefs.getInt("gesture_seek_seconds", prefs.getInt("seek_seconds", 10)).coerceIn(5, 60),
+        seekSeconds = nearestVideoPlayerChoice(prefs.getInt("gesture_seek_seconds", prefs.getInt("seek_seconds", 10)), allowedSeek),
         longPressSpeed = VideoGesturePolicy.normalizeSpeed(prefs.getFloat("gesture_long_press_speed", 2f)),
         pinchZoomEnabled = prefs.getBoolean("gesture_pinch_zoom", false),
     )
@@ -550,7 +552,7 @@ internal class VideoGesturePreferences(context: Context) {
             .putBoolean("gesture_horizontal_seek", value.horizontalSeekEnabled)
             .putBoolean("gesture_double_tap", value.doubleTapEnabled)
             .putBoolean("gesture_long_press", value.longPressEnabled)
-            .putInt("gesture_seek_seconds", value.seekSeconds.coerceIn(5, 60))
+            .putInt("gesture_seek_seconds", nearestVideoPlayerChoice(value.seekSeconds, allowedSeek))
             .putFloat("gesture_long_press_speed", VideoGesturePolicy.normalizeSpeed(value.longPressSpeed))
             .putBoolean("gesture_pinch_zoom", value.pinchZoomEnabled)
             .apply()
@@ -612,7 +614,7 @@ private fun GestureSwitch(title: String, checked: Boolean, onCheckedChange: (Boo
     }
 }
 
-private val VIDEO_GESTURE_SEEK_SECONDS = listOf(5, 10, 15, 20, 30, 60)
+private val VIDEO_GESTURE_SEEK_SECONDS = allowedSeek
 private val VIDEO_GESTURE_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 internal object VideoGesturePolicy {

@@ -107,6 +107,7 @@ class DownloadEngine(private val context: Context) {
         val advanced = DownloadAdvancedPreferences(context)
         val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
+        var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
@@ -122,14 +123,23 @@ class DownloadEngine(private val context: Context) {
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             val target=DownloadTransferFile(context,store,id)
             target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
+            progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
+                ?.let { ProgressiveTransferRegistry.forDownload(context, it) }
+            progressiveSession?.bind(item.generation)
             val file=store.partial(id) // Only used for previously started legacy transfers.
             if(item.json.optBoolean("restart")) {
                 target.open().use { it.setLength(0); it.sync() }
-                item=store.mutate(id) { it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator"); it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint");if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0) }
+                item=store.mutate(id) {
+                    it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
+                    it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
+                    if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
+                }
+                progressiveSession?.reset(item.generation)
             }
             // A crash can leave uncommitted bytes. Only persisted, fsynced bytes are reusable.
             val offset=minOf(item.bytes,target.size())
             target.open().use { it.setLength(offset); it.sync() }
+            progressiveSession?.reset(item.generation)
             val requestHeaders=DownloadSessionHeaders.resolve(
                 context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)},
                 cookieProvider,browserProfileBound,
@@ -143,9 +153,13 @@ class DownloadEngine(private val context: Context) {
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
             val hls=item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true)
             val dash=item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true)
-            if(resume>0 && validator==null && !hls && !dash) { restart(id,target); resume=0 }
+            if(resume>0 && validator==null && !hls && !dash) {
+                restart(id,target,progressiveSession); resume=0
+                item=store.get(id) ?: return
+            }
             if(!isDownloading(id)) return
             if(hls) {
+                progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound)) {
@@ -155,6 +169,7 @@ class DownloadEngine(private val context: Context) {
                 return
             }
             if(dash) {
+                progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
                     id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound)) {
@@ -182,7 +197,7 @@ class DownloadEngine(private val context: Context) {
             if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
             if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
             if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
-            if(code==416) { restart(id,target); throw IOException("Faixa anterior indisponível; reiniciando") }
+            if(code==416) { restart(id,target,progressiveSession); throw IOException("Faixa anterior indisponível; reiniciando") }
             if(code==408 || code==425 || code==429 || code>=500)
                 throw DownloadRetryableHttpFailure(code,connection.getHeaderField("Retry-After"))
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
@@ -192,11 +207,14 @@ class DownloadEngine(private val context: Context) {
             if (resume > 0L && code == 206 && fallbackResource.isNotBlank() &&
                 !RangeFallbackCheckpoint.matches(item.total, validator, fallbackResource, range?.total,
                     connection.getHeaderField("ETag"), DownloadStore.digest(connection.url.toString().toByteArray()))) {
-                restart(id,target)
+                restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão da parte salva; reiniciando com segurança")
             }
             if(code==206 && (range==null || range.start!=resume)) throw PermanentFailure("O servidor retornou uma faixa de bytes inválida")
-            if(resume>0 && code==200) { restart(id,target); resume=0 }
+            if(resume>0 && code==200) {
+                restart(id,target,progressiveSession); resume=0
+                item=store.get(id) ?: return
+            }
             val newValidator=connection.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
                 ?: connection.getHeaderField("Last-Modified")
             val length=connection.getHeaderFieldLong("Content-Length",-1)
@@ -206,7 +224,7 @@ class DownloadEngine(private val context: Context) {
             if(resume>0 && code==206 && !confirmedDownloadResume(
                     resume,code,validator,newValidator,item.total,total,
                 )) {
-                restart(id,target)
+                restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão e o tamanho do arquivo salvo; reiniciando com segurança")
             }
             val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
@@ -215,7 +233,8 @@ class DownloadEngine(private val context: Context) {
             if(contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 connection.disconnect(); connection=null
-                restart(id,target); store.mutate(id){it.put("hls",true)}
+                restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
+                progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound)) verifyAndSave(id,target)
                 return
@@ -223,7 +242,8 @@ class DownloadEngine(private val context: Context) {
             if(contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 connection.disconnect();connection=null
-                restart(id,target)
+                restart(id,target,progressiveSession)
+                progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
                     id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound))
@@ -279,10 +299,8 @@ class DownloadEngine(private val context: Context) {
                         if(!episodeContext &&
                             (DownloadIdentity.isGenericMediaName(previous) || matchingStem)) {
                             it.put("name",candidate).put("serverNameResolved",true)
-                            // Do not change the virtual player URI of an already
-                            // registered library record. Only its final display name.
-                            if(it.optLong("episodeId")==0L)
-                                it.put("virtualUri","content://${context.packageName}.downloads/$id/${Uri.encode(candidate)}")
+                            // The virtual URI is the stable player source. Server name
+                            // refinement updates the label and public row only.
                         }
                     }
                 }
@@ -291,17 +309,32 @@ class DownloadEngine(private val context: Context) {
                 if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
                 if(serverHash!=null) it.put("serverHash",serverHash.first).put("serverHashType",serverHash.second)
             }
+            item = store.get(id) ?: return
+            if (progressiveSession == null && isProgressiveMediaCandidate(item)) {
+                progressiveSession = ProgressiveTransferRegistry.forDownload(context, item)
+                progressiveSession?.bind(item.generation)
+            }
+            val rangeSafe = ProgressiveRangePolicy.canPrioritize(
+                code,connection.getHeaderField("Accept-Ranges"),range,total,length,newValidator,
+                connection.getHeaderField("Content-Encoding"),item.json.optBoolean("parallelDisabled"),
+            )
+            progressiveSession?.configure(item.generation,total,rangeSafe,resume)
             // The browser/server may refine the name or extension after enqueue.
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
             val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
-            if(connections>1 && newValidator!=null && RangeFallbackCheckpoint.strong(newValidator) &&
-                serverConfirmsParallelRanges(code, connection.getHeaderField("Accept-Ranges"),
-                    range, total, length) &&
+            val useExistingParallelRanges = connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
-                !item.json.optBoolean("parallelDisabled")) {
+                !item.json.optBoolean("parallelDisabled")
+            // Keep ordinary downloads on their established contiguous path. Progressive range
+            // scheduling is enabled only when the negotiated downloader would already split.
+            val useProgressiveRanges = ProgressiveRangePolicy.shouldPrioritize(
+                progressiveSession != null, rangeSafe, connections, useExistingParallelRanges,
+                item.json.optBoolean("parallelDisabled"),
+            )
+            if(useExistingParallelRanges || useProgressiveRanges) {
                 // Record a preservable prefix only for a clean plan whose
                 // initial request and every fragment reference the same URL.
                 val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }
@@ -312,7 +345,11 @@ class DownloadEngine(private val context: Context) {
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp,
-                        redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
+                        redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
+                        progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
+                        progressiveBlockBytes=(if (pacer.rateLimited) 1L else
+                            (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
+                                ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -326,12 +363,13 @@ class DownloadEngine(private val context: Context) {
                             checkpoint.json.optString("validator"),newValidator)
                     // On the next attempt transfer() trims any bytes beyond
                     // the committed checkpoint before opening the response.
-                    if (!keep) restart(id,target)
+                    if (!keep) restart(id,target,progressiveSession)
                     store.mutate(id) {
                         it.put("parallelDisabled",true)
                         if (keep && knownResource != null)
                             it.put("rangeFallbackResource",DownloadStore.digest(knownResource.toByteArray()))
                     }
+                    store.get(id)?.let { progressiveSession?.reset(it.generation) }
                     if (error is DownloadRetryableHttpFailure) throw error
                     throw IOException("Retomando com uma conexão",error)
                 }
@@ -352,7 +390,15 @@ class DownloadEngine(private val context: Context) {
                         val controlNow=android.os.SystemClock.elapsedRealtime()
                         if(controlNow-checkedAt>=250) {
                             checkedAt=controlNow
-                            if(!isDownloading(id)) { output.sync(); store.mutate(id) { it.put("bytes",count) }; return }
+                            if(!isDownloading(id)) {
+                                output.sync()
+                                publishProgressivePrefix(progressiveSession,count,total)
+                                store.mutate(id) {
+                                    it.put("bytes",count)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
+                                return
+                            }
                         }
                         val read=input.read(buffer, 0, pacer.readSize(buffer.size))
                         if(read<0) break
@@ -384,9 +430,14 @@ class DownloadEngine(private val context: Context) {
                                 val found=DownloadContainerDetector.sniff(buffer.copyOf(minOf(read,4096)))
                                 if(found!=null) {
                                     val corrected=DownloadContainerDetector.outputName(current.name,found.extension)
-                                    store.mutate(id) {
+                                    val refined = store.mutate(id) {
                                         it.put("sourceWasOpaque",true).put("name",corrected)
                                             .put("mime",found.mime).put("serverNameResolved",true)
+                                    }
+                                    if (progressiveSession == null && isProgressiveMediaCandidate(refined)) {
+                                        progressiveSession = ProgressiveTransferRegistry.forDownload(context, refined)
+                                        progressiveSession?.bind(refined.generation)
+                                        progressiveSession?.configure(refined.generation, total, rangeSafe, resume)
                                     }
                                     runCatching { target.syncName() }
                                 }
@@ -397,8 +448,12 @@ class DownloadEngine(private val context: Context) {
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-committedAt>=1000) {
                             output.sync()
+                            publishProgressivePrefix(progressiveSession,count,total)
                             val speed=(count-previous)*1000/(now-committedAt).coerceAtLeast(1)
-                            store.mutate(id) { it.put("bytes",count).put("speed",speed) }
+                            store.mutate(id) {
+                                it.put("bytes",count).put("speed",speed)
+                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                            }
                             DownloadCaptureGuard.probe(context,store,id,target.readUri(),count)
                             previous=count; committedAt=now
                         }
@@ -406,7 +461,11 @@ class DownloadEngine(private val context: Context) {
                 }
                 output.sync()
             }
-            store.mutate(id) { it.put("bytes",count).put("speed",0) }
+            publishProgressivePrefix(progressiveSession,count,total)
+            store.mutate(id) {
+                it.put("bytes",count).put("speed",0)
+                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+            }
             if(total>=0 && count!=total) throw IOException("Transferência interrompida antes do fim")
             if(count==0L) throw PermanentFailure("O arquivo recebido está vazio")
             if(!isDownloading(id)) return
@@ -421,6 +480,7 @@ class DownloadEngine(private val context: Context) {
                 store.mutate(id) {
                     it.put("total",finished)
                     if(chunked)it.put("sizeSource","chunked-eof")
+                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
                 }
             }
             phase=DownloadFailureMessage.Phase.FINISHING
@@ -483,7 +543,13 @@ class DownloadEngine(private val context: Context) {
                         else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                     })
             }
-        } finally { connection?.disconnect() }
+        } finally {
+            connection?.disconnect()
+            progressiveSession?.let { session ->
+                if (store.get(id)?.state in setOf("COMPLETE", "CANCELLED", "CORRUPT"))
+                    ProgressiveTransferRegistry.remove(session)
+            }
+        }
     }
     private suspend fun receiveHls(
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
@@ -495,9 +561,30 @@ class DownloadEngine(private val context: Context) {
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"
-    private fun restart(id: String,target: DownloadTransferFile) {
+
+    private fun publishProgressivePrefix(
+        session: ProgressiveDownloadSession?,
+        endExclusive: Long,
+        total: Long,
+    ) {
+        if (session == null) return
+        val start = session.contiguousBytes()
+        if (endExclusive <= start) return
+        session.publishCommitted(
+            ProgressiveByteRange(start,endExclusive),
+            total.takeIf { it > 0L },
+        )
+    }
+
+    private fun restart(id: String,target: DownloadTransferFile, progressiveSession: ProgressiveDownloadSession? = null) {
         target.open().use { it.setLength(0); it.sync() }
-        store.mutate(id) { it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1); it.remove("validator"); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType");it.put("hlsIndex",0);it.remove("hlsFingerprint");if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0) }
+        val item = store.mutate(id) {
+            it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
+            it.remove("validator"); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
+            it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
+            if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
+        }
+        progressiveSession?.reset(item.generation)
     }
     private suspend fun verifyAndSave(id: String,target: DownloadTransferFile) {
         val file=target.legacyFile // Pre-Android 10 and previously started private downloads.

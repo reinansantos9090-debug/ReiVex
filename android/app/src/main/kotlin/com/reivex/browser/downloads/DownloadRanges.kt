@@ -7,6 +7,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import java.io.IOException
 
 /** Shares the existing 250 ms pause-state polling cadence across active HTTP parts. */
@@ -57,6 +59,8 @@ internal object DownloadRanges {
         useOkHttp: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
+        progressiveSession: ProgressiveDownloadSession? = null,
+        progressiveBlockBytes: Long = 4L * 1024L * 1024L,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -76,10 +80,22 @@ internal object DownloadRanges {
             sync = out::sync,
             publish = { position, bytes, time ->
                 val speed = bytes * 1000 / (android.os.SystemClock.elapsedRealtime() - time).coerceAtLeast(1)
-                store.mutate(id) { it.put("bytes", position).put("speed", speed) }
-                DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
+                store.mutate(id) {
+                    it.put("bytes", position).put("speed", speed)
+                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                }
+                if (progressiveSession == null)
+                    DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
+            },
+            writeAt = { offset, bytes -> out.seek(offset); out.write(bytes) },
+            afterProgressivePrefix = { prefix ->
+                if (prefix > 0L) DownloadCaptureGuard.probe(context, store, id, target.readUri(), prefix)
             },
         )
+        if (progressiveSession != null) {
+            return@use receivePrioritized(transfer, progressiveSession,
+                android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
+        }
         val wave: (Long) -> List<LongRange> = { position ->
             downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited)
         }
@@ -135,6 +151,70 @@ internal object DownloadRanges {
         } finally { pending.forEach { it.cancel() } }
     }
 
+    /**
+     * Download managed episodes as verified byte intervals. The next sequential gap keeps
+     * filling in order, while a reserved player seek can use the spare connection immediately.
+     */
+    internal suspend fun receivePrioritized(
+        transfer: Transfer,
+        session: ProgressiveDownloadSession,
+        elapsedMillis: () -> Long,
+        connections: Int,
+        blockBytes: Long,
+    ): Boolean = coroutineScope {
+        require(blockBytes in 1..Int.MAX_VALUE.toLong())
+        val maximum = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
+        val active = linkedMapOf<ProgressiveByteRange, ActiveRequest>()
+        try {
+            while (!session.isComplete(transfer.total)) {
+                ensureActive()
+                if (!transfer.isDownloadingNow()) return@coroutineScope false
+
+                while (active.size < maximum) {
+                    val urgent = session.reserveUrgent(blockBytes)
+                    val next = urgent ?: session.reserveSequential(transfer.total, blockBytes)
+                    if (next == null) break
+                    active[next] = ActiveRequest(next, urgent != null,
+                        async(Dispatchers.IO) { transfer.read(next.start until next.endExclusive) })
+                }
+
+                if (active.isEmpty()) {
+                    delay(50)
+                    continue
+                }
+                val finished = select<ActiveRequest?> {
+                    active.values.forEach { request -> request.result.onAwait { request } }
+                    session.urgentSignals.onReceive { null }
+                }
+                if (finished == null) continue
+                val part = finished.result.await()
+                val range = ProgressiveByteRange(part.offset, part.offset + part.bytes.size)
+                active.remove(range)
+                val committedAt = elapsedMillis()
+                try {
+                    if (transfer.commitRange(part, committedAt, session)) continue
+                    session.release(range)
+                    return@coroutineScope false
+                } catch (error: Exception) {
+                    session.release(range)
+                    throw error
+                }
+            }
+            true
+        } finally {
+            active.forEach { (range, request) ->
+                request.result.cancel()
+                session.release(range)
+            }
+        }
+    }
+
+    private data class ActiveRequest(
+        val range: ProgressiveByteRange,
+        val urgent: Boolean,
+        val result: Deferred<Part>,
+    )
+
     /** Common transport and checkpoint boundary for the wave receiver and its JVM experiments. */
     internal class Transfer(
         private val url: String,
@@ -152,6 +232,8 @@ internal object DownloadRanges {
         private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
         private val browserProfileBound: Boolean = false,
+        private val writeAt: ((Long, ByteArray) -> Unit)? = null,
+        private val afterProgressivePrefix: ((Long) -> Unit)? = null,
     ) {
         var position = start
             private set
@@ -214,6 +296,31 @@ internal object DownloadRanges {
             val beginning = position
             position = end
             publish(end, end - beginning, time)
+            return true
+        }
+
+        suspend fun commitRange(part: Part, time: Long, availability: ProgressiveDownloadSession): Boolean {
+            currentCoroutineContext().ensureActive()
+            if (!isDownloadingNow()) return false
+            val end = part.offset + part.bytes.size
+            require(part.offset >= 0L && end <= total && end > part.offset)
+            val range = ProgressiveByteRange(part.offset, end)
+            check(!availability.committedRanges().any { it.start < end && range.start < it.endExclusive }) {
+                "Faixa progressiva duplicada"
+            }
+            (writeAt ?: throw IllegalStateException("Destino não permite escrita posicionada"))(part.offset, part.bytes)
+            sync()
+            if (!isDownloadingNow()) return false
+            val previousPrefix = availability.contiguousBytes()
+            val previousBytes = availability.committedBytes()
+            availability.publishCommitted(range, total)
+            val nowPrefix = availability.contiguousBytes()
+            position = nowPrefix
+            publish(nowPrefix, (availability.committedBytes() - previousBytes).coerceAtLeast(0L), time)
+            if (nowPrefix > previousPrefix) {
+                // Player capture validation only sees the exact synced prefix, never sparse file length.
+                afterProgressivePrefix?.invoke(nowPrefix)
+            }
             return true
         }
     }

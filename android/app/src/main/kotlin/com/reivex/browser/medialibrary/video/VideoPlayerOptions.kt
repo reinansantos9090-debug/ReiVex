@@ -23,6 +23,9 @@ internal data class VideoPlaybackOptions(
     val autoPip: Boolean = false,
     val mediaNotification: Boolean = false,
     val rotationMode: String = "auto",
+    val immersiveMode: String = "always",
+    val lockOnOpen: Boolean = false,
+    val pipEnabled: Boolean = true,
     val preferredAudio: String = "",
     val preferredText: String = "",
     val captions: VideoCaptionMode = VideoCaptionMode.AUTO,
@@ -35,17 +38,17 @@ internal val allowedSpeeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 internal val allowedResolutions = listOf(0, 480, 720, 1080, 1440, 2160)
 internal val allowedFps = listOf(0, 24, 30, 60)
 internal val allowedChannels = listOf(0, 2, 6, 8)
-internal val allowedSeek = listOf(5, 10, 15, 20, 30, 60)
-internal val allowedControllerTimers = listOf(0, 3, 5, 10, 15)
-internal val allowedScale = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-internal val allowedPadding = listOf(0, 8, 15, 25, 40)
+internal val allowedSeek = listOf(5, 10, 15, 30)
+internal val allowedControllerTimers = listOf(0, 5, 10, 15, 30)
+internal val allowedScale = listOf(0.75f, 1f, 1.25f, 1.5f)
+internal val allowedPadding = listOf(4, 8, 12, 16)
 internal val allowedResize = listOf(
     AspectRatioFrameLayout.RESIZE_MODE_FIT to "Ajustar",
-    AspectRatioFrameLayout.RESIZE_MODE_FILL to "Preencher",
-    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Ampliar",
+    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Preencher",
 )
 internal val allowedRotations = listOf("auto" to "Automática", "portrait" to "Retrato",
-    "landscape" to "Paisagem", "reverse_landscape" to "Paisagem invertida")
+    "landscape" to "Paisagem")
+internal val allowedImmersive = listOf("always" to "Sempre", "landscape" to "Só em paisagem", "never" to "Nunca")
 internal val languageOptions = listOf(
     "" to "Do arquivo/sistema", "pt-BR" to "Português (Brasil)", "pt" to "Português",
     "en" to "Inglês", "ja" to "Japonês", "es" to "Espanhol", "ko" to "Coreano",
@@ -67,18 +70,21 @@ internal class VideoPlayerPreferences(context: Context) {
             maxResolution = pick(prefs.getInt("max_resolution", defaults.maxResolution), allowedResolutions, defaults.maxResolution),
             maxFps = pick(prefs.getInt("max_fps", defaults.maxFps), allowedFps, defaults.maxFps),
             maxAudioChannels = pick(prefs.getInt("max_audio_channels", defaults.maxAudioChannels), allowedChannels, defaults.maxAudioChannels),
-            resizeMode = pick(prefs.getInt("resize_mode", defaults.resizeMode), allowedResize.map { it.first }, defaults.resizeMode),
-            seekSeconds = pick(prefs.getInt("seek_seconds", defaults.seekSeconds), allowedSeek, defaults.seekSeconds),
-            controlsSeconds = pick(prefs.getInt("controls_seconds", defaults.controlsSeconds), allowedControllerTimers, defaults.controlsSeconds),
+            resizeMode = when (prefs.getInt("resize_mode", defaults.resizeMode)) { AspectRatioFrameLayout.RESIZE_MODE_FILL, AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; else -> defaults.resizeMode },
+            seekSeconds = nearestVideoPlayerChoice(prefs.getInt("seek_seconds", defaults.seekSeconds), allowedSeek),
+            controlsSeconds = nearestVideoPlayerChoice(prefs.getInt("controls_seconds", defaults.controlsSeconds), allowedControllerTimers),
             keepScreenOn = prefs.getBoolean("keep_screen_on", defaults.keepScreenOn),
             autoPip = prefs.getBoolean("auto_pip", defaults.autoPip),
             mediaNotification = prefs.getBoolean("video_media_notification", defaults.mediaNotification),
-            rotationMode = pick(prefs.getString("rotation", defaults.rotationMode).orEmpty(), allowedRotations.map { it.first }, defaults.rotationMode),
+            rotationMode = pick(prefs.getString("rotation", defaults.rotationMode).orEmpty().let { if (it == "reverse_landscape") "landscape" else it }, allowedRotations.map { it.first }, defaults.rotationMode),
+            immersiveMode = pick(prefs.getString("immersive_mode", defaults.immersiveMode).orEmpty(), allowedImmersive.map { it.first }, defaults.immersiveMode),
+            lockOnOpen = prefs.getBoolean("lock_on_open", defaults.lockOnOpen),
+            pipEnabled = prefs.getBoolean("pip_enabled", defaults.pipEnabled),
             preferredAudio = language("preferred_audio"),
             preferredText = language("preferred_text"),
             captions = VideoCaptionMode.entries.firstOrNull { it.name == prefs.getString("captions", defaults.captions.name) } ?: defaults.captions,
-            captionScale = pick(prefs.getFloat("caption_scale", defaults.captionScale), allowedScale, defaults.captionScale),
-            captionPaddingPercent = pick(prefs.getInt("caption_padding", defaults.captionPaddingPercent), allowedPadding, defaults.captionPaddingPercent),
+            captionScale = prefs.getFloat("caption_scale", defaults.captionScale).let { value -> if (value.isFinite()) allowedScale.minBy { kotlin.math.abs(it - value) } else defaults.captionScale },
+            captionPaddingPercent = nearestVideoPlayerChoice(prefs.getInt("caption_padding", defaults.captionPaddingPercent), allowedPadding),
             embeddedStyle = prefs.getBoolean("caption_embedded_style", defaults.embeddedStyle),
         )
     }
@@ -98,6 +104,9 @@ internal class VideoPlayerPreferences(context: Context) {
             .putBoolean("auto_pip", options.autoPip)
             .putBoolean("video_media_notification", options.mediaNotification)
             .putString("rotation", options.rotationMode)
+            .putString("immersive_mode", options.immersiveMode)
+            .putBoolean("lock_on_open", options.lockOnOpen)
+            .putBoolean("pip_enabled", options.pipEnabled)
             .putString("preferred_audio", options.preferredAudio)
             .putString("preferred_text", options.preferredText)
             .putString("captions", options.captions.name)
@@ -115,6 +124,16 @@ internal class VideoPlayerPreferences(context: Context) {
     }
     fun clearPosition(uri: Uri) { prefs.edit().remove(positionKey(uri)).apply() }
 
+    /** Keep the resume state even when the user has temporarily disabled automatic resume. */
+    fun migratePosition(oldUri: Uri, newUri: Uri) {
+        val old = positionKey(oldUri)
+        val target = positionKey(newUri)
+        if (old == target || !prefs.contains(old) || prefs.contains(target)) return
+        prefs.edit().putLong(target, prefs.getLong(old, 0L)).remove(old).apply()
+    }
+
     private fun positionKey(uri: Uri): String = "position." + MessageDigest.getInstance("SHA-256")
         .digest(uri.toString().toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
+
+internal fun nearestVideoPlayerChoice(value: Int, allowed: List<Int>): Int = allowed.minBy { kotlin.math.abs(it.toLong() - value) }

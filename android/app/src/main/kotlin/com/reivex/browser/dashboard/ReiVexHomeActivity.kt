@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import android.view.HapticFeedbackConstants
 import com.reivex.browser.downloads.CopiedLinkAction
@@ -54,6 +55,7 @@ import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.downloads.CompletedFilesScreen
+import com.reivex.browser.medialibrary.video.RetiredVideoMetadataCleanup
 import com.reivex.browser.medialibrary.video.LocalVideoPip
 import com.reivex.browser.medialibrary.video.WithVideoPip
 import com.reivex.browser.downloads.DownloadsScreen
@@ -170,6 +172,9 @@ class ReiVexHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { RetiredVideoMetadataCleanup.run(applicationContext) }
+        }
         if (intent.action == SmartDownloadNotifications.ACTION_CHECK_CLIPBOARD) clipboardShortcut++
         SmartDownloadNotifications.sync(this)
         enableEdgeToEdge(

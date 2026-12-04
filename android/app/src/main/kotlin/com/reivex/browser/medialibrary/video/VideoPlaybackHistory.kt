@@ -30,6 +30,19 @@ internal class VideoPlaybackHistory(context: Context) {
         }
     }
 
+    fun migrateUri(oldUri: Uri, newUri: Uri) {
+        val old = key(oldUri)
+        val target = key(newUri)
+        if (old == target) return
+        synchronized(lock) {
+            val ids = previous()
+            if (old !in ids) return
+            val updated = ids.map { if (it == old) target else it }.distinct()
+            val encoded = JSONArray().apply { updated.forEach { put(it) } }
+            prefs.edit().putString("recent", encoded.toString()).apply()
+        }
+    }
+
     private fun previous(): List<String> = runCatching {
         val encoded = JSONArray(prefs.getString("recent", "[]") ?: "[]")
         (0 until minOf(encoded.length(), MAX_ITEMS)).map { encoded.getString(it) }

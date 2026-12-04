@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.downloads.isProgressiveMediaName
 import com.frostwire.jlibtorrent.AddTorrentParams
 import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.SessionParams
@@ -63,6 +64,9 @@ internal object TorrentNativeRunner {
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         pool: TorrentSessionPool = TorrentSessionPool(),
         seed: (suspend (TorrentSeedProgress) -> Int?)? = null,
+        onMembers: suspend (List<TorrentMember>, Long) -> Unit = { _, _ -> },
+        onVerifiedFileRanges: suspend (List<TorrentFileAvailability>) -> Unit = {},
+        urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -81,6 +85,7 @@ internal object TorrentNativeRunner {
             }
             val allFiles = validatedFiles(info)
             val exported = selectTorrentMembers(allFiles, selectedFiles)
+            val pieceLength = info.pieceLength().toLong()
             val identities = torrentIdentities(info)
             if (magnet != null && !identities.containsAll(magnet.identities))
                 throw IOException("O identificador do torrent não confere.")
@@ -121,12 +126,38 @@ internal object TorrentNativeRunner {
             job.setUploadLimit(if (seed == null) options.maxUploadKiB * 1024 else 1)
             pendingMagnet?.unsetFlags(if (seed == null) TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY)
                 else TorrentFlags.STOP_WHEN_READY)
+            onMembers(exported, pieceLength)
             job.resume()
             val checkStarted = System.nanoTime()
+            val deadlinePieces = hashSetOf<Int>()
+            val trackProgressiveMedia = seed == null && exported.any { isProgressiveMediaName(it.path) }
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val status = job.status()
+                val status = if (trackProgressiveMedia) job.status(TorrentHandle.QUERY_PIECES) else job.status()
                 if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
+                if (trackProgressiveMedia && pieceLength > 0L) {
+                    val verifiedPieces = status.pieces()
+                    val availability = exported.asSequence().filter {
+                        it.length > 0L && !it.symbolicLink && isProgressiveMediaName(it.path)
+                    }
+                        .map { member ->
+                            TorrentFileAvailability(member, ProgressiveTorrentMapping.verifiedRanges(
+                                member, pieceLength, info.numPieces(), verifiedPieces::getBit,
+                            ))
+                        }.toList()
+                    onVerifiedFileRanges(availability)
+                    for (request in urgentRanges()) {
+                        val member = exported.firstOrNull { it.index == request.fileIndex } ?: continue
+                        val pieces = ProgressiveTorrentMapping.piecesFor(member, request.range, pieceLength, info.numPieces())
+                        for (piece in pieces) {
+                            if (piece >= 0 && piece < info.numPieces() && !verifiedPieces.getBit(piece) && deadlinePieces.add(piece)) {
+                                // A zero deadline asks libtorrent for the missing piece promptly;
+                                // bytes still become readable only after libtorrent verifies it.
+                                job.setPieceDeadline(piece, 0)
+                            }
+                        }
+                    }
+                }
                 onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
                 if (status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()) {
                     break
@@ -194,7 +225,8 @@ internal object TorrentNativeRunner {
             val flags = storage.fileFlags(i)
             // Virtual v2 padding is never written to disk.
             if (flags.and_(file_storage.flag_pad_file).nonZero()) null
-            else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero(), i)
+            else TorrentMember(storage.filePath(i), storage.fileSize(i), flags.and_(file_storage.flag_symlink).nonZero(),
+                i, storage.fileOffset(i))
         }
         require(torrentFilePlanIsSafe(files)) { "Arquivos do torrent inválidos." }
         return files

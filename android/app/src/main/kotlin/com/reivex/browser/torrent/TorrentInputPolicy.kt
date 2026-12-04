@@ -99,6 +99,8 @@ internal data class TorrentMember(
     val symbolicLink: Boolean = false,
     /** Original file_storage index (padding files can make this differ from display-list position). */
     val index: Int = -1,
+    /** Offset in the validated torrent payload, including pieces shared with adjacent files. */
+    val fileOffset: Long = 0L,
 )
 
 internal fun selectTorrentMembers(files: List<TorrentMember>, selectedIndices: Set<Int>?): List<TorrentMember> {

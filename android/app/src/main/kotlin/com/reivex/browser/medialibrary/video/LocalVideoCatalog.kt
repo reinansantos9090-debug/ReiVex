@@ -15,6 +15,7 @@ internal data class LocalVideo(
     val episode: Double?,
     val groupTitle: String,
     val releaseYear: Int? = null,
+    val stableId: String = uri.normalizeScheme().toString(),
 ) {
     val isEpisode: Boolean get() = episode != null
 }
@@ -72,17 +73,6 @@ internal object LocalVideoCatalog {
         val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return extension in setOf("mp4", "m4v", "mkv", "mk3d", "webm", "avi", "mov", "mpeg", "mpg", "mpe", "ts", "m2ts", "mts", "3gp", "3gpp", "flv", "wmv")
     }
-}
-
-/** Only an identified title, never a path/URI, is passed to the opt-in lookup. */
-internal fun onlineLookupTitle(title: String, releaseYear: Int?): String? {
-    val sanitized = title.trim()
-    if (sanitized.length !in 3..120 || sanitized.any { it.isISOControl() || it == '/' || it == 92.toChar() } ||
-        sanitized.contains("://") || !sanitized.any(Char::isLetter)) return null
-    val stripped = releaseYear?.let { year ->
-        sanitized.removeSuffix(" ($year)").removeSuffix(" [$year]").removeSuffix(" $year").trim()
-    } ?: sanitized
-    return stripped.takeIf { it.length >= 3 && !it.equals("Arquivo não identificado", ignoreCase = true) }
 }
 
 internal fun resumePositionFor(requestedMs: Long, durationMs: Long): Long =

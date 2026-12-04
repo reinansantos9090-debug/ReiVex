@@ -62,6 +62,7 @@ internal class TorrentQueue(
         require(id.matches(Regex("[0-9a-f-]{36}")))
         return File(root,id)
     }
+    internal fun progressiveStagingDirectory(id: String): File = folder(id)
     private fun workName(id:String) = "reivex.torrent.$id"
     private fun seedWorkName(id:String) = "reivex.seed.$id"
 
@@ -326,6 +327,7 @@ internal class TorrentQueue(
                     if (directory.exists() && !directory.deleteRecursively()) {
                         throw IOException("Não foi possível liberar os arquivos temporários.")
                     }
+                    ProgressiveTorrentRegistry.removeTorrent(id)
                     saveJobs(records.value.filterNot { it.id == id })
                 }
             }
@@ -346,6 +348,7 @@ internal class TorrentQueue(
         }
         if (!started) return false
         val dir=folder(id)
+        ProgressiveTorrentRegistry.beginTransfer(id)
         return try {
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
@@ -360,6 +363,13 @@ internal class TorrentQueue(
                             if (next != current) saveJobs(next)
                         }
                     },
+                    onMembers = { members, pieceLength ->
+                        ProgressiveTorrentRegistry.registerMembers(app, id, dir, members, pieceLength)
+                    },
+                    onVerifiedFileRanges = { availability ->
+                        ProgressiveTorrentRegistry.publishVerified(id, availability)
+                    },
+                    urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->
@@ -374,7 +384,8 @@ internal class TorrentQueue(
                 change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
                 return true
             }
-            val list=JSONArray(verified.files.map { JSONObject().put("path",it.path).put("length",it.length) })
+            val list=JSONArray(verified.files.map { JSONObject().put("path",it.path).put("length",it.length)
+                .put("index",it.index).put("fileOffset",it.fileOffset) })
             File(dir,"files").writeText(list.toString())
             val total=verified.files.sumOf { it.length }
             val options = readOptions()
@@ -521,11 +532,13 @@ internal class TorrentQueue(
         val list=JSONArray(File(dir,"files").readText())
         val files=(0 until list.length()).map { i ->
             val item=list.getJSONObject(i)
-            TorrentMember(item.getString("path"),item.getLong("length"))
+            TorrentMember(item.getString("path"),item.getLong("length"), index=item.optInt("index", -1),
+                fileOffset=item.optLong("fileOffset", 0L))
         }
         require(torrentFilePlanIsSafe(files))
         val options = readOptions()
         val createdDocuments = mutableListOf<DocumentFile>()
+        val exportedMembers = mutableListOf<Pair<Int, Uri>>()
         val base=File(dir,"data").canonicalFile
         try {
             val output = if (!options.separateStorage || options.catalog) {
@@ -534,7 +547,7 @@ internal class TorrentQueue(
                 tree.createDirectory(label)?.also(createdDocuments::add)
                     ?: throw IOException("Não foi possível criar a pasta.")
             } else tree
-            for (file in files) {
+            for ((fileIndex, file) in files.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val input=File(base,file.path).canonicalFile
                 if (!input.path.startsWith(base.path+File.separator) || !input.isFile || input.length()!=file.length)
@@ -552,6 +565,8 @@ internal class TorrentQueue(
                     ?: "application/octet-stream"
                 val created = parent.createFile(mime, name)?.also(createdDocuments::add)
                     ?: throw IOException("Não foi possível gravar.")
+                list.getJSONObject(fileIndex).put("exportUri", created.uri.toString())
+                if (file.index >= 0) exportedMembers += file.index to created.uri
                 val to=app.contentResolver.openOutputStream(created.uri) ?: throw IOException("Não foi possível gravar.")
                 to.use { target -> input.inputStream().use { from ->
                     val buffer=ByteArray(64*1024)
@@ -563,6 +578,8 @@ internal class TorrentQueue(
                     }
                 } }
             }
+            File(dir,"files").writeText(list.toString())
+            ProgressiveTorrentRegistry.publishExportedMembers(app, id, exportedMembers)
             change(id) { if(it.phase==job.phase) it.copy(phase=TorrentPhase.SAVED, error = "") else it }
             if (records.value.none { it.id == id && (it.seedPending || it.seedingNow) }) base.deleteRecursively()
         } catch (e: Exception) {

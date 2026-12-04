@@ -20,8 +20,8 @@ class VideoPlayerOptionsTest {
             autoplay = false, speed = 1.25f, seekSeconds = 30, controlsSeconds = 0,
             maxResolution = 720, maxFps = 30, maxAudioChannels = 2,
             preferredAudio = "ja", preferredText = "pt-BR", captions = VideoCaptionMode.ON,
-            captionScale = 1.5f, captionPaddingPercent = 15, embeddedStyle = false,
-            autoPip = true, mediaNotification = true, rotationMode = "landscape", keepScreenOn = false,
+            captionScale = 1.5f, captionPaddingPercent = 16, embeddedStyle = false,
+            autoPip = true, mediaNotification = true, rotationMode = "landscape", keepScreenOn = false, immersiveMode = "landscape", lockOnOpen = true, pipEnabled = false,
         )
         VideoPlayerPreferences(context).write(requested)
         assertEquals(requested, VideoPlayerPreferences(context).read())

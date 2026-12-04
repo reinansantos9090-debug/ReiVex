@@ -10,36 +10,40 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,12 +52,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.view.LayoutInflater
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -70,6 +78,22 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.PlayerView
 import com.reivex.browser.medialibrary.localMediaDataSources
+import com.reivex.browser.R
+import com.reivex.browser.medialibrary.video.player.LocalSubtitleResolver
+import com.reivex.browser.medialibrary.video.player.LocalPlayerExtractors
+import com.reivex.browser.medialibrary.video.player.PlayerContentRequest
+import com.reivex.browser.medialibrary.video.player.PlayerSubtitleContent
+import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerControls
+import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerOptionsPanel
+import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerUiState
+import com.reivex.browser.medialibrary.video.player.VideoQueueUpdate
+import com.reivex.browser.medialibrary.video.player.videoQueueUpdate
+import com.reivex.browser.medialibrary.video.player.PlayerTimeFormatter
+import com.reivex.browser.medialibrary.video.player.playerTechnicalLine
+import com.reivex.browser.medialibrary.video.player.selectedPlayerTrackLabel
+import com.reivex.browser.medialibrary.video.player.showPlayerSpeedSelection
+import com.reivex.browser.medialibrary.video.player.showPlayerSleepTimerSelection
+import com.reivex.browser.medialibrary.video.player.showPlayerHistory
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
@@ -86,325 +110,69 @@ import java.util.concurrent.atomic.AtomicReference
  * Supply [selected] to open a particular local item; otherwise this renders the library.
  */
 @Composable
-internal fun VideoLibraryPane(
-    selected: Uri? = null,
-    files: List<Uri>,
-    onBack: () -> Unit,
-    subtitles: Map<Uri, List<MediaItem.SubtitleConfiguration>> = emptyMap(),
-) {
-    val context = LocalContext.current
-    val pip = LocalVideoPip.current
-    val inPip = pip?.inPip == true
-    var catalog by remember { mutableStateOf<List<LocalVideo>>(emptyList()) }
-    var catalogLoading by remember { mutableStateOf(true) }
-    LaunchedEffect(context, files) {
-        catalogLoading = true
-        try {
-            catalog = withContext(Dispatchers.IO) { LocalVideoCatalog.from(context.contentResolver, files) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } finally {
-            catalogLoading = false
-        }
-    }
-    val prefs = remember(context) { VideoPlayerPreferences(context) }
-    var options by remember(prefs) { mutableStateOf(prefs.read()) }
-    var activePlayer by remember { mutableStateOf<Player?>(null) }
-    var activeSurface by remember { mutableStateOf<View?>(null) }
-    val gesturePrefs = remember(context) { VideoGesturePreferences(context) }
-    var gestures by remember(gesturePrefs) { mutableStateOf(gesturePrefs.read()) }
-    var locked by remember { mutableStateOf(false) }
-    var markerVersion by remember { mutableStateOf(0) }
-    var sleepDeadline by rememberSaveable { mutableLongStateOf(0L) }
-    LaunchedEffect(activePlayer, sleepDeadline) {
-        val player = activePlayer ?: return@LaunchedEffect
-        if (sleepDeadline > 0L) {
-            delay(remainingVideoSleepMs(sleepDeadline))
-            player.pause()
-            sleepDeadline = 0L
-        }
-    }
-    val metadataPreference = remember(context) { OnlineVideoMetadataPreference(context) }
-    var metadataEnabled by rememberSaveable { mutableStateOf(metadataPreference.enabled) }
-    val history = remember(context) { VideoPlaybackHistory(context) }
-    var historyVersion by remember { mutableStateOf(0) }
-    var recent by remember { mutableStateOf<List<LocalVideo>>(emptyList()) }
-    LaunchedEffect(catalog, historyVersion) {
-        recent = withContext(Dispatchers.IO) { history.recent(catalog, limit = 80) }
-    }
-    var fullscreen by rememberSaveable { mutableStateOf(false) }
-    var selectedUri by rememberSaveable(selected?.toString()) { mutableStateOf(selected?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.toString()) }
-    var selectedCollection by rememberSaveable { mutableStateOf<String?>(null) }
-    var showHistory by rememberSaveable { mutableStateOf(false) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(inPip) { if (inPip) settingsOpen = false }
-    val chrome = !(fullscreen || inPip)
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(selected) {
-        if (selected != null && LocalVideoCatalog.isLocalReadableUri(selected)) {
-            selectedUri = selected.toString()
-            selectedCollection = null
-            showHistory = false
-        }
-    }
-    fun back() {
-        when {
-            fullscreen -> fullscreen = false
-            selectedUri != null -> {
-                selectedUri = null; errorMessage = null; sleepDeadline = 0L; locked = false
-            }
-            selectedCollection != null -> selectedCollection = null
-            showHistory -> showHistory = false
-            else -> onBack()
-        }
-    }
-    BackHandler(enabled = fullscreen || selectedUri != null || selectedCollection != null || showHistory) { back() }
-
-    val collections = remember(catalog) {
-        catalog.groupBy { it.groupTitle.lowercase(Locale.ROOT) }
-    }
-    val current = selectedUri?.let { raw -> catalog.firstOrNull { it.uri.toString() == raw } }
-        ?: selectedUri?.takeIf { !catalogLoading }?.let { raw ->
-            val uri = Uri.parse(raw)
-            LocalVideoCatalog.parse(uri.lastPathSegment?.substringAfterLast('/') ?: "Vídeo", null, uri, null)
-        }
-    val episodes = selectedCollection?.let { title -> collections[title].orEmpty() }
-    var playingItem by remember(current?.uri) { mutableStateOf<MediaItem?>(null) }
-    val playingName = playingItem?.mediaMetadata?.title?.toString() ?: current?.displayName
-    val playingUri = playingItem?.localConfiguration?.uri ?: current?.uri
-    val queue = remember(current, collections) {
-        current?.let { episodePlaybackQueue(it, collections[it.groupTitle.lowercase(Locale.ROOT)].orEmpty()) }
-            ?: emptyList()
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        if (chrome) VexScreenHeader(
-            title = playingName ?: episodes?.firstOrNull()?.groupTitle ?: if (showHistory) "Histórico de reprodução" else "Vídeos",
-            subtitle = when {
-                current != null -> "Reprodução local"
-                selectedCollection != null -> "Temporadas e episódios"
-                else -> "${catalog.size} vídeos locais"
-            },
-            onBack = if (selectedUri != null || selectedCollection != null || showHistory) ::back else onBack,
-            actions = {
-                if (!locked && pip?.supported == true && activePlayer != null) IconButton(onClick = {
-                    if (!pip.enter()) errorMessage = "O miniplayer não pôde ser aberto. Verifique se está permitido pelo Android."
-                }) { Icon(Icons.Filled.PictureInPictureAlt, "Abrir miniplayer") }
-                if (!locked) IconButton(onClick = { settingsOpen = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Configurações do player")
-                }
-            },
-        )
-        if (chrome) OnlineVideoMetadataToggle(enabled = metadataEnabled) { enabled ->
-            metadataEnabled = enabled
-            metadataPreference.enabled = enabled
-        }
-        when {
-            current != null -> {
-                val display = if (!chrome) Modifier.fillMaxSize()
-                    else Modifier.weight(1f).verticalScroll(rememberScrollState())
-                Column(display) {
-                    LocalVideoPlayer(
-                        context = context,
-                        current = current,
-                        playlist = queue,
-                        options = options,
-                        gestures = gestures.copy(locked = locked, inPictureInPicture = inPip),
-                        onLock = { locked = !locked },
-                        playingUri = playingUri,
-                        markerVersion = markerVersion,
-                        playbackError = errorMessage,
-                        fullscreen = fullscreen,
-                        onFullscreenChange = { fullscreen = it },
-                        onPlayingItem = { playingItem = it },
-                        onPlayer = { activePlayer = it },
-                        onVideoSurface = { activeSurface = it },
-                        onSettings = { settingsOpen = true },
-                        onPipError = { errorMessage = "O miniplayer não pôde ser aberto. Verifique se está permitido pelo Android." },
-                        onViewed = { uri -> history.record(uri); historyVersion++ },
-                        subtitles = subtitles,
-                        onError = { errorMessage = it },
-                    )
-                    if (chrome) {
-                        errorMessage?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.error) }
-                        // Do not search on a best-effort label inferred from a raw URI.
-                        val metadataVideo = catalog.firstOrNull { it.uri == playingUri } ?: current
-                        VideoMetadataDetails(metadataVideo, metadataVideo.isEpisode,
-                            enabled = metadataEnabled && catalog.any { it.uri == metadataVideo.uri })
-                    }
-                }
-            }
-            catalogLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            catalog.isEmpty() -> VexEmptyState(
-                title = "Nenhum vídeo baixado",
-                message = "Vídeos concluídos pelo ReiVex aparecem aqui. Downloads em andamento ficam fora da biblioteca.",
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-            )
-            selectedCollection != null -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    episodes?.firstOrNull()?.let { sample ->
-                        item(key = "metadata") { VideoMetadataDetails(sample, series = true, enabled = metadataEnabled) }
-                    }
-                    episodes.orEmpty().groupBy { it.season }.toList().sortedBy { it.first ?: -1 }
-                        .forEach { (season, rows) ->
-                            item(key = "season:$season") {
-                                Text(
-                                    season?.let { "Temporada $it" } ?: "Episódios",
-                                    Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            items(rows, key = { it.uri.toString() }) { video ->
-                                VideoRow(video) { selectedUri = video.uri.toString() }
-                            }
-                        }
-                }
-            }
-            showHistory -> LazyColumn(
-                modifier = Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(recent, key = { "full_history:" + it.uri }) { video ->
-                    VideoRow(video) { selectedUri = video.uri.toString() }
-                }
-            }
-            else -> LazyColumn(
-                modifier = Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (recent.isNotEmpty()) {
-                    item(key = "recent:title") {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("Vistos recentemente", Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = { showHistory = true }) { Text("Ver histórico") }
-                        }
-                    }
-                    items(recent.take(5), key = { "recent:" + it.uri }) { video ->
-                        VideoRow(video) { selectedUri = video.uri.toString() }
-                    }
-                }
-                collections.forEach { (title, rows) ->
-                    item(key = "collection:$title") {
-                        VideoCollectionRow(rows.first().groupTitle, rows) {
-                            if (rows.any { it.isEpisode } || rows.size > 1) selectedCollection = title
-                            else selectedUri = rows.firstOrNull()?.uri?.toString()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (settingsOpen && !inPip && !locked) {
-        VideoPlayerOptionsDialog(
-            options = options,
-            player = activePlayer,
-            sleepDeadline = sleepDeadline,
-            onSleepMinutes = { minutes -> sleepDeadline = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0L },
-            onChange = { next -> options = next; prefs.write(next) },
-            onDismiss = { settingsOpen = false },
-            extraPlaybackOptions = {
-                val player = activePlayer
-                val uri = playingUri
-                if (player != null && uri != null) {
-                    VideoEpisodeQueueAction(player, queue) { settingsOpen = false }
-                    VideoMarkersAction(player, uri) { markerVersion++ }
-                    VideoPlaybackInfoAction(player)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        VideoFrameSaveAction(activeSurface)
-                        Text("Salvar cena", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                VideoGestureOptions(gestures) { next -> gestures = next; gesturePrefs.write(next) }
-            },
-            extraDisplayOptions = {
-                if (pip?.supported == true) {
-                    OptionToggle("Abrir miniplayer automaticamente ao sair", options.autoPip) { enabled ->
-                        options = options.copy(autoPip = enabled)
-                        prefs.write(options)
-                    }
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun VideoCollectionRow(title: String, videos: List<LocalVideo>, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-    ) {
-        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            LocalVideoPreview(videos.firstOrNull(), Modifier.size(width = 72.dp, height = 44.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val count = videos.count { it.isEpisode }
-                Text(if (count > 0) "${videos.mapNotNull { it.season }.distinct().size} temporadas · $count episódios" else "Vídeo",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Abrir $title")
-        }
-    }
-}
-
-@Composable
-private fun VideoRow(video: LocalVideo, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
-    ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            LocalVideoPreview(video, Modifier.size(width = 64.dp, height = 40.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (video.episode != null) "Episódio ${video.episode?.let(::formatEpisode)}" else video.displayName,
-                    style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(video.season?.let { "Temporada $it" }, video.sizeBytes?.let(::formatBytes)).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Reproduzir ${video.displayName}")
-        }
-    }
-}
-
-@Composable
-private fun LocalVideoPlayer(
+internal fun LocalVideoPlayer(
     context: Context,
-    current: LocalVideo,
-    playlist: List<LocalVideo>,
+    request: PlayerContentRequest,
+    historyItems: List<LocalVideo>,
     options: VideoPlaybackOptions,
+    sleepDeadline: Long,
     gestures: PlayerGestureSettings,
     onLock: () -> Unit,
+    onOptionsChanged: (VideoPlaybackOptions) -> Unit,
+    onGesturesChanged: (PlayerGestureSettings) -> Unit,
+    onSleepMinutes: (Int?) -> Unit,
+    onExitPlayer: () -> Unit,
     playingUri: Uri?,
-    markerVersion: Int,
     playbackError: String?,
     fullscreen: Boolean,
-    onFullscreenChange: (Boolean) -> Unit,
     onPlayingItem: (MediaItem?) -> Unit,
     onPlayer: (Player?) -> Unit,
     onVideoSurface: (View?) -> Unit,
     onSettings: () -> Unit,
+    onHistorySelect: (Uri) -> Unit,
     onPipError: () -> Unit,
     onViewed: (Uri) -> Unit,
-    subtitles: Map<Uri, List<MediaItem.SubtitleConfiguration>>,
     onError: (String) -> Unit,
 ) {
+    val normalizedRequest = remember(request) { request.normalized() } ?: return
+    val playlist = remember(normalizedRequest) { normalizedRequest.items.map { it.toLocalVideo() } }
+    val current = playlist.firstOrNull { it.uri.toString() == normalizedRequest.selectedContentUri } ?: return
+    var discoveredSubtitles by remember(normalizedRequest.items) {
+        mutableStateOf<Map<Uri, List<PlayerSubtitleContent>>>(emptyMap())
+    }
+    LaunchedEffect(context, normalizedRequest.items) {
+        discoveredSubtitles = withContext(Dispatchers.IO) {
+            normalizedRequest.items.associate { item ->
+                val uri = Uri.parse(item.contentUri).normalizeScheme()
+                uri to runCatching {
+                    LocalSubtitleResolver.resolve(context, uri).map { subtitle ->
+                        PlayerSubtitleContent(
+                            contentUri = subtitle.uri.toString(),
+                            mimeType = subtitle.mimeType,
+                            language = subtitle.language,
+                            label = subtitle.displayName,
+                            isDefault = subtitle.isDefault,
+                            videoContentUri = uri.toString(),
+                        )
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+    val subtitleConfigurations = remember(normalizedRequest, discoveredSubtitles) {
+        (normalizedRequest.subtitles + discoveredSubtitles.values.flatten())
+            .groupBy { it.videoContentUri }
+            .mapNotNull { (owner, tracks) ->
+                owner?.let(Uri::parse)?.let { uri ->
+                    uri to tracks.distinctBy { it.contentUri }.mapNotNull { it.toMedia3Configuration() }
+                }
+            }.toMap()
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pip = LocalVideoPip.current
+    val localPlayerExtractors = LocalPlayerExtractors.current
     val inPip = pip?.inPip == true
-    ApplyLocalVideoWindow(fullscreen, inPip, options.rotationMode)
+    ApplyLocalVideoWindow(fullscreen, inPip, options.rotationMode, options.immersiveMode)
     DisposableEffect(pip, fullscreen) {
         pip?.setFullscreenMode(fullscreen)
         onDispose { pip?.setFullscreenMode(false) }
@@ -414,7 +182,7 @@ private fun LocalVideoPlayer(
     val errorCallback = rememberUpdatedState(onError)
     val playingItemCallback = rememberUpdatedState(onPlayingItem)
     val allowedUrls = remember(context) { AtomicReference<Set<Uri>>(emptySet()) }
-    val player = remember(context) {
+    val player = remember(context, localPlayerExtractors) {
         val localSources = localMediaDataSources(context)
         val restrictedSources = DataSource.Factory {
             val source = localSources.createDataSource()
@@ -426,7 +194,7 @@ private fun LocalVideoPlayer(
             }
         }
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(restrictedSources))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(restrictedSources, localPlayerExtractors.create(context)))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build().apply {
@@ -451,7 +219,9 @@ private fun LocalVideoPlayer(
             })
         }
     }
-    val playlistAllowlist = remember(playlist, subtitles) { localVideoAllowlist(playlist, subtitles, null) }
+    val playlistAllowlist = remember(playlist, subtitleConfigurations) {
+        localVideoAllowlist(playlist, subtitleConfigurations, null)
+    }
     SideEffect {
         val nextAllowed = playlistAllowlist + localVideoAllowlist(emptyList(), emptyMap(), player.currentMediaItem)
         if (allowedUrls.get() != nextAllowed) allowedUrls.set(nextAllowed)
@@ -459,15 +229,16 @@ private fun LocalVideoPlayer(
     BindLocalVideoSession(player, showNotification = options.mediaNotification)
     var position by remember(player) { mutableLongStateOf(0L) }
     var duration by remember(player) { mutableLongStateOf(0L) }
+    var bufferedPosition by remember(player) { mutableLongStateOf(0L) }
     val progress = remember(context) { VideoPlayerPreferences(context) }
     val lastRequestedUri = remember(player) { mutableStateOf(current.uri.toString()) }
-    LaunchedEffect(player, current.uri, playlist, subtitles) {
+    LaunchedEffect(player, current.uri, playlist, subtitleConfigurations) {
         val localPlaylist = playlist.filter { LocalVideoCatalog.isLocalReadableUri(it.uri) }
         val mediaItems = localPlaylist.map { video ->
             MediaItem.Builder().setUri(video.uri)
                 .setMimeType(video.mimeType?.substringBefore(';')?.takeIf { it.startsWith("video/") })
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(video.displayName).build())
-                .setSubtitleConfigurations(subtitles[video.uri].orEmpty()
+                .setSubtitleConfigurations(subtitleConfigurations[video.uri].orEmpty()
                     .filter { LocalVideoCatalog.isLocalReadableUri(it.uri) })
                 .build()
         }
@@ -475,6 +246,12 @@ private fun LocalVideoPlayer(
         val selectionChanged = lastRequestedUri.value != selectedUri
         val initial = player.mediaItemCount == 0
         val activeItem = player.currentMediaItem
+        val existingUris = (0 until player.mediaItemCount).mapNotNull { index ->
+            player.getMediaItemAt(index).localConfiguration?.uri
+                ?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.toString()
+        }
+        val requestedUris = localPlaylist.map { it.uri.toString() }
+        val queueUpdate = videoQueueUpdate(existingUris, requestedUris)
         val snapshot = VideoPlaybackSnapshot(
             mediaUri = activeItem?.localConfiguration?.uri
                 ?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.toString(),
@@ -490,10 +267,31 @@ private fun LocalVideoPlayer(
             initial = initial,
             initialPositionMs = resumeAt,
         )
-        if (replacement != null) {
-            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitles, activeItem))
+        if (initial && replacement != null) {
+            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
             player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
             player.prepare()
+            player.playWhenReady = replacement.playWhenReady
+        } else if (queueUpdate == VideoQueueUpdate.ADD) {
+            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
+            var liveUris = existingUris.toMutableList()
+            requestedUris.forEachIndexed { index, uri ->
+                if (liveUris.getOrNull(index) == uri) return@forEachIndexed
+                val item = mediaItems.getOrNull(index) ?: return@forEachIndexed
+                player.addMediaItem(index, item)
+                liveUris.add(index, uri)
+            }
+            if (selectionChanged && replacement != null) {
+                player.seekTo(replacement.mediaItemIndex, replacement.positionMs)
+                player.playWhenReady = replacement.playWhenReady
+            }
+        } else if (queueUpdate == VideoQueueUpdate.REPLACE && replacement != null) {
+            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
+            player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
+            player.prepare()
+            player.playWhenReady = replacement.playWhenReady
+        } else if (selectionChanged && replacement != null) {
+            player.seekTo(replacement.mediaItemIndex, replacement.positionMs)
             player.playWhenReady = replacement.playWhenReady
         }
         lastRequestedUri.value = selectedUri
@@ -506,6 +304,7 @@ private fun LocalVideoPlayer(
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0L } ?: 0L
+            bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
             val activeUri = player.currentMediaItem?.localConfiguration?.uri
             if (lastActiveUri != activeUri) {
                 lastActiveUri = activeUri
@@ -591,7 +390,7 @@ private fun LocalVideoPlayer(
         if (total > 0 && played >= total - 5_000) progress.clearPosition(videoUri)
         else if (played > 0) progress.savePosition(videoUri, played)
     }
-    LaunchedEffect(player, pip, options.autoPip) { pip?.bind(player, autoEnter = options.autoPip) }
+    LaunchedEffect(player, pip, options.pipEnabled && options.autoPip) { pip?.bind(player, autoEnter = options.pipEnabled && options.autoPip) }
     DisposableEffect(player, lifecycle, pip) {
         onPlayer(player)
         onPlayingItem(player.currentMediaItem)
@@ -612,15 +411,24 @@ private fun LocalVideoPlayer(
             player.release()
         }
     }
-    val markerStore = remember(context) { VideoBookmarkStore(context) }
-    val ranges = remember(markerStore, playingUri, markerVersion) {
-        playingUri?.let { uri ->
-            VideoMarkerKind.entries.mapNotNull { kind -> markerStore.range(uri, kind)?.let { kind to it } }
-        }.orEmpty()
-    }
-    val skip = ranges.firstOrNull { (_, segment) -> position in segment && (duration <= 0L || segment.endMs <= duration) }
-    var showControls by remember(player) { mutableStateOf(false) }
+    var showControls by remember(player) { mutableStateOf(true) }
+    var moreVisible by remember(player) { mutableStateOf(false) }
+    var controlInteractionVersion by remember(player) { mutableIntStateOf(0) }
+    var optionsPanelResetSignal by remember(player) { mutableIntStateOf(0) }
+    var queueDialogSignal by remember(player) { mutableIntStateOf(0) }
+    var markersDialogSignal by remember(player) { mutableIntStateOf(0) }
+    var informationDialogSignal by remember(player) { mutableIntStateOf(0) }
     var feedback by remember(player) { mutableStateOf<String?>(null) }
+    fun touchControls() {
+        showControls = true
+        controlInteractionVersion++
+    }
+    LaunchedEffect(controlInteractionVersion, showControls, gestures.locked, inPip, options.controlsSeconds) {
+        if (!showControls || gestures.locked || inPip || options.controlsSeconds <= 0) return@LaunchedEffect
+        delay(options.controlsSeconds * 1_000L)
+        showControls = false
+        moreVisible = false
+    }
     LaunchedEffect(feedback) {
         if (feedback != null) {
             delay(1_100L)
@@ -671,7 +479,57 @@ private fun LocalVideoPlayer(
         onApplySpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = "${value}×" },
         onRestoreSpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = null },
         onFeedback = { value -> feedback = value },
-        onTap = {},
+        onTap = {
+            if (gestures.locked) {
+                showControls = true
+            } else {
+                showControls = !showControls
+                if (!showControls) moreVisible = false
+            }
+            controlInteractionVersion++
+        },
+    )
+    val localView = LocalView.current
+    val safeInsets = ViewCompat.getRootWindowInsets(localView)?.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+    )
+    val selectedVideoSize = player.videoSize
+    val resolution = selectedVideoSize.takeIf { it.width > 0 && it.height > 0 }
+        ?.let { "${it.width}×${it.height}" }
+    val episodeLabel = current.episode?.let { "Episódio ${formatEpisode(it)}" } ?: "Episódio"
+    val selectedTrackState = ReiVexNativePlayerUiState(
+        title = player.currentMediaItem?.mediaMetadata?.title?.toString()?.ifBlank { null } ?: current.displayName,
+        episodeLabel = listOfNotNull(episodeLabel, resolution).joinToString(" • "),
+        technicalLine = playerTechnicalLine(player),
+        positionMs = position,
+        durationMs = duration,
+        bufferedPositionMs = bufferedPosition,
+        isPlaying = player.isPlaying,
+        isBuffering = player.playbackState == Player.STATE_BUFFERING,
+        hasRenderedFirstFrame = player.playbackState != Player.STATE_IDLE && selectedVideoSize.width > 0,
+        ended = player.playbackState == Player.STATE_ENDED,
+        errorVisible = playbackError != null,
+        controlsVisible = showControls,
+        locked = gestures.locked,
+        canNext = player.hasNextMediaItem(),
+        canPrevious = player.hasPreviousMediaItem(),
+        aspectLabel = allowedResize.firstOrNull { it.first == options.resizeMode }?.second ?: "Ajustar",
+        sleepTimerLabel = if (sleepDeadline > SystemClock.elapsedRealtime()) {
+            PlayerTimeFormatter.format(sleepDeadline - SystemClock.elapsedRealtime())
+        } else "Desativado",
+        playbackSpeed = player.playbackParameters.speed,
+        audioTrackLabel = selectedPlayerTrackLabel(player, C.TRACK_TYPE_AUDIO),
+        subtitleTrackLabel = selectedPlayerTrackLabel(player, C.TRACK_TYPE_TEXT),
+        audioTrackSelectionEnabled = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported },
+        subtitleTrackSelectionEnabled = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSupported },
+        autoplayNext = options.autoplay,
+        horizontalSeekEnabled = gestures.horizontalSeekEnabled,
+        volumeGesturesEnabled = gestures.volumeEnabled,
+        brightnessGesturesEnabled = gestures.brightnessEnabled,
+        doubleTapEnabled = gestures.doubleTapEnabled,
+        longPressEnabled = gestures.longPressEnabled,
+        safeTopPx = safeInsets?.top ?: 0,
+        safeBottomPx = safeInsets?.bottom ?: 0,
     )
     Box(
         modifier = if (fullscreen || inPip) Modifier.fillMaxSize()
@@ -680,26 +538,20 @@ private fun LocalVideoPlayer(
         AndroidView(
             modifier = Modifier.matchParentSize(),
             factory = { viewContext ->
-                VideoGesturePlayerView(viewContext, player = { currentPlayer.value }, settings = { currentGestures.value },
-                    callbacks = gestureCallbacks).apply {
+                (LayoutInflater.from(viewContext).inflate(R.layout.native_player_view, null, false) as VideoGesturePlayerView).apply {
+                    updateGestureBindings({ currentPlayer.value }, { currentGestures.value }, gestureCallbacks)
                     this.player = player
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    setShowSubtitleButton(true)
-                    setShowNextButton(playlist.size > 1)
-                    setShowPreviousButton(playlist.size > 1)
-                    setFullscreenButtonClickListener { onFullscreenChange(it) }
-                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                        showControls = visibility == android.view.View.VISIBLE
-                    })
+                    useController = false
                 }
             },
             update = { view ->
+                view.updateGestureBindings({ currentPlayer.value }, { currentGestures.value }, gestureCallbacks)
                 view.player = player
                 pip?.setSourceView(view)
                 onVideoSurface(view.videoSurfaceView)
-                view.useController = !inPip && !gestures.locked
+                view.useController = false
                 view.resizeMode = options.resizeMode
-                view.controllerShowTimeoutMs = options.controlsSeconds * 1_000
                 view.keepScreenOn = options.keepScreenOn
                 view.subtitleView?.apply {
                     setUserDefaultStyle()
@@ -708,35 +560,137 @@ private fun LocalVideoPlayer(
                     setApplyEmbeddedStyles(options.embeddedStyle)
                     setApplyEmbeddedFontSizes(options.embeddedStyle)
                 }
-                view.setFullscreenButtonState(fullscreen)
             },
             onRelease = { pip?.setSourceView(null); it.player = null; it.keepScreenOn = false },
         )
-        if (!inPip && (showControls || gestures.locked)) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), shape = MaterialTheme.shapes.large) {
-            Row {
-                IconButton(onClick = onLock) {
-                    Icon(if (gestures.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                        if (gestures.locked) "Desbloquear controles" else "Bloquear controles")
+        if (!inPip) {
+            ReiVexNativePlayerControls(
+                state = selectedTrackState,
+                onBack = { onExitPlayer(); touchControls() },
+                onPlayPause = {
+                    if (player.isPlaying) player.pause() else player.play()
+                    touchControls()
+                },
+                onSeekRelative = { delta ->
+                    val target = (player.currentPosition + delta).coerceIn(0L, player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE)
+                    player.seekTo(target)
+                    feedback = formatPlayerTime(target)
+                    touchControls()
+                },
+                onSeekTo = { target ->
+                    if (player.duration > 0L) player.seekTo(target.coerceIn(0L, player.duration))
+                    touchControls()
+                },
+                onToggleLock = { onLock(); touchControls() },
+                onResize = { moreVisible = false; queueDialogSignal++; touchControls() },
+                onSource = {
+                    moreVisible = !moreVisible
+                    if (moreVisible) optionsPanelResetSignal++
+                    touchControls()
+                },
+                onNext = {
+                    if (player.hasNextMediaItem()) {
+                        player.seekTo(player.nextMediaItemIndex, 0L)
+                        player.play()
+                    }
+                    touchControls()
+                },
+            )
+            if (moreVisible && !gestures.locked) {
+                BoxWithConstraints(Modifier.matchParentSize()) {
+                    val panelWidth = minOf(410.dp, (maxWidth - 24.dp).coerceAtLeast(240.dp))
+                    val panelHeight = minOf(380.dp, (maxHeight - 72.dp).coerceAtLeast(220.dp))
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(top = 56.dp, end = 8.dp)
+                            .width(panelWidth).heightIn(max = panelHeight),
+                    ) {
+                        ReiVexNativePlayerOptionsPanel(
+                            state = selectedTrackState,
+                            showPictureInPicture = options.pipEnabled && pip?.supported == true,
+                            resetSignal = optionsPanelResetSignal,
+                            onPrevious = {
+                                if (player.hasPreviousMediaItem()) {
+                                    player.seekTo(player.previousMediaItemIndex, 0L)
+                                    player.play()
+                                }
+                                touchControls()
+                            },
+                            onNext = {
+                                if (player.hasNextMediaItem()) {
+                                    player.seekTo(player.nextMediaItemIndex, 0L)
+                                    player.play()
+                                }
+                                touchControls()
+                            },
+                            onPlaybackSpeed = {
+                                showPlayerSpeedSelection(context, player.playbackParameters.speed) { speed ->
+                                    player.setPlaybackSpeed(speed)
+                                    onOptionsChanged(options.copy(speed = speed))
+                                    feedback = String.format(Locale.US, "%.2fx", speed)
+                                    touchControls()
+                                }
+                            },
+                            onSleepTimer = {
+                                showPlayerSleepTimerSelection(context) { minutes ->
+                                    onSleepMinutes(minutes)
+                                    touchControls()
+                                }
+                            },
+                            onRestart = {
+                                player.seekTo(0L)
+                                progress.clearPosition(current.uri)
+                                feedback = "00:00"
+                                touchControls()
+                            },
+                            onHistory = {
+                                moreVisible = false
+                                showPlayerHistory(context, historyItems) { onHistorySelect(it) }
+                            },
+                            onMarkers = { markersDialogSignal++; moreVisible = false; touchControls() },
+                            onAutoplayChanged = { enabled ->
+                                onOptionsChanged(options.copy(autoplay = enabled))
+                                touchControls()
+                            },
+                            onGesturesChanged = { enabled ->
+                                onGesturesChanged(gestures.copy(horizontalSeekEnabled = enabled))
+                                touchControls()
+                            },
+                            onVolumeGestureChanged = { enabled ->
+                                onGesturesChanged(gestures.copy(volumeEnabled = enabled))
+                                touchControls()
+                            },
+                            onBrightnessGestureChanged = { enabled ->
+                                onGesturesChanged(gestures.copy(brightnessEnabled = enabled))
+                                touchControls()
+                            },
+                            onDoubleTapChanged = { enabled ->
+                                onGesturesChanged(gestures.copy(doubleTapEnabled = enabled))
+                                touchControls()
+                            },
+                            onLongPressChanged = { enabled ->
+                                onGesturesChanged(gestures.copy(longPressEnabled = enabled))
+                                touchControls()
+                            },
+                            onPictureInPicture = {
+                                moreVisible = false
+                                if (pip?.enter() != true) onPipError()
+                            },
+                            onInformation = { informationDialogSignal++; moreVisible = false; touchControls() },
+                        )
+                    }
                 }
-                if (fullscreen && !gestures.locked && pip?.supported == true) IconButton(onClick = { if (!pip.enter()) onPipError() }) {
-                    Icon(Icons.Filled.PictureInPictureAlt, "Abrir miniplayer")
-                }
-                if (fullscreen && !gestures.locked) IconButton(onClick = onSettings) {
-                    Icon(Icons.Filled.Settings, "Configurações do player")
-                }
-            }
-        }
-        if (!inPip && !gestures.locked && skip != null && player.isCurrentMediaItemSeekable) {
-            Surface(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (showControls) 72.dp else 12.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), shape = MaterialTheme.shapes.large) {
-                TextButton(onClick = { player.seekTo(skip.second.endMs) }) { Text(skip.first.skipLabel) }
             }
         }
         if (!inPip) (if (fullscreen) playbackError ?: feedback else feedback)?.let { message -> Surface(
             Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
             shape = MaterialTheme.shapes.large,
         ) { Text(message, Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) } }
+    }
+    VideoEpisodeQueueAction(player, playlist, onSelect = { touchControls() },
+        openSignal = queueDialogSignal, showButton = false)
+    playingUri?.let { uri ->
+        VideoMarkersAction(player, uri, onChanged = {}, openSignal = markersDialogSignal, showButton = false)
+        VideoPlaybackInfoAction(player, openSignal = informationDialogSignal, showButton = false)
     }
     if (fullscreen || inPip) return
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {

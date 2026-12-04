@@ -147,6 +147,10 @@ internal fun VideoPlayerOptionsDialog(
                             }
                             OptionChoices("Orientação em tela cheia", options.rotationMode, allowedRotations.map { it.first },
                                 { value -> allowedRotations.first { it.first == value }.second }) { onChange(options.copy(rotationMode = it)) }
+                            OptionChoices("Modo imersivo", options.immersiveMode, allowedImmersive.map { it.first },
+                                { mode -> allowedImmersive.first { it.first == mode }.second }) { onChange(options.copy(immersiveMode = it)) }
+                            OptionToggle("Bloqueio dos controles ao abrir", options.lockOnOpen) { onChange(options.copy(lockOnOpen = it)) }
+                            OptionToggle("Picture-in-Picture", options.pipEnabled) { onChange(options.copy(pipEnabled = it)) }
                             OptionToggle("Manter a tela ligada", options.keepScreenOn) { onChange(options.copy(keepScreenOn = it)) }
                             extraDisplayOptions()
                         }
@@ -306,10 +310,17 @@ internal fun formatPlayerTime(milliseconds: Long): String {
 }
 
 @Composable
-internal fun VideoEpisodeQueueAction(player: Player, queue: List<LocalVideo>, onSelect: () -> Unit) {
+internal fun VideoEpisodeQueueAction(
+    player: Player,
+    queue: List<LocalVideo>,
+    onSelect: () -> Unit,
+    openSignal: Int = 0,
+    showButton: Boolean = true,
+) {
     if (queue.size < 2) return
     var open by remember(player, queue) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) { Text("Fila de episódios") }
+    LaunchedEffect(openSignal) { if (openSignal > 0) open = true }
+    if (showButton) TextButton(onClick = { open = true }) { Text("Fila de episódios") }
     if (open) {
         var index by remember(player) { mutableIntStateOf(player.currentMediaItemIndex) }
         DisposableEffect(player) {
@@ -346,9 +357,10 @@ internal fun VideoEpisodeQueueAction(player: Player, queue: List<LocalVideo>, on
 }
 
 @Composable
-internal fun VideoPlaybackInfoAction(player: Player) {
+internal fun VideoPlaybackInfoAction(player: Player, openSignal: Int = 0, showButton: Boolean = true) {
     var open by remember(player) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) { Text("Informações técnicas") }
+    LaunchedEffect(openSignal) { if (openSignal > 0) open = true }
+    if (showButton) TextButton(onClick = { open = true }) { Text("Informações técnicas") }
     if (!open) return
     var tracks by remember(player) { mutableStateOf(player.currentTracks) }
     DisposableEffect(player) {
