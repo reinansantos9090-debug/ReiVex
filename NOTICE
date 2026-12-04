@@ -38,3 +38,11 @@ BitTorrent downloads:
   License texts are packaged under assets/licenses in the Android builds.
   Pinned corresponding source and bundled native component licenses:
   android/app/src/main/assets/licenses/TORRENT-SOURCES.txt
+
+Local ZIP container preview:
+- Apache Commons Compress 1.28.0 and its Java dependencies Apache Commons
+  Codec 1.19.0, Apache Commons IO 2.20.0 and Apache Commons Lang 3.18.0.
+  Copyright The Apache Software Foundation; Apache License 2.0.
+  Official sources: https://commons.apache.org/
+  Upstream LICENSE and NOTICE files from the published Maven artifacts
+  are packaged under assets/licenses/apache-commons/ without modifications.
