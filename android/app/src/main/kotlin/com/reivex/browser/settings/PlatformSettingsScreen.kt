@@ -197,7 +197,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(8.dp))
                         SettingsGroup.entries.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) { failure = null; group = item }
                         }
@@ -376,7 +376,6 @@ private fun SmartSwitch(title: String, description: String, checked: Boolean, en
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
     )
-    HorizontalDivider()
 }
 
 @Composable

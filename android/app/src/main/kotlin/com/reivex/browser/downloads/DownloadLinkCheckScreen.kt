@@ -15,7 +15,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,8 +88,11 @@ internal fun DownloadLinkCheckScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().imePadding()) {
         VexScreenHeader("Checar link", "Resposta do servidor, tamanho e retomada", onBack = ::goBack)
         if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text("Confira um endereço de download de cada vez. O ReiVex consulta apenas os cabeçalhos e não adiciona nada à fila.",
                 style = MaterialTheme.typography.bodyLarge)
             OutlinedTextField(
@@ -129,33 +131,30 @@ internal fun DownloadLinkCheckScreen(onBack: () -> Unit) {
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge) }
             result?.let { value ->
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        VexSectionLabel("Resultado", "Validade apenas para estas respostas do servidor.")
-                        LinkCheckDetail("Resposta inicial", "HEAD · HTTP ${value.headStatus}")
-                        value.rangeStatus?.let { LinkCheckDetail("Teste de intervalo", "GET Range · HTTP $it") }
-                        val size = value.sizeBytes?.let { bytes -> Formatter.formatFileSize(context, bytes) }
-                            ?: "O servidor não informou um tamanho verificável."
-                        LinkCheckDetail("Tamanho informado", size)
-                        LinkCheckDetail("Retomada", value.range.description)
-                        value.rangeFailure?.let {
-                            Text(it.description, style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error)
-                        }
-                        val explanation = when {
-                            value.headStatus in setOf(301, 302, 303, 307, 308) ||
-                                value.rangeStatus in setOf(301, 302, 303, 307, 308) ->
-                                "O servidor indicou outro endereço. Nenhum redirecionamento foi seguido."
-                            value.headStatus == 401 || value.headStatus == 403 ||
-                                value.rangeStatus == 401 || value.rangeStatus == 403 ->
-                                "O servidor recusou o acesso. A checagem não usa cookies nem a sessão do navegador."
-                            value.headStatus == 429 || value.rangeStatus == 429 ->
-                                "O servidor limitou as solicitações. Nenhuma nova tentativa automática foi feita."
-                            else -> null
-                        }
-                        explanation?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    VexSectionLabel("Resultado", "Validade apenas para estas respostas do servidor.")
+                    LinkCheckDetail("Resposta inicial", "HEAD · HTTP ${value.headStatus}")
+                    value.rangeStatus?.let { LinkCheckDetail("Teste de intervalo", "GET Range · HTTP $it") }
+                    val size = value.sizeBytes?.let { bytes -> Formatter.formatFileSize(context, bytes) }
+                        ?: "O servidor não informou um tamanho verificável."
+                    LinkCheckDetail("Tamanho informado", size)
+                    LinkCheckDetail("Retomada", value.range.description)
+                    value.rangeFailure?.let {
+                        Text(it.description, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error)
                     }
+                    val explanation = when {
+                        value.headStatus in setOf(301, 302, 303, 307, 308) ||
+                            value.rangeStatus in setOf(301, 302, 303, 307, 308) ->
+                            "O servidor indicou outro endereço. Nenhum redirecionamento foi seguido."
+                        value.headStatus == 401 || value.headStatus == 403 ||
+                            value.rangeStatus == 401 || value.rangeStatus == 403 ->
+                            "O servidor recusou o acesso. A checagem não usa cookies nem a sessão do navegador."
+                        value.headStatus == 429 || value.rangeStatus == 429 ->
+                            "O servidor limitou as solicitações. Nenhuma nova tentativa automática foi feita."
+                        else -> null
+                    }
+                    explanation?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             Text("O teste não usa cookies nem segue redirecionamentos. Um intervalo aceito não garante que o arquivo permanecerá igual ou que ainda estará disponível na próxima tentativa.",

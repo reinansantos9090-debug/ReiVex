@@ -1,8 +1,9 @@
 package com.reivex.browser.feeds
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -16,7 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.ui.components.VexToggle
 
 /** Dedicated settings destination for user-added RSS/Atom sources and the review-only item inbox. */
 @Composable
@@ -32,6 +37,7 @@ fun FeedsScreen(
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(false) }
     var addDialog by remember { mutableStateOf(false) }
     var filterSource by remember { mutableStateOf<FeedSource?>(null) }
     var periodic by remember { mutableStateOf(repository.periodicSyncEnabled()) }
@@ -41,88 +47,101 @@ fun FeedsScreen(
         loaded = true
     }
     fun runTask(block: suspend () -> Unit) {
+        if (busy) return
         scope.launch {
             busy = true
             message = null
-            try { block() } catch (error: Exception) { message = error.message ?: "Não foi possível atualizar os feeds." }
+            messageIsError = false
+            try { block() } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                message = error.message ?: "Não foi possível atualizar os feeds."
+                messageIsError = true
+            }
             finally { busy = false }
         }
     }
 
+    BackHandler(enabled = busy) { /* Keep the current screen while a repository update is finishing. */ }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("Voltar") }
-            Text("Feeds RSS / Atom", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        VexScreenHeader("Feeds RSS / Atom", "Fontes escolhidas por você e itens para revisar", onBack = if (busy) null else onBack) {
             IconButton(enabled = sources.isNotEmpty() && !busy, onClick = { runTask { repository.syncAll(); message = "Feeds consultados." } }) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Atualizar feeds")
             }
-            IconButton(onClick = { addDialog = true }) { Icon(Icons.Outlined.Add, contentDescription = "Adicionar feed") }
+            IconButton(enabled = !busy, onClick = { addDialog = true }) { Icon(Icons.Outlined.Add, contentDescription = "Adicionar feed") }
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Adicione apenas fontes escolhidas por você. Itens novos aparecem para revisão; nenhum arquivo é baixado automaticamente.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (message != null) Text(message!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Atualização periódica", style = MaterialTheme.typography.titleSmall)
-                    Text("Verifica fontes a cada 6 horas quando há rede. Não inicia downloads.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = periodic, onCheckedChange = { enabled ->
-                    periodic = enabled
-                    runTask { repository.setPeriodicSync(enabled) }
-                })
-            }
-            HorizontalDivider()
-            Text("Fontes (${sources.size})", style = MaterialTheme.typography.titleMedium)
-            if (sources.isEmpty()) Text("Nenhuma fonte adicionada. Use + para informar o endereço RSS ou Atom.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            sources.forEach { source ->
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(source.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(source.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(checked = source.enabled, onCheckedChange = { enabled -> runTask { repository.setSourceEnabled(source.id, enabled) } })
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!loaded || busy) item(key = "progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            item(key = "intro") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Adicione apenas fontes escolhidas por você. Itens novos aparecem para revisão; nenhum arquivo é baixado automaticamente.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (message != null) Text(message!!, color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Atualização periódica", style = MaterialTheme.typography.titleMedium)
+                            Text("Verifica fontes a cada 6 horas quando há rede. Não inicia downloads.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = !busy, onClick = { runTask { val found = repository.sync(source.id); message = "$found item(ns) novo(s) para revisar." } }) {
-                                Icon(Icons.Outlined.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Atualizar")
-                            }
-                            OutlinedButton(onClick = { filterSource = source }) {
-                                Icon(Icons.Outlined.FilterList, null); Spacer(Modifier.width(6.dp)); Text("Filtros")
-                            }
-                            IconButton(onClick = { runTask { repository.removeSource(source.id) } }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remover fonte")
-                            }
+                        VexToggle(checked = periodic, enabled = !busy, onCheckedChange = { enabled ->
+                            periodic = enabled
+                            runTask { repository.setPeriodicSync(enabled) }
+                        })
+                    }
+                }
+            }
+            item(key = "sources-heading") { VexSectionLabel("Fontes (${sources.size})") }
+            if (sources.isEmpty()) item(key = "sources-empty") {
+                Text("Nenhuma fonte adicionada. Use + para informar o endereço RSS ou Atom.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(sources, key = { "source:${it.id}" }) { source ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(source.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(source.url, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        VexToggle(enabled = !busy, checked = source.enabled, onCheckedChange = { enabled -> runTask { repository.setSourceEnabled(source.id, enabled) } })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = !busy, onClick = { runTask { val found = repository.sync(source.id); message = "$found item(ns) novo(s) para revisar." } }) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Atualizar")
+                        }
+                        TextButton(enabled = !busy, onClick = { filterSource = source }) {
+                            Icon(Icons.Outlined.FilterList, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Filtros")
+                        }
+                        TextButton(enabled = !busy, onClick = { runTask { repository.removeSource(source.id) } }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null); Text("Remover")
                         }
                     }
                 }
             }
 
-            HorizontalDivider()
-            Text("Caixa de revisão (${inbox.count { !it.reviewed }})", style = MaterialTheme.typography.titleMedium)
-            if (inbox.isEmpty()) Text("Ainda não há itens. Atualize uma fonte para consultar as publicações.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            inbox.forEach { entry ->
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(entry.title, style = MaterialTheme.typography.titleSmall)
-                        Text(entry.sourceTitle + (entry.publishedAt?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (entry.summary.isNotBlank()) Text(entry.summary, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        val enclosure = entry.enclosureUrl
-                        if (enclosure != null) {
-                            OutlinedButton(onClick = { onQueueDownload(entry.title, enclosure, entry.enclosureMime) }) {
-                                Icon(Icons.Outlined.Download, null); Spacer(Modifier.width(6.dp)); Text("Revisar e enviar ao gerenciador")
-                            }
-                        } else Text("Sem anexo de download reconhecido.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { runTask { repository.markReviewed(entry.id, !entry.reviewed) } }) {
-                            Text(if (entry.reviewed) "Marcar como não revisado" else "Marcar como revisado")
+            item(key = "inbox-heading") { VexSectionLabel("Caixa de revisão", "${inbox.count { !it.reviewed }} itens aguardam revisão") }
+            if (inbox.isEmpty()) item(key = "inbox-empty") {
+                Text("Ainda não há itens. Atualize uma fonte para consultar as publicações.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(inbox, key = { "entry:${it.id}" }) { entry ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                    Text(entry.sourceTitle + (entry.publishedAt?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (entry.summary.isNotBlank()) Text(entry.summary, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    val enclosure = entry.enclosureUrl
+                    if (enclosure != null) {
+                        TextButton(enabled = !busy, onClick = { onQueueDownload(entry.title, enclosure, entry.enclosureMime) }) {
+                            Icon(Icons.Outlined.Download, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Revisar e enviar ao gerenciador")
                         }
+                    } else Text("Sem anexo de download reconhecido.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(enabled = !busy, onClick = { runTask { repository.markReviewed(entry.id, !entry.reviewed) } }) {
+                        Text(if (entry.reviewed) "Marcar como não revisado" else "Marcar como revisado")
                     }
                 }
             }
-            if (inbox.isNotEmpty()) TextButton(onClick = { runTask { repository.clearInbox() } }) { Text("Limpar caixa de revisão") }
+            if (inbox.isNotEmpty()) item(key = "clear-inbox") {
+                TextButton(enabled = !busy, onClick = { runTask { repository.clearInbox() } }) { Text("Limpar caixa de revisão") }
+            }
         }
     }
 
@@ -135,7 +154,6 @@ fun FeedsScreen(
             runTask { repository.saveRules(source.id, rules); filterSource = null }
         })
     }
-    if (busy) AlertDialog(onDismissRequest = {}, title = { Text("Aguarde") }, text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
 }
 
 @Composable

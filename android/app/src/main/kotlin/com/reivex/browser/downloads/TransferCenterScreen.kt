@@ -20,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -29,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -255,23 +252,21 @@ internal fun TransferCenterScreen(
         }
         workspaceSelector?.invoke(!busy)
         if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (loadFailed) item("load-error") {
                 VexEmptyState("Não foi possível atualizar a fila",
                     if (loaded) "Os dados exibidos são da última leitura bem-sucedida." else "Tente consultar o armazenamento local novamente.",
                     action = { TextButton(onClick = { loadVersion++ }, enabled = !busy && !loading) { Text("Tentar novamente") } })
             }
             if (notice != null || schedulingFailed) item("notice") {
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(notice.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                        if (schedulingFailed) {
-                            Text("A fila pode ter sido alterada, mas não foi possível solicitar a retomada ao Android.",
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { execute(null) }, enabled = loaded && !busy && !loading) {
-                                Text("Solicitar retomada da fila")
-                            }
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(notice.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                    if (schedulingFailed) {
+                        Text("A fila pode ter sido alterada, mas não foi possível solicitar a retomada ao Android.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { execute(null) }, enabled = loaded && !busy && !loading) {
+                            Text("Solicitar retomada da fila")
                         }
                     }
                 }
@@ -327,18 +322,16 @@ private fun TransferQueueSummary(
     filter: TransferBucket?,
     change: (TransferBucket?) -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            VexSectionLabel("Velocidade total")
-            Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
-                style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = filter == null, onClick = { change(null) },
-                    label = { Text("Todos (${view.entries.size})") })
-                TransferBucket.entries.forEach { bucket ->
-                    FilterChip(selected = filter == bucket, onClick = { change(bucket) },
-                        label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
-                }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        VexSectionLabel("Velocidade total")
+        Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
+            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = filter == null, onClick = { change(null) },
+                label = { Text("Todos (${view.entries.size})") })
+            TransferBucket.entries.forEach { bucket ->
+                FilterChip(selected = filter == bucket, onClick = { change(bucket) },
+                    label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
             }
         }
     }
@@ -377,36 +370,35 @@ private fun TransferQueueCard(
         TransferBucket.ATTENTION -> item.retryGuardUntil()
         TransferBucket.RUNNING -> 0L
     }.takeIf { it > now }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(buildString {
-                append(if (totalLabel != null) "$size de $totalLabel" else "$size recebidos")
-                if (speed != null) append(" · ${Formatter.formatShortFileSize(context, speed)}/s")
-            }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (entry.bucket == TransferBucket.RUNNING) {
-                val percent = downloadPercent(item)
-                if (percent != null) {
-                    LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-                } else LinearProgressIndicator(Modifier.fillMaxWidth())
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelLarge,
+            color = if (entry.bucket == TransferBucket.ATTENTION) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(buildString {
+            append(if (totalLabel != null) "$size de $totalLabel" else "$size recebidos")
+            if (speed != null) append(" · ${Formatter.formatShortFileSize(context, speed)}/s")
+        }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (entry.bucket == TransferBucket.RUNNING) {
+            val percent = downloadPercent(item)
+            if (percent != null) {
+                LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (nextAllowed != null) {
+            val date = remember(context, nextAllowed) {
+                val at = Date(nextAllowed)
+                "${DateFormat.getMediumDateFormat(context).format(at)} às ${DateFormat.getTimeFormat(context).format(at)}"
             }
-            if (nextAllowed != null) {
-                val date = remember(context, nextAllowed) {
-                    val at = Date(nextAllowed)
-                    "${DateFormat.getMediumDateFormat(context).format(at)} às ${DateFormat.getTimeFormat(context).format(at)}"
-                }
-                Text("Não antes de $date", style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (stateDetail != null) Text(stateDetail, style = MaterialTheme.typography.bodyMedium,
+            Text("Não antes de $date", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (actionForState != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = controlsEnabled && !blockedRetry, onClick = { action(actionForState) }) { Text(actionForState.label) }
-            }
+        }
+        if (stateDetail != null) Text(stateDetail, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (actionForState != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = controlsEnabled && !blockedRetry, onClick = { action(actionForState) }) { Text(actionForState.label) }
         }
     }
 }

@@ -71,7 +71,10 @@ internal fun BrowserLibraryScreen(
                 subtitle = if (history) "Páginas abertas no navegador normal." else "Suas páginas salvas e pastas.",
                 onBack = onBack,
             ) {
-                if (history && entries.isNotEmpty()) TextButton(onClick = { lastDayOnly = false; clear = true }) {
+                if (history && entries.isNotEmpty()) TextButton(
+                    onClick = { lastDayOnly = false; clear = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                ) {
                     Text("Limpar")
                 }
             }
@@ -79,15 +82,27 @@ internal fun BrowserLibraryScreen(
                 value = query, onValueChange = { query = it }, singleLine = true,
                 label = { Text(if (history) "Pesquisar no histórico" else "Pesquisar favoritos") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    cursorColor = MaterialTheme.colorScheme.onSurface,
+                ),
             )
             if (!history && favoriteStore != null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
-                        TextButton(onClick = { chooseFilter = true }) {
+                        TextButton(
+                            onClick = { chooseFilter = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        ) {
                             Text(folderNames[folderFilter] ?: if (folderFilter == "") "Sem pasta" else "Todos", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    TextButton(onClick = { manageFolders = true }) { Text("Gerenciar pastas") }
+                    TextButton(
+                        onClick = { manageFolders = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    ) { Text("Pastas") }
                 }
             }
             if (displayed.isEmpty()) {
@@ -97,7 +112,10 @@ internal fun BrowserLibraryScreen(
                         else "Salve uma página ou escolha outra pasta.",
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-            } else LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            } else LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 items(displayed, key = { it.url }) { link ->
                     var options by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -110,7 +128,7 @@ internal fun BrowserLibraryScreen(
                                 val favicon = rememberBrowserFavicon(link.url, favoriteStore)
                                 if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
                                 else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    tint = MaterialTheme.colorScheme.onSurface)
                                 Spacer(Modifier.width(12.dp))
                             }
                             Column(Modifier.weight(1f)) {
@@ -135,7 +153,6 @@ internal fun BrowserLibraryScreen(
                             }
                         }
                     }
-                    HorizontalDivider()
                 }
             }
         }
@@ -162,11 +179,17 @@ internal fun BrowserLibraryScreen(
         text = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = !lastDayOnly, onClick = { lastDayOnly = false })
+                    RadioButton(
+                        selected = !lastDayOnly, onClick = { lastDayOnly = false },
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                    )
                     Text("Todo o histórico")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = lastDayOnly, onClick = { lastDayOnly = true })
+                    RadioButton(
+                        selected = lastDayOnly, onClick = { lastDayOnly = true },
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                    )
                     Text("Últimas 24 horas")
                 }
                 if (lastDayOnly) Text("Registros sem data são mantidos.")
@@ -176,9 +199,9 @@ internal fun BrowserLibraryScreen(
             TextButton(onClick = {
                 clear = false
                 onClearHistory(if (lastDayOnly) System.currentTimeMillis() - 86_400_000L else null)
-            }) { Text("Limpar") }
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Limpar") }
         },
-        dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancelar") } },
+        dismissButton = { TextButton(onClick = { clear = false }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
     )
     val item = edit
     if (item != null) {
@@ -190,15 +213,35 @@ internal fun BrowserLibraryScreen(
             title = { Text("Editar favorito") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Nome") }, singleLine = true)
-                    OutlinedTextField(url, { url = it; error = false }, label = { Text("Endereço HTTP ou HTTPS") }, singleLine = true, isError = error)
+                    OutlinedTextField(
+                        title, { title = it }, label = { Text("Nome") }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    )
+                    OutlinedTextField(
+                        url, { url = it; error = false }, label = { Text("Endereço HTTP ou HTTPS") },
+                        singleLine = true, isError = error,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    )
                     if (error) Text("Endereço inválido ou já salvo.", color = MaterialTheme.colorScheme.error)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { if (onEdit(item, url, title)) edit = null else error = true }) { Text("Salvar") }
+                TextButton(
+                    onClick = { if (onEdit(item, url, title)) edit = null else error = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                ) { Text("Salvar") }
             },
-            dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
         )
     }
 }

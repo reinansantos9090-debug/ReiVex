@@ -2,26 +2,26 @@ package com.reivex.browser.torrentsearch
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +30,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 
 /**
  * Manual, one-shot search against a Torznab endpoint the user entered. Neither endpoint nor API key is
@@ -59,81 +60,82 @@ fun TorrentSearchScreen(
     val scope = rememberCoroutineScope()
     val searcher = remember { TorznabSearch() }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
-            Text("Pesquisar torrents", style = MaterialTheme.typography.titleLarge)
-        }
-        Text(
-            "Use seu próprio provedor Torznab (por exemplo, Jackett ou Prowlarr). O ReiVex não inclui indexadores padrão.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = endpoint,
-            onValueChange = { endpoint = it.take(2_048) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Endereço da API Torznab") },
-            placeholder = { Text("https://servidor/.../api") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-        )
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it.take(512) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Chave de API (opcional)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-        )
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it.take(TorznabSearch.MAX_QUERY_CHARS) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("O que deseja pesquisar?") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { if (!loading) runSearch(scope, searcher, endpoint, query, apiKey, { loading = it }, { results = it }, { error = it }, { searched = true }) }),
-        )
-        Text(
-            "A pesquisa só é enviada quando você toca em Pesquisar. Endereços e chave ficam apenas nesta tela; use HTTPS para proteger a chave.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-            onClick = { runSearch(scope, searcher, endpoint, query, apiKey, { loading = it }, { results = it }, { error = it }, { searched = true }) },
-            enabled = !loading && endpoint.isNotBlank() && query.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+    Column(Modifier.fillMaxSize().imePadding()) {
+        VexScreenHeader("Pesquisar torrents", "Busca pontual em um provedor configurado por você", onBack = onBack)
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (loading) CircularProgressIndicator(modifier = Modifier.height(18.dp), strokeWidth = 2.dp)
-            else Icon(Icons.Filled.Search, contentDescription = null)
-            Spacer(Modifier.padding(start = 6.dp))
-            Text(if (loading) "Pesquisando…" else "Pesquisar")
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        when {
-            searched && !loading && error == null && results.isEmpty() -> Text("Nenhum resultado seguro com link magnet foi encontrado.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            results.isNotEmpty() -> {
-                Text("Resultados (${results.size})", style = MaterialTheme.typography.titleMedium)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(results, key = { it.magnetUri }) { result ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(result.title, style = MaterialTheme.typography.titleSmall)
-                                Text("Link magnet validado", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = { onReviewMagnet(result.magnetUri) }) { Text("Revisar link") }
-                                }
-                            }
-                        }
+            item(key = "search-form") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Use seu próprio provedor Torznab (por exemplo, Jackett ou Prowlarr). O ReiVex não inclui indexadores padrão.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = endpoint,
+                        onValueChange = { endpoint = it.take(2_048) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Endereço da API Torznab") },
+                        placeholder = { Text("https://servidor/.../api") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    )
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it.take(512) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Chave de API (opcional)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.take(TorznabSearch.MAX_QUERY_CHARS) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("O que deseja pesquisar?") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            if (!loading) runSearch(scope, searcher, endpoint, query, apiKey,
+                                { loading = it }, { results = it }, { error = it }, { searched = true })
+                        }),
+                    )
+                    Text(
+                        "A pesquisa só é enviada quando você toca em Pesquisar. Endereços e chave ficam apenas nesta tela; use HTTPS para proteger a chave.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = { runSearch(scope, searcher, endpoint, query, apiKey,
+                            { loading = it }, { results = it }, { error = it }, { searched = true }) },
+                        enabled = !loading && endpoint.isNotBlank() && query.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (loading) CircularProgressIndicator(modifier = Modifier.height(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Filled.Search, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (loading) "Pesquisando…" else "Pesquisar")
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+            if (searched && !loading && error == null && results.isEmpty()) item(key = "empty") {
+                Text("Nenhum resultado seguro com link magnet foi encontrado.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (results.isNotEmpty()) {
+                item(key = "results-heading") {
+                    VexSectionLabel("Resultados", "${results.size} links magnet validados para revisão")
+                }
+                items(results, key = { it.magnetUri }) { result ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(result.title, style = MaterialTheme.typography.titleMedium)
+                        Text("Link magnet validado", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(enabled = !loading, onClick = { onReviewMagnet(result.magnetUri) }) { Text("Revisar link") }
                     }
                 }
             }

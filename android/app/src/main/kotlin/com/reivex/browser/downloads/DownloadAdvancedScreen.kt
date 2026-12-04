@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,7 +96,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
         SettingsHeader("Configurações avançadas", onBack = onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 AdvancedHeading("Arquivos e filtros")
                 AdvancedRow("Aplicativo padrão para abrir arquivos", remember(revision) { prefs.defaultOpener }?.let { opener ->
@@ -111,7 +112,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||
                         remember(revision) { prefs.enabled(AdvancedDownloadFlag.CONVERT_TS) }
                     ListItem(headlineContent = { Text(it.title) }, supportingContent = { Text(it.detail) },
-                        trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
+                        trailingContent = { SettingsSwitch(checked, onCheckedChange = null, enabled = enabled) },
                         modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { active ->
                             runCatching {
                                 prefs.set(it.flag, active)

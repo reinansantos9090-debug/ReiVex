@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -22,7 +23,7 @@ import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 
 private val ReiVexLightColorScheme = lightColorScheme(
     primary = ReiVexTokens.Colors.lightPrimary,
-    surfaceTint = ReiVexTokens.Colors.lightPrimary,
+    surfaceTint = Color.Transparent,
     onPrimary = ReiVexTokens.Colors.lightOnPrimary,
     primaryContainer = ReiVexTokens.Colors.lightPrimaryContainer,
     onPrimaryContainer = ReiVexTokens.Colors.lightOnPrimaryContainer,
@@ -61,7 +62,7 @@ private val ReiVexLightColorScheme = lightColorScheme(
 
 private val ReiVexDarkColorScheme = darkColorScheme(
     primary = ReiVexTokens.Colors.primary,
-    surfaceTint = ReiVexTokens.Colors.primary,
+    surfaceTint = Color.Transparent,
     onPrimary = ReiVexTokens.Colors.onPrimary,
     primaryContainer = ReiVexTokens.Colors.primaryContainer,
     onPrimaryContainer = ReiVexTokens.Colors.onPrimaryContainer,

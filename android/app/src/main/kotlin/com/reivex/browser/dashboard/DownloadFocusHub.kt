@@ -1,11 +1,7 @@
 package com.reivex.browser.dashboard
 
 import android.text.format.Formatter
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,16 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,15 +23,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.reivex.browser.R
 import com.reivex.browser.downloads.DownloadItem
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.DownloadStore
 import com.reivex.browser.downloads.ReiVexPreferences
 import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -76,7 +62,6 @@ internal fun downloadHubTotals(items: List<DownloadItem>): DownloadHubTotals {
     return DownloadHubTotals(active, queued, needsReview, completed, rate)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadFocusHub(go: (Destination) -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -112,82 +97,48 @@ internal fun DownloadFocusHub(go: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            item("title") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Image(painterResource(R.drawable.ic_reivex_launcher), contentDescription = "ReiVex",
-                        modifier = Modifier.size(44.dp))
-                    Text("Central de downloads", style = MaterialTheme.typography.headlineLarge)
-                    Text("Navegue, reúna links e organize suas transferências.",
-                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { go(Destination.BATCH) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Icon(Destination.BATCH.icon, null, modifier = Modifier.padding(end = 8.dp))
-                            Text("Importar links")
-                        }
-                        OutlinedButton(onClick = { go(Destination.TOOLS) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("Ferramentas")
-                        }
-                    }
-                }
-            }
+            item("title") { VexScreenHeader("Central de downloads") }
             item("queue") {
-                Spacer(Modifier.height(16.dp))
-                VexSectionLabel("Visão geral da fila")
-                val description = when {
-                    failed -> "Não foi possível ler a fila."
+                VexSectionLabel("Transferências", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                val title = when {
+                    failed -> "Não foi possível ler a fila"
                     !ready -> "Lendo a fila…"
                     items.isEmpty() -> "Nenhuma transferência registrada"
-                    else -> "${totals.active} baixando · ${totals.queued} na fila ou em preparação"
+                    else -> "${totals.active} baixando · ${totals.queued} na fila"
                 }
-                ListItem(
-                    headlineContent = { Text(description, style = MaterialTheme.typography.titleMedium) },
-                    supportingContent = {
-                        if (ready && items.isNotEmpty()) {
-                            val speed = if (totals.bytesPerSecond > 0) {
-                                Formatter.formatShortFileSize(context, totals.bytesPerSecond) + "/s no total"
-                            } else null
-                            Text(listOfNotNull("${totals.needsReview} para revisar", speed).joinToString(" · "))
-                        } else if (failed) Text("Toque para tentar ler os dados novamente.")
-                    },
-                    leadingContent = { Icon(Destination.TRANSFER.icon, null, tint = MaterialTheme.colorScheme.primary) },
-                    trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
-                        if (failed) reload++ else go(Destination.TRANSFER)
-                    },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val detail = when {
+                    failed -> "Toque para tentar novamente."
+                    ready && items.isNotEmpty() -> {
+                        val speed = totals.bytesPerSecond.takeIf { it > 0 }?.let {
+                            Formatter.formatShortFileSize(context, it) + "/s no total"
+                        }
+                        listOfNotNull("${totals.needsReview} para revisar", speed).joinToString(" · ")
+                    }
+                    else -> "Abrir a fila de downloads"
+                }
+                VexNavigationRow(Destination.TRANSFER.icon, title, detail) {
+                    if (failed) reload++ else go(Destination.TRANSFER)
+                }
+                VexNavigationRow(Destination.FILES.icon, "Arquivos", if (ready)
+                    "${totals.completed} downloads concluídos" else "Arquivos concluídos") { go(Destination.FILES) }
             }
-            item("files") {
-                HubLink(Destination.FILES, if (ready) "${totals.completed} arquivos concluídos no histórico"
-                    else "Arquivos concluídos", go)
-            }
-            item("network") {
-                HubLink(Destination.SETTINGS, when (wifiOnly) {
+            item("shortcuts") {
+                VexSectionLabel("Atalhos", modifier = Modifier.padding(horizontal = 16.dp).padding(top = 16.dp, bottom = 8.dp))
+                VexNavigationRow(Destination.BATCH.icon, "Importar links", "Adicione vários endereços de uma vez.") {
+                    go(Destination.BATCH)
+                }
+                VexNavigationRow(Destination.TOOLS.icon, "Ferramentas", "Agendamentos, verificação e conexão local.") {
+                    go(Destination.TOOLS)
+                }
+                VexNavigationRow(Destination.SETTINGS.icon, "Rede e preferências", when (wifiOnly) {
                     true -> "Somente Wi-Fi ativo para downloads"
                     false -> "Downloads permitidos em Wi-Fi e outras redes"
                     null -> "Controle de rede, conexão e armazenamento"
-                }, go, title = "Rede e preferências")
+                }) { go(Destination.SETTINGS) }
             }
         }
     }
-}
-
-@Composable
-private fun HubLink(
-    destination: Destination, subtitle: String, go: (Destination) -> Unit,
-    title: String = destination.label,
-) {
-    ListItem(
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        supportingContent = { Text(subtitle) },
-        leadingContent = { Icon(destination.icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable { go(destination) },
-    )
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }

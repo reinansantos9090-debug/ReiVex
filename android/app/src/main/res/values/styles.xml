@@ -4,7 +4,7 @@
     <item name="android:fontFamily">sans</item>
     <item name="android:windowActionModeOverlay">true</item>
     <item name="android:windowNoTitle">true</item>
-    <item name="android:colorAccent">#8AB4FF</item>
+    <item name="android:colorAccent">#FFFFFF</item>
     <item name="android:windowBackground">#000000</item>
     <item name="android:statusBarColor">@android:color/transparent</item>
     <item name="android:navigationBarColor">@android:color/transparent</item>

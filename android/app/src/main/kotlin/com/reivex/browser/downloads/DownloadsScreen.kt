@@ -573,17 +573,18 @@ onBack: (() -> Unit)? = null) {
             }
             if (summary.bytesPerSecond > 0) Text(
                 if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
             )
         }
         FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             Box {
-                OutlinedButton(onClick = { showStatusMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = { showStatusMenu = true }) {
                     Text(label(selectedFilter))
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
                     availableFilters.forEach { filter ->
@@ -594,9 +595,9 @@ onBack: (() -> Unit)? = null) {
                 }
             }
             if (showAgeFilter) Box {
-                OutlinedButton(onClick = { showAgeMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = { showAgeMenu = true }) {
                     Text(selectedAgeFilter.label)
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(expanded = showAgeMenu, onDismissRequest = { showAgeMenu = false }) {
                     DownloadAgeFilter.entries.forEach { filter ->
@@ -608,9 +609,9 @@ onBack: (() -> Unit)? = null) {
                 }
             }
             if (showCategoryFilter) Box {
-                OutlinedButton(onClick = { showCategoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = { showCategoryMenu = true }) {
                     Text(category?.label ?: "Categorias")
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
                     DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
@@ -789,7 +790,7 @@ onBack: (() -> Unit)? = null) {
                         val stateLabel = DownloadState.labels[state] ?: state
                         val stateColor = when (state) {
                             "ERROR", "CORRUPT" -> MaterialTheme.colorScheme.error
-                            "DOWNLOADING" -> MaterialTheme.colorScheme.primary
+                            "DOWNLOADING" -> MaterialTheme.colorScheme.onSurface
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val percentLabel = percent?.takeIf {
@@ -1131,9 +1132,9 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box {
-                            OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            TextButton(onClick = { categoryMenu = true }) {
                                 Text(category?.label ?: "Categorias")
-                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                             DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
                                 DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
@@ -1149,7 +1150,7 @@ private fun CompletedFilesScreen(onBack: () -> Unit) {
                             }
                         }
                         Box {
-                            OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            TextButton(onClick = { sortMenu = true }) {
                                 Icon(Icons.Filled.SwapVert, contentDescription = null)
                                 Text("Ordenar")
                             }

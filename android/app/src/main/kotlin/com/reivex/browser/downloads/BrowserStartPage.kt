@@ -11,7 +11,7 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.asImageBitmap
@@ -291,7 +291,7 @@ internal fun BrowserStartPage(
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item("brand") {
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -307,6 +307,12 @@ internal fun BrowserStartPage(
                 label = { Text("Pesquisar na web") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    cursorColor = MaterialTheme.colorScheme.onSurface,
+                ),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = {
                     IconButton(onClick = onSearch, enabled = search.isNotBlank()) {
@@ -319,13 +325,17 @@ internal fun BrowserStartPage(
         }
         if (!privateMode) item("browse-list") {
             Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
+                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) {
-                    OutlinedButton(onClick = { chooseList = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(if (selectedFavorites) "Favoritos" else "Recentes")
+                VexSectionLabel(if (selectedFavorites) "Favoritos" else "Recentes")
+                Box {
+                    TextButton(
+                        onClick = { chooseList = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    ) {
+                        Text("Ver ${if (selectedFavorites) "recentes" else "favoritos"}")
                         Icon(Icons.Filled.ArrowDropDown, null)
                     }
                     DropdownMenu(expanded = chooseList, onDismissRequest = { chooseList = false }) {
@@ -335,9 +345,14 @@ internal fun BrowserStartPage(
                             onClick = { selectedFavorites = true; chooseList = false })
                     }
                 }
-                if (!selectedFavorites && recents.isNotEmpty()) {
-                    TextButton(onClick = onClearRecents) { Text("Limpar recentes") }
-                }
+            }
+        }
+        if (!privateMode && !selectedFavorites && recents.isNotEmpty()) item("clear-recents") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = onClearRecents,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                ) { Text("Limpar recentes") }
             }
         }
         if (!privateMode && list.isEmpty()) item("empty") {
@@ -388,23 +403,22 @@ private fun BrowserStartPageRow(
     Surface(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.background,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
                 contentAlignment = Alignment.Center,
             ) {
                 if (favicon != null) {
                     Image(
                         bitmap = favicon.asImageBitmap(),
                         contentDescription = null,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 } else {
                     Text(

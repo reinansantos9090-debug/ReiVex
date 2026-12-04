@@ -22,11 +22,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -283,7 +281,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         )
                     }
                     item {
-                        OutlinedButton(
+                        TextButton(
                             onClick = {
                                 focus.clearFocus()
                                 try {
@@ -311,7 +309,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         )
                     }
                     item {
-                        OutlinedButton(
+                        TextButton(
                             onClick = {
                                 try {
                                     folderPicker.launch(selectedDownloadTree(app, destination))
@@ -327,7 +325,6 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         ) { Text("Usar Downloads/ReiVex neste lote") }
                     }
                     if (reviewed.links.isNotEmpty()) item {
-                        HorizontalDivider()
                         VexSectionLabel("Opções do lote", "O horário e a prioridade valem apenas para novos itens.",
                             Modifier.padding(top = 12.dp))
                         val whenLabel = if (startAt == 0L) "Sem horário marcado" else {
@@ -355,7 +352,6 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         }
                     }
                     item {
-                        HorizontalDivider()
                         VexSectionLabel(
                             "Links selecionados: ${selection.size} de ${reviewed.links.size}",
                             if (reviewed.issues.isEmpty()) null else "As linhas rejeitadas não serão adicionadas.",
@@ -385,7 +381,6 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             Text("Linha ${link.line} • ${link.host}", maxLines = 2,
                                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                         }
-                        HorizontalDivider()
                     }
                     if (reviewed.issues.isNotEmpty()) {
                         item { VexSectionLabel("Linhas rejeitadas") }

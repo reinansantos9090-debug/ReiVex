@@ -39,7 +39,7 @@ internal fun BrowserAppearanceSettings(
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsSectionLabel("Versão dos sites")
             ListItem(
@@ -53,11 +53,9 @@ internal fun BrowserAppearanceSettings(
                 },
                 colors = colors,
             )
-            HorizontalDivider()
             SettingsSectionLabel("Tamanho do texto", "Ajusta o texto nas guias normais sem mudar os menus do ReiVex.")
-            Column(Modifier.fillMaxWidth().selectableGroup()) {
-                listOf(100, 115, 130, 150).forEachIndexed { index, scale ->
-                    if (index > 0) HorizontalDivider()
+            Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                listOf(100, 115, 130, 150).forEach { scale ->
                     val selected = textScale == scale
                     ListItem(
                         headlineContent = { Text(if (scale == 100) "100% (padrão)" else "$scale%") },

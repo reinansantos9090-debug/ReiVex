@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.sp
 object ReiVexTokens {
     object Colors {
         // ReiVex visual language: true AMOLED black canvas, minimal near-black surfaces,
-        // and one controlled blue interaction accent. Keep semantic aliases here
-        // so Compose screens never need ad-hoc hex/RGB values.
+        // with blue reserved for semantic section labels and active switches.
+        // Widely inherited Material interaction roles stay neutral.
         val background = Color(0xFF000000)
         val backgroundSecondary = Color(0xFF030303)
         val surface = Color(0xFF0B0B0D)
@@ -33,13 +33,15 @@ object ReiVexTokens {
         val playerControl = Color(0xFFFFFFFF)
         val playerScrim = Color(0xFF000000)
 
-        val primary = Color(0xFF8AB4FF)
-        val primaryContainer = Color(0xFF182947)
-        val onPrimary = Color(0xFF081A37)
-        val onPrimaryContainer = Color(0xFFDCE8FF)
+        val primary = Color.White
+        val sectionAccent = Color(0xFF2579FF)
+        val lightSectionAccent = Color(0xFF2563C7)
+        val primaryContainer = Color(0xFF242426)
+        val onPrimary = Color(0xFF141414)
+        val onPrimaryContainer = Color.White
         val active = primary
-        val focus = Color(0xFFBDD4FF)
-        val pressed = Color(0xFF6397F1)
+        val focus = Color(0xFFE3E3E6)
+        val pressed = Color(0xFFD1D1D4)
 
         val secondary = Color(0xFFB7B8BF)
         val secondaryContainer = surfaceVariant
@@ -96,16 +98,16 @@ object ReiVexTokens {
 
         val inverseSurface = Color(0xFFECECEC)
         val inverseOnSurface = Color(0xFF1A1A1A)
-        val inversePrimary = Color(0xFF245DAA)
-        val lightPrimary = Color(0xFF245DAA)
+        val inversePrimary = Color(0xFF242426)
+        val lightPrimary = Color(0xFF242426)
         val lightOnPrimary = Color(0xFFFFFFFF)
         val lightPrimaryContainer = Color(0xFFE8E8EA)
         val lightOnPrimaryContainer = Color(0xFF17191C)
-        val lightSecondary = Color(0xFF4D5F7D)
+        val lightSecondary = Color(0xFF505054)
         val lightOnSecondary = Color(0xFFFFFFFF)
         val lightSecondaryContainer = Color(0xFFEFEFEF)
         val lightOnSecondaryContainer = Color(0xFF202124)
-        val lightTertiary = Color(0xFF5F6670)
+        val lightTertiary = Color(0xFF606064)
         val lightOnTertiary = Color(0xFFFFFFFF)
         val lightTertiaryContainer = Color(0xFFE9E9EC)
         val lightOnTertiaryContainer = Color(0xFF17191C)
@@ -170,7 +172,7 @@ object ReiVexTokens {
         val loadingIndicatorStroke = 2.dp
         val accountAvatarSize = 72.dp
         val topBarMinHeight = 56.dp
-        val bottomNavigationMinHeight = 64.dp
+        val bottomNavigationMinHeight = 70.dp
         val bottomNavigationIndicatorHeight = 32.dp
         val artworkMinSize = 96.dp
         val animeCardWidth = 154.dp
@@ -353,13 +355,13 @@ object ReiVexTokens {
             fontWeight = FontWeight.SemiBold,
         )
         val sectionTitle = TextStyle(
-            fontSize = 20.sp,
-            lineHeight = 26.sp,
+            fontSize = 18.sp,
+            lineHeight = 23.sp,
             fontWeight = FontWeight.SemiBold,
         )
         val itemTitle = TextStyle(
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
         )
         // Keep the previous semantic alias for existing call sites.
@@ -370,20 +372,20 @@ object ReiVexTokens {
             fontWeight = FontWeight.Normal,
         )
         val body = TextStyle(
-            fontSize = 16.sp,
-            lineHeight = 23.sp,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.Normal,
         )
         val bodySecondary = TextStyle(
-            fontSize = 14.sp,
-            lineHeight = 21.sp,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.Normal,
         )
         // Semantic alias for screen descriptions and other secondary copy.
         val secondary = bodySecondary
         val metadata = TextStyle(
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.Normal,
         )
         val caption = TextStyle(

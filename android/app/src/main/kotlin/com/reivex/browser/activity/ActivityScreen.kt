@@ -249,7 +249,6 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                         },
                         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                     )
-                    HorizontalDivider()
                 }
             }
         }

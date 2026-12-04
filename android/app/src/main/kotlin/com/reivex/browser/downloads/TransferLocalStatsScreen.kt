@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.portability.PortableBackupPage
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,7 +54,9 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
         rows?.let { transferCatalogTotals(it, if (days == 0) null else now - days * 86_400_000L, now) }
     }
     PortableBackupPage("Estatísticas dos downloads", onBack) {
+        VexSectionLabel("Dados do catálogo")
         Text("Dados locais do catálogo de downloads por link, agrupados pela data da inclusão. Não mede o tráfego de rede nem conta torrents ou registros removidos.")
+        VexSectionLabel("Período")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(7, 30, 0).forEach { option ->
                 FilterChip(selected = days == option, onClick = { days = option },
@@ -63,10 +66,12 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
         if (failed) Text("Não foi possível atualizar o catálogo.", color = MaterialTheme.colorScheme.error)
         if (totals == null && !failed) LinearProgressIndicator(Modifier.fillMaxWidth())
         totals?.let { total ->
+            VexSectionLabel("Resumo")
             if (total.items == 0) Text("Sem registros no período.")
             else {
                 Text("${total.complete} concluídos de ${total.items}", style = MaterialTheme.typography.titleLarge)
                 Text("${Formatter.formatFileSize(app, total.bytes)} registrados como baixados")
+                VexSectionLabel("Por categoria")
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     total.byCategory.entries.sortedByDescending { it.value }.forEach { (category, bytes) ->
                         Text("${category.label}: ${Formatter.formatFileSize(app, bytes)}")

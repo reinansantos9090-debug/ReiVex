@@ -1,17 +1,13 @@
 package com.reivex.browser.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reivex.browser.ui.components.VexToggle
+import com.reivex.browser.ui.components.vexSectionAccent
 
 // Keep controls neutral unless they are an enabled switch. Section labels own their accent.
 @Composable
@@ -53,10 +51,6 @@ internal fun ReiVexSettingsStyle(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun settingsAccent(): Color = if (MaterialTheme.colorScheme.background == Color.Black)
-    Color(0xFF2579FF) else Color(0xFF2563C7)
-
-@Composable
 private fun settingsForeground(): Color = if (MaterialTheme.colorScheme.background == Color.Black)
     Color.White else MaterialTheme.colorScheme.onSurface
 
@@ -67,14 +61,7 @@ internal fun SettingsSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    Switch(
-        checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
-        colors = SwitchDefaults.colors(
-            checkedTrackColor = settingsAccent(),
-            checkedThumbColor = Color.White,
-            checkedBorderColor = Color.Transparent,
-        ),
-    )
+    VexToggle(checked, onCheckedChange, modifier, enabled)
 }
 
 @Composable
@@ -103,7 +90,7 @@ internal fun SettingsHeader(
 @Composable
 internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().padding(start = 60.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = settingsAccent(),
+        Text(title, style = MaterialTheme.typography.labelLarge, color = vexSectionAccent(),
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
@@ -135,16 +122,13 @@ internal fun SettingsFlatRow(icon: ImageVector, title: String, description: Stri
 @Composable
 internal fun SettingsCategoryRow(icon: ImageVector, title: String, preview: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(Modifier.size(24.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = settingsForeground())
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = settingsForeground())
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(preview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

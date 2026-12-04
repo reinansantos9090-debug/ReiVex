@@ -23,6 +23,7 @@ import com.reivex.browser.filehub.ExplicitNearbyClipboard
 import com.reivex.browser.nearby.NearbySecurityPolicy
 import com.reivex.browser.nearby.NearbyTransferStore
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,32 +120,42 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader("Conectar a outro ReiVex", "Conexão local criptografada", onBack = ::leave)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!paired) item {
-                Text("Cole o link exibido no outro ReiVex, ou digite o endereço e a impressão SHA-256 mostrados nele. Não use dados de pareamento enviados por terceiros.")
-                OutlinedTextField(link, { link = it.take(512) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Link ou endereço HTTPS") }, singleLine = true, enabled = !busy)
-                TextButton(onClick = {
-                    ExplicitNearbyClipboard.text(app, 512)?.let { link = it } ?: run { feedback = "Nenhum link para colar." }
-                }, enabled = !busy) { Text("Colar link") }
-                TextButton(onClick = {
-                    if (app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openPairingCamera()
-                    else cameraPermission.launch(Manifest.permission.CAMERA)
-                }, enabled = !busy) { Text("Ler QR com a câmera") }
-                OutlinedTextField(pin, { pin = it.take(128) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Impressão SHA-256 (se não vier no link)") }, singleLine = true, enabled = !busy)
-                OutlinedTextField(code, { code = it.take(128) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Código (se não vier no link)") }, singleLine = true, enabled = !busy,
-                    visualTransformation = PasswordVisualTransformation())
-                Button(onClick = {
-                    val parsed = NearbyPeerAddress.parse(link, pin)
-                    if (parsed == null) feedback = "Confira o endereço HTTPS e a impressão de 64 dígitos."
-                    else if ((code.trim().ifBlank { parsed.code.orEmpty() }).length < 6) feedback = "Informe o código de pareamento."
-                    else awaitingApproval = parsed
-                }, enabled = !busy) { Text(if (busy) "Conectando…" else "Verificar identidade") }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    VexSectionLabel("Parear aparelho", "Use os dados exibidos no ReiVex que iniciou a sessão.")
+                    Text("Confira a impressão digital antes de aprovar. Não use códigos ou links recebidos de pessoas desconhecidas.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(link, { link = it.take(512) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Link ou endereço HTTPS") }, singleLine = true, enabled = !busy)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            ExplicitNearbyClipboard.text(app, 512)?.let { link = it } ?: run { feedback = "Nenhum link para colar." }
+                        }, enabled = !busy) { Text("Colar link") }
+                        TextButton(onClick = {
+                            if (app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openPairingCamera()
+                            else cameraPermission.launch(Manifest.permission.CAMERA)
+                        }, enabled = !busy) { Text("Ler QR") }
+                    }
+                    OutlinedTextField(pin, { pin = it.take(128) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Impressão SHA-256 (se não vier no link)") }, singleLine = true, enabled = !busy)
+                    OutlinedTextField(code, { code = it.take(128) }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Código de pareamento") }, singleLine = true, enabled = !busy,
+                        visualTransformation = PasswordVisualTransformation())
+                    Button(onClick = {
+                        val parsed = NearbyPeerAddress.parse(link, pin)
+                        if (parsed == null) feedback = "Confira o endereço HTTPS e a impressão de 64 dígitos."
+                        else if ((code.trim().ifBlank { parsed.code.orEmpty() }).length < 6) feedback = "Informe o código de pareamento."
+                        else awaitingApproval = parsed
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (busy) "Conectando…" else "Verificar identidade")
+                    }
+                }
             } else {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    VexSectionLabel("Aparelho pareado", "Transfira apenas itens escolhidos por você nesta sessão.")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
                             val instance = active ?: return@TextButton
                             runJob {
@@ -161,6 +172,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                             }
                         }, enabled = !busy) { Text("Desconectar") }
                     }
+                    VexSectionLabel("Enviar arquivo", "O arquivo é enviado somente após sua confirmação.")
                     TextButton(onClick = { selectFile.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Escolher arquivo") }
                     if (chosenFile != null) Button(onClick = {
                         val item = chosenFile ?: return@Button
@@ -194,8 +206,9 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                             "Texto enviado."
                         }
                     }, enabled = !busy && ownText.isNotBlank()) { Text("Enviar texto") }
-                    Text("Itens autorizados pelo outro aparelho", style = MaterialTheme.typography.titleMedium)
+                    VexSectionLabel("Conteúdo recebido", "Itens oferecidos pelo aparelho pareado.")
                     if (offers.isEmpty()) Text("Nenhum item oferecido nesta sessão.")
+                    }
                 }
                 items(offers, key = { it.id }) { offer ->
                     ListItem(headlineContent = { Text(offer.name) }, supportingContent = {
@@ -225,10 +238,10 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                                 }
                             }, enabled = !busy) { Text("Receber") }
                         }
-                    })
+                    }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
                 }
             }
-            if (feedback.isNotEmpty()) item { Text(feedback, color = MaterialTheme.colorScheme.primary) }
+            if (feedback.isNotEmpty()) item { Text(feedback, color = if (feedback.startsWith("Não") || feedback.startsWith("Confira")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 

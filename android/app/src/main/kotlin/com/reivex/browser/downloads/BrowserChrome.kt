@@ -1,6 +1,5 @@
 package com.reivex.browser.downloads
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,13 +28,12 @@ internal fun BrowserAddressBar(
     actions: @Composable RowScope.() -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 14.dp, end = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -50,7 +48,7 @@ internal fun BrowserAddressBar(
                     else -> "Endereço da web"
                 },
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
@@ -60,7 +58,7 @@ internal fun BrowserAddressBar(
                 enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onGo = { onGo() }),
                 decorationBox = { inner ->
@@ -84,8 +82,15 @@ internal fun BrowserAddressBar(
 internal fun BrowserPageProgress(progress: Int, loading: Boolean) {
     Box(Modifier.fillMaxWidth().height(4.dp)) {
         if (loading) {
-            if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxSize())
-            else LinearProgressIndicator(Modifier.fillMaxSize())
+            if (progress in 1..99) LinearProgressIndicator(
+                progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.onSurface,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) else LinearProgressIndicator(
+                Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.onSurface,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
         }
     }
 }
@@ -95,17 +100,18 @@ internal fun BrowserNavigationBar(
     canBack: Boolean, canForward: Boolean, tabCount: Int, home: Boolean, loading: Boolean,
     onBack: () -> Unit, onForward: () -> Unit, onHome: () -> Unit, onTabs: () -> Unit, onAction: () -> Unit,
 ) {
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onBack, modifier = Modifier.size(48.dp), enabled = canBack) {
-            Icon(Icons.Filled.ArrowBack, "Voltar página", Modifier.size(24.dp))
+            Icon(Icons.Filled.ArrowBack, "Voltar página", Modifier.size(22.dp))
         }
         IconButton(onForward, modifier = Modifier.size(48.dp), enabled = canForward) {
-            Icon(Icons.Filled.ArrowForward, "Avançar página", Modifier.size(24.dp))
+            Icon(Icons.Filled.ArrowForward, "Avançar página", Modifier.size(22.dp))
         }
         IconButton(onHome, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.Home, "Início do navegador", Modifier.size(24.dp))
+            Icon(Icons.Outlined.Home, "Início do navegador", Modifier.size(22.dp))
         }
         Surface(
             onClick = onTabs,
@@ -120,7 +126,7 @@ internal fun BrowserNavigationBar(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant),
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(if (tabCount > 99) "99+" else "$tabCount", style = MaterialTheme.typography.labelMedium)
