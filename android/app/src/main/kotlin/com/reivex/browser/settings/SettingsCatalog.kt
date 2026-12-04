@@ -6,7 +6,7 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
     VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos, biblioteca de vídeos, miniaturas locais.",
         "retomar continuar último ponto retomada posição reprodução orientação rotação tela cheia modo imersivo bloquear bloqueio controles ocultar margem inferior legendas zoom ampliar aproximar picture-in-picture picture in picture pip miniplayer gestos velocidade proporção autoplay áudio trilhas enquadramento resolução brilho volume avanço retrocesso miniatura miniaturas thumbnail thumbnails ordenação ordenar nome recentes tamanho cache miniaturas locais limpar continuar assistindo restaurar padrões"),
-    SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom"),
+    SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom sessão e visualização"),
     NOTIFICATIONS("Notificações", "Permissão e categorias de notificação no Android.", "permitir avisos"),
     ACTIVITY("Atividades", "Histórico de downloads e do navegador.", "eventos registro"),
     TORRENT("Configurações de torrent", "Importação, monitoramento, conexões, descoberta, criptografia e portas.", "torrent adição remoção automática transmissão transporte dht pex lsd semeadura rastreadores"),
@@ -42,7 +42,7 @@ internal data class SettingsSection(val title: String, val targets: List<Setting
 internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
     GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
         section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
-        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.SITE_DISPLAY, SettingsTarget.VIDEO_PLAYER),
+        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.VIDEO_PLAYER),
         section("Notificações e Histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
     )),
     DOWNLOADS("Downloads e Torrents", "Fila • Conexões • Torrents • Download inteligente", listOf(
@@ -51,10 +51,9 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
         section("Regras, RSS e Autenticação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
         section("Avançado e Pastas", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
     )),
-    BROWSER("Navegador", "Perfis • Privacidade • Bloqueio de anúncios", listOf(
+    BROWSER("Navegador", "Perfis • Visualização • Privacidade • Bloqueio de anúncios", listOf(
         section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
         section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY),
-        section("Favoritos", SettingsTarget.FAVORITES_BACKUP),
     )),
     TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
         section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
@@ -62,7 +61,8 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     )),
     STORAGE("Armazenamento e Backup", "Espaço • Limpeza • Backups", listOf(
         section("Uso de Espaço", SettingsTarget.SPACE),
-        section("Limpeza e Restauração", SettingsTarget.CLEANUP, SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
+        section("Limpeza e Restauração", SettingsTarget.CLEANUP, SettingsTarget.TRANSFER_BACKUP),
+        section("Favoritos", SettingsTarget.FAVORITES_BACKUP),
     )),
     ABOUT("Sobre o Aplicativo", "Versão • Licenças • Créditos", listOf(section("Informações do App", SettingsTarget.ABOUT))),
 }

@@ -87,6 +87,7 @@ import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerControls
 import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerOptionsPanel
 import com.reivex.browser.medialibrary.video.player.ReiVexNativePlayerUiState
 import com.reivex.browser.medialibrary.video.player.VideoQueueUpdate
+import com.reivex.browser.medialibrary.video.player.subtitleConfigurationUpdateIndices
 import com.reivex.browser.medialibrary.video.player.videoQueueUpdate
 import com.reivex.browser.medialibrary.video.player.PlayerTimeFormatter
 import com.reivex.browser.medialibrary.video.player.playerTechnicalLine
@@ -314,6 +315,29 @@ internal fun LocalVideoPlayer(
             initial = initial,
             initialPositionMs = resumeAt,
         )
+        fun refreshExistingSubtitles(): Boolean {
+            val existingItems = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+            val changed = subtitleConfigurationUpdateIndices(existingItems, mediaItems)
+            if (changed.isEmpty()) return false
+            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
+            if (player.currentMediaItemIndex in changed && replacement != null) {
+                // Updating a MergingMediaSource in place does not rebuild its subtitle children.
+                // Only rebuild the active playback if its own subtitle sources changed.
+                val trackSelectionParameters = player.trackSelectionParameters
+                player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
+                player.trackSelectionParameters = trackSelectionParameters
+                player.prepare()
+                player.playWhenReady = replacement.playWhenReady
+                return true
+            }
+            for (index in changed) {
+                // Objectively replace the source, not just MediaItem metadata. Keep the active
+                // media source in the queue when only an inactive item's subtitles changed.
+                player.addMediaItem(index + 1, mediaItems[index])
+                player.removeMediaItem(index)
+            }
+            return false
+        }
         if (initial && replacement != null) {
             allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
             player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
@@ -328,7 +352,7 @@ internal fun LocalVideoPlayer(
                 player.addMediaItem(index, item)
                 liveUris.add(index, uri)
             }
-            if (selectionChanged && replacement != null) {
+            if (!refreshExistingSubtitles() && selectionChanged && replacement != null) {
                 player.seekTo(replacement.mediaItemIndex, replacement.positionMs)
                 player.playWhenReady = replacement.playWhenReady
             }
@@ -337,33 +361,51 @@ internal fun LocalVideoPlayer(
             player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
             player.prepare()
             player.playWhenReady = replacement.playWhenReady
-        } else if (selectionChanged && replacement != null) {
+        } else if (!refreshExistingSubtitles() && selectionChanged && replacement != null) {
             player.seekTo(replacement.mediaItemIndex, replacement.positionMs)
             player.playWhenReady = replacement.playWhenReady
         }
         lastRequestedUri.value = selectedUri
     }
+
     LaunchedEffect(player) {
         val recorded = HashSet<Uri>()
         var lastActiveUri: Uri? = null
         var playedTicks = 0
+        var lastClearedUri: Uri? = null
         var checkpoint = SystemClock.elapsedRealtime()
         while (isActive) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            duration = player.duration.takeIf { it > 0L } ?: 0L
+            val currentPosition = player.currentPosition.coerceAtLeast(0L)
+            position = currentPosition
+            val currentDuration = player.duration.takeIf { it > 0L } ?: 0L
+            duration = currentDuration
             bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
             val activeUri = player.currentMediaItem?.localConfiguration?.uri
             if (lastActiveUri != activeUri) {
                 lastActiveUri = activeUri
                 playedTicks = 0
+                lastClearedUri = null
+            }
+            val progressUpdate = activeUri?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.let {
+                videoProgressUpdate(currentDuration, currentPosition, player.playbackState == Player.STATE_ENDED)
+            }
+            if (progressUpdate == VideoProgressUpdate.Clear && activeUri != null) {
+                if (activeUri != lastClearedUri) progress.clearPosition(activeUri)
+                lastClearedUri = activeUri
+            } else if (progressUpdate != null) {
+                lastClearedUri = null
             }
             if (player.isPlaying && ++playedTicks >= 5) {
                 activeUri?.takeIf(LocalVideoCatalog::isLocalReadableUri)
                     ?.takeIf { recorded.add(it) }?.let(viewedCallback.value)
                 val now = SystemClock.elapsedRealtime()
-                if (activeUri != null && now - checkpoint >= 15_000L && position > 0L) {
+                if (activeUri != null && now - checkpoint >= 15_000L && currentPosition > 0L) {
                     checkpoint = now
-                    progress.savePosition(activeUri, position)
+                    when (progressUpdate) {
+                        is VideoProgressUpdate.Save -> progress.savePosition(activeUri, progressUpdate.positionMs)
+                        VideoProgressUpdate.Clear -> progress.clearPosition(activeUri)
+                        VideoProgressUpdate.Keep, null -> Unit
+                    }
                 }
             }
             delay(750)
@@ -433,9 +475,11 @@ internal fun LocalVideoPlayer(
         val videoUri = player.currentMediaItem?.localConfiguration?.uri ?: currentState.value.uri
         if (!LocalVideoCatalog.isLocalReadableUri(videoUri)) return
         val total = player.duration
-        val played = player.currentPosition
-        if (total > 0 && played >= total - 5_000) progress.clearPosition(videoUri)
-        else if (played > 0) progress.savePosition(videoUri, played)
+        when (val update = videoProgressUpdate(total, player.currentPosition, player.playbackState == Player.STATE_ENDED)) {
+            VideoProgressUpdate.Keep -> Unit
+            VideoProgressUpdate.Clear -> progress.clearPosition(videoUri)
+            is VideoProgressUpdate.Save -> progress.savePosition(videoUri, update.positionMs)
+        }
     }
     LaunchedEffect(player, pip, options.pipEnabled && options.autoPip) { pip?.bind(player, autoEnter = options.pipEnabled && options.autoPip) }
     DisposableEffect(player, lifecycle, pip) {

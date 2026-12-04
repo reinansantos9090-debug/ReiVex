@@ -144,17 +144,28 @@ internal interface SafFileManagerGateway {
     fun delete(uri: Uri): Boolean
 }
 
-/** Extract identity only; the gateway still checks provider-confirmed containment. */
-internal fun safDocumentIdWithinTree(treeUri: Uri, documentUri: Uri): String? {
-    if (documentUri.scheme != "content" || treeUri.authority != documentUri.authority) return null
-    return runCatching {
-        val treeId = DocumentsContract.getTreeDocumentId(treeUri)
-        // Tree-scoped children carry both IDs; only the bare tree URI denotes the root.
-        if (DocumentsContract.isTreeUri(documentUri) &&
-            DocumentsContract.getTreeDocumentId(documentUri) != treeId) null
-        else if (documentUri == treeUri) treeId
-        else DocumentsContract.getDocumentId(documentUri)
-    }.getOrNull()
+/**
+ * Normalize an SAF document URI under the selected tree. A child URI built with
+ * buildDocumentUriUsingTree also satisfies DocumentsContract.isTreeUri, so only the
+ * selected tree URI itself may be decoded with getTreeDocumentId.
+ */
+internal fun normalizeSafDocumentWithinTree(
+    treeUri: Uri,
+    documentUri: Uri,
+    isDescendant: (parent: Uri, child: Uri) -> Boolean,
+): Uri? {
+    if (treeUri.scheme != "content" || documentUri.scheme != "content" ||
+        treeUri.authority != documentUri.authority) return null
+    val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+    val documentId = if (documentUri == treeUri) treeId else
+        runCatching { DocumentsContract.getDocumentId(documentUri) }.getOrNull() ?: return null
+    val normalized = runCatching {
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+    }.getOrNull() ?: return null
+    val root = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId) }.getOrNull() ?: return null
+    return normalized.takeIf {
+        it == root || runCatching { isDescendant(root, it) }.getOrDefault(false)
+    }
 }
 
 private class AndroidSafFileManagerGateway(private val context: Context) : SafFileManagerGateway {
@@ -164,13 +175,10 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
         it.uri == treeUri && it.isReadPermission && it.isWritePermission
     }
 
-    override fun normalizeWithinTree(treeUri: Uri, documentUri: Uri): Uri? {
-        val documentId = safDocumentIdWithinTree(treeUri, documentUri) ?: return null
-        val treeId = DocumentsContract.getTreeDocumentId(treeUri)
-        val normalized = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId) }.getOrNull() ?: return null
-        val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
-        return normalized.takeIf { it == root || runCatching { DocumentsContract.isChildDocument(resolver, root, it) }.getOrDefault(false) }
-    }
+    override fun normalizeWithinTree(treeUri: Uri, documentUri: Uri): Uri? =
+        normalizeSafDocumentWithinTree(treeUri, documentUri) { parent, child ->
+            DocumentsContract.isChildDocument(resolver, parent, child)
+        }
 
     override fun isMember(treeUri: Uri, parentDirectory: Uri, documentUri: Uri): Boolean {
         val parent = normalizeWithinTree(treeUri, parentDirectory) ?: return false

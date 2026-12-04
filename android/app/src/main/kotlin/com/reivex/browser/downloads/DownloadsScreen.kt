@@ -506,6 +506,9 @@ onBack: (() -> Unit)? = null) {
     val pullToRefreshEnabled = remember(presentation, preferenceRevision) { presentation.pullToRefresh }
     val showFloatingBrowser = remember(presentation, preferenceRevision) { presentation.showFloatingBrowser }
     val swapFloatingButtons = remember(presentation, preferenceRevision) { presentation.swapFloatingButtons }
+    val floatingActions = remember(showFloatingBrowser, swapFloatingButtons) {
+        downloadFloatingActions(showFloatingBrowser, swapFloatingButtons)
+    }
     var refreshing by remember { mutableStateOf(false) }
     val selectedAgeFilter = DownloadAgeFilter.entries.firstOrNull { it.name == selectedAgeName } ?: DownloadAgeFilter.ANY
     val allDownloads = remember(items, category, nameQuery, includeCancelled, showCategoryFilter, showAgeFilter, selectedAgeFilter) {
@@ -523,8 +526,18 @@ onBack: (() -> Unit)? = null) {
         allDownloads.filter { it.state != "CANCELLED" }.partition { it.state == "COMPLETE" }
     }
     val advanced = remember(context) { DownloadAdvancedPreferences(context) }
-    val availableFilters = remember(advanced) { advanced.filters.sortedBy { it.ordinal } }
-    val showCounts = remember(advanced) { advanced.enabled(AdvancedDownloadFlag.SHOW_COUNT) }
+    // Inline settings can write while this Activity remains resumed.
+    DisposableEffect(advanced) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "visible_filters" || key == AdvancedDownloadFlag.SHOW_COUNT.key) {
+                preferenceRevision++
+            }
+        }
+        advanced.store.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { advanced.store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val availableFilters = remember(advanced, preferenceRevision, isActive) { advanced.filters.sortedBy { it.ordinal } }
+    val showCounts = remember(advanced, preferenceRevision, isActive) { advanced.enabled(AdvancedDownloadFlag.SHOW_COUNT) }
     val selectedFilter = AdvancedDownloadFilter.entries.getOrNull(selectedTab)?.takeIf { it in availableFilters }
         ?: availableFilters.first()
     val failed = remember(allDownloads) { allDownloads.filter { it.state in setOf("ERROR", "CORRUPT") } }
@@ -926,9 +939,12 @@ onBack: (() -> Unit)? = null) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.End,
             ) {
-                if (showFloatingBrowser && !swapFloatingButtons) browserButton()
-                if (!showFloatingBrowser || swapFloatingButtons) addDownloadButton()
-                if (showFloatingBrowser && swapFloatingButtons) browserButton()
+                floatingActions.forEach { button ->
+                    when (button) {
+                        DownloadFloatingAction.ADD -> addDownloadButton()
+                        DownloadFloatingAction.BROWSER -> browserButton()
+                    }
+                }
             }
         }
     }

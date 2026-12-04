@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -118,18 +119,21 @@ fun ReiVexComposeTheme(
         preferences.addListener(listener)
         onDispose { preferences.removeListener(listener) }
     }
-    val normalizedMode = (themeMode ?: storedMode).trim().lowercase()
-    val darkTheme = when (normalizedMode) {
-        "light" -> false
-        "system" -> isSystemInDarkTheme()
-        else -> true
-    }
+    val darkTheme = resolveReiVexDarkTheme(themeMode ?: storedMode, isSystemInDarkTheme())
+    val view = LocalView.current
     CompositionLocalProvider(LocalReiVexDarkTheme provides darkTheme) {
         MaterialTheme(
             colorScheme = if (darkTheme) ReiVexDarkColorScheme else ReiVexLightColorScheme,
             typography = ReiVexTokens.typography,
             shapes = ReiVexTokens.shapes,
-            content = content,
+            content = {
+                val background = MaterialTheme.colorScheme.background.toArgb()
+                DisposableEffect(view, background) {
+                    view.rootView.setBackgroundColor(background)
+                    onDispose { }
+                }
+                content()
+            },
         )
     }
 }

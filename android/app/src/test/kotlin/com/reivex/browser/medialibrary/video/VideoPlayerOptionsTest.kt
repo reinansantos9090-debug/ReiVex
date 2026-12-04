@@ -66,4 +66,22 @@ class VideoPlayerOptionsTest {
         assertTrue(store.read(first).isEmpty())
         assertEquals(VideoMarkerRange(0L, 7_000L), store.range(first, VideoMarkerKind.OPENING))
     }
+
+    @Test fun openingAShortVideoAtZeroDoesNotClearResumeProgress() {
+        assertEquals(
+            VideoProgressUpdate.Keep,
+            videoProgressUpdate(durationMs = 3_000L, positionMs = 0L, playbackEnded = false),
+        )
+    }
+
+    @Test fun completionClearsNearEndProgressButInterruptionKeepsIt() {
+        assertEquals(
+            VideoProgressUpdate.Save(2_950L),
+            videoProgressUpdate(durationMs = 3_000L, positionMs = 2_950L, playbackEnded = false),
+        )
+        assertEquals(
+            VideoProgressUpdate.Clear,
+            videoProgressUpdate(durationMs = 3_000L, positionMs = 3_000L, playbackEnded = true),
+        )
+    }
 }

@@ -5,13 +5,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import com.reivex.browser.R
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
+import com.reivex.browser.ui.theme.resolveReiVexWindowBackgroundColor
 
 private const val INTERNAL_PANE = "com.reivex.browser.extra.INTERNAL_PANE_MOTION"
 private const val PANE_ORIGIN_STATE = "reivex.pane.has_internal_origin"
@@ -36,10 +38,12 @@ internal class ReiVexPaneMotion(private val activity: Activity) {
         // singleTop can receive other requests, but they do not change the Activity underneath.
         hasInternalOrigin = savedState?.getBoolean(PANE_ORIGIN_STATE)
             ?: intent.getBooleanExtra(INTERNAL_PANE, false)
+        val backgroundColor = activity.paneBackgroundColor()
+        activity.window.setBackgroundDrawable(ColorDrawable(backgroundColor))
         if (hasInternalOrigin && Build.VERSION.SDK_INT >= 34) {
             val enabled = paneMotionEnabled(activity)
-            install(Activity.OVERRIDE_TRANSITION_OPEN, enabled)
-            install(Activity.OVERRIDE_TRANSITION_CLOSE, enabled)
+            install(Activity.OVERRIDE_TRANSITION_OPEN, enabled, backgroundColor)
+            install(Activity.OVERRIDE_TRANSITION_CLOSE, enabled, backgroundColor)
         }
     }
 
@@ -50,7 +54,7 @@ internal class ReiVexPaneMotion(private val activity: Activity) {
     fun beforeFinish() {
         // Honor a motion preference changed while the pane was still open.
         if (hasInternalOrigin && Build.VERSION.SDK_INT >= 34) {
-            install(Activity.OVERRIDE_TRANSITION_CLOSE, paneMotionEnabled(activity))
+            install(Activity.OVERRIDE_TRANSITION_CLOSE, paneMotionEnabled(activity), activity.paneBackgroundColor())
         }
     }
 
@@ -59,9 +63,15 @@ internal class ReiVexPaneMotion(private val activity: Activity) {
     }
 
     @RequiresApi(34)
-    private fun install(type: Int, enabled: Boolean) {
-        activity.overrideActivityTransition(type, enterAnimation(enabled), exitAnimation(enabled), Color.BLACK)
+    private fun install(type: Int, enabled: Boolean, backgroundColor: Int) {
+        activity.overrideActivityTransition(type, enterAnimation(enabled), exitAnimation(enabled), backgroundColor)
     }
+}
+
+private fun Activity.paneBackgroundColor(): Int {
+    val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+    return resolveReiVexWindowBackgroundColor(ReiVexAppearancePreferences(this).themeMode(), systemDark)
 }
 
 private fun enterAnimation(enabled: Boolean) = if (enabled) R.anim.reivex_pane_enter else 0
@@ -83,7 +93,7 @@ private fun Activity.overrideLegacyPaneMotion() {
     val enabled = paneMotionEnabled(this)
     val enter = enterAnimation(enabled)
     val exit = exitAnimation(enabled)
-    if (Build.VERSION.SDK_INT >= 33) overridePendingTransition(enter, exit, Color.BLACK)
+    if (Build.VERSION.SDK_INT >= 33) overridePendingTransition(enter, exit, paneBackgroundColor())
     else overridePendingTransition(enter, exit)
 }
 
