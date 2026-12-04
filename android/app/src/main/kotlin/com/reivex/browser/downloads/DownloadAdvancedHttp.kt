@@ -71,10 +71,14 @@ internal object DownloadAdvancedHttp {
             !mime.contains("dash+xml") && !mime.contains("json") && !mime.contains("xml")
     }
 
-    fun inspect(url:String,headers:Map<String,String>):DownloadSizeProbe.Result? {
+    fun inspect(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):DownloadSizeProbe.Result? {
         val original=runCatching {DownloadHttp.validateUrl(url)}.getOrNull()?:return null
         if(original.scheme !in setOf("http","https"))return null
-        val saved=cache[url]?.takeIf {System.currentTimeMillis()-it.timestamp in 0..CACHE_MS}
+        // Profile-bound responses can vary by private session even for the
+        // same URL. Keep the legacy cache scoped to legacy requests only.
+        val saved=if(browserProfileBound)null else
+            cache[url]?.takeIf {System.currentTimeMillis()-it.timestamp in 0..CACHE_MS}
         var metadataName=DownloadResourceIdentity.bestName(null,url,null)
         val startedAt=System.nanoTime()
         val maxNanos=4_800_000_000L
@@ -90,7 +94,9 @@ internal object DownloadAdvancedHttp {
                 try {
                     c=DownloadHttp.connect(url,headers,0,null,probeRange=range,
                         conditionalEtag=if(phase=="suffix")saved?.etag else null,
-                        connectTimeoutMs=1500,readTimeoutMs=1600)
+                        connectTimeoutMs=1500,readTimeoutMs=1600,
+                        redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                        browserProfileBound=browserProfileBound)
                     val code=c.responseCode
                     if(code==304 && saved!=null)
                         return DownloadSizeProbe.Result(saved.size,true,"http-etag",metadataName)
@@ -124,7 +130,7 @@ internal object DownloadAdvancedHttp {
                         val tag=c.getHeaderField("ETag").orEmpty()
                         if(tag.startsWith("\"") && tag.length<=256) {
                             if(cache.size>120)cache.clear()
-                            cache[url]=Entry(length,tag,System.currentTimeMillis())
+                            if(!browserProfileBound)cache[url]=Entry(length,tag,System.currentTimeMillis())
                         }
                         return DownloadSizeProbe.Result(length,true,"http-"+phase,metadataName)
                     }
@@ -142,7 +148,9 @@ internal object DownloadAdvancedHttp {
                                 try {
                                     val response=DownloadHttp.connect(other,headers,0,null,
                                         credentialOrigin=url,method="HEAD",
-                                        connectTimeoutMs=1500,readTimeoutMs=1500)
+                                        connectTimeoutMs=1500,readTimeoutMs=1500,
+                                        redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                                        browserProfileBound=browserProfileBound)
                                     alternate=response
                                     val alternateLength=DownloadSizeProbe.directLength(
                                         response.responseCode,

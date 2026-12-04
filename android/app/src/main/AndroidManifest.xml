@@ -36,6 +36,13 @@
       android:supportsRtl="true"
       android:theme="@style/ReiVexTheme"
       android:usesCleartextTraffic="true">
+    <activity android:name=".offline.OfflinePagesActivity" android:exported="false" />
+    <provider
+        android:name=".offline.OfflinePageProvider"
+        android:authorities="${applicationId}.offline-pages"
+        android:exported="false"
+        android:grantUriPermissions="false" />
+
     <provider
         android:name="com.reivex.browser.downloads.DownloadProvider"
         android:authorities="${applicationId}.downloads"

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
+  <title>ReiVex · Entre dispositivos</title>
+  <style>
+    :root { color-scheme: dark; --bg:#08121d; --panel:#101f2d; --line:#26394b; --text:#edf5fb; --muted:#a9bac9; --accent:#75e0c0; --danger:#ffc07b; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(ellipse at top,#16304a,var(--bg) 58%); color:var(--text); font:16px/1.5 system-ui,sans-serif; }
+    main { width:min(760px,100%); margin:auto; padding:28px 18px 56px; }
+    header { margin-bottom:18px; }
+    .eyebrow { color:var(--accent); font-size:.78rem; letter-spacing:.14em; text-transform:uppercase; font-weight:700; }
+    h1 { margin:.15rem 0 .4rem; font-size:clamp(1.8rem,7vw,2.7rem); line-height:1.12; }
+    p { margin:.35rem 0; color:var(--muted); }
+    section { background:color-mix(in srgb,var(--panel) 94%,transparent); border:1px solid var(--line); border-radius:20px; padding:20px; margin:14px 0; box-shadow:0 14px 40px #0003; }
+    h2 { margin:0 0 10px; font-size:1.1rem; }
+    label { display:block; margin:12px 0 5px; color:var(--muted); font-size:.9rem; }
+    input,textarea { width:100%; border:1px solid #38516a; border-radius:12px; background:#07131f; color:var(--text); padding:12px 14px; font:inherit; }
+    textarea { min-height:100px; resize:vertical; }
+    input[type=file] { padding:10px; }
+    button { appearance:none; border:0; border-radius:12px; background:var(--accent); color:#06231d; font:700 1rem system-ui,sans-serif; padding:11px 16px; cursor:pointer; margin:10px 8px 0 0; }
+    button.secondary { color:var(--text); background:#26394b; }
+    button:disabled { opacity:.5; cursor:wait; }
+    .notice { border-left:3px solid var(--danger); padding:8px 12px; background:#2b2118; border-radius:6px; color:#ffe6c9; font-size:.9rem; }
+    .status { min-height:1.5em; margin-top:10px; color:var(--accent); overflow-wrap:anywhere; }
+    .muted { color:var(--muted); font-size:.9rem; }
+    ul { list-style:none; margin:8px 0 0; padding:0; }
+    li { display:flex; gap:14px; align-items:center; justify-content:space-between; border-top:1px solid var(--line); padding:12px 0; }
+    li span { min-width:0; overflow-wrap:anywhere; }
+    li button { flex:none; margin:0; }
+    [hidden] { display:none !important; }
+    @media (max-width:520px) { main { padding:22px 12px 40px; } section { padding:16px; border-radius:16px; } li { align-items:flex-start; flex-direction:column; } }
+  </style>
+</head>
+<body>
+<main>
+  <header><div class="eyebrow">ReiVex · Wi‑Fi local</div><h1>Entre dispositivos</h1><p>Conecte este navegador ao aparelho que iniciou a sessão.</p></header>
+  <section class="notice">A conexão usa HTTPS/TLS local e o ReiVex apresenta um certificado próprio para esta sessão. O navegador só pode continuar se o certificado já for confiável no sistema. Não ignore avisos de certificado; se o navegador não confiar nele, use um cliente ReiVex que confirme a impressão digital por QR.</section>
+  <section id="pairPanel">
+    <h2>Parear este dispositivo</h2>
+    <p>Use o segredo do QR ou o código curto mostrado no ReiVex. O segredo de pareamento é válido uma vez e expira em poucos minutos.</p>
+    <label for="deviceName">Nome deste dispositivo</label><input id="deviceName" maxlength="48" autocomplete="off" placeholder="Ex.: notebook da sala">
+    <label for="pairCode">Segredo ou código de pareamento</label><input id="pairCode" autocomplete="one-time-code" maxlength="128" pattern="[A-Za-z0-9_-]{6,128}" placeholder="Leia o QR ou digite o código">
+    <button id="pairButton">Conectar</button><div id="pairStatus" class="status" role="status"></div>
+  </section>
+  <div id="transferPanel" hidden>
+    <section>
+      <h2>Enviar arquivos para o ReiVex</h2>
+      <p>Escolha arquivos ou uma pasta. Cada arquivo é enviado separadamente; nomes de pastas não são usados como caminhos no aparelho.</p>
+      <label for="files">Arquivos</label><input id="files" type="file" multiple>
+      <label for="folder">Pasta autorizada pelo navegador</label><input id="folder" type="file" webkitdirectory multiple>
+      <button id="uploadButton">Enviar itens escolhidos</button><div id="uploadStatus" class="status" role="status"></div>
+    </section>
+    <section>
+      <h2>Enviar texto ou link</h2>
+      <p>O texto só é enviado quando você toca no botão.</p>
+      <label for="textToSend">Texto ou URL</label><textarea id="textToSend" maxlength="16000" placeholder="Cole ou digite um texto ou link"></textarea>
+      <button id="sendTextButton">Enviar texto</button><div id="textStatus" class="status" role="status"></div>
+    </section>
+    <section>
+      <h2>Receber do ReiVex</h2><p>Os itens abaixo foram escolhidos explicitamente no aparelho.</p><ul id="offers"></ul><div id="offersStatus" class="status" role="status"></div>
+    </section>
+    <button class="secondary" id="disconnectButton">Desconectar este navegador</button>
+  </div>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  if (location.protocol !== 'https:') {
+    document.querySelector('main').textContent = 'Esta conexão exige HTTPS/TLS. O ReiVex não aceita HTTP como alternativa.';
+    return;
+  }
+  const pairPanel = $('pairPanel');
+  const transferPanel = $('transferPanel');
+  let token = '';
+  const hashCode = new URLSearchParams(location.hash.slice(1)).get('pair');
+  if (hashCode && /^[A-Za-z0-9_-]{6,128}$/.test(hashCode)) $('pairCode').value = hashCode;
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+
+  async function api(path, options = {}) {
+    const headers = Object.assign({}, options.headers || {}, { 'Authorization': 'Bearer ' + token });
+    const response = await fetch(path, Object.assign({}, options, { headers, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }));
+    if (response.status === 401) {
+      token = ''; showPair();
+      throw new Error('Sessão encerrada. Pareie novamente pelo aparelho.');
+    }
+    return response;
+  }
+
+  function showPair() { pairPanel.hidden = false; transferPanel.hidden = true; }
+  function showTransfers() { pairPanel.hidden = true; transferPanel.hidden = false; refreshOffers(); }
+  function message(id, text) { $(id).textContent = text; }
+
+  $('pairButton').addEventListener('click', async () => {
+    const code = $('pairCode').value.trim();
+    const deviceName = $('deviceName').value.trim() || 'Navegador';
+    if (!/^[A-Za-z0-9_-]{6,128}$/.test(code)) { message('pairStatus', 'Informe o código curto ou leia um segredo de pareamento válido.'); return; }
+    $('pairButton').disabled = true;
+    try {
+      const response = await fetch('/api/pair', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+        body: JSON.stringify({ code, deviceName })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível parear.');
+      token = result.token; message('pairStatus', 'Dispositivo conectado.'); showTransfers();
+    } catch (error) { message('pairStatus', error.message || 'Falha de conexão.'); }
+    finally { $('pairButton').disabled = false; }
+  });
+
+  async function refreshOffers() {
+    if (!token) return;
+    const list = $('offers'); list.replaceChildren();
+    try {
+      const response = await api('/api/offers');
+      if (!response.ok) throw new Error('Não foi possível carregar os itens.');
+      const result = await response.json();
+      for (const item of result.items) {
+        const row = document.createElement('li');
+        const label = document.createElement('span');
+        label.textContent = item.kind === 'text' ? 'Texto · ' + item.name : item.name + ' · ' + formatBytes(item.bytes);
+        row.append(label);
+        const action = document.createElement('button'); action.className = 'secondary';
+        if (item.kind === 'text') {
+          action.textContent = 'Copiar texto';
+          action.addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(item.text); message('offersStatus', 'Texto copiado por sua ação.'); }
+            catch (_) { message('offersStatus', 'O navegador bloqueou a cópia; confira o texto no ReiVex.'); }
+          });
+        } else {
+          action.textContent = 'Baixar';
+          action.addEventListener('click', async () => {
+            action.disabled = true;
+            try {
+              const ticketResponse = await api('/api/offers/' + encodeURIComponent(item.id) + '/ticket', { method: 'POST' });
+              const ticket = await ticketResponse.json();
+              if (!ticketResponse.ok || !ticket.url) throw new Error(ticket.error || 'Falha ao preparar o download.');
+              const anchor = document.createElement('a'); anchor.href = ticket.url; anchor.download = item.name; anchor.rel = 'noopener noreferrer';
+              document.body.append(anchor); anchor.click(); anchor.remove();
+              message('offersStatus', 'Download transmitido pelo servidor local. O tíquete vale por 45 segundos e só pode ser usado uma vez.');
+            } catch (error) { message('offersStatus', error.message); }
+            finally { action.disabled = false; }
+          });
+        }
+        row.append(action); list.append(row);
+      }
+      if (!result.items.length) message('offersStatus', 'Nenhum item selecionado no ReiVex ainda.');
+      else message('offersStatus', '');
+    } catch (error) { message('offersStatus', error.message || 'Falha de conexão.'); }
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes)) return 'tamanho desconhecido';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  $('uploadButton').addEventListener('click', async () => {
+    const selected = [...$('files').files, ...$('folder').files];
+    if (!selected.length) { message('uploadStatus', 'Escolha pelo menos um arquivo ou pasta.'); return; }
+    $('uploadButton').disabled = true;
+    let sent = 0;
+    try {
+      for (const file of selected) {
+        message('uploadStatus', 'Enviando ' + file.name + ' (' + (sent + 1) + '/' + selected.length + ')…');
+        const response = await api('/api/upload', {
+          method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, body: file
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || ('Falha ao enviar ' + file.name));
+        sent++;
+      }
+      message('uploadStatus', sent + ' arquivo(s) recebido(s) no armazenamento privado do ReiVex.');
+      $('files').value = ''; $('folder').value = '';
+    } catch (error) { message('uploadStatus', error.message || 'Falha de conexão.'); }
+    finally { $('uploadButton').disabled = false; }
+  });
+
+  $('sendTextButton').addEventListener('click', async () => {
+    const text = $('textToSend').value;
+    if (!text.trim()) { message('textStatus', 'Digite o texto ou link a enviar.'); return; }
+    $('sendTextButton').disabled = true;
+    try {
+      const response = await api('/api/text', { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível enviar o texto.');
+      $('textToSend').value = ''; message('textStatus', 'Texto enviado ao ReiVex.');
+    } catch (error) { message('textStatus', error.message || 'Falha de conexão.'); }
+    finally { $('sendTextButton').disabled = false; }
+  });
+
+  $('disconnectButton').addEventListener('click', () => {
+    const existing = token;
+    token = ''; message('pairStatus', 'Navegador desconectado.'); showPair();
+    if (existing) fetch('/api/disconnect', {
+      method: 'POST', body: '', headers: { 'Authorization': 'Bearer ' + existing },
+      credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', keepalive: true
+    }).catch(() => {});
+  });
+
+  if (token) showTransfers(); else showPair();
+  setInterval(() => { if (token && !transferPanel.hidden) refreshOffers(); }, 60_000);
+})();
+</script>
+</body>
+</html>

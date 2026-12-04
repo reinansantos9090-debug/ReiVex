@@ -32,14 +32,16 @@ internal object BrowserHlsDiscovery {
             }.distinctBy {it.url}.toList()
     }
 
-    suspend fun inspect(source:BrowserMediaOption,headers:Map<String,String>):List<BrowserMediaOption> =
+    suspend fun inspect(source:BrowserMediaOption,headers:Map<String,String>,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):List<BrowserMediaOption> =
         withContext(Dispatchers.IO) {
             if(!isProbeCandidate(source) || !BrowserMediaOption.eligible(source))return@withContext emptyList()
             val prefixProbe = source.format != "hls" && !source.mimeHint.contains("mpegurl", true)
             // An extensionless source can still be a playlist. Probe its
             // prefix, and do not read a file body unless it actually starts
             // with the playlist signature. Both modes cancel on navigation.
-            val playlist = BrowserHlsSize.fetchPlaylist(source.url, headers, prefixProbe)
+            val playlist = BrowserHlsSize.fetchPlaylist(source.url, headers, prefixProbe,
+                cookieProvider,browserProfileBound)
                 ?: return@withContext emptyList()
             variants(playlist.text.orEmpty(), playlist.url, source)
         }

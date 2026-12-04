@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.profiles.BrowserProfileRepository
 import android.Manifest
 import android.content.*
 import android.net.Uri
@@ -1224,8 +1225,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     initialEstimatedSize:Long? = null, fromBrowser: Boolean = false,
     replaceWithInitialSource: Boolean = false,
     onChooseExisting: (() -> Unit)? = null,
+    sessionWorkspaceId: String? = null,
 ) {
     val context=LocalContext.current
+    var activeSessionWorkspaceId by remember(editing?.id,sessionWorkspaceId) { mutableStateOf(sessionWorkspaceId) }
+    var browserProfileBound by remember(editing?.id,sessionWorkspaceId) {
+        mutableStateOf(sessionWorkspaceId != null)
+    }
     var url by remember { mutableStateOf(initialUrl) }
     val initialReferer=initialHeaders.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty()
     var name by remember { mutableStateOf(editing?.name ?: DownloadIdentity.suggestedName(
@@ -1285,6 +1291,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var error by remember { mutableStateOf("") }
     var originalHeaders by remember { mutableStateOf(initialHeaders) }
     var sourceLoading by remember { mutableStateOf(editing!=null && !replaceWithInitialSource) }
+    var sourceSessionFailed by remember(editing?.id) { mutableStateOf(false) }
     var sessionOrigin by remember { mutableStateOf(runCatching { java.net.URL(initialUrl) }.getOrNull()) }
     val providedSize=remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         initialKnownSize?.takeIf{it>0}?.let {
@@ -1312,9 +1319,10 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     // Debounce edits and inspect metadata automatically without enqueuing a transfer.
     // The exact same authenticated redirect policy applies as in downloads.
-    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,fromBrowser) {
+    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,fromBrowser,activeSessionWorkspaceId,browserProfileBound,sourceLoading,sourceSessionFailed) {
         sizeLoading=true
         try {
+            if(sourceLoading || sourceSessionFailed) return@LaunchedEffect
             if(initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
                 !hlsHint && editing==null) {
                 sizeResult=DownloadSizeProbe.Result(initialKnownSize,true,"webview-content-length")
@@ -1333,23 +1341,31 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
-            val probeHeaders=originalHeaders.filterKeys {
+            val probeHeaders=if(browserProfileBound) {
+                downloadHeadersForStorage(originalHeaders,true).toMutableMap()
+            } else originalHeaders.filterKeys {
                 it.lowercase() !in setOf("cookie","referer") &&
                     (!it.equals("Authorization",true) || (user.isBlank() && target==initialUrl.trim()))
-            }.toMutableMap()
-            if(cookie.isNotBlank())probeHeaders["Cookie"]=cookie.trim()
-            if(referer.isNotBlank())probeHeaders["Referer"]=referer.trim()
-            if(user.isNotBlank())probeHeaders["Authorization"]="Basic "+
-                android.util.Base64.encodeToString("$user:$password".toByteArray(),android.util.Base64.NO_WRAP)
+            }.toMutableMap().apply {
+                if(cookie.isNotBlank())this["Cookie"]=cookie.trim()
+                if(referer.isNotBlank())this["Referer"]=referer.trim()
+                if(user.isNotBlank())this["Authorization"]="Basic "+
+                    android.util.Base64.encodeToString("$user:$password".toByteArray(),android.util.Base64.NO_WRAP)
+            }
             // Browser HLS has its own short, cancellable preview. Keep the
             // extended metadata fallbacks for other sources.
             val inspected=withTimeoutOrNull(20_000) {
-                val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders)
+                val workspace=activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
+                val cookieProvider=DownloadSessionHeaders.cookieProvider(context,workspace,browserProfileBound)
+                val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
+                    cookieProvider,browserProfileBound)
                 when {
                     fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
-                        BrowserHlsSize.inspect(target,sessionHeaders)
-                    plan.headersOnly -> DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders)
-                    else -> DownloadSizeProbe.inspect(target,sessionHeaders,initialHls)
+                        BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
+                    plan.headersOnly -> DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
+                        cookieProvider,browserProfileBound)
+                    else -> DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
+                        cookieProvider,browserProfileBound)
                 }
             } ?: DownloadSizeProbe.Result.Unknown
             // The probe may fail even though the source app supplied an estimated
@@ -1391,17 +1407,26 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     LaunchedEffect(editing?.id) {
         if(editing!=null && !replaceWithInitialSource) try {
             val secret=withContext(Dispatchers.IO) { DownloadStore(context).secret(editing) }
+            val binding=downloadSessionBinding(secret)
             url=secret.getString("url"); name=editing.name; destination=editing.json.optString("destination"); sessionOrigin=runCatching { java.net.URL(url) }.getOrNull()
+            activeSessionWorkspaceId=binding.workspaceId
+            browserProfileBound=binding.browserProfileBound
             hash=editing.json.optString("expectedHash"); hashType=editing.json.optString("hashType","SHA-256")
             val h=secret.optJSONObject("headers") ?: JSONObject(); originalHeaders=h.keys().asSequence().associateWith { h.getString(it) }
-            cookie=originalHeaders.entries.firstOrNull { it.key.equals("cookie",true) }?.value.orEmpty()
+            if(browserProfileBound) originalHeaders=downloadHeadersForStorage(originalHeaders,true)
+            cookie=if(browserProfileBound) "" else originalHeaders.entries.firstOrNull { it.key.equals("cookie",true) }?.value.orEmpty()
             referer=originalHeaders.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty()
-        } catch(_: Exception) { originalHeaders=emptyMap(); cookie=""; user=""; password=""; error="Não foi possível recuperar a sessão. Informe novamente o link e as credenciais." }
-        finally { sourceLoading=false }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            sourceSessionFailed=true
+            originalHeaders=emptyMap(); cookie=""; user=""; password=""
+            error="Não foi possível confirmar a sessão original. Feche esta janela e inicie um novo download no mesmo perfil."
+        } finally { sourceLoading=false }
     }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSession by remember { mutableStateOf(false) }
-    val canEdit=!busy && !sourceLoading && !destinationChecking
+    val canEdit=!busy && !sourceLoading && !sourceSessionFailed && !destinationChecking
     val ink = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val lines = TextFieldDefaults.colors(
@@ -1413,10 +1438,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         try {
             DownloadHttp.validateUrl(url)
             require(name.isNotBlank()) { "Informe o nome do arquivo" }
-            val headers=originalHeaders.filterKeys { it.lowercase() !in setOf("cookie","referer") }.toMutableMap()
-            if(cookie.isNotBlank()) headers["Cookie"]=cookie.trim()
-            if(referer.isNotBlank()) headers["Referer"]=referer.trim()
-            if(user.isNotBlank()) {
+            val headers=if(browserProfileBound) downloadHeadersForStorage(originalHeaders,true).toMutableMap()
+                else originalHeaders.filterKeys { it.lowercase() !in setOf("cookie","referer") }.toMutableMap().apply {
+                    if(cookie.isNotBlank())this["Cookie"]=cookie.trim()
+                    if(referer.isNotBlank())this["Referer"]=referer.trim()
+                }
+            if(!browserProfileBound && user.isNotBlank()) {
                 headers.keys.filter { it.equals("authorization",true) }.forEach(headers::remove)
                 headers["Authorization"]="Basic "+android.util.Base64.encodeToString(
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
@@ -1445,7 +1472,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
                         modifier=Modifier.weight(1f))
                     Box {
-                        IconButton(onClick={menuExpanded=true}) {
+                        IconButton(onClick={menuExpanded=true},enabled=!sourceSessionFailed) {
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
@@ -1480,7 +1507,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             if(nextOrigin!=null) {
                                 if(sessionOrigin?.let { !DownloadHttp.sameOrigin(it,nextOrigin) }==true) {
                                     originalHeaders=originalHeaders.filterKeys {
-                                        it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
+                                        if(browserProfileBound) it.equals("User-Agent", true)
+                                        else it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
                                     }
                                     cookie="";user="";password="";referer=""
                                 }
@@ -1522,11 +1550,16 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         )
                         TextButton(
                             onClick={
-                                startReiVexPane(
-                                    context,
-                                    Intent(context,DownloadBrowserActivity::class.java)
-                                        .setData(Uri.parse(url))
-                                )
+                                if(browserProfileBound &&
+                                    BrowserProfileRepository(context).selectedId() != activeSessionWorkspaceId) {
+                                    error="Selecione o perfil original no navegador antes de procurar o vídeo."
+                                } else {
+                                    startReiVexPane(
+                                        context,
+                                        Intent(context,DownloadBrowserActivity::class.java)
+                                            .setData(Uri.parse(url))
+                                    )
+                                }
                             },
                             enabled=canEdit
                         ) {Text("Encontrar vídeo no navegador")}
@@ -1616,15 +1649,20 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 }
                             }
                         }
-                        TextField(referer,{referer=it},label={Text("Referer")},
-                            modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                        TextField(cookie,{cookie=it},label={Text("Cookie")},
-                            modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                        TextField(user,{user=it},label={Text("Usuário (opcional)")},
-                            modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                        TextField(password,{password=it},label={Text("Senha (opcional)")},
-                            modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,
-                            visualTransformation=PasswordVisualTransformation(),colors=lines)
+                        if(browserProfileBound) Text(
+                            "Este download usa a sessão do perfil de navegador que o iniciou.",
+                            color=muted,style=MaterialTheme.typography.bodySmall,
+                        ) else {
+                            TextField(referer,{referer=it},label={Text("Referer")},
+                                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
+                            TextField(cookie,{cookie=it},label={Text("Cookie")},
+                                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
+                            TextField(user,{user=it},label={Text("Usuário (opcional)")},
+                                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
+                            TextField(password,{password=it},label={Text("Senha (opcional)")},
+                                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,
+                                visualTransformation=PasswordVisualTransformation(),colors=lines)
+                        }
                     }
                     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,
                         style=MaterialTheme.typography.bodySmall)
@@ -1632,7 +1670,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                 }
                 FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick=onDismiss,enabled=canEdit) {
+                    TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
                     Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading)) {

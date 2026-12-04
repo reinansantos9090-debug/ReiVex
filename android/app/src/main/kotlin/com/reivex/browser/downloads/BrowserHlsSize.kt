@@ -33,16 +33,20 @@ internal object BrowserHlsSize {
             .build()
     }
 
-    suspend fun inspect(url: String, headers: Map<String, String>): DownloadSizeProbe.Result =
+    suspend fun inspect(url: String, headers: Map<String, String>,
+        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): DownloadSizeProbe.Result =
         withContext(Dispatchers.IO) {
-            inspect(url, fetch = { target, sizeOnly -> fetch(url, target, headers, sizeOnly) })
+            inspect(url, fetch = { target, sizeOnly -> fetch(url, target, headers, sizeOnly,
+                cookieProvider=cookieProvider,browserProfileBound=browserProfileBound) })
         }
 
     // Same transport for the explicit quality picker. Cancellation closes the
     // request when the tab changes, and the resolved URL stays the base.
-    suspend fun fetchPlaylist(url: String, headers: Map<String, String>, prefixProbe: Boolean): Reply? =
+    suspend fun fetchPlaylist(url: String, headers: Map<String, String>, prefixProbe: Boolean,
+        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): Reply? =
         withContext(Dispatchers.IO) {
-            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true, prefixProbe = prefixProbe)
+            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true, prefixProbe = prefixProbe,
+                cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
                 ?.takeIf { it.text != null }
         }
 
@@ -94,6 +98,7 @@ internal object BrowserHlsSize {
     private suspend fun fetch(
         source: String, target: String, headers: Map<String, String>, sizeOnly: Boolean,
         allowMediaHttpDowngrade: Boolean = false, prefixProbe: Boolean = false,
+        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false,
     ): Reply? {
         val origin = URL(source)
         var endpoint = target
@@ -102,10 +107,12 @@ internal object BrowserHlsSize {
             if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade)) return null
             val builder = Request.Builder().url(DownloadHttp.validateUrl(endpoint).toASCIIString())
                 .header("User-Agent","ReiVex/Downloads").header("Accept-Encoding","identity")
-            DownloadHttp.applySessionHeaders(origin, current, headers, DownloadSessionHeaders::cookieForTarget) { key, value ->
+            DownloadHttp.applySessionHeaders(origin, current, headers,
+                effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                put = { key, value ->
                 if (key.all { it in '!'..'~' } && value.all { it == '\t' || it in ' '..'~' })
                     builder.header(key, value)
-            }
+                }, browserProfileBound=browserProfileBound)
             if (sizeOnly) builder.header("Range", "bytes=0-0").header("Connection","close")
             if (prefixProbe) builder.header("Range", "bytes=0-65535")
             val response = request(builder.build(), sizeOnly, prefixProbe) ?: return null

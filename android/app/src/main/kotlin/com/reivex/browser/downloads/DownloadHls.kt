@@ -97,13 +97,16 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             return Playlist(segments,init,duration,initSpan)
         }
     }
-    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile, limiter: DownloadChunkPacer): Boolean {
+    internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
+        limiter: DownloadChunkPacer,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
         suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
             withContext(Dispatchers.IO) {
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget, useOkHttp=useOkHttp)
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                useOkHttp=useOkHttp,browserProfileBound=browserProfileBound)
             try {
                 require(c.responseCode==if(span==null)200 else 206) {
                     "Resposta HTTP não corresponde à faixa HLS solicitada"
@@ -148,7 +151,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     require(videoText.contains("#EXT-X-ENDLIST") && audioText.contains("#EXT-X-ENDLIST")) {
                         "A conversão de playlists ao vivo não está disponível"
                     }
-                    val converted=DownloadMediaTranscoder.tryAdaptiveHls(context,url)
+                    val converted=DownloadMediaTranscoder.tryAdaptiveHls(
+                        context,url,ProfileBoundMediaDataSource.factory(
+                            url,headers,cookieProvider,browserProfileBound,
+                        ),
+                    )
                         ?: throw IllegalStateException("Este aparelho ou servidor não permitiu montar as faixas HLS em MP4")
                     try {
                         if(store.get(id)?.state!="DOWNLOADING")return false
@@ -242,7 +249,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val span=segment.byteSpan
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
-                redirectCookieProvider=DownloadSessionHeaders::cookieForTarget)
+                            redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                            browserProfileBound=browserProfileBound)
                         try {
                             require(c.responseCode==if(span==null)200 else 206) {
                                 "O servidor não forneceu o intervalo do segmento HLS"

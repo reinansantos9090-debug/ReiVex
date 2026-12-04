@@ -42,4 +42,15 @@ class DownloadRetryPolicyTest {
         assertEquals(10_000L,readDownloadRetryMinimum("10"))
         assertEquals(300_000L,readDownloadRetryMinimum("300"))
     }
+
+    @Test fun storageRetriesHaveAFixedCapWhileNetworkLimitRemainsConfigurable() {
+        assertFalse(downloadRetryLimitReached(12,true,true,0))
+        assertTrue(downloadRetryLimitReached(13,true,true,0))
+        assertFalse(downloadRetryLimitReached(50,true,false,0))
+        assertFalse(downloadRetryLimitReached(3,true,false,3))
+        assertTrue(downloadRetryLimitReached(4,true,false,3))
+        assertFalse(downloadRetryLimitReached(13,false,true,0))
+        assertTrue(DownloadFailureMessage.storageExhausted().contains("arquivo parcial foi preservado"))
+        assertTrue(DownloadFailureMessage.storageExhausted().contains("reautorize a pasta"))
+    }
 }

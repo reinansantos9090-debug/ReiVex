@@ -164,11 +164,14 @@ internal object DownloadContainerMetadata {
         }finally{meta.release()}
     }.getOrNull()
 
-    fun inspect(url:String,headers:Map<String,String>):Hint? {
+    fun inspect(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):Hint? {
         var c:HttpURLConnection?=null
         return try {
             c=DownloadHttp.connect(url,headers,0,null,probeRange="bytes=0-65535",
-                connectTimeoutMs=1600,readTimeoutMs=1800)
+                connectTimeoutMs=1600,readTimeoutMs=1800,
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             if(c.responseCode !in setOf(200,206))return null
             val mime=c.contentType.orEmpty().lowercase()
             if(mime.startsWith("text/") || mime.contains("mpegurl") ||

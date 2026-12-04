@@ -1,0 +1,283 @@
+package com.reivex.browser.filehub.peer
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.reivex.browser.filehub.ExplicitNearbyClipboard
+import com.reivex.browser.nearby.NearbySecurityPolicy
+import com.reivex.browser.nearby.NearbyTransferStore
+import com.reivex.browser.ui.components.VexScreenHeader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.net.ssl.SSLException
+
+@Composable
+internal fun NearbyPeerScreen(onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var link by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var ownText by remember { mutableStateOf("") }
+    var active by remember { mutableStateOf<NearbyPeer?>(null) }
+    var paired by remember { mutableStateOf(false) }
+    var awaitingApproval by remember { mutableStateOf<NearbyPeerAddress?>(null) }
+    var reading by remember { mutableStateOf<String?>(null) }
+    var offers by remember { mutableStateOf(emptyList<NearbyPeerOffer>()) }
+    var chosenFile by remember { mutableStateOf<Uri?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+    val selectFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { chosenFile = it }
+
+    fun leave() {
+        active?.stop()
+        onBack()
+    }
+    BackHandler(onBack = ::leave)
+    // This client only makes outbound requests on deliberate actions. Dispose
+    // transport (and its in-memory token) when the connection screen leaves.
+    DisposableEffect(active) {
+        val instance = active
+        onDispose { instance?.stop() }
+    }
+
+    fun resetPeer() {
+        active?.stop()
+        active = null
+        paired = false
+        offers = emptyList()
+        ownText = ""
+        link = ""
+        pin = ""
+        code = ""
+        reading = null
+        chosenFile = null
+    }
+
+    fun runJob(action: suspend () -> String) {
+        if (busy) return
+        busy = true
+        feedback = ""
+        scope.launch {
+            try {
+                feedback = action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: NearbyPeerSessionEnded) {
+                resetPeer()
+                feedback = "A conexão expirou ou foi encerrada. Solicite um novo QR ou código no outro aparelho."
+            } catch (_: SSLException) {
+                if (paired) resetPeer()
+                feedback = "Certificado ou identidade do aparelho não conferem. Confira a impressão no telefone que iniciou a sessão."
+            } catch (_: Exception) {
+                feedback = "Não foi possível concluir. Confira a sessão, o arquivo e a rede Wi‑Fi."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val cameraPreview = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) runJob {
+            val value = withContext(Dispatchers.Default) { nearbyQrLink(bitmap) }
+            if (value != null) {
+                link = value
+                pin = ""
+                code = ""
+                "QR lido. Confira a identidade do aparelho."
+            } else {
+                "Não consegui ler o QR. Aproxime a câmera e tente de novo ou cole o endereço."
+            }
+        }
+    }
+    fun openPairingCamera() {
+        runCatching { cameraPreview.launch(null) }.onFailure {
+            feedback = "Não foi possível abrir a câmera. Cole o link exibido no outro aparelho."
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) openPairingCamera() else feedback = "Câmera não autorizada. Você ainda pode colar o link."
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        VexScreenHeader("Conectar a outro ReiVex", "Conexão local criptografada", onBack = ::leave)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            if (!paired) item {
+                Text("Cole o link exibido no outro ReiVex, ou digite o endereço e a impressão SHA-256 mostrados nele. Não use dados de pareamento enviados por terceiros.")
+                OutlinedTextField(link, { link = it.take(512) }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Link ou endereço HTTPS") }, singleLine = true, enabled = !busy)
+                TextButton(onClick = {
+                    ExplicitNearbyClipboard.text(app, 512)?.let { link = it } ?: run { feedback = "Nenhum link para colar." }
+                }, enabled = !busy) { Text("Colar link") }
+                TextButton(onClick = {
+                    if (app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openPairingCamera()
+                    else cameraPermission.launch(Manifest.permission.CAMERA)
+                }, enabled = !busy) { Text("Ler QR com a câmera") }
+                OutlinedTextField(pin, { pin = it.take(128) }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Impressão SHA-256 (se não vier no link)") }, singleLine = true, enabled = !busy)
+                OutlinedTextField(code, { code = it.take(128) }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Código (se não vier no link)") }, singleLine = true, enabled = !busy,
+                    visualTransformation = PasswordVisualTransformation())
+                Button(onClick = {
+                    val parsed = NearbyPeerAddress.parse(link, pin)
+                    if (parsed == null) feedback = "Confira o endereço HTTPS e a impressão de 64 dígitos."
+                    else if ((code.trim().ifBlank { parsed.code.orEmpty() }).length < 6) feedback = "Informe o código de pareamento."
+                    else awaitingApproval = parsed
+                }, enabled = !busy) { Text(if (busy) "Conectando…" else "Verificar identidade") }
+            } else {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            val instance = active ?: return@TextButton
+                            runJob {
+                                offers = withContext(Dispatchers.IO) { instance.list() }
+                                "Itens atualizados."
+                            }
+                        }, enabled = !busy) { Text("Atualizar arquivos") }
+                        TextButton(onClick = {
+                            val instance = active
+                            runJob {
+                                try { withContext(Dispatchers.IO) { instance?.disconnect() } }
+                                finally { resetPeer() }
+                                "Sessão encerrada."
+                            }
+                        }, enabled = !busy) { Text("Desconectar") }
+                    }
+                    TextButton(onClick = { selectFile.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Escolher arquivo") }
+                    if (chosenFile != null) Button(onClick = {
+                        val item = chosenFile ?: return@Button
+                        val instance = active ?: return@Button
+                        runJob {
+                            withContext(Dispatchers.IO) {
+                                val resolver = app.contentResolver
+                                val info = resolver.query(item,
+                                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
+                                    if (!row.moveToFirst()) null else {
+                                        val name = row.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                        val size = row.getColumnIndex(OpenableColumns.SIZE)
+                                        if (size < 0 || row.isNull(size)) null else
+                                            (if (name >= 0) row.getString(name).orEmpty() else "Arquivo") to row.getLong(size)
+                                    }
+                                } ?: error("Missing file length")
+                                instance.upload(info.first, info.second) { resolver.openInputStream(item) }
+                            }
+                            chosenFile = null
+                            "Arquivo enviado."
+                        }
+                    }, enabled = !busy) { Text("Enviar arquivo selecionado") }
+                    OutlinedTextField(ownText, { ownText = it.take(NearbySecurityPolicy.MAX_TEXT_BYTES) },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Texto ou link para enviar") }, minLines = 2, enabled = !busy)
+                    Button(onClick = {
+                        val instance = active ?: return@Button
+                        val message = ownText
+                        runJob {
+                            withContext(Dispatchers.IO) { instance.sendText(message) }
+                            ownText = ""
+                            "Texto enviado."
+                        }
+                    }, enabled = !busy && ownText.isNotBlank()) { Text("Enviar texto") }
+                    Text("Itens autorizados pelo outro aparelho", style = MaterialTheme.typography.titleMedium)
+                    if (offers.isEmpty()) Text("Nenhum item oferecido nesta sessão.")
+                }
+                items(offers, key = { it.id }) { offer ->
+                    ListItem(headlineContent = { Text(offer.name) }, supportingContent = {
+                        Text(if (offer.kind == "file") "Arquivo" else "Texto ou link")
+                    }, trailingContent = {
+                        if (offer.kind != "file") {
+                            TextButton(onClick = { reading = offer.text }, enabled = !busy && !offer.text.isNullOrBlank()) { Text("Ler") }
+                        } else {
+                            TextButton(onClick = {
+                                val instance = active ?: return@TextButton
+                                val size = offer.bytes ?: return@TextButton
+                                runJob {
+                                    withContext(Dispatchers.IO) {
+                                        val store = NearbyTransferStore(app)
+                                        val target = store.reserveUpload(offer.name, size, "ReiVex conectado")
+                                            ?: error("File quota")
+                                        var complete = false
+                                        try {
+                                            target.temporaryFile.outputStream().use { out -> instance.fetch(offer, out) }
+                                            complete = store.commitUpload(target) != null
+                                            if (!complete) error("Could not save file")
+                                        } finally {
+                                            if (!complete) store.cancelUpload(target)
+                                        }
+                                    }
+                                    "Arquivo recebido. Exporte em Entre dispositivos → Recebidos."
+                                }
+                            }, enabled = !busy) { Text("Receber") }
+                        }
+                    })
+                }
+            }
+            if (feedback.isNotEmpty()) item { Text(feedback, color = MaterialTheme.colorScheme.primary) }
+        }
+    }
+
+    awaitingApproval?.let { address ->
+        AlertDialog(onDismissRequest = { awaitingApproval = null },
+            title = { Text("A impressão confere?") },
+            text = {
+                Column {
+                    Text("Compare com a impressão mostrada no aparelho que iniciou a sessão.")
+                    SelectionContainer { Text(address.fingerprint.chunked(4).joinToString(" ").uppercase()) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    awaitingApproval = null
+                    val identity = code.trim().ifBlank { address.code.orEmpty() }
+                    val instance = runCatching { NearbyPeer(address) }.getOrNull()
+                    if (instance == null) {
+                        feedback = "Não foi possível iniciar o transporte criptografado."
+                        return@Button
+                    }
+                    active = instance
+                    runJob {
+                        try {
+                            offers = withContext(Dispatchers.IO) {
+                                instance.pair(identity, "ReiVex Android")
+                                instance.list()
+                            }
+                            paired = true
+                            pin = ""
+                            code = ""
+                            link = ""
+                            "Sessão segura iniciada."
+                        } catch (error: Exception) {
+                            instance.stop()
+                            active = null
+                            throw error
+                        }
+                    }
+                }) { Text("A impressão é a mesma") }
+            },
+            dismissButton = { TextButton(onClick = { awaitingApproval = null }) { Text("Cancelar") } },
+        )
+    }
+    reading?.let { value ->
+        AlertDialog(onDismissRequest = { reading = null }, title = { Text("Texto compartilhado") },
+            text = { SelectionContainer { Text(value, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) } },
+            confirmButton = { TextButton(onClick = { ExplicitNearbyClipboard.copy(app, "Texto", value); reading = null }) { Text("Copiar") } },
+            dismissButton = { TextButton(onClick = { reading = null }) { Text("Fechar") } },
+        )
+    }
+}

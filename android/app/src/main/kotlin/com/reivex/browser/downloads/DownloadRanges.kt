@@ -55,6 +55,8 @@ internal object DownloadRanges {
         preallocate: Boolean = false,
         rolling: Boolean = false,
         useOkHttp: Boolean = false,
+        redirectCookieProvider: DownloadCookieProvider? = null,
+        browserProfileBound: Boolean = false,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -65,8 +67,9 @@ internal object DownloadRanges {
         )
         val transfer = Transfer(
             url, headers, start, total, validator, limiter, expectedResource,
-            redirectCookieProvider = DownloadSessionHeaders::cookieForTarget,
+            redirectCookieProvider = effectiveDownloadCookieProvider(redirectCookieProvider, browserProfileBound),
             useOkHttp = useOkHttp,
+            browserProfileBound = browserProfileBound,
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
@@ -148,6 +151,7 @@ internal object DownloadRanges {
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
         private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
+        private val browserProfileBound: Boolean = false,
     ) {
         var position = start
             private set
@@ -162,6 +166,7 @@ internal object DownloadRanges {
             val connection = DownloadHttp.connect(
                 url, headers, offset, validator, end, allowMediaHttpDowngrade = true,
                 redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
+                browserProfileBound = browserProfileBound,
             )
             try {
                 val status = connection.responseCode

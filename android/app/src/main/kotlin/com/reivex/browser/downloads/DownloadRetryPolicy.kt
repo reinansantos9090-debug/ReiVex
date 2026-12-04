@@ -11,6 +11,18 @@ internal val DOWNLOAD_RETRY_INTERVALS_SECONDS = listOf(0,10,30,60,120,300)
 internal fun readDownloadRetryMinimum(raw: String?): Long =
     raw?.toIntOrNull()?.takeIf { it in DOWNLOAD_RETRY_INTERVALS_SECONDS }?.times(1000L) ?: 0L
 
+internal fun downloadRetryLimitReached(
+    attempts: Int,
+    retryable: Boolean,
+    storageFailure: Boolean,
+    configuredNetworkLimit: Int,
+): Boolean = retryable && if (storageFailure)
+    attempts > DOWNLOAD_STORAGE_RETRY_LIMIT
+else configuredNetworkLimit > 0 && attempts > configuredNetworkLimit
+
+internal fun downloadQueueDeadlineAt(earliestStart: Long,nextAttempt: Long,serverRetryUntil: Long): Long =
+    maxOf(earliestStart.coerceAtLeast(0L),nextAttempt.coerceAtLeast(0L),serverRetryUntil.coerceAtLeast(0L))
+
 internal const val DOWNLOAD_SERVER_RETRY_UNTIL = "serverRetryUntil"
 
 internal fun protectedDownloadRetryUntil(state: String, nextAttempt: Long, status: Int, recordedDeadline: Long = 0L): Long {

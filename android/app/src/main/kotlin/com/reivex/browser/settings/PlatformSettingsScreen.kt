@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import com.reivex.browser.portability.TransferPreferencesBackupScreen
 import com.reivex.browser.downloads.TransferLocalStatsScreen
+import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.downloads.DownloadsActivity
 import com.reivex.browser.feeds.FeedsScreen
 import com.reivex.browser.torrentsearch.TorrentSearchScreen
@@ -75,7 +76,7 @@ private enum class SettingsPage(val downloads: DownloadSettingsPage? = null) {
     BROWSER(DownloadSettingsPage.BROWSER),
     BROWSER_APPEARANCE(DownloadSettingsPage.BROWSER_APPEARANCE),
     STORAGE, PRIVACY, ABOUT, SMART_DOWNLOAD, ADVANCED, TRANSFER_BACKUP, TRANSFER_STATS, FEEDS, SEARCH_TORRENTS,
-    APP_APPEARANCE, DOWNLOAD_PRESENTATION, QUICK_TILES,
+    APP_APPEARANCE, DOWNLOAD_PRESENTATION, QUICK_TILES, BROWSER_PROFILES,
 }
 
 @Composable
@@ -122,6 +123,10 @@ internal fun PlatformSettingsScreen(
             SettingsPage.OVERVIEW -> {
                 val context = LocalContext.current
                 var failure by rememberSaveable { mutableStateOf<String?>(null) }
+                fun openBrowserProfiles() {
+                    context.startActivity(Intent(context, DownloadBrowserActivity::class.java)
+                        .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
+                }
                 fun openTorrentPreferences() {
                     context.startActivity(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
                 }
@@ -147,6 +152,7 @@ internal fun PlatformSettingsScreen(
                             Triple(SettingsPage.APP_APPEARANCE, "Aparência do app", "Tema e animações do ReiVex"),
                             Triple(SettingsPage.DOWNLOAD_PRESENTATION, "Exibição dos downloads", "Filtros, velocidade, progresso e organização da lista"),
                             Triple(SettingsPage.QUICK_TILES, "Blocos de acesso rápido", "Atalhos para o painel do Android"),
+                            Triple(SettingsPage.BROWSER_PROFILES, "Perfis do navegador", "Espaços, sessões, cookies e histórico separados"),
                             Triple(SettingsPage.PRIVACY, "Privacidade do navegador", "Cookies, dados de sites, cache e histórico"),
                             Triple(SettingsPage.STORAGE, "Armazenamento", "Espaço e pasta de downloads"),
                             Triple(SettingsPage.ABOUT, "Sobre o ReiVex", "Versão, licenças e créditos"),
@@ -164,7 +170,10 @@ internal fun PlatformSettingsScreen(
                         val torrentsMatch = settingsLookupMatches(settingsQuery, "torrents torrent magnet tracker rastreador conexões semeadura")
                         if (matches.isEmpty() && !torrentsMatch) SettingsMessage("Nenhuma configuração encontrada.")
                         matches.forEach { (target, title, description) ->
-                            SettingsRow(Icons.Filled.Tune, title, description) { settingsQuery = ""; page = target }
+                            SettingsRow(Icons.Filled.Tune, title, description) {
+                                settingsQuery = ""
+                                if (target == SettingsPage.BROWSER_PROFILES) openBrowserProfiles() else page = target
+                            }
                         }
                         if (torrentsMatch) SettingsRow(Icons.Filled.Download, "Torrents", "Conexões, rastreadores e semeadura.") {
                             settingsQuery = ""
@@ -211,6 +220,7 @@ internal fun PlatformSettingsScreen(
                         page = SettingsPage.DOWNLOAD_PRESENTATION
                     }
                     VexSectionLabel("Navegador", modifier = Modifier.padding(top = 16.dp))
+                    SettingsRow(Icons.Filled.Language, "Perfis do navegador", "Separe sessões, histórico e preferências.", ::openBrowserProfiles)
                     SettingsRow(Icons.Filled.Language, downloadRowTitle(SettingsPage.BROWSER_APPEARANCE), downloadRowSummary(SettingsPage.BROWSER_APPEARANCE)) {
                         page = SettingsPage.BROWSER_APPEARANCE
                     }

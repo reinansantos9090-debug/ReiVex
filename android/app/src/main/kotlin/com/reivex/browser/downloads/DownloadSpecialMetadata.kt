@@ -42,12 +42,15 @@ internal object DownloadSpecialMetadata {
         return out.toByteArray()
     }
 
-    fun inspectManifest(url:String,headers:Map<String,String>):DownloadSizeProbe.Result? {
+    fun inspectManifest(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):DownloadSizeProbe.Result? {
         if(!isManifest(url))return null
         var c:HttpURLConnection?=null
         return try {
             c=DownloadHttp.connect(url,headers,0,null,
-                connectTimeoutMs=2500,readTimeoutMs=2500)
+                connectTimeoutMs=2500,readTimeoutMs=2500,
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             if(c.responseCode!=200 || c.getHeaderFieldLong("Content-Length",-1)>BODY_MAX)
                 return null
             val bytes=c.inputStream.use{readLimited(it,BODY_MAX)}?:return null
@@ -84,11 +87,14 @@ internal object DownloadSpecialMetadata {
         }catch(_:Exception){null}finally{c?.disconnect()}
     }
 
-    fun inspectPage(url:String,headers:Map<String,String>):DownloadSizeProbe.Result? {
+    fun inspectPage(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):DownloadSizeProbe.Result? {
         var c:HttpURLConnection?=null
         return try {
             c=DownloadHttp.connect(url,headers,0,null,
-                connectTimeoutMs=1800,readTimeoutMs=1800)
+                connectTimeoutMs=1800,readTimeoutMs=1800,
+                redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                browserProfileBound=browserProfileBound)
             if(c.responseCode!=200 || !c.contentType.orEmpty().contains("text/html",true))
                 return null
             val body=c.inputStream.use{readLimited(it,256*1024)}?:return null
@@ -98,7 +104,8 @@ internal object DownloadSpecialMetadata {
         }catch(_:Exception){null}finally{c?.disconnect()}
     }
 
-    fun inspectWebDav(url:String,headers:Map<String,String>):DownloadSizeProbe.Result? {
+    fun inspectWebDav(url:String,headers:Map<String,String>,cookieProvider:DownloadCookieProvider?=null,
+        browserProfileBound:Boolean=false):DownloadSizeProbe.Result? {
         val input=runCatching{DownloadHttp.validateUrl(url)}.getOrNull()?:return null
         // A HEAD DAV capability advertisement or an explicit WebDAV path
         // is required; ordinary video servers never receive PROPFIND.
@@ -107,7 +114,9 @@ internal object DownloadSpecialMetadata {
             var head:HttpURLConnection?=null
             try {
                 head=DownloadHttp.connect(url,headers,0,null,method="HEAD",
-                    connectTimeoutMs=1700,readTimeoutMs=1700)
+                    connectTimeoutMs=1700,readTimeoutMs=1700,
+                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                    browserProfileBound=browserProfileBound)
                 detected=!head.getHeaderField("DAV").isNullOrBlank()
             }catch(_:Exception){}finally{head?.disconnect()}
         }
@@ -121,7 +130,12 @@ internal object DownloadSpecialMetadata {
                 .method("PROPFIND",xml.toRequestBody("application/xml; charset=utf-8".toMediaType()))
             // Use only explicitly supplied values for this exact origin, never
             // headers copied from a different redirect destination.
-            for((key,value) in headers){
+            val requestHeaders=linkedMapOf<String,String>()
+            val origin=URL(input.toASCIIString())
+            DownloadHttp.applySessionHeaders(origin,origin,headers,
+                effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                {key,value->requestHeaders[key]=value},browserProfileBound)
+            for((key,value) in requestHeaders){
                 if(key.lowercase(Locale.ROOT) in setOf("authorization","cookie","user-agent","referer") &&
                     value.length<=16_384 && value.none{it=='\r'||it=='\n'})
                     request.header(key,value)
