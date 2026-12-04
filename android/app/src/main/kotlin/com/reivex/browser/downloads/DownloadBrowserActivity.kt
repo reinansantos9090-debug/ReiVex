@@ -26,15 +26,12 @@ import androidx.activity.compose.setContent
 import androidx.webkit.ServiceWorkerClientCompat
 import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewFeature
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -42,7 +39,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -51,7 +47,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -261,7 +256,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             canReopenTab = recentlyClosed.hasEntries
         }
         if (privateOpen) {
-            BrowserPrivateScreen(searchEngine, window) { privateOpen = false }
+            BrowserPrivateScreen(
+                searchEngine, window,
+                onOpenDownloads = {
+                    startReiVexPane(this, Intent(this, DownloadsActivity::class.java))
+                },
+                onClose = { privateOpen = false },
+            )
             return
         }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
@@ -1093,174 +1094,140 @@ class DownloadBrowserActivity: ComponentActivity() {
         )
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 14.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val httpsLoaded = !tab.home && committedOrigin != null &&
-                            committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank()
-                        Icon(
-                            if (httpsLoaded) Icons.Filled.Lock else Icons.Filled.Language,
-                            contentDescription = if (httpsLoaded) "Página HTTPS" else "Endereço da web",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        BasicTextField(
-                            value = address,
-                            onValueChange = { address = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                            keyboardActions = KeyboardActions(onGo = {
-                                val destination = BrowserAddress.resolve(address, searchEngine)
-                                if (destination == null) error = "Endereço inválido"
-                                else {
-                                    error = ""
-                                    tab.home = false
-                                    focusManager.clearFocus()
-                                    browser.onResume()
-                                    navigate { browser.loadUrl(destination) }
-                                }
-                            }),
-                            decorationBox = { inner ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (address.isBlank()) Text(
-                                        "Endereço ou pesquisa",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                    )
-                                    inner()
-                                }
-                            },
-                        )
-                        IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
-                            if (tab.home) {
-                                startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
-                                return@IconButton
-                            }
-                        discoveryGeneration++
-                        hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
-                        discoveryRequested=true
-                        val generation=discoveryGeneration
-                        discoverHls()
-                        browser.evaluateJavascript("""
-                            (() => {
-                              window.__reiScanPlayers && window.__reiScanPlayers(true);
-                              const headings=Array.from(document.querySelectorAll('h1,h2,.entry-title,.post-title')).slice(0,30);
-                              const episode=/(?:epis[oó]dio|episode|ep)[\s._-]*\d+|(?:dublado|legendado)\s+\d+\s*$/i;
-                              const heading=headings.find(h=>h.getClientRects().length && episode.test(h.textContent||''));
-                              return heading ? heading.textContent.trim().slice(0,240) : document.title;
-                            })()
-                        """.trimIndent()) { raw ->
-                            val detected=runCatching {JSONArray("[$raw]").optString(0)}.getOrDefault("")
-                            if(detected.isNotBlank())title=detected
-                            browser.postDelayed({
-                                if(generation==discoveryGeneration) {
-                                    discoverHls();updateCandidates();showMedia=true
-                                }
-                            },700)
-                            // A same-origin HLS master can finish loading after
-                            // the first results. Update the open list without a
-                            // second user tap or starting video playback.
-                            browser.postDelayed({ if(showMedia && generation==discoveryGeneration) {
-                                discoverHls();updateCandidates()
-                            } },2600)
+                BrowserAddressBar(
+                    address = address,
+                    onAddressChange = { address = it },
+                    onGo = {
+                        val destination = BrowserAddress.resolve(address, searchEngine)
+                        if (destination == null) error = "Endereço inválido"
+                        else {
+                            error = ""
+                            tab.home = false
+                            focusManager.clearFocus()
+                            browser.onResume()
+                            navigate { browser.loadUrl(destination) }
                         }
-                    }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
-                        Box {
-                            IconButton(onClick={menu=true}) {
-                                Icon(Icons.Filled.MoreVert,"Menu do navegador")
+                    },
+                    httpsLoaded = !tab.home && committedOrigin != null &&
+                        committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
+                ) {
+                    IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
+                        if (tab.home) {
+                            startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+                            return@IconButton
+                        }
+                    discoveryGeneration++
+                    hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
+                    discoveryRequested=true
+                    val generation=discoveryGeneration
+                    discoverHls()
+                    browser.evaluateJavascript("""
+                        (() => {
+                          window.__reiScanPlayers && window.__reiScanPlayers(true);
+                          const headings=Array.from(document.querySelectorAll('h1,h2,.entry-title,.post-title')).slice(0,30);
+                          const episode=/(?:epis[oó]dio|episode|ep)[\s._-]*\d+|(?:dublado|legendado)\s+\d+\s*$/i;
+                          const heading=headings.find(h=>h.getClientRects().length && episode.test(h.textContent||''));
+                          return heading ? heading.textContent.trim().slice(0,240) : document.title;
+                        })()
+                    """.trimIndent()) { raw ->
+                        val detected=runCatching {JSONArray("[$raw]").optString(0)}.getOrDefault("")
+                        if(detected.isNotBlank())title=detected
+                        browser.postDelayed({
+                            if(generation==discoveryGeneration) {
+                                discoverHls();updateCandidates();showMedia=true
                             }
-                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                                BrowserMenuLabel("Navegação")
-                                DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
-                                    onClick={menu=false;captureTab();onNewTab()})
-                                DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
+                        },700)
+                        // A same-origin HLS master can finish loading after
+                        // the first results. Update the open list without a
+                        // second user tap or starting video playback.
+                        browser.postDelayed({ if(showMedia && generation==discoveryGeneration) {
+                            discoverHls();updateCandidates()
+                        } },2600)
+                    }
+                }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                    else Icon(Icons.Filled.Download, if (tab.home) "Downloads" else "Encontrar arquivos na página") }
+                    Box {
+                        IconButton(onClick={menu=true}) {
+                            Icon(Icons.Filled.MoreVert,"Menu do navegador")
+                        }
+                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                            BrowserMenuLabel("Navegação")
+                            DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
+                                onClick={menu=false;captureTab();onNewTab()})
+                            DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
+                                menu=false
+                                if (privateSupported) { captureTab(); privateOpen = true } else privacyNotice = true
+                            })
+                            if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                            DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                            DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                            HorizontalDivider()
+                            BrowserMenuLabel("Preferências")
+                            DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
+                            DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
+                            DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
+                            DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                            DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                            DropdownMenuItem(
+                                text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
+                                onClick={
                                     menu=false
-                                    if (privateSupported) privateOpen = true else privacyNotice = true
-                                })
-                                if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
-                                DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
-                                DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
+                                    restoreNormalTabs = !restoreNormalTabs
+                                    val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
+                                    if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected").remove("normal_tab_desktop_modes")
+                                    editor.apply()
+                                },
+                            )
+                            if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
+                                menu=false;captureTab();tab.home=true;address="";browser.onPause()
+                            })
+                            if (!tab.home) {
                                 HorizontalDivider()
-                                BrowserMenuLabel("Preferências")
-                                DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
-                                DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
-                                DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
-                                DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
-                                DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                                BrowserMenuLabel("Página atual")
                                 DropdownMenuItem(
-                                    text={Text(if (restoreNormalTabs) "Não restaurar guias ao reabrir" else "Restaurar guias ao reabrir")},
+                                    text = { Text("Encontrar na página") },
+                                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                                    onClick = { menu = false; showPageFind = true },
+                                )
+                            }
+                            if (!tab.home && tab.url.startsWith("http")) {
+                                val saved = favorites.any { it.url == tab.url }
+                                DropdownMenuItem(
+                                    text={Text(if(saved) "Remover dos favoritos" else "Adicionar aos favoritos")},
                                     onClick={
                                         menu=false
-                                        restoreNormalTabs = !restoreNormalTabs
-                                        val editor = searchPreferences.edit().putBoolean("restore_tabs", restoreNormalTabs)
-                                        if (!restoreNormalTabs) editor.remove("normal_tabs").remove("normal_tab_selected").remove("normal_tab_desktop_modes")
-                                        editor.apply()
+                                        startPageStore.toggleFavorite(
+                                            BrowserStartLink(tab.url, tab.title)
+                                        )
+                                        favorites=startPageStore.favorites()
                                     },
                                 )
-                                if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
-                                    menu=false;captureTab();tab.home=true;address="";browser.onPause()
-                                })
-                                if (!tab.home) {
-                                    HorizontalDivider()
-                                    BrowserMenuLabel("Página atual")
-                                    DropdownMenuItem(
-                                        text = { Text("Encontrar na página") },
-                                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                                        onClick = { menu = false; showPageFind = true },
-                                    )
-                                }
-                                if (!tab.home && tab.url.startsWith("http")) {
-                                    val saved = favorites.any { it.url == tab.url }
-                                    DropdownMenuItem(
-                                        text={Text(if(saved) "Remover dos favoritos" else "Adicionar aos favoritos")},
-                                        onClick={
-                                            menu=false
-                                            startPageStore.toggleFavorite(
-                                                BrowserStartLink(tab.url, tab.title)
-                                            )
-                                            favorites=startPageStore.favorites()
-                                        },
-                                    )
-                                }
-                                if (desktopUA != null) DropdownMenuItem(
-                                    text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
-                                    onClick={
+                            }
+                            if (desktopUA != null) DropdownMenuItem(
+                                text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
+                                onClick={
+                                    menu=false
+                                    val wasLoading = pageLoading
+                                    tab.desktopMode = !tab.desktopMode
+                                    browser.settings.loadWithOverviewMode = tab.desktopMode
+                                    browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
+                                    if (!tab.home && !wasLoading && browser.url != null) navigate { browser.reload() }
+                                },
+                            )
+                            if (!tab.home) {
+                                DropdownMenuItem(
+                                    text = { Text("Abrir Downloads") },
+                                    onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
+                                )
+                                validatedBrowserPage(tab.url)?.let { url ->
+                                    DropdownMenuItem(text={Text("Copiar endereço")},onClick={
                                         menu=false
-                                        val wasLoading = pageLoading
-                                        tab.desktopMode = !tab.desktopMode
-                                        browser.settings.loadWithOverviewMode = tab.desktopMode
-                                        browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
-                                        if (!tab.home && !wasLoading && browser.url != null) navigate { browser.reload() }
-                                    },
-                                )
-                                if (!tab.home) {
-                                    DropdownMenuItem(
-                                        text = { Text("Abrir Downloads") },
-                                        onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
-                                    )
-                                    validatedBrowserPage(tab.url)?.let { url ->
-                                        DropdownMenuItem(text={Text("Copiar endereço")},onClick={
-                                            menu=false
-                                            copyWebAddress(url)
-                                        })
-                                        DropdownMenuItem(text={Text("Compartilhar página")},onClick={
-                                            menu=false
-                                            shareWebAddress(url)
-                                        })
-                                    }
+                                        copyWebAddress(url)
+                                    })
+                                    DropdownMenuItem(text={Text("Compartilhar página")},onClick={
+                                        menu=false
+                                        shareWebAddress(url)
+                                    })
                                 }
                             }
                         }
@@ -1297,11 +1264,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
-                Box(Modifier.fillMaxWidth().height(4.dp)) {
-                    if (progress in 1..99 && !tab.home) LinearProgressIndicator(
-                        progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                BrowserPageProgress(progress, loading = progress in 1..99 && !tab.home)
                 if (error.isNotBlank()) Text(
                     error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
@@ -1340,101 +1303,43 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
-                if (!keyboardVisible) {
-                    HorizontalDivider()
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement=Arrangement.SpaceEvenly,
-                        verticalAlignment=Alignment.CenterVertically,
-                    ) {
-                        IconButton(
-                            enabled=backAvailable || (tab.home && tab.url.isNotBlank()),
-                            onClick={
-                                if(tab.home){tab.home=false;address=tab.url;browser.onResume()}
-                                else navigate { browser.goBack() }
-                            },
-                            modifier=Modifier.size(48.dp),
-                        ){
-                            Icon(
-                                Icons.Filled.ArrowBack,
-                                "Voltar página",
-                                modifier=Modifier.size(24.dp),
-                            )
+                if (!keyboardVisible) BrowserNavigationBar(
+                    canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
+                    canForward = forwardAvailable && !tab.home,
+                    tabCount = tabs.size,
+                    home = tab.home,
+                    loading = pageLoading,
+                    onBack = {
+                        if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
+                        else navigate { browser.goBack() }
+                    },
+                    onForward = { navigate { browser.goForward() } },
+                    onHome = {
+                        captureTab()
+                        val home = browserHomeUrl
+                        if (home == null) {
+                            tab.home = true; address = ""; browser.onPause()
+                        } else {
+                            tab.home = false; error = ""; address = home; browser.onResume()
+                            if (browser.url != home) navigate { browser.loadUrl(home) }
                         }
-                        IconButton(
-                            enabled=forwardAvailable && !tab.home,
-                            onClick={navigate { browser.goForward() }},
-                            modifier=Modifier.size(48.dp),
-                        ){
-                            Icon(
-                                Icons.Filled.ArrowForward,
-                                "Avançar página",
-                                modifier=Modifier.size(24.dp),
-                            )
+                    },
+                    onTabs = { captureTab(); onTabs() },
+                    onAction = {
+                        if (tab.home) {
+                            startReiVexPane(this, Intent(this, DownloadsActivity::class.java))
+                        } else if (pageLoading) {
+                            manuallyStopped = true
+                            committedNormalTabs.remove(tab.id)
+                            browser.stopLoading()
+                            pageLoading = false
+                            progress = 0
+                        } else {
+                            error = ""
+                            navigate { browser.reload() }
                         }
-                        IconButton(
-                            onClick={
-                                captureTab()
-                                val home = browserHomeUrl
-                                if (home == null) {
-                                    tab.home=true;address="";browser.onPause()
-                                } else {
-                                    tab.home=false;error="";address=home;browser.onResume()
-                                    if (browser.url != home) navigate { browser.loadUrl(home) }
-                                }
-                            },
-                            modifier=Modifier.size(48.dp),
-                        ){
-                            Icon(
-                                Icons.Outlined.Home,
-                                "Início do navegador",
-                                modifier=Modifier.size(24.dp),
-                            )
-                        }
-                        Surface(
-                            onClick={captureTab();onTabs()},
-                            modifier=Modifier.size(48.dp),
-                            shape=CircleShape,
-                            color=MaterialTheme.colorScheme.background,
-                            contentColor=MaterialTheme.colorScheme.onSurface,
-                        ){
-                            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                                Surface(
-                                    modifier=Modifier.size(32.dp),
-                                    shape=RoundedCornerShape(8.dp),
-                                    color=MaterialTheme.colorScheme.background,
-                                    contentColor=MaterialTheme.colorScheme.onSurface,
-                                    border=BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                ){
-                                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                                        Text(if (tabs.size > 99) "99+" else "${tabs.size}", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                if (tab.home) {
-                                    startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
-                                } else if (pageLoading) {
-                                    manuallyStopped = true
-                                    committedNormalTabs.remove(tab.id)
-                                    browser.stopLoading()
-                                    pageLoading = false
-                                    progress = 0
-                                } else {
-                                    error = ""
-                                    navigate { browser.reload() }
-                                }
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            val icon = if (tab.home) Icons.Filled.Download else if (pageLoading) Icons.Filled.Close else Icons.Filled.Refresh
-                            val label = if (tab.home) "Downloads" else if (pageLoading) "Parar carregamento" else "Atualizar página"
-                            Icon(icon, label)
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
         val offer=pendingOffer

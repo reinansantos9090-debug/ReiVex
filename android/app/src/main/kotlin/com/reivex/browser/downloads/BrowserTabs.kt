@@ -44,8 +44,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
 }
 
 @Composable internal fun BrowserTabOverview(tabs:List<BrowserTab>,selected:String,onSelect:(BrowserTab)->Unit,
-    onClose:(BrowserTab)->Unit,onNew:()->Unit,onBack:()->Unit,
-    onCloseAll:()->Unit, onReopen:()->Unit, canReopen:Boolean) {
+    onClose:(BrowserTab)->Unit,onNew:(()->Unit)?,onBack:()->Unit,
+    onCloseAll:()->Unit, onReopen:()->Unit, canReopen:Boolean, privateMode:Boolean = false) {
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     if (confirmCloseAll) AlertDialog(
@@ -59,17 +59,17 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     val dismissThreshold=with(LocalDensity.current) { 52.dp.toPx() }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-            VexScreenHeader(title = "Guias", subtitle = "${tabs.size} em navegação", onBack = onBack) {
+            VexScreenHeader(title = if (privateMode) "Guias privadas" else "Guias", subtitle = "${tabs.size} em navegação", onBack = onBack) {
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                        DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
+                        if (!privateMode) DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
                             onClick={menu=false;onReopen()})
                         DropdownMenuItem(text={Text("Fechar todas as guias")},
                             onClick={menu=false;confirmCloseAll=true})
                     }
                 }
-                IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
+                if (onNew != null) IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
                     Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
             }

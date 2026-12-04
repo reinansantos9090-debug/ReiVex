@@ -4,10 +4,14 @@ Na abertura, o modo privado anexava um WebView sem URL inicial e sem conteúdo d
 
 A criação e liberação do perfil são vinculadas à vida da tela. A janela privada continua protegida por `FLAG_SECURE`; captura de tela, gravação ou miniatura preta nessa janela é uma proteção esperada e não representa o que o usuário vê no aparelho. A alteração não permite fallback para o perfil normal, HTTP nem cookies.
 
+## Interface compartilhada
+
+A guia privada reaproveita a barra de endereço, a página inicial e a barra inferior do navegador normal. Não há cabeçalho exclusivo: um ícone discreto identifica a guia, e o aviso de privacidade e a ação de encerrar ficam no menu. A página inicial privada não carrega recentes nem favoritos, a visão de guias não exibe URL ou miniatura privada e o atalho de Downloads não transfere dados da sessão.
+
 ## Validação física pendente (Galaxy A15, sem emulador)
 
-1. Abra uma guia normal, entre no modo privado pelo menu e confira a tela inicial diretamente no aparelho. Nenhum endereço normal deve aparecer na sessão.
-2. Pesquise um termo e abra um endereço HTTPS. Confira o carregamento, a exibição da página e os controles de voltar e avançar.
+1. Abra uma guia normal, entre no modo privado pelo menu e confira a tela inicial diretamente no aparelho. Compare as duas barras e a página inicial. Não deve haver um cabeçalho extra, nem endereço, recentes ou favoritos normais na sessão.
+2. Pesquise um termo e abra um endereço HTTPS. Confira o carregamento, a exibição da página e os controles de voltar, avançar, atualizar e parar. Abra Início e Guias; volte à página sem encerrar a sessão.
 3. Teste sem internet e com um endereço HTTP. Confirme que há feedback e que uma nova tentativa com HTTPS funciona.
-4. Encerre, abra outra sessão e verifique que a sessão anterior não voltou. Confira que a guia normal permanece intacta.
+4. Encerre pelo menu, abra outra sessão e verifique que a sessão anterior não voltou. Confira que a guia normal permanece intacta.
 5. Verifique que a captura continua bloqueada somente enquanto a sessão privada estiver aberta. Se o WebView local não suportar perfis separados, confira o aviso sem fallback para o modo normal.
