@@ -1,6 +1,8 @@
 package com.reivex.browser.torrent
 
+import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.TorrentBuilder
+import com.frostwire.jlibtorrent.swig.settings_pack
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
@@ -15,6 +17,35 @@ import org.junit.Test
 
 /** Opt-in Linux/JNI test using the matching native .so; not an Android emulator. */
 class TorrentNativeSmokeTest {
+    @Test fun appliesNativeNetworkSettingsAndReusesOneSessionForTwoLeases() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val options = TorrentOptions(dht = false, globalConnections = 210, lsd = true, anonymous = true,
+            incoming = false, utp = false, upnp = true, natPmp = true, encryption = TorrentEncryption.REQUIRE,
+            encryptIncoming = false, randomPort = false, portStart = 37000, portEnd = 37010)
+        val settings = options.networkSettings()
+        assertEquals(210, settings.getInteger(settings_pack.int_types.connections_limit.swigValue()))
+        assertEquals(10, settings.getInteger(settings_pack.int_types.max_retry_port_bind.swigValue()))
+        assertEquals(settings_pack.enc_policy.pe_forced.swigValue(), settings.getInteger(settings_pack.int_types.out_enc_policy.swigValue()))
+        assertEquals(settings_pack.enc_policy.pe_disabled.swigValue(), settings.getInteger(settings_pack.int_types.in_enc_policy.swigValue()))
+        assertTrue(settings.getBoolean(settings_pack.bool_types.anonymous_mode.swigValue()))
+        assertTrue(!settings.getBoolean(settings_pack.bool_types.enable_lsd.swigValue()))
+        assertTrue(!settings.getBoolean(settings_pack.bool_types.enable_incoming_tcp.swigValue()))
+        assertTrue(!settings.getBoolean(settings_pack.bool_types.enable_upnp.swigValue()))
+        assertTrue(!settings.getBoolean(settings_pack.bool_types.listen_system_port_fallback.swigValue()))
+        runBlocking {
+            val pool = TorrentSessionPool()
+            val first = pool.acquire(options.copy(randomPort = true), SessionManager::start)
+            try {
+                val second = pool.acquire(options.copy(randomPort = true)) { _, _ -> error("Started a second session") }
+                assertTrue(first === second)
+                pool.release(second)
+                assertTrue(first.isRunning)
+                assertEquals(210, first.maxConnections())
+            } finally { pool.release(first) }
+            assertTrue(!first.isRunning)
+        }
+    }
+
     @Test fun descriptorIdentityCoversBothHashesAndIgnoresTrackers() {
         assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
         val root = Files.createTempDirectory("reivex-torrent-identities").toFile()

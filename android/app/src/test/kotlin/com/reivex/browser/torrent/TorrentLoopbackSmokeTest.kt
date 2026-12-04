@@ -17,8 +17,11 @@ import java.net.SocketException
 import java.net.URLEncoder
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -29,7 +32,7 @@ import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET }
+    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED }
 
     @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(Input.DESCRIPTOR)
 
@@ -37,9 +40,11 @@ class TorrentLoopbackSmokeTest {
 
     @Test fun downloadsAV2MagnetWithVirtualPadding() = download(Input.V2_MAGNET)
 
+    @Test fun uploadsVerifiedStagedDataUsingTheAppSeedRunner() = download(Input.APP_SEED)
+
     private fun download(input: Input) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
-        val fromMagnet = input != Input.DESCRIPTOR
+        val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
@@ -107,40 +112,57 @@ class TorrentLoopbackSmokeTest {
                 setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false)
                 setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false)
             }
-            seeder.start(SessionParams(seedSettings))
-            seeder.resume()
-            seeder.swig().async_add_torrent(AddTorrentParams().apply {
-                torrentInfo(torrent)
-                savePath(seedDir.absolutePath)
-                flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).and_(TorrentFlags.PAUSED.inv()).or_(TorrentFlags.SEED_MODE))
-            }.swig())
             runBlocking {
-                withTimeout(8_000) {
-                    while (true) {
-                        val listening = runCatching {
-                            Socket().use { it.connect(InetSocketAddress(address, seedPort), 150) }
-                        }.isSuccess
-                        if (listening && seeder.find(torrent)?.status()?.isSeeding == true) break
-                        delay(100)
-                    }
-                }
-                val output = File(root, "received")
-                val metadata = File(root, "metadata")
-                var learned = emptySet<TorrentIdentity>()
-                val result = withTimeout(55_000) {
-                    TorrentNativeRunner.run(
-                        source, if (fromMagnet) "magnet" else "file", output, metadata, TorrentOptions(dht = false),
-                        startSession = { session, params ->
-                            params.getSettings().listenInterfaces("127.0.0.1:0")
-                            session.start(params)
-                        },
-                        onMetadata = { learned = it },
+                val sent = AtomicLong()
+                val activeSeed = if (input == Input.APP_SEED) launch {
+                    TorrentNativeRunner.run(source, "file", seedDir, File(root, "seed-metadata"),
+                        TorrentOptions(dht = false),
+                        startSession = { session, _ -> session.start(SessionParams(seedSettings)) },
+                        seed = { progress -> sent.set(progress.bytes); 0 },
                     ) {}
+                } else {
+                    seeder.start(SessionParams(seedSettings))
+                    seeder.resume()
+                    seeder.swig().async_add_torrent(AddTorrentParams().apply {
+                        torrentInfo(torrent)
+                        savePath(seedDir.absolutePath)
+                        flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).and_(TorrentFlags.PAUSED.inv()).or_(TorrentFlags.SEED_MODE))
+                    }.swig())
+                    null
                 }
-                assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)
-                assertEquals(TorrentNativeRunner.descriptorIdentities(bytes), learned)
-                assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
-                assertArrayEquals(content, File(output, fixture.name).readBytes())
+                try {
+                    withTimeout(8_000) {
+                        while (true) {
+                            val listening = runCatching {
+                                Socket().use { it.connect(InetSocketAddress(address, seedPort), 150) }
+                            }.isSuccess
+                            if (listening && (activeSeed != null || seeder.find(torrent)?.status()?.isSeeding == true)) break
+                            delay(100)
+                        }
+                    }
+                    val output = File(root, "received")
+                    val metadata = File(root, "metadata")
+                    var learned = emptySet<TorrentIdentity>()
+                    val result = withTimeout(55_000) {
+                        TorrentNativeRunner.run(
+                            source, if (fromMagnet) "magnet" else "file", output, metadata, TorrentOptions(dht = false),
+                            startSession = { session, params ->
+                                params.getSettings().listenInterfaces("127.0.0.1:0")
+                                session.start(params)
+                            },
+                            onMetadata = { learned = it },
+                        ) {}
+                    }
+                    assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)
+                    assertEquals(TorrentNativeRunner.descriptorIdentities(bytes), learned)
+                    assertEquals(listOf(TorrentMember(fixture.name, content.size.toLong())), result.files)
+                    assertArrayEquals(content, File(output, fixture.name).readBytes())
+                    if (activeSeed != null) withTimeout(5_000) {
+                        while (sent.get() < content.size) delay(100)
+                    }
+                } finally {
+                    activeSeed?.cancelAndJoin()
+                }
             }
         } finally {
             seeder.stop()

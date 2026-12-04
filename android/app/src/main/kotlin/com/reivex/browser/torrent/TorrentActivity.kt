@@ -79,6 +79,7 @@ class TorrentActivity : ComponentActivity() {
 private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
+    val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
     var magnet by remember { mutableStateOf("") }
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
@@ -104,11 +105,13 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download, mas não continua enviando após concluir.")
+            Text(if (!options.mayDownload) "O download de torrents está desativado nas configurações."
+                else "Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download." +
+                    if (options.seeding) " A semeadura após concluir está ativada." else "")
             OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
-                label={Text("Link magnet")},singleLine=true,enabled=!busy)
-            TextButton(enabled=!busy && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
-            TextButton(enabled=!busy,onClick={
+                label={Text("Link magnet")},singleLine=true,enabled=!busy && options.mayDownload)
+            TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
+            TextButton(enabled=!busy && options.mayDownload,onClick={
                 runCatching { open.launch(arrayOf("application/x-bittorrent","application/octet-stream")) }
                     .onFailure { error="Não foi possível abrir o seletor de arquivos." }
             }) { Text("Abrir arquivo .torrent") }
@@ -132,13 +135,20 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             modifier=Modifier.fillMaxWidth())
                         Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total))
                     }
+                    if (job.seedPending) {
+                        Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
+                            else "Semeadura na fila")
+                        TextButton(enabled = !busy, onClick = {
+                            perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
+                        }) { Text("Parar semeadura") }
+                    }
                     if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s")
                     if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
                     when(job.phase) {
                         TorrentPhase.QUEUED,TorrentPhase.DOWNLOADING -> TextButton(enabled=!busy,onClick={
                             perform("Não foi possível pausar.") {queue.pause(job.id)}
                         }){Text("Pausar")}
-                        TorrentPhase.PAUSED,TorrentPhase.ERROR -> TextButton(enabled=!busy,onClick={
+                        TorrentPhase.PAUSED,TorrentPhase.ERROR -> TextButton(enabled=!busy && options.mayDownload,onClick={
                             perform("Não foi possível retomar.") {queue.resume(job.id)}
                         }){Text("Retomar")}
                         TorrentPhase.READY -> TextButton(enabled=!busy,onClick={
@@ -171,7 +181,13 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     }
     val link=incoming?.takeIf { it.scheme.equals("magnet",true) }?.toString() ?: pendingMagnet
     val document=incoming?.takeIf { it.scheme=="content" } ?: pendingFile
-    if (link!=null || document!=null) {
+    if (!options.mayDownload && incoming != null) AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Downloads por torrent desativados") },
+        text = { Text("Ative o suporte e o download nas configurações de torrent.") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
+    )
+    if (options.mayDownload && (link!=null || document!=null)) {
         fun dismiss() { pendingMagnet=null;pendingFile=null;onDismiss() }
         AlertDialog(onDismissRequest=::dismiss,title={Text("Adicionar torrent?")},
             text={Text("A transferência usa P2P. Ao confirmar, você permite que o motor se conecte aos participantes e possa enviar partes do arquivo.")},
@@ -183,33 +199,5 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     else document?.let {queue.enqueueDocument(it)}
                 }
             }){Text("Adicionar")}})
-    }
-}
-
-@Composable
-private fun TorrentSettings(queue: TorrentQueue) {
-    var options by remember { mutableStateOf(queue.readOptions()) }
-    fun save(value:TorrentOptions) {queue.saveOptions(value);options=value}
-    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        Text("Vale para a próxima transferência ou retomada. Rede sem medição e carregamento usam as preferências gerais de Downloads.")
-        TorrentRateChoice("Limite de download",options.maxDownloadKiB,listOf(0,256,1024,4096,8192,16384)) { save(options.copy(maxDownloadKiB=it)) }
-        TorrentRateChoice("Limite de envio durante o download",options.maxUploadKiB,listOf(16,32,64,128,256)) { save(options.copy(maxUploadKiB=it)) }
-        ListItem(headlineContent={Text("Descobrir pares por DHT")},supportingContent={Text("Pode encontrar pares sem rastreador. Não oculta seu IP.")},
-            trailingContent={Switch(checked=options.dht,onCheckedChange={save(options.copy(dht=it))})})
-    }
-}
-
-@Composable
-private fun TorrentRateChoice(label:String, current:Int, values:List<Int>, select:(Int)->Unit) {
-    var open by remember { mutableStateOf(false) }
-    fun text(value:Int) = if (value==0) "Sem limite" else "$value KiB/s"
-    Column {
-        Text(label,style=MaterialTheme.typography.titleMedium)
-        Box {
-            OutlinedButton(onClick={open=true}) {Text(text(current))}
-            DropdownMenu(expanded=open,onDismissRequest={open=false}) {
-                values.forEach { rate -> DropdownMenuItem(text={Text(text(rate))},onClick={open=false;select(rate)}) }
-            }
-        }
     }
 }
