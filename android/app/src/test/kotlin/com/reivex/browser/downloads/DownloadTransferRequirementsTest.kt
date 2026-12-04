@@ -13,21 +13,24 @@ class DownloadTransferRequirementsTest {
         assertNull(blockedDownloadRequirement(true,true,true,true))
     }
     @Test fun simultaneousNetworkPowerBatteryAndVpnRequirementsCompose() {
-        assertEquals(DownloadRequirement.WIFI, blockedDownloadRequirement(
-            unmeteredOnly=true, unmetered=false, chargingOnly=true, charging=false,
-            wifiOnly=true, wifi=false, pauseOnLowBattery=true, batteryPercent=10,
-            requireVpn=true, vpnActive=false,
-        ))
-        assertEquals(DownloadRequirement.LOW_BATTERY, blockedDownloadRequirement(
-            unmeteredOnly=true, unmetered=true, chargingOnly=true, charging=false,
-            wifiOnly=true, wifi=true, pauseOnLowBattery=true, batteryPercent=10,
-            requireVpn=true, vpnActive=true,
-        ))
-        assertNull(blockedDownloadRequirement(
-            unmeteredOnly=true, unmetered=true, chargingOnly=true, charging=true,
-            wifiOnly=true, wifi=true, pauseOnLowBattery=true, batteryPercent=10,
-            requireVpn=true, vpnActive=true,
-        ))
+        fun blocked(
+            wifi: Boolean = true,
+            unmetered: Boolean = true,
+            chargingOnly: Boolean = true,
+            charging: Boolean = false,
+            vpnActive: Boolean = true,
+        ) = blockedDownloadRequirement(
+            unmeteredOnly = true, unmetered = unmetered, chargingOnly = chargingOnly, charging = charging,
+            wifiOnly = true, wifi = wifi, pauseOnLowBattery = true, batteryPercent = 10,
+            requireVpn = true, vpnActive = vpnActive,
+        )
+
+        assertEquals(DownloadRequirement.WIFI, blocked(wifi = false, unmetered = false, vpnActive = false))
+        assertEquals(DownloadRequirement.UNMETERED, blocked(unmetered = false, vpnActive = false))
+        assertEquals(DownloadRequirement.CHARGING, blocked())
+        assertEquals(DownloadRequirement.LOW_BATTERY, blocked(chargingOnly = false))
+        assertEquals(DownloadRequirement.VPN, blocked(charging = true, vpnActive = false))
+        assertNull(blocked(charging = true))
     }
 
     @Test fun lowBatteryConstraintPausesAtTwentyPercentAndFailsClosedWhenUnknown() {
