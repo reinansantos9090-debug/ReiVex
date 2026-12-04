@@ -63,7 +63,7 @@ internal object SafeZipOperations {
         require(catalog.isNotEmpty() && catalog.size <= SafeZipPathPolicy.MAX_ENTRIES && catalog.none { it.encrypted }) {
             "ZIP vazio, criptografado ou grande demais."
         }
-        val expected = catalog.map { it.name }.sorted()
+        val expected = catalog.map { it.rawName }.sorted()
         val root = destination(context, destinationTree)
         val folderName = "ReiVex ZIP ${UUID.randomUUID().toString().take(12)}"
         val staging = root.createDirectory(folderName) ?: error("Não foi possível criar uma pasta para este ZIP.")

@@ -218,13 +218,22 @@ internal class VideoGesturePlayerView(
                 }
                 restoreTemporarySpeed()
                 cancelDetector(event)
-                ignoreUntilUp = true
-                startAllowed = false
+                val mayBecomePinch = VideoGesturePolicy.canBeginPinch(
+                    pinchZoomEnabled = options.pinchZoomEnabled,
+                    locked = options.locked,
+                    inPictureInPicture = options.inPictureInPicture,
+                    startAllowed = startAllowed,
+                    ignoreUntilUp = ignoreUntilUp,
+                )
+                if (!mayBecomePinch) {
+                    ignoreUntilUp = true
+                    startAllowed = false
+                }
                 gestureMode = VideoGesturePolicy.Mode.CANCELLED
                 tapEligible = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!startAllowed || ignoreUntilUp) return
+                if (!startAllowed || ignoreUntilUp || gestureMode == VideoGesturePolicy.Mode.CANCELLED) return
                 if (pinchActive || gestureMode == VideoGesturePolicy.Mode.PINCH) return
                 detector.onTouchEvent(event)
                 val dx = event.x - startX
@@ -610,6 +619,14 @@ internal object VideoGesturePolicy {
     enum class Direction { NONE, HORIZONTAL, VERTICAL }
     enum class Side { LEFT, CENTER, RIGHT }
     enum class Mode { IDLE, VERTICAL, HORIZONTAL_SEEK, HORIZONTAL_IGNORED, PINCH, PAN, CANCELLED }
+
+    fun canBeginPinch(
+        pinchZoomEnabled: Boolean,
+        locked: Boolean,
+        inPictureInPicture: Boolean,
+        startAllowed: Boolean,
+        ignoreUntilUp: Boolean,
+    ): Boolean = pinchZoomEnabled && !locked && !inPictureInPicture && startAllowed && !ignoreUntilUp
 
     fun direction(dx: Float, dy: Float, touchSlop: Float, dominance: Float = 1.15f): Direction {
         val x = abs(dx)

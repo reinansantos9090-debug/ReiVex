@@ -63,6 +63,32 @@ class VideoGestureControlsTest {
     }
 
     @Test
+    fun secondPointerCancelsSingleFingerGestureWithoutDisarmingAnAllowedPinch() {
+        assertTrue(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = true,
+            locked = false,
+            inPictureInPicture = false,
+            startAllowed = true,
+            ignoreUntilUp = false,
+        ))
+        assertFalse(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = true, locked = true, inPictureInPicture = false, startAllowed = true, ignoreUntilUp = false,
+        ))
+        assertFalse(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = true, locked = false, inPictureInPicture = true, startAllowed = true, ignoreUntilUp = false,
+        ))
+        assertFalse(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = true, locked = false, inPictureInPicture = false, startAllowed = false, ignoreUntilUp = false,
+        ))
+        assertFalse(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = true, locked = false, inPictureInPicture = false, startAllowed = true, ignoreUntilUp = true,
+        ))
+        assertFalse(VideoGesturePolicy.canBeginPinch(
+            pinchZoomEnabled = false, locked = false, inPictureInPicture = false, startAllowed = true, ignoreUntilUp = false,
+        ))
+    }
+
+    @Test
     fun longPressSessionRestoresThePreHoldRateOnReleaseOrCancellation() {
         val session = TemporaryPlaybackSpeed()
         assertEquals(1.25f, session.begin(currentSpeed = 1.25f, requestedSpeed = 2f)!!, 0.0001f)

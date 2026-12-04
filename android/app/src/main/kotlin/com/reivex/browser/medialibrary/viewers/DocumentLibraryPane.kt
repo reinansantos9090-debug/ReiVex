@@ -31,6 +31,8 @@ import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.URI
+import java.net.URLDecoder
 import java.util.zip.ZipInputStream
 
 private data class Reading(val bitmap: Bitmap? = null, val pages: Int = 0, val text: String? = null,
@@ -132,6 +134,28 @@ private fun readPdf(context: Context, uri: Uri, index: Int): Reading {
 
 private const val MAX_DISPLAY = 512 * 1024
 
+/** Resolve an EPUB manifest reference against its OPF directory without allowing archive escape. */
+internal fun resolveEpubChapterPath(opfPath: String, href: String, storedPaths: Set<String>): String? = runCatching {
+    val reference = URI(href)
+    if (reference.isAbsolute || reference.rawAuthority != null || reference.rawPath.isNullOrEmpty() ||
+        reference.rawPath.startsWith('/') || '\\' in reference.rawPath) return null
+
+    // Decode path escapes only after URI parsing so encoded query/fragment delimiters remain data.
+    val decoded = URLDecoder.decode(reference.rawPath.replace("+", "%2B"), Charsets.UTF_8.name())
+    if (decoded.startsWith('/') || '\\' in decoded || decoded.any(Char::isISOControl)) return null
+    val segments = ArrayDeque<String>()
+    opfPath.substringBeforeLast('/', "").split('/').filter(String::isNotEmpty).forEach(segments::addLast)
+    decoded.split('/').forEach { segment ->
+        when (segment) {
+            "", "." -> Unit
+            ".." -> if (segments.isEmpty()) return null else segments.removeLast()
+            else -> segments.addLast(segment)
+        }
+    }
+    val resolved = segments.joinToString("/")
+    resolved.takeIf { it.isNotEmpty() && it in storedPaths }
+}.getOrNull()
+
 private fun readBounded(input: InputStream, max: Int, truncate: Boolean = false, checkActive: () -> Unit = {}): ByteArray {
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
@@ -191,13 +215,10 @@ private fun readEpubText(input: InputStream, checkActive: () -> Unit): Reading {
         if (type == XmlPullParser.START_TAG) when (xml.name) {
             "item" -> {
                 val key = xml.getAttributeValue(null, "id")
-                val href = xml.getAttributeValue(null, "href")?.substringBefore('#')?.let(Uri::decode)
+                val href = xml.getAttributeValue(null, "href")
                 val media = xml.getAttributeValue(null, "media-type")
-                if (key != null && href != null && media in setOf("application/xhtml+xml", "text/html") &&
-                    !href.startsWith('/') && href.split('/').none { it in setOf("", ".", "..") || ':' in it || '\\' in it }) {
-                    val parent = opf.substringBeforeLast('/', "")
-                    manifest[key] = if (parent.isBlank()) href else "$parent/$href"
-                }
+                if (key != null && href != null && media in setOf("application/xhtml+xml", "text/html"))
+                    resolveEpubChapterPath(opf, href, sources.keys)?.let { manifest[key] = it }
             }
             "itemref" -> xml.getAttributeValue(null, "idref")?.let(order::add)
         }

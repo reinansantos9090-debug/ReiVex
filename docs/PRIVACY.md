@@ -27,6 +27,16 @@
   nativa. A consulta só começa após confirmação explícita no app, na mesma
   navegação. Consultar o tamanho é opcional no diálogo vindo do navegador.
   O encaminhamento à fila é uma confirmação separada.
+- **Catálogo de vídeos.** Quando a opção de metadados online está ativa e o
+  usuário abre um vídeo local, o ReiVex envia o título limpo para a busca
+  pública do AniList. Consulta também o Kitsu quando o AniList não encontra
+  correspondência ou quando faltam campos substantivos para complementar. Se o
+  número do episódio for identificável e houver correspondência no Kitsu,
+  solicita apenas a página de até 20 episódios que o inclui.
+  Não envia caminho, URI, arquivo, conta, cookie ou credencial.
+  As fichas ficam em memória por até 30 minutos; imagens de catálogo verificadas
+  ficam no cache local do app por até 24 horas. O app identifica AniList/Kitsu
+  como origem de catálogo, sem afirmar licença de reutilização das imagens.
 - **Backup.** A exportação é explícita, para arquivo e local escolhidos pelo
   usuário. Os arquivos não são criptografados e não devem ser publicados se
   contiverem dados pessoais de projetos ou notas. O backup de favoritos normais

@@ -35,7 +35,17 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal data class ClearedArtwork(val imageUrl: String, val page: String, val attribution: String, val license: String, val wide: Boolean = false)
-internal data class MetadataCredit(val provider: String, val url: String, val license: String)
+/** Catalog artwork is shown with its source; the catalog record does not prove an image reuse license. */
+internal data class CatalogArtwork(val imageUrl: String, val page: String, val provider: String, val wide: Boolean = false)
+internal data class MetadataCredit(val provider: String, val url: String, val sourceLabel: String)
+internal data class CatalogEpisode(
+    val number: Int,
+    val title: String?,
+    val seasonNumber: Int?,
+    val airDate: String?,
+    val lengthMinutes: Int?,
+)
+private data class CachedImage(val bitmap: Bitmap, val deadline: Long)
 internal data class VideoMetadata(
     val title: String,
     val year: Int?,
@@ -43,7 +53,7 @@ internal data class VideoMetadata(
     val genres: List<String>,
     val provider: String,
     val sourceUrl: String,
-    val license: String,
+    val sourceLabel: String,
     val seasonCount: Int? = null,
     val episodeCount: Int? = null,
     val artwork: ClearedArtwork? = null,
@@ -51,11 +61,60 @@ internal data class VideoMetadata(
     val scorePercent: Double? = null,
     val banner: ClearedArtwork? = null,
     val descriptionCredit: MetadataCredit? = null,
+    val catalogArtwork: CatalogArtwork? = null,
+    val catalogBanner: CatalogArtwork? = null,
+    val supplementalCredit: MetadataCredit? = null,
+    val episodeDetails: List<CatalogEpisode> = emptyList(),
+    val premiereDate: String? = null,
+    val finaleDate: String? = null,
+    val episodeLengthMinutes: Int? = null,
+    val episodePageOffset: Int? = null,
 )
 
 internal fun normalizedCatalogTitle(value: String): String = Normalizer.normalize(value.trim(), Normalizer.Form.NFD)
     .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
     .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+internal fun needsKitsuSupplement(metadata: VideoMetadata, episodeDetailsRequested: Boolean = false): Boolean =
+    metadata.description.isNullOrBlank() || metadata.genres.isEmpty() || metadata.episodeCount == null ||
+        metadata.scorePercent == null || metadata.releaseSeason == null || metadata.catalogArtwork == null ||
+        metadata.catalogBanner == null || metadata.premiereDate == null || metadata.finaleDate == null ||
+        (episodeDetailsRequested && metadata.episodeDetails.isEmpty())
+
+internal fun mergeCatalogSupplement(primary: VideoMetadata, secondary: VideoMetadata?): VideoMetadata {
+    if (secondary == null) return primary
+    val contributed = (primary.year == null && secondary.year != null) ||
+        (primary.description.isNullOrBlank() && !secondary.description.isNullOrBlank()) ||
+        (primary.genres.isEmpty() && secondary.genres.isNotEmpty()) ||
+        (primary.episodeCount == null && secondary.episodeCount != null) ||
+        (primary.releaseSeason == null && secondary.releaseSeason != null) ||
+        (primary.scorePercent == null && secondary.scorePercent != null) ||
+        (primary.catalogArtwork == null && secondary.catalogArtwork != null) ||
+        (primary.catalogBanner == null && secondary.catalogBanner != null) ||
+        (primary.episodeDetails.isEmpty() && secondary.episodeDetails.isNotEmpty()) ||
+        (primary.premiereDate == null && secondary.premiereDate != null) ||
+        (primary.finaleDate == null && secondary.finaleDate != null) ||
+        (primary.episodeLengthMinutes == null && secondary.episodeLengthMinutes != null)
+    return primary.copy(
+        year = primary.year ?: secondary.year,
+        description = primary.description ?: secondary.description,
+        genres = primary.genres.ifEmpty { secondary.genres },
+        episodeCount = primary.episodeCount ?: secondary.episodeCount,
+        releaseSeason = primary.releaseSeason ?: secondary.releaseSeason,
+        scorePercent = primary.scorePercent ?: secondary.scorePercent,
+        catalogArtwork = primary.catalogArtwork ?: secondary.catalogArtwork,
+        catalogBanner = primary.catalogBanner ?: secondary.catalogBanner,
+        descriptionCredit = primary.descriptionCredit ?: secondary.descriptionCredit,
+        supplementalCredit = if (contributed)
+            MetadataCredit(secondary.provider, secondary.sourceUrl, "Dados complementares do catálogo")
+        else primary.supplementalCredit,
+        episodeDetails = primary.episodeDetails.ifEmpty { secondary.episodeDetails },
+        premiereDate = primary.premiereDate ?: secondary.premiereDate,
+        finaleDate = primary.finaleDate ?: secondary.finaleDate,
+        episodeLengthMinutes = primary.episodeLengthMinutes ?: secondary.episodeLengthMinutes,
+        episodePageOffset = secondary.episodePageOffset ?: primary.episodePageOffset,
+    )
+}
 
 internal fun artworkLicense(label: String): String? {
     val license = label.trim().uppercase(Locale.ROOT).replace(Regex("\\s+"), " ")
@@ -72,14 +131,16 @@ internal class MediaMetadataDirectory(context: Context) {
     private val anime = AnimeCatalog { url, body, accept -> fetch(url, accept = accept, jsonBody = body) }
     private val photoMemory = imageCache
     private val photoDisk = File(context.applicationContext.cacheDir, "verified-metadata-art")
+    private val catalogPhotoDisk = File(context.applicationContext.cacheDir, "catalog-metadata-art")
 
-    suspend fun find(localTitle: String, year: Int?, isSeries: Boolean): VideoMetadata? = withContext(Dispatchers.IO) {
+    suspend fun find(localTitle: String, year: Int?, isSeries: Boolean, localEpisode: Int? = null): VideoMetadata? = withContext(Dispatchers.IO) {
         val title = localTitle.trim()
         val normalized = normalizedCatalogTitle(title)
         if (normalized.length !in 3..100 || title.any { it.isISOControl() || it == '/' || it == '\\' } ||
             title.contains("://") || Regex("(?i)\\.(mkv|mp4|avi|webm|mov|ts)$").containsMatchIn(title)) return@withContext null
+        val episodePage = localEpisode?.takeIf { it in 1..10_000 }?.let { ((it - 1) / 20) * 20 } ?: -1
         val key = MessageDigest.getInstance("SHA-256")
-            .digest("$normalized|${year ?: 0}|$isSeries".toByteArray())
+            .digest("$normalized|${year ?: 0}|$isSeries|$episodePage".toByteArray())
             .joinToString("") { "%02x".format(Locale.ROOT, it) }
         val now = System.currentTimeMillis()
         val inMemory = animeCache.get(key)?.takeIf { it.deadline > SystemClock.elapsedRealtime() }
@@ -95,10 +156,12 @@ internal class MediaMetadataDirectory(context: Context) {
             null
         }
         if (inMemory == null) {
-            val animeResult = attempt { anime.anilist(title, year, isSeries) }
-                ?: attempt { anime.kitsu(title, year, isSeries) }
+            val primary = attempt { anime.anilist(title, year, isSeries) }
+            val secondary = if (primary == null || needsKitsuSupplement(primary, episodeDetailsRequested = episodePage >= 0)) {
+                attempt { anime.kitsu(title, year, isSeries, localEpisode?.takeIf { it in 1..10_000 }) }
+            } else null
+            val animeResult = primary?.let { mergeCatalogSupplement(it, secondary) } ?: secondary
             if (animeResult != null) {
-                // Add only Commons assets whose independent reuse license was checked.
                 val expectedYear = animeResult.year ?: year
                 val wiki = attempt { wikidata(title, expectedYear) }
                 val otherSynopsis = if (animeResult.description.isNullOrBlank()) withTimeoutOrNull(4_500L) {
@@ -109,12 +172,13 @@ internal class MediaMetadataDirectory(context: Context) {
                 } else null
                 val result = animeResult.copy(artwork = wiki?.artwork, banner = wiki?.banner,
                     description = animeResult.description ?: otherSynopsis?.description,
-                    descriptionCredit = otherSynopsis?.takeIf { !it.description.isNullOrBlank() }
-                        ?.let { MetadataCredit(it.provider, it.sourceUrl, it.license) })
-                animeCache.put(key, ShortCache(result, SystemClock.elapsedRealtime() + 10 * 60_000))
+                    descriptionCredit = animeResult.descriptionCredit
+                        ?: otherSynopsis?.takeIf { !it.description.isNullOrBlank() }
+                            ?.let { MetadataCredit(it.provider, it.sourceUrl, it.sourceLabel) })
+                animeCache.put(key, ShortCache(result, SystemClock.elapsedRealtime() + ANIME_METADATA_TTL))
                 return@withContext result
             }
-            if (!failed) animeCache.put(key, ShortCache(null, SystemClock.elapsedRealtime() + 6 * 60_000))
+            if (!failed) animeCache.put(key, ShortCache(null, SystemClock.elapsedRealtime() + ANIME_NEGATIVE_TTL))
         }
 
         val cached = runCatching { JSONObject(storage.getString(key, "{}") ?: "{}") }.getOrNull()
@@ -130,44 +194,69 @@ internal class MediaMetadataDirectory(context: Context) {
                 .take(30).forEach { editor.remove(it.key) }
         }
         if (!failed || found != null) editor.putString(key, JSONObject()
-            .put("value", found?.let(::encode)).put("expires", now + if (found == null) NEGATIVE_TTL else CACHE_TTL).toString()).apply()
+            .put("value", found?.let(::encode)).put("expires", now + if (found == null) FALLBACK_NEGATIVE_TTL else CACHE_TTL).toString()).apply()
         // Expired copyright checks never carry over on failure. Text may remain useful offline.
         found ?: old?.copy(artwork = null, banner = null)
     }
 
     suspend fun artwork(offer: ClearedArtwork): Bitmap? = withContext(Dispatchers.IO) {
         val url = trustedUrl(offer.imageUrl, setOf("upload.wikimedia.org")) ?: return@withContext null
-        photoMemory.get(url.toString())?.let { return@withContext it }
+        loadArtwork(url, photoDisk, CACHE_TTL)
+    }
+
+    suspend fun artwork(offer: CatalogArtwork): Bitmap? = withContext(Dispatchers.IO) {
+        val url = trustedCatalogImageUrl(offer) ?: return@withContext null
+        loadArtwork(url, catalogPhotoDisk, CATALOG_ART_TTL)
+    }
+
+    private suspend fun loadArtwork(url: HttpUrl, disk: File, ttl: Long): Bitmap? {
+        val memoryImage = photoMemory.get(url.toString())
+        if (memoryImage != null) {
+            if (memoryImage.deadline > SystemClock.elapsedRealtime()) return memoryImage.bitmap
+            photoMemory.remove(url.toString())
+        }
         val cacheKey = MessageDigest.getInstance("SHA-256").digest(url.toString().toByteArray())
             .joinToString("") { "%02x".format(Locale.ROOT, it) }
-        val diskEntry = File(photoDisk, cacheKey)
+        val diskEntry = File(disk, cacheKey)
         val now = System.currentTimeMillis()
+        runCatching {
+            disk.listFiles().orEmpty().filter { entry ->
+                entry.name.matches(diskKey) &&
+                    (entry.length() !in 1..ART_MAX_BYTES || now - entry.lastModified() !in 0..ttl)
+            }.forEach { it.delete() }
+        }
         val retained = runCatching {
-            diskEntry.takeIf { it.isFile && it.length() in 1..ART_MAX_BYTES && now - it.lastModified() in 0..CACHE_TTL }
-                ?.readBytes()
+            if (!diskEntry.isFile) null else {
+                val age = now - diskEntry.lastModified()
+                if (diskEntry.length() in 1..ART_MAX_BYTES && age in 0..ttl) diskEntry.readBytes()
+                else { diskEntry.delete(); null }
+            }
         }.getOrNull()
-        val bytes = retained ?: fetch(url, ART_MAX_BYTES, "image/*") ?: return@withContext null
+        val bytes = retained ?: fetch(url, ART_MAX_BYTES, "image/*") ?: return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth !in 1..2000 || bounds.outHeight !in 1..3000) return@withContext null
+        if (bounds.outWidth !in 1..2000 || bounds.outHeight !in 1..3000) return null
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 800) sample *= 2
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             ?.also {
-                photoMemory.put(url.toString(), it)
+                photoMemory.put(url.toString(), CachedImage(it, SystemClock.elapsedRealtime() + ttl))
                 if (retained == null) runCatching {
-                    check(photoDisk.isDirectory || photoDisk.mkdirs())
-                    val temporary = File.createTempFile("art-", ".tmp", photoDisk)
+                    check(disk.isDirectory || disk.mkdirs())
+                    val temporary = File.createTempFile("art-", ".tmp", disk)
                     try {
                         temporary.writeBytes(bytes)
                         if (!temporary.renameTo(diskEntry)) return@runCatching
                         diskEntry.setLastModified(now)
-                        val leftovers = photoDisk.listFiles().orEmpty().filter { entry -> entry.name.matches(diskKey) }
+                        val leftovers = disk.listFiles().orEmpty().filter { entry -> entry.name.matches(diskKey) }
                             .sortedByDescending(File::lastModified)
                         var kept = 0L
                         leftovers.forEach { entry ->
-                            kept += entry.length()
-                            if (kept > (24L * 1024 * 1024)) entry.delete()
+                            if (now - entry.lastModified() !in 0..ttl) entry.delete()
+                            else {
+                                kept += entry.length()
+                                if (kept > (24L * 1024 * 1024)) entry.delete()
+                            }
                         }
                     } finally { temporary.delete() }
                 }
@@ -194,7 +283,9 @@ internal class MediaMetadataDirectory(context: Context) {
         return VideoMetadata(show.getString("name"), show.optString("premiered").take(4).toIntOrNull(),
             visibleText(show.optString("summary")), strings(show.optJSONArray("genres")), "TVmaze", page,
             "CC BY-SA (termos da API)", seasons.size.takeIf { it > 0 },
-            counts.sum().takeIf { counts.isNotEmpty() && counts.all { n -> n >= 0 } })
+            counts.sum().takeIf { counts.isNotEmpty() && counts.all { n -> n >= 0 } },
+            descriptionCredit = show.optString("summary").takeIf(String::isNotBlank)
+                ?.let { MetadataCredit("TVmaze", page, "CC BY-SA (atribuição)") })
     }
 
     private suspend fun wikidata(title: String, year: Int?): VideoMetadata? {
@@ -223,8 +314,10 @@ internal class MediaMetadataDirectory(context: Context) {
             try { commons(file) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
         }
         val cover = images.firstOrNull { !it.wide } ?: images.firstOrNull()
+        val page = "https://www.wikidata.org/wiki/$id"
         return VideoMetadata(label, wikiYear(entity), description, emptyList(), "Wikidata",
-            "https://www.wikidata.org/wiki/$id", "CC0 1.0", artwork = cover, banner = images.firstOrNull { it.wide })
+            page, "CC0 1.0", artwork = cover, banner = images.firstOrNull { it.wide },
+            descriptionCredit = description?.let { MetadataCredit("Wikidata", page, "CC0 1.0") })
     }
 
     private suspend fun ofdb(title: String, year: Int?, isSeries: Boolean): VideoMetadata? {
@@ -240,9 +333,10 @@ internal class MediaMetadataDirectory(context: Context) {
         val alias = result.optJSONObject("path")?.optString("alias").orEmpty()
         val source = "https://ofdb.cc$alias".takeIf { alias.startsWith('/') && !alias.startsWith("//") } ?: "https://ofdb.cc/"
         val body = result.optJSONObject("body")
+        val description = visibleText(body?.optString("summary").orEmpty()) ?: visibleText(body?.optString("value").orEmpty())
         return VideoMetadata(result.getString("title"), result.optString("field_release_date").take(4).toIntOrNull(),
-            visibleText(body?.optString("summary").orEmpty()) ?: visibleText(body?.optString("value").orEmpty()),
-            emptyList(), "OFDb", source, "ODbL 1.0")
+            description, emptyList(), "OFDb", source, "ODbL 1.0",
+            descriptionCredit = description?.let { MetadataCredit("OFDb", source, "ODbL 1.0") })
     }
 
     private suspend fun commons(filename: String): ClearedArtwork? {
@@ -321,7 +415,8 @@ internal class MediaMetadataDirectory(context: Context) {
     private data class ShortCache(val metadata: VideoMetadata?, val deadline: Long)
 
     companion object {
-        private val hosts = setOf("api.tvmaze.com", "www.wikidata.org", "commons.wikimedia.org", "upload.wikimedia.org", "ofdb.cc", "kitsu.app", "graphql.anilist.co")
+        private val hosts = setOf("api.tvmaze.com", "www.wikidata.org", "commons.wikimedia.org", "upload.wikimedia.org",
+            "ofdb.cc", "kitsu.app", "media.kitsu.app", "media.kitsu.io", "graphql.anilist.co", "s4.anilist.co")
         private val qid = Regex("Q[1-9][0-9]{0,12}")
         private val mediaKinds = setOf("Q11424", "Q5398426", "Q202866", "Q1259759", "Q506240")
         private val wikidataUrl = "https://www.wikidata.org/w/api.php".toHttpUrl()
@@ -332,13 +427,16 @@ internal class MediaMetadataDirectory(context: Context) {
         private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .connectTimeout(4, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(7, TimeUnit.SECONDS)
             .connectionPool(okhttp3.ConnectionPool(1, 30, TimeUnit.SECONDS)).build()
-        private val imageCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
-            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        private val imageCache = object : LruCache<String, CachedImage>(12 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: CachedImage) = value.bitmap.byteCount
         }
+        internal const val ANIME_METADATA_TTL = 30L * 60 * 1000
+        internal const val ANIME_NEGATIVE_TTL = 6L * 60 * 1000
+        internal const val CATALOG_ART_TTL = 24L * 60 * 60 * 1000
         private const val CACHE_TTL = 4L * 24 * 60 * 60 * 1000
+        private const val FALLBACK_NEGATIVE_TTL = 12L * 60 * 60 * 1000
         private val diskKey = Regex("[a-f0-9]{64}")
         private const val ART_MAX_BYTES = 1_500_000L
-        private const val NEGATIVE_TTL = 12L * 60 * 60 * 1000
     }
 }
 
@@ -353,6 +451,29 @@ private fun visibleText(raw: String): String? = raw.take(24_000).takeIf { it.isN
 }
 private fun trustedUrl(raw: String, hosts: Set<String>): HttpUrl? = runCatching { raw.toHttpUrl() }.getOrNull()
     ?.takeIf { it.isHttps && it.host in hosts && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() }
+
+internal fun trustedCatalogArtwork(raw: String, page: String, provider: String, wide: Boolean = false): CatalogArtwork? {
+    val imageHosts = when (provider) {
+        "AniList" -> setOf("s4.anilist.co")
+        "Kitsu" -> setOf("media.kitsu.app", "media.kitsu.io")
+        else -> return null
+    }
+    val pageHosts = when (provider) {
+        "AniList" -> setOf("anilist.co")
+        "Kitsu" -> setOf("kitsu.app")
+        else -> return null
+    }
+    val image = trustedUrl(raw, imageHosts) ?: return null
+    val pageUrl = trustedUrl(page, pageHosts) ?: return null
+    if (provider == "Kitsu" && !Regex("^/anime/(?:poster_images|cover_images)/[1-9][0-9]*/[^/]+$")
+            .matches(image.encodedPath)) return null
+    return CatalogArtwork(image.toString(), pageUrl.toString(), provider, wide)
+}
+
+private fun trustedCatalogImageUrl(offer: CatalogArtwork): HttpUrl? =
+    trustedCatalogArtwork(offer.imageUrl, offer.page, offer.provider, offer.wide)?.imageUrl?.let {
+        runCatching { it.toHttpUrl() }.getOrNull()
+    }
 private fun claims(entity: JSONObject, property: String): List<Any> = objects(entity.optJSONObject("claims")?.optJSONArray(property))
     .filter { it.optString("rank") != "deprecated" }.mapNotNull {
         it.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.opt("value")
@@ -366,16 +487,47 @@ private fun wikiYear(entity: JSONObject): Int? = claims(entity, "P577").mapNotNu
 
 private fun encode(value: VideoMetadata) = JSONObject().apply {
     put("title", value.title); put("year", value.year); put("summary", value.description); put("genres", JSONArray(value.genres))
-    put("provider", value.provider); put("url", value.sourceUrl); put("license", value.license)
+    put("provider", value.provider); put("url", value.sourceUrl); put("sourceLabel", value.sourceLabel)
     put("seasons", value.seasonCount); put("episodes", value.episodeCount)
+    put("releaseSeason", value.releaseSeason); put("score", value.scorePercent)
+    put("premiereDate", value.premiereDate); put("finaleDate", value.finaleDate)
+    put("episodeLengthMinutes", value.episodeLengthMinutes); put("episodePageOffset", value.episodePageOffset)
     value.artwork?.let { put("art", encodeArt(it)) }
     value.banner?.let { put("banner", encodeArt(it)) }
+    value.catalogArtwork?.let { put("catalogArt", encodeCatalogArt(it)) }
+    value.catalogBanner?.let { put("catalogBanner", encodeCatalogArt(it)) }
+    value.descriptionCredit?.let { put("descriptionCredit", encodeCredit(it)) }
+    value.supplementalCredit?.let { put("supplementalCredit", encodeCredit(it)) }
+    if (value.episodeDetails.isNotEmpty()) put("episodeDetails", JSONArray().apply {
+        value.episodeDetails.take(20).forEach { episode ->
+            put(JSONObject().put("number", episode.number).put("title", episode.title)
+                .put("seasonNumber", episode.seasonNumber).put("airDate", episode.airDate)
+                .put("lengthMinutes", episode.lengthMinutes))
+        }
+    })
 }
 private fun decode(row: JSONObject): VideoMetadata? = runCatching {
     VideoMetadata(row.getString("title"), row.optInt("year").takeIf { it > 0 }, row.optString("summary").takeIf(String::isNotBlank),
-        strings(row.optJSONArray("genres")), row.getString("provider"), row.getString("url"), row.getString("license"),
+        strings(row.optJSONArray("genres")), row.getString("provider"), row.getString("url"),
+        row.optString("sourceLabel").takeIf(String::isNotBlank) ?: row.optString("license"),
         row.optInt("seasons").takeIf { it > 0 }, row.optInt("episodes").takeIf { it > 0 },
-        artwork = row.optJSONObject("art")?.let(::decodeArt), banner = row.optJSONObject("banner")?.let(::decodeArt))
+        artwork = row.optJSONObject("art")?.let(::decodeArt), releaseSeason = row.optString("releaseSeason").takeIf(String::isNotBlank),
+        scorePercent = row.optDouble("score").takeIf { it in 0.0..100.0 },
+        banner = row.optJSONObject("banner")?.let(::decodeArt),
+        descriptionCredit = row.optJSONObject("descriptionCredit")?.let(::decodeCredit),
+        catalogArtwork = row.optJSONObject("catalogArt")?.let(::decodeCatalogArt),
+        catalogBanner = row.optJSONObject("catalogBanner")?.let(::decodeCatalogArt),
+        supplementalCredit = row.optJSONObject("supplementalCredit")?.let(::decodeCredit),
+        episodeDetails = objects(row.optJSONArray("episodeDetails")).take(20).mapNotNull { episode ->
+            val number = episode.optInt("number").takeIf { it in 1..10_000 } ?: return@mapNotNull null
+            CatalogEpisode(number, episode.optString("title").takeIf(String::isNotBlank),
+                episode.optInt("seasonNumber").takeIf { it in 1..100 },
+                episode.optString("airDate").takeIf(String::isNotBlank),
+                episode.optInt("lengthMinutes").takeIf { it in 1..600 })
+        }, premiereDate = row.optString("premiereDate").takeIf(String::isNotBlank),
+        finaleDate = row.optString("finaleDate").takeIf(String::isNotBlank),
+        episodeLengthMinutes = row.optInt("episodeLengthMinutes").takeIf { it in 1..600 },
+        episodePageOffset = row.optInt("episodePageOffset").takeIf { it >= 0 })
 }.getOrNull()
 
 
@@ -384,3 +536,11 @@ private fun encodeArt(art: ClearedArtwork) = JSONObject().put("url", art.imageUr
 
 private fun decodeArt(row: JSONObject) = ClearedArtwork(row.getString("url"), row.getString("page"),
     row.getString("attribution"), row.getString("license"), row.optBoolean("wide"))
+
+private fun encodeCatalogArt(art: CatalogArtwork) = JSONObject().put("url", art.imageUrl)
+    .put("page", art.page).put("provider", art.provider).put("wide", art.wide)
+private fun decodeCatalogArt(row: JSONObject) = trustedCatalogArtwork(
+    row.getString("url"), row.getString("page"), row.getString("provider"), row.optBoolean("wide"))
+private fun encodeCredit(credit: MetadataCredit) = JSONObject().put("provider", credit.provider)
+    .put("url", credit.url).put("sourceLabel", credit.sourceLabel)
+private fun decodeCredit(row: JSONObject) = MetadataCredit(row.getString("provider"), row.getString("url"), row.getString("sourceLabel"))

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.ExoPlayer
@@ -77,6 +79,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Local-only video library. The host should pass completed, authorized content URIs.
@@ -227,8 +230,9 @@ internal fun VideoLibraryPane(
                         errorMessage?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             color = MaterialTheme.colorScheme.error) }
                         // Do not search on a best-effort label inferred from a raw URI.
-                        VideoMetadataDetails(current, current.isEpisode,
-                            enabled = metadataEnabled && catalog.any { it.uri == current.uri })
+                        val metadataVideo = catalog.firstOrNull { it.uri == playingUri } ?: current
+                        VideoMetadataDetails(metadataVideo, metadataVideo.isEpisode,
+                            enabled = metadataEnabled && catalog.any { it.uri == metadataVideo.uri })
                     }
                 }
             }
@@ -405,20 +409,18 @@ private fun LocalVideoPlayer(
         pip?.setFullscreenMode(fullscreen)
         onDispose { pip?.setFullscreenMode(false) }
     }
-    val player = remember(current, playlist, subtitles) {
-        val allowedUrls = buildSet {
-            playlist.forEach { video ->
-                add(video.uri)
-                subtitles[video.uri].orEmpty().filter { LocalVideoCatalog.isLocalReadableUri(it.uri) }
-                    .forEach { add(it.uri) }
-            }
-        }
+    val currentState = rememberUpdatedState(current)
+    val viewedCallback = rememberUpdatedState(onViewed)
+    val errorCallback = rememberUpdatedState(onError)
+    val playingItemCallback = rememberUpdatedState(onPlayingItem)
+    val allowedUrls = remember(context) { AtomicReference<Set<Uri>>(emptySet()) }
+    val player = remember(context) {
         val localSources = localMediaDataSources(context)
         val restrictedSources = DataSource.Factory {
             val source = localSources.createDataSource()
             object : DataSource by source {
                 override fun open(dataSpec: DataSpec): Long {
-                    if (dataSpec.uri !in allowedUrls) throw IOException("A mídia aponta para uma fonte não autorizada.")
+                    if (dataSpec.uri !in allowedUrls.get()) throw IOException("A mídia aponta para uma fonte não autorizada.")
                     return source.open(dataSpec)
                 }
             }
@@ -428,63 +430,94 @@ private fun LocalVideoPlayer(
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build().apply {
-            val media = playlist.map { video ->
-                MediaItem.Builder().setUri(video.uri)
-                    .setMimeType(video.mimeType?.substringBefore(';')?.takeIf { it.startsWith("video/") })
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(video.displayName).build())
-                    .setSubtitleConfigurations(subtitles[video.uri].orEmpty().filter { it.uri in allowedUrls })
-                    .build()
-            }
-            val index = playlist.indexOfFirst { it.uri == current.uri }.coerceAtLeast(0)
-            setMediaItems(media, index, if (options.resume) VideoPlayerPreferences(context).position(current.uri) else 0L)
-            setPauseAtEndOfMediaItems(!options.autoplay)
-            setSeekBackIncrementMs(options.seekSeconds * 1_000L)
-            setSeekForwardIncrementMs(options.seekSeconds * 1_000L)
-            setPlaybackSpeed(options.speed)
-            prepare()
-            playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    onError("Não foi possível reproduzir este arquivo neste dispositivo.")
+                    errorCallback.value("Não foi possível reproduzir este arquivo neste dispositivo.")
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    onPlayingItem(mediaItem)
+                    playingItemCallback.value(mediaItem)
                 }
 
+                @OptIn(UnstableApi::class)
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                     if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex) return
-                    val previous = playlist.getOrNull(oldPosition.mediaItemIndex) ?: return
+                    val previousUri = oldPosition.mediaItem?.localConfiguration?.uri
+                        ?.takeIf(LocalVideoCatalog::isLocalReadableUri) ?: return
                     val prefs = VideoPlayerPreferences(context)
-                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) prefs.clearPosition(previous.uri)
-                    else if (oldPosition.positionMs > 0L) prefs.savePosition(previous.uri, oldPosition.positionMs)
+                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) prefs.clearPosition(previousUri)
+                    else if (oldPosition.positionMs > 0L) prefs.savePosition(previousUri, oldPosition.positionMs)
                 }
             })
         }
+    }
+    val playlistAllowlist = remember(playlist, subtitles) { localVideoAllowlist(playlist, subtitles, null) }
+    SideEffect {
+        val nextAllowed = playlistAllowlist + localVideoAllowlist(emptyList(), emptyMap(), player.currentMediaItem)
+        if (allowedUrls.get() != nextAllowed) allowedUrls.set(nextAllowed)
     }
     BindLocalVideoSession(player, showNotification = options.mediaNotification)
     var position by remember(player) { mutableLongStateOf(0L) }
     var duration by remember(player) { mutableLongStateOf(0L) }
     val progress = remember(context) { VideoPlayerPreferences(context) }
+    val lastRequestedUri = remember(player) { mutableStateOf(current.uri.toString()) }
+    LaunchedEffect(player, current.uri, playlist, subtitles) {
+        val localPlaylist = playlist.filter { LocalVideoCatalog.isLocalReadableUri(it.uri) }
+        val mediaItems = localPlaylist.map { video ->
+            MediaItem.Builder().setUri(video.uri)
+                .setMimeType(video.mimeType?.substringBefore(';')?.takeIf { it.startsWith("video/") })
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(video.displayName).build())
+                .setSubtitleConfigurations(subtitles[video.uri].orEmpty()
+                    .filter { LocalVideoCatalog.isLocalReadableUri(it.uri) })
+                .build()
+        }
+        val selectedUri = current.uri.toString()
+        val selectionChanged = lastRequestedUri.value != selectedUri
+        val initial = player.mediaItemCount == 0
+        val activeItem = player.currentMediaItem
+        val snapshot = VideoPlaybackSnapshot(
+            mediaUri = activeItem?.localConfiguration?.uri
+                ?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.toString(),
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            playWhenReady = player.playWhenReady,
+        )
+        val resumeAt = if (options.resume) progress.position(current.uri) else 0L
+        val replacement = resolveVideoQueueReplacement(
+            snapshot = snapshot,
+            selectedUri = selectedUri,
+            queueUris = localPlaylist.map { it.uri.toString() },
+            selectionChanged = selectionChanged,
+            initial = initial,
+            initialPositionMs = resumeAt,
+        )
+        if (replacement != null) {
+            allowedUrls.set(localVideoAllowlist(localPlaylist, subtitles, activeItem))
+            player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
+            player.prepare()
+            player.playWhenReady = replacement.playWhenReady
+        }
+        lastRequestedUri.value = selectedUri
+    }
     LaunchedEffect(player) {
         val recorded = HashSet<Uri>()
-        var currentIndex = -1
+        var lastActiveUri: Uri? = null
         var playedTicks = 0
         var checkpoint = SystemClock.elapsedRealtime()
         while (isActive) {
             position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0L } ?: 0L
-            if (currentIndex != player.currentMediaItemIndex) {
-                currentIndex = player.currentMediaItemIndex
+            val activeUri = player.currentMediaItem?.localConfiguration?.uri
+            if (lastActiveUri != activeUri) {
+                lastActiveUri = activeUri
                 playedTicks = 0
             }
             if (player.isPlaying && ++playedTicks >= 5) {
-                val currentUri = playlist.getOrNull(currentIndex)?.uri
-                currentUri?.takeIf { recorded.add(it) }?.let(onViewed)
+                activeUri?.takeIf(LocalVideoCatalog::isLocalReadableUri)
+                    ?.takeIf { recorded.add(it) }?.let(viewedCallback.value)
                 val now = SystemClock.elapsedRealtime()
-                if (currentUri != null && now - checkpoint >= 15_000L && position > 0L) {
+                if (activeUri != null && now - checkpoint >= 15_000L && position > 0L) {
                     checkpoint = now
-                    progress.savePosition(currentUri, position)
+                    progress.savePosition(activeUri, position)
                 }
             }
             delay(750)
@@ -551,12 +584,12 @@ private fun LocalVideoPlayer(
         }
     }
     fun savePosition() {
-        val index = player.currentMediaItemIndex
-        val video = playlist.getOrNull(index) ?: current
+        val videoUri = player.currentMediaItem?.localConfiguration?.uri ?: currentState.value.uri
+        if (!LocalVideoCatalog.isLocalReadableUri(videoUri)) return
         val total = player.duration
         val played = player.currentPosition
-        if (total > 0 && played >= total - 5_000) progress.clearPosition(video.uri)
-        else if (played > 0) progress.savePosition(video.uri, played)
+        if (total > 0 && played >= total - 5_000) progress.clearPosition(videoUri)
+        else if (played > 0) progress.savePosition(videoUri, played)
     }
     LaunchedEffect(player, pip, options.autoPip) { pip?.bind(player, autoEnter = options.autoPip) }
     DisposableEffect(player, lifecycle, pip) {
@@ -726,4 +759,56 @@ private fun formatBytes(value: Long): String {
     var unit = 0
     while (amount >= 1024.0 && unit < units.lastIndex) { amount /= 1024.0; unit++ }
     return String.format(Locale.ROOT, "%.1f %s", amount, units[unit])
+}
+
+private fun localVideoAllowlist(
+    playlist: List<LocalVideo>,
+    subtitles: Map<Uri, List<MediaItem.SubtitleConfiguration>>,
+    activeItem: MediaItem?,
+): Set<Uri> = buildSet {
+    playlist.forEach { video ->
+        if (LocalVideoCatalog.isLocalReadableUri(video.uri)) add(video.uri)
+        subtitles[video.uri].orEmpty().forEach { subtitle ->
+            if (LocalVideoCatalog.isLocalReadableUri(subtitle.uri)) add(subtitle.uri)
+        }
+    }
+    activeItem?.localConfiguration?.let { active ->
+        if (LocalVideoCatalog.isLocalReadableUri(active.uri)) add(active.uri)
+        active.subtitleConfigurations.forEach { subtitle ->
+            if (LocalVideoCatalog.isLocalReadableUri(subtitle.uri)) add(subtitle.uri)
+        }
+    }
+}
+
+/** Snapshot and target for a queue replacement, kept independent of ExoPlayer for policy tests. */
+internal data class VideoPlaybackSnapshot(
+    val mediaUri: String?,
+    val positionMs: Long,
+    val playWhenReady: Boolean,
+)
+
+internal data class VideoQueueReplacement(
+    val mediaItemIndex: Int,
+    val positionMs: Long,
+    val playWhenReady: Boolean,
+)
+
+internal fun resolveVideoQueueReplacement(
+    snapshot: VideoPlaybackSnapshot,
+    selectedUri: String,
+    queueUris: List<String>,
+    selectionChanged: Boolean,
+    initial: Boolean,
+    initialPositionMs: Long,
+): VideoQueueReplacement? {
+    if (queueUris.isEmpty()) return null
+    val targetUri = if (initial || selectionChanged) selectedUri else snapshot.mediaUri ?: return null
+    val targetIndex = queueUris.indexOf(targetUri)
+    if (targetIndex < 0) return null
+    val startsNewSelection = initial || selectionChanged
+    return VideoQueueReplacement(
+        mediaItemIndex = targetIndex,
+        positionMs = if (startsNewSelection) initialPositionMs.coerceAtLeast(0L) else snapshot.positionMs.coerceAtLeast(0L),
+        playWhenReady = if (startsNewSelection) true else snapshot.playWhenReady,
+    )
 }
