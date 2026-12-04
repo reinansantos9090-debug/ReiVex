@@ -17,8 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.SettingsSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -92,7 +92,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        VexScreenHeader("Configurações avançadas", onBack = onBack)
+        SettingsHeader("Configurações avançadas", onBack = onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -207,7 +207,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
 }
 
 @Composable private fun AdvancedHeading(title: String) {
-    VexSectionLabel(title, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 4.dp))
+    SettingsSectionLabel(title)
 }
 
 @Composable private fun AdvancedRow(title: String, detail: String, action: () -> Unit) {

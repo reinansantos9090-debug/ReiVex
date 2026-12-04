@@ -27,8 +27,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.SettingsSectionLabel
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -71,7 +71,7 @@ private fun DownloadSettingsLayout(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(title, subtitle, onBack)
+        SettingsHeader(title, subtitle, onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -249,7 +249,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             title = section?.title ?: page.title, subtitle = section?.summary ?: page.summary) {
             when {
                 network -> {
-                    VexSectionLabel("Condições de download")
+                    SettingsSectionLabel("Condições de download")
                     DownloadConditionSwitch(
                         title = "Somente Wi-Fi",
                         explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
@@ -290,7 +290,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                         enabled = enabled,
                     ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                     HorizontalDivider()
-                    VexSectionLabel("Velocidade compartilhada")
+                    SettingsSectionLabel("Velocidade compartilhada")
                     DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
                 }
                 section != null -> {
@@ -300,10 +300,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     }
                 }
                 else -> {
-                    VexSectionLabel("Fila de downloads")
+                    SettingsSectionLabel("Fila de downloads")
                     DownloadSettingRow(parallelOption, values[parallelOption.key], enabled) { selected = parallelOption }
                     HorizontalDivider()
-                    VexSectionLabel("Opções avançadas")
+                    SettingsSectionLabel("Opções avançadas")
                     TransferSection.entries.forEachIndexed { index, entry ->
                         if (index != 0) HorizontalDivider()
                         ListItem(
@@ -434,7 +434,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
     }
 
     DownloadSettingsLayout(DownloadSettingsPage.DESTINATION, onBack, loading || changing, error) {
-        VexSectionLabel(
+        SettingsSectionLabel(
             "Pasta atual",
             when {
                 loading -> "Carregando…"
@@ -512,7 +512,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
-        VexSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
+        SettingsSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
         Column(Modifier.fillMaxWidth().selectableGroup()) {
             adLevels.forEach { (id, label, description) ->
                 val active = mode == id
@@ -544,7 +544,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                 HorizontalDivider()
             }
         }
-        VexSectionLabel("Listas de filtros", status)
+        SettingsSectionLabel("Listas de filtros", status)
         val diagnostic = BrowserAdBlock.diagnostic
         if (diagnostic.isNotBlank()) Text(
             "Diagnóstico do motor nativo: $diagnostic",
@@ -580,7 +580,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
 
     DownloadSettingsLayout(DownloadSettingsPage.LINK_PROFILE, onBack, busy, error) {
-        VexSectionLabel("Endereço do arquivo")
+        SettingsSectionLabel("Endereço do arquivo")
         Text(
             "As credenciais ficam cifradas e valem somente para este endereço. Salvar também aplica as novas credenciais a downloads pausados ou com falha desse mesmo link.",
             style = MaterialTheme.typography.bodyMedium,
@@ -609,7 +609,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
             }
         }) { Text("Carregar opções do link") }
         HorizontalDivider()
-        VexSectionLabel("Credenciais e cabeçalhos")
+        SettingsSectionLabel("Credenciais e cabeçalhos")
         OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
             enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("Senha") },

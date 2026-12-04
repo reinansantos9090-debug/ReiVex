@@ -24,8 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.SettingsSectionLabel
 
 /** Focused display options only; they do not change the transfer engine. */
 @Composable
@@ -37,8 +37,8 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     var showHeight by remember { mutableStateOf(false) }
 
     LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-        item { VexScreenHeader("Exibição de downloads", onBack = onBack) }
-        item { VexSectionLabel("Filtros", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { SettingsHeader("Exibição de downloads", onBack = onBack) }
+        item { SettingsSectionLabel("Filtros") }
         item {
             presentationSwitch(
                 "Filtro por tipo de arquivo",
@@ -53,7 +53,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 remember(revision) { prefs.showAgeFilter },
             ) { prefs.showAgeFilter = it; revision++ }
         }
-        item { VexSectionLabel("Progresso", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { SettingsSectionLabel("Progresso") }
         item {
             ListItem(
                 headlineContent = { Text("Informação de progresso") },
@@ -98,7 +98,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
         }
-        item { VexSectionLabel("Nomes de arquivos", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { SettingsSectionLabel("Nomes de arquivos") }
         item {
             presentationSwitch(
                 "Mostrar o nome completo",
@@ -113,7 +113,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 remember(revision) { prefs.showQueueFromFileIcon },
             ) { prefs.showQueueFromFileIcon = it; revision++ }
         }
-        item { VexSectionLabel("Atalhos e atualização", modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)) }
+        item { SettingsSectionLabel("Atalhos e atualização") }
         item {
             presentationSwitch(
                 "Atualizar ao puxar a lista",

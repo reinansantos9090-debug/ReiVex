@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.ReiVexSettingsStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -39,17 +41,19 @@ class TorrentActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         BackHandler(enabled = settings && !openedFromSettings) { settings = false }
-                        VexScreenHeader(if (settings) "Configurações de torrent" else "Torrents", onBack = {
-                            if (settings && !openedFromSettings) settings = false else finish()
-                        }) {
-                            if (Build.VERSION.SDK_INT >= 26 && !settings) TextButton(onClick = { settings=true }) {
-                                Text("Configurações")
+                        if (settings) {
+                            ReiVexSettingsStyle {
+                                SettingsHeader("Configurações de torrent", onBack = {
+                                    if (openedFromSettings) finish() else settings = false
+                                })
                             }
+                        } else VexScreenHeader("Torrents", onBack = { finish() }) {
+                            if (Build.VERSION.SDK_INT >= 26) TextButton(onClick = { settings=true }) { Text("Configurações") }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
                         else {
                             val queue=remember { TorrentQueue.get(applicationContext) }
-                            if (settings) TorrentSettings(queue)
+                            if (settings) ReiVexSettingsStyle { TorrentSettings(queue) }
                             else TorrentList(queue,incoming) { incoming=null }
                         }
                     }

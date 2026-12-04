@@ -34,4 +34,15 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.MORE, shellParentRoute(Destination.DEVICES))
         assertEquals(Destination.DEVICES, shellParentRoute(Destination.DEVICE_PEER, Destination.DEVICES))
     }
+
+    @Test fun settingsToolBackChainReturnsToTheOriginalSettingsEntry() {
+        val entry = Destination.MORE
+        val settings = Destination.SETTINGS
+        for (tool in listOf(Destination.ACTIVITY, Destination.BACKUP, Destination.BATCH,
+                Destination.LINK_CHECK, Destination.INTEGRITY, Destination.SCHEDULED, Destination.DEVICES)) {
+            assertEquals(settings, shellParentRoute(tool, settings))
+        }
+        assertEquals(Destination.DEVICES, shellParentRoute(Destination.DEVICE_PEER, settings))
+        assertEquals(entry, shellParentRoute(settings, entry))
+    }
 }

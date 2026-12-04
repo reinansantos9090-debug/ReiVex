@@ -264,11 +264,13 @@ private fun ReiVexShell(
     var savedDestination by rememberSaveable { mutableStateOf(Destination.HOME) }
     val destination = visibleDownloadRoute(savedDestination)
     var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
+    var settingsParent by rememberSaveable { mutableStateOf<Destination?>(null) }
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(clipboardShortcut) {
         if (clipboardShortcut != 0) {
             savedDestination = Destination.HOME
             toolParent = null
+            settingsParent = null
         }
     }
 
@@ -280,13 +282,16 @@ private fun ReiVexShell(
             Destination.BROWSER -> openBrowser()
             Destination.FILES -> openFiles()
             else -> {
-                toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                        Destination.INTEGRITY, Destination.LINK_CHECK, Destination.DEVICES, Destination.SETTINGS)) destination else null
+                if (next == Destination.SETTINGS) settingsParent = destination
+                if (next != Destination.DEVICE_PEER) {
+                    toolParent = if (next in setOf(Destination.TRANSFER, Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
+                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.DEVICES)) destination else null
+                }
                 savedDestination = next
             }
         }
     }
-    fun goBack() { savedDestination = shellParentRoute(destination, toolParent) }
+    fun goBack() { savedDestination = shellParentRoute(destination, if (destination == Destination.SETTINGS) settingsParent else toolParent) }
     BackHandler(enabled = destination != Destination.HOME, onBack = ::goBack)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -324,8 +329,7 @@ private fun ReiVexShell(
                             Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
                             Destination.BACKUP -> BrowserFavoritesBackupScreen(onBack = ::goBack)
                             Destination.SETTINGS -> PlatformSettingsScreen(
-                                onBack = ::goBack, onActivity = { route(Destination.ACTIVITY) },
-                                onBackup = { route(Destination.BACKUP) },
+                                onBack = ::goBack, onTool = ::route,
                                 onSmartDownloadChange = onSmartDownloadChange,
                             )
                             else -> Unit // The real Browser and Downloads Activities retain their own lifecycle.

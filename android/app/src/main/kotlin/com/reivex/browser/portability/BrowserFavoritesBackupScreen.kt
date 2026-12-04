@@ -29,7 +29,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsSectionLabel
 import com.reivex.browser.downloads.BrowserStartPageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,7 +89,7 @@ fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
 
     BackHandler(enabled = busy || pending != null) { if (!busy) pending = null }
     PortableBackupPage(title = "Favoritos do navegador", onBack = onBack, busy = busy) {
-        VexSectionLabel("Backup de favoritos")
+        SettingsSectionLabel("Backup de favoritos")
         Text("Salve um arquivo JSON com os sites dos favoritos do navegador normal. O arquivo não é criptografado.")
         Text("Só o endereço principal de cada site é salvo. Caminhos, parâmetros, títulos, histórico, sessões privadas, cookies e configurações ficam de fora.")
         Text("A importação só adiciona sites. Os favoritos existentes ficam intactos.")

@@ -15,7 +15,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.downloads.persistDownloadTree
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -91,8 +91,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
-            VexSectionLabel("Downloads", "Rede e carregamento continuam seguindo as preferências gerais.",
-                Modifier.padding(horizontal = 16.dp))
+            SettingsSectionLabel("Downloads", "Rede e carregamento continuam seguindo as preferências gerais.")
             error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
             TorrentSwitch("Ativar torrents", "Permite usar o módulo e a rede BitTorrent.", options.enabled) {
                 save { old -> old.copy(enabled = it) }
@@ -272,18 +271,19 @@ internal fun TorrentSettings(queue: TorrentQueue) {
 }
 
 @Composable private fun TorrentGroup(title: String) {
-    HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 12.dp))
-    VexSectionLabel(title, modifier = Modifier.padding(horizontal = 16.dp))
+    SettingsSectionLabel(title)
 }
 
 @Composable private fun TorrentSwitch(label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     ListItem(headlineContent = { Text(label) }, supportingContent = { Text(note) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         trailingContent = { Switch(checked, onCheckedChange = change, enabled = enabled,
             modifier = Modifier.padding(start = 8.dp)) })
 }
 
 @Composable private fun TorrentSettingRow(label: String, note: String, enabled: Boolean, action: () -> Unit) {
     ListItem(headlineContent = { Text(label) }, supportingContent = { Text(note) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         trailingContent = { TextButton(onClick = action, enabled = enabled) { Text("Editar") } })
 }
 

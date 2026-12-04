@@ -4,7 +4,9 @@ import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 
 internal data class PlatformStorageUsage(
     val total: Long,
@@ -41,4 +43,27 @@ internal fun readOwnStorageUsage(context: Context): PlatformStorageUsage? {
     } catch (_: UnsupportedOperationException) {
         null
     }
+}
+
+/** Counts only the app's own mounted directories; never traverses SAF or shared user folders. */
+internal fun measureExternalAppFiles(folders: List<File>, maxEntries: Int = 20_000): Long? {
+    if (folders.isEmpty() || maxEntries <= 0) return null
+    return runCatching {
+        var remaining = maxEntries
+        var total = 0L
+        val pending = ArrayDeque(folders.distinct())
+        while (pending.isNotEmpty()) {
+            if (--remaining < 0) return null
+            val file = pending.removeLast()
+            if (Files.isSymbolicLink(file.toPath())) continue
+            if (file.isDirectory) {
+                val children = file.listFiles() ?: return null
+                if (children.size > remaining - pending.size) return null
+                pending.addAll(children)
+            } else if (file.isFile) {
+                total += file.length().coerceIn(0L, Long.MAX_VALUE - total)
+            } else return null
+        }
+        total
+    }.getOrNull()
 }

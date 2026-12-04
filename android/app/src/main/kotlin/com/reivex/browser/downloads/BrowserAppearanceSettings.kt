@@ -14,8 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.reivex.browser.ui.components.VexScreenHeader
-import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.settings.SettingsHeader
+import com.reivex.browser.settings.SettingsSectionLabel
 
 @Composable
 internal fun BrowserAppearanceSettings(
@@ -33,13 +33,13 @@ internal fun BrowserAppearanceSettings(
     }
     val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader("Visualização de sites", onBack = onBack)
+        SettingsHeader("Visualização de sites", onBack = onBack)
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            VexSectionLabel("Versão dos sites")
+            SettingsSectionLabel("Versão dos sites")
             ListItem(
                 headlineContent = { Text("Preferir versão para computador") },
                 supportingContent = { Text("Vale para novas guias normais. Você pode trocar a versão no menu de cada guia.") },
@@ -52,7 +52,7 @@ internal fun BrowserAppearanceSettings(
                 colors = colors,
             )
             HorizontalDivider()
-            VexSectionLabel("Tamanho do texto", "Ajusta o texto nas guias normais sem mudar os menus do ReiVex.")
+            SettingsSectionLabel("Tamanho do texto", "Ajusta o texto nas guias normais sem mudar os menus do ReiVex.")
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 listOf(100, 115, 130, 150).forEachIndexed { index, scale ->
                     if (index > 0) HorizontalDivider()
