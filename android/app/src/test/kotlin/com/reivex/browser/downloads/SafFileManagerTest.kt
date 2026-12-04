@@ -18,6 +18,15 @@ class SafFileManagerTest {
     private val nestedFile = DocumentsContract.buildDocumentUriUsingTree(tree, "root/nested/inside.mp4")
     private val renamed = DocumentsContract.buildDocumentUriUsingTree(tree, "root/video-renamed.mp4")
 
+    @Test fun treeScopedDocumentsKeepTheirOwnIdentity() {
+        assertEquals("root", safDocumentIdWithinTree(tree, tree))
+        assertEquals("root/nested", safDocumentIdWithinTree(tree, folder))
+        assertEquals("root/nested/inside.mp4", safDocumentIdWithinTree(tree, nestedFile))
+        val foreignTree = DocumentsContract.buildTreeDocumentUri("example.provider", "other")
+        val foreignFile = DocumentsContract.buildDocumentUriUsingTree(foreignTree, "root/nested")
+        assertEquals(null, safDocumentIdWithinTree(tree, foreignFile))
+    }
+
     @Test fun missingPersistedWriteGrantIsDenied() {
         val gateway = FakeGateway().apply { hasGrant = false }
         val error = assertThrows(IllegalStateException::class.java) { repository(gateway) }
