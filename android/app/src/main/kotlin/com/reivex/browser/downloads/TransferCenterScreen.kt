@@ -13,15 +13,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -44,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,6 +77,66 @@ private data class TransferQueueView(
 )
 
 private val queueActionLock = Mutex()
+
+@Composable
+private fun BatchQueueMoveDialog(
+    items: List<DownloadItem>,
+    groups: List<DownloadQueueGroup>,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onMove: (Set<String>, DownloadQueueGroup) -> Unit,
+) {
+    var chosen by remember { mutableStateOf(emptySet<String>()) }
+    var targetId by remember { mutableStateOf<String?>(null) }
+    var targetMenu by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val ids = remember(items) { items.mapTo(hashSetOf()) { it.id } }
+    val valid = remember(chosen, ids) { chosen.intersect(ids) }
+    val rows = remember(items, query) { items.filter { it.name.contains(query.trim(), ignoreCase = true) } }
+    val target = groups.firstOrNull { it.id == targetId }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mover vários downloads") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${valid.size} selecionados · até $MAX_QUEUE_BATCH_MOVE por vez")
+                OutlinedTextField(query, { query = it.take(120) }, label = { Text("Buscar pelo nome") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                Box {
+                    TextButton(onClick = { targetMenu = true }, enabled = enabled) {
+                        Text(target?.name ?: "Escolher fila de destino")
+                    }
+                    DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                        groups.forEach { group ->
+                            DropdownMenuItem(text = {
+                                Text(if (group.held) "${group.name} · inícios suspensos" else group.name)
+                            }, onClick = { targetId = group.id; targetMenu = false })
+                        }
+                    }
+                }
+                if (rows.isEmpty()) Text("Nenhum download elegível encontrado.")
+                LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                    items(rows, key = { it.id }) { item ->
+                        val marked = item.id in valid
+                        Row(Modifier.fillMaxWidth().toggleable(marked,
+                            enabled = enabled && (marked || valid.size < MAX_QUEUE_BATCH_MOVE), role = Role.Checkbox,
+                            onValueChange = { selected ->
+                                chosen = if (selected) valid + item.id else valid - item.id
+                            }), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(marked, onCheckedChange = null)
+                            Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = enabled && target != null && valid.isNotEmpty(),
+                onClick = { target?.let { onMove(valid, it) } }) { Text("Mover selecionados") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
 
 private fun DownloadItem.retryGuardUntil(): Long =
     maxOf(
@@ -159,6 +223,7 @@ internal fun TransferCenterScreen(
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
     var queueToDelete by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
+    var batchMoveOpen by remember { mutableStateOf(false) }
 
     // The transfer job and its worker already publish progress to DownloadSnapshots.
     // Read storage on entry or explicit refresh, not on another polling loop.
@@ -372,6 +437,11 @@ internal fun TransferCenterScreen(
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
+                        if (queueGroups.size > 1 && view.entries.any { canMoveDownloadInBatch(it.item.state) }) {
+                            TextButton(onClick = { batchMoveOpen = true }, enabled = queueControlsEnabled) {
+                                Text("Mover vários downloads")
+                            }
+                        }
                         selectedQueue?.let { group ->
                             TextButton(enabled = queueControlsEnabled, onClick = {
                                 executeQueue(requestWake = group.held) {
@@ -478,6 +548,18 @@ internal fun TransferCenterScreen(
             },
             confirmButton = { TextButton(onClick = { downloadToMove = null }) { Text("Cancelar") } },
         )
+    }
+    if (batchMoveOpen && isActive) {
+        val eligible = remember(view.entries, filter) {
+            view.entries.filter { (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state) }
+                .map { it.item }
+        }
+        BatchQueueMoveDialog(eligible, queueGroups, queueControlsEnabled,
+            onDismiss = { batchMoveOpen = false },
+            onMove = { ids, group ->
+                batchMoveOpen = false
+                executeQueue(requestWake = !group.held) { store.assignDownloadQueues(ids, group.id) }
+            })
     }
     pending?.let { confirmation ->
         val explanation = when (confirmation.action) {

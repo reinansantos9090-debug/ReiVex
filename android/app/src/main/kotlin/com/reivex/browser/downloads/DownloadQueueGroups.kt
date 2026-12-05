@@ -9,6 +9,13 @@ import java.util.UUID
 internal const val DEFAULT_DOWNLOAD_QUEUE_GROUP_ID = "default"
 internal const val DOWNLOAD_QUEUE_GROUP_ID = "queueGroupId"
 
+internal const val MAX_QUEUE_BATCH_MOVE = 200
+
+internal fun canMoveDownloadInBatch(state: String): Boolean = when (state) {
+    "QUEUED", "WAITING", "PAUSED", "ERROR", "CORRUPT" -> true
+    else -> false
+}
+
 internal data class DownloadQueueGroup(val id: String, val name: String, val held: Boolean = false)
 
 internal fun JSONObject.downloadQueueGroupId(): String =

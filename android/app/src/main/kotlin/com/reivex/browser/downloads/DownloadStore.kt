@@ -475,6 +475,33 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
+    internal fun assignDownloadQueues(ids: Set<String>, groupId: String): Int = queueGroups.withState { groups ->
+        require(ids.size in 1..MAX_QUEUE_BATCH_MOVE) { "Selecione de 1 a $MAX_QUEUE_BATCH_MOVE downloads." }
+        require(groups.any { it.id == groupId }) { "A fila de destino foi removida." }
+        queueGroups.requireNotRegistering(groupId)
+        // The same lock also protects runner claims and package registration.
+        // All moves succeed together, or no row changes.
+        db.transaction { connection ->
+            val rows = ids.map { id ->
+                val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id))
+                    .use { cursor -> if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else null }
+                require(row != null && canMoveDownloadInBatch(row.optString("state"))) {
+                    "Algum download mudou de estado ou saiu da fila. Atualize a seleção e tente novamente."
+                }
+                queueGroups.requireNotRegistering(row.downloadQueueGroupId())
+                id to row
+            }
+            rows.count { (id, row) ->
+                if (row.downloadQueueGroupId() == groupId) return@count false
+                row.put(DOWNLOAD_QUEUE_GROUP_ID, groupId)
+                check(connection.update("native_downloads", ContentValues().apply {
+                    put("data", row.toString())
+                }, "id=?", arrayOf(id)) == 1)
+                true
+            }
+        }
+    }
+
     internal fun deleteDownloadQueue(groupId: String) = queueGroups.delete(groupId) {
         db.transaction { connection ->
             val members = connection.rawQuery("SELECT id, data FROM native_downloads", null).use { cursor ->
