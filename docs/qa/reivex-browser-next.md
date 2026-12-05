@@ -256,3 +256,17 @@ precisão suficiente para exportá-los. Não grava diretórios do aparelho
 e neutraliza valores que poderiam ser interpretados como fórmulas pela
 planilha. Testar no Galaxy A15 a seleção com filtros, cancelar o
 seletor, importar o CSV em uma planilha e escolher o destino.
+
+### Pesquisar texto selecionado em outra guia
+
+No navegador normal, a barra flutuante de seleção de texto oferece
+**Pesquisar em outra guia**. A prévia mostra o trecho e o provedor
+antes do envio. Cancelar, sair da página ou mudar de perfil não pesquisa.
+O texto é enviado como consulta, mesmo quando se parece com uma URL.
+
+A extração limita o tamanho e não busca valores de formulários,
+conteúdo editável/oculto ou documentos em quadros. O texto selecionado
+fica na memória até confirmação ou descarte, e não fica disponível no
+modo privado. A consulta confirmada abre uma guia sem copiar cabeçalhos.
+No Galaxy A15, conferir o menu flutuante do WebView em seleção real,
+a disponibilidade junto de Copiar e o cancelamento.

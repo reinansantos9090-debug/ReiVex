@@ -47,6 +47,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -804,6 +805,10 @@ class DownloadBrowserActivity: ComponentActivity() {
         var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
         var pinSiteRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderRequest?>(null) }
         var pinSiteInFlight by remember(tab.id) { mutableStateOf(false) }
+        var selectedTextPreview by remember(tab.id, activeProfileId) {
+            mutableStateOf<Pair<BrowserSelectedTextSearch.RequestStamp, String>?>(null)
+        }
+        var selectedTextCaptureActive by remember(tab.id) { mutableStateOf(false) }
         val pinSiteSupported = remember { BrowserHomeScreenShortcut.supported(this@DownloadBrowserActivity) }
         val pinExecutor = remember { Dispatchers.IO.asExecutor() }
         val scope = rememberCoroutineScope()
@@ -1092,7 +1097,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         val browser=remember {
-            WebView(this).apply {
+            SelectionSearchWebView(this).apply {
                 if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
                     val profileName = requireNotNull(profileRepository.profile(activeProfileId)?.webViewName)
                     WebViewCompat.setProfile(this, profileName)
@@ -1529,6 +1534,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            browser.requestSelectedTextSearch = null
             activeBlockToken.set(null)
             blockCounter.forgetTab(tab.id)
             cancelLocation()
@@ -2064,6 +2070,35 @@ class DownloadBrowserActivity: ComponentActivity() {
 
         fun canRetainOfflineSource(url: String): Boolean =
             offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
+
+        fun selectedTextCurrentPage() = BrowserSelectedTextSearch.CurrentPage(
+            activeTabId, activeProfileId, mainFrameEpoch.toLong(),
+            browser.url.takeIf { offlineCaptureReady() }, privateOpen,
+        )
+
+        SideEffect {
+            browser.requestSelectedTextSearch = capture@{ mode ->
+                if (selectedTextCaptureActive || selectedTextPreview != null) return@capture
+                val current = selectedTextCurrentPage()
+                val stamp = BrowserSelectedTextSearch.beginRequest(
+                    current.tabId, current.profileId, current.navigationEpoch,
+                    current.documentUrl, current.privateMode, explicitUserAction = true,
+                ) ?: return@capture
+                selectedTextCaptureActive = true
+                browser.evaluateJavascript(BrowserSelectedTextSearch.extractionScript) { result ->
+                    selectedTextCaptureActive = false
+                    if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage())) return@evaluateJavascript
+                    val selected = BrowserSelectedTextSearch.decodeWebViewResult(result)
+                    if (selected == null) {
+                        Toast.makeText(this@DownloadBrowserActivity, "Não há um trecho de texto compatível selecionado.",
+                            Toast.LENGTH_SHORT).show()
+                    } else {
+                        mode.finish()
+                        selectedTextPreview = stamp to selected
+                    }
+                }
+            }
+        }
 
         fun preparedPinSite(url: String?): BrowserHomeScreenShortcut.Prepared? {
             if (!pinSiteSupported || url == null || browser.url != url || activeTabId != tab.id ||
@@ -2931,6 +2966,39 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 },
                 onDismiss = { searchWorkspace = null },
+            )
+        }
+        selectedTextPreview?.let { (stamp, selected) ->
+            val searchTarget = if (customSearchEnabled) customSearchTemplate?.let {
+                BrowserCustomSearchProvider.search(it, selected)
+            } else searchEngine.search(selected)
+            val searchHost = searchTarget?.let { BrowserPrivacyPolicy.secureOrigin(it) }
+            if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage()) || searchHost == null) {
+                LaunchedEffect(stamp) { if (selectedTextPreview?.first == stamp) selectedTextPreview = null }
+            } else AlertDialog(
+                onDismissRequest = { selectedTextPreview = null },
+                title = { Text("Pesquisar em outra guia?") },
+                text = {
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        Text(selected)
+                        Text("O texto será enviado a $searchHost.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    selectedTextPreview = null
+                    val confirmed = BrowserSelectedTextSearch.confirmedQuery(stamp, selectedTextCurrentPage(),
+                        selected, selectionCollapsed = false, previewConfirmed = true)
+                    // Use the search provider directly: selected text that looks like a URL
+                    // must remain a search query, not navigate to an arbitrary page.
+                    val address = confirmed?.let { query ->
+                        if (customSearchEnabled) customSearchTemplate?.let {
+                            BrowserCustomSearchProvider.search(it, query)
+                        } else searchEngine.search(query)
+                    }
+                    if (address == searchTarget && address != null &&
+                        BrowserPrivacyPolicy.secureOrigin(address) == searchHost) onOpenLinkTab(address)
+                }) { Text("Pesquisar") } },
+                dismissButton = { TextButton(onClick = { selectedTextPreview = null }) { Text("Cancelar") } },
             )
         }
         pinSiteRequest?.let { request ->
