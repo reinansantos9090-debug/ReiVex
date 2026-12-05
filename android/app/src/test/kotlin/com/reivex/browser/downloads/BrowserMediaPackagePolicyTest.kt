@@ -15,6 +15,19 @@ class BrowserMediaPackagePolicyTest {
         targetAllowed: Boolean = true,
     ) = BrowserMediaPackagePolicy.Candidate(url, pageUrl, format, bytes, credential, targetAllowed)
 
+    @Test fun morePagesDoNotReplacePreviouslyReviewedItemsOrAutoSelectNewOnes() {
+        val page = "https://example.test/files"
+        val first = BrowserMediaPackagePolicy.Candidate("https://example.test/first.pdf#old", page, "file", 20L)
+        val second = BrowserMediaPackagePolicy.Candidate("https://example.test/second.zip", page, "file")
+        val initial = checkNotNull(BrowserMediaPackagePolicy.review(listOf(first), page, eligible = true))
+        val expanded = BrowserMediaPackagePolicy.appendReviewed(
+            initial, listOf(first.copy(url = "https://example.test/first.pdf#new"), second),
+        )
+        assertEquals(listOf(first, second), expanded.candidates)
+        assertEquals(1, expanded.skipped)
+        assertEquals(listOf(first), BrowserMediaPackagePolicy.selected(expanded, setOf(first.url)))
+    }
+
     @Test fun reviewKeepsSupportedSamePageCandidatesAndDeduplicatesExactUrls() {
         val review = BrowserMediaPackagePolicy.review(listOf(
             candidate(),

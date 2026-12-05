@@ -35,6 +35,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -791,6 +793,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         val pageEpoch: Int,
         val tabId: String,
         val webView: WebView,
+        val filter: BrowserFileFilter,
+        val reviewId: String = java.util.UUID.randomUUID().toString(),
     )
 
     private data class BrowserMediaPackageInput(
@@ -3446,10 +3450,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             )?.let { review ->
                                 mediaPackageRequest = BrowserMediaPackageRequest(
                                     review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
+                                    filter = activeFilter,
                                 )
                                 showMedia = false
                             }
-                        }, enabled = visible.isNotEmpty() && !privateOpen && browserDownloadsEnabled && !submitting) {
+                        }, enabled = (visible.isNotEmpty() || BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != null) &&
+                            detectionAllowed(browser.url) && !submitting) {
                             Text("Adicionar pacote")
                         }
                         TextButton(onClick={showMedia=false}){Text("Fechar")}
@@ -3459,7 +3465,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         mediaPackageRequest?.let { request ->
             fun requestStillCurrent(): Boolean =
-                profileAvailable && activeTabId == request.tabId && currentBrowserWebView === request.webView &&
+                profileAvailable && detectionAllowed(request.review.page) &&
+                    activeTabId == request.tabId && currentBrowserWebView === request.webView &&
                     !tab.home && !pageLoading && !mainFrameFailed && request.tabId in committedNormalTabs &&
                     request.webView.isShown && tab.url == request.review.page &&
                     BrowserMediaPackagePolicy.isCurrent(
@@ -3468,8 +3475,114 @@ class DownloadBrowserActivity: ComponentActivity() {
                         lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED), privateOpen,
                     )
 
+            val pager = remember(request.reviewId) { BrowserPackageLinkPaging() }
+            var cursor by remember(request.reviewId) { mutableStateOf<BrowserPackageLinkPaging.Cursor?>(null) }
+            var pagingBusy by remember(request.reviewId) { mutableStateOf(false) }
+            var pagingDone by remember(request.reviewId) { mutableStateOf(false) }
+            var pagingStatus by remember(request.reviewId) { mutableStateOf<String?>(null) }
+            var pagingJob by remember(request.reviewId) { mutableStateOf<Job?>(null) }
+            fun closePagingCursor() {
+                val old = cursor ?: return
+                pager.invalidate(old)
+                cursor = null
+                // Never run cleanup against an unrelated or destroyed WebView.
+                if (currentBrowserWebView === request.webView && request.webView.url == request.review.page) {
+                    runCatching { request.webView.evaluateJavascript(pager.cleanupScript(old), null) }
+                }
+            }
+            DisposableEffect(request.reviewId) {
+                onDispose {
+                    pagingJob?.cancel()
+                    closePagingCursor()
+                }
+            }
+            fun pagingContext(): BrowserPackageLinkPaging.Context = BrowserPackageLinkPaging.Context(
+                request.webView.url.orEmpty(), activeProfileId, mainFrameEpoch, request.webView,
+                isMainFrame = true, privateMode = privateOpen,
+            )
+            fun loadMorePackageLinks() {
+                if (pagingBusy || pagingDone || !requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                    mediaPackageRequest?.reviewId != request.reviewId ||
+                    tab.headers.isNotEmpty() || !request.webView.settings.javaScriptEnabled) return
+                val context = pagingContext()
+                val start = cursor ?: pager.begin(context, userGesture = true) ?: return
+                val script = pager.script(context, start, userGesture = true) ?: return
+                cursor = start
+                pagingBusy = true
+                pagingJob = scope.launch {
+                    try {
+                        val result = withTimeoutOrNull(2_500L) {
+                            suspendCancellableCoroutine<String?> { waiter ->
+                                try {
+                                    request.webView.evaluateJavascript(script) { raw ->
+                                        if (waiter.isActive) waiter.resume(raw)
+                                    }
+                                } catch (_: RuntimeException) {
+                                    if (waiter.isActive) waiter.resume(null)
+                                }
+                            }
+                        }
+                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                            mediaPackageRequest?.reviewId != request.reviewId) {
+                            closePagingCursor()
+                            pagingStatus = "A página ou o perfil mudou. Reabra o pacote para continuar."
+                            pagingDone = true
+                            return@launch
+                        }
+                        val page = withContext(Dispatchers.Default) {
+                            pager.decode(context, start, userGesture = true, rawResult = result)
+                        }
+                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                            mediaPackageRequest?.reviewId != request.reviewId) {
+                            closePagingCursor()
+                            return@launch
+                        }
+                        if (page == null || page.invalidated) {
+                            closePagingCursor()
+                            pagingStatus = if (page?.invalidated == true) "Os links da página mudaram. Você pode recomeçar a leitura."
+                                else "Não foi possível ler este bloco. Você pode tentar novamente."
+                            return@launch
+                        }
+                        cursor = page.next
+                        pagingDone = page.finished
+                        val latest = mediaPackageRequest ?: return@launch
+                        val entries = page.links.filter {
+                            latest.filter.accepts(it.format) && !hasObservedExportCredential(it.url)
+                        }
+                        val updated = BrowserMediaPackagePolicy.appendReviewed(
+                            latest.review,
+                            entries.map { BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format) },
+                        )
+                        val newCount = updated.candidates.size - latest.review.candidates.size
+                        if (newCount > 0) {
+                            val newChoices = updated.candidates.takeLast(newCount).associate { item ->
+                                item.url to BrowserDownloadChoice(
+                                    url = item.url, page = item.page, quality = "",
+                                    format = item.format, separateAudio = false, capture = null,
+                                )
+                            }
+                            mediaPackageRequest = latest.copy(review = updated, choices = latest.choices + newChoices)
+                        }
+                        pagingStatus = when {
+                            page.finished -> "Fim dos links desta página. Confira a seleção antes de confirmar."
+                            newCount == 0 -> "Nenhum link novo neste bloco. Ainda há conteúdo para ler."
+                            else -> "+$newCount links disponíveis. A seleção anterior foi mantida."
+                        }
+                    } finally {
+                        pagingBusy = false
+                    }
+                }
+            }
+
             BrowserMediaPackageDialog(
                 request.review,
+                reviewId = request.reviewId,
+                pagingLabel = if (!pagingDone && tab.headers.isEmpty() && requestStillCurrent() &&
+                    BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
+                    request.webView.settings.javaScriptEnabled) "Carregar mais links" else null,
+                pagingStatus = pagingStatus,
+                pagingBusy = pagingBusy,
+                onLoadMore = ::loadMorePackageLinks,
                 onDismiss = { mediaPackageRequest = null },
                 onConfirm = confirm@{ selection, action ->
                     if (submitting) return@confirm

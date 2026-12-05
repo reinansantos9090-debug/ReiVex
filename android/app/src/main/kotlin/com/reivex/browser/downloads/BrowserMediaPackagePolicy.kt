@@ -24,7 +24,7 @@ internal object BrowserMediaPackagePolicy {
         eligible: Boolean,
         candidatesMayBeTruncated: Boolean = false,
     ): Review? {
-        if (!eligible || candidates.isEmpty() || currentPage.length !in 8..16_384) return null
+        if (!eligible || currentPage.length !in 8..16_384) return null
         val page = runCatching { DownloadHttp.validateUrl(currentPage).toString() }.getOrNull() ?: return null
         val seen = mutableSetOf<String>()
         val accepted = candidates.filter { item ->
@@ -40,6 +40,16 @@ internal object BrowserMediaPackagePolicy {
             safe && seen.add(item.url.substringBefore('#'))
         }
         return Review(page, accepted, candidates.size - accepted.size, candidatesMayBeTruncated)
+    }
+
+    fun appendReviewed(review: Review, candidates: List<Candidate>): Review {
+        val batch = this.review(candidates, review.page, eligible = true) ?: return review
+        val seen = review.candidates.mapTo(HashSet()) { it.url.substringBefore('#') }
+        val accepted = batch.candidates.filter { seen.add(it.url.substringBefore('#')) }
+        return review.copy(
+            candidates = review.candidates + accepted,
+            skipped = review.skipped + candidates.size - accepted.size,
+        )
     }
 
     fun selected(review: Review, selectedUrls: Set<String>): List<Candidate>? {

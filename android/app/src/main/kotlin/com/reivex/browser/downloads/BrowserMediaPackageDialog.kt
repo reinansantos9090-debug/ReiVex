@@ -17,10 +17,15 @@ import java.util.Locale
 @Composable
 internal fun BrowserMediaPackageDialog(
     review: BrowserMediaPackagePolicy.Review,
+    reviewId: String,
+    pagingLabel: String?,
+    pagingStatus: String?,
+    pagingBusy: Boolean,
+    onLoadMore: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (List<BrowserMediaPackagePolicy.Candidate>, BrowserMediaPackagePolicy.Action) -> Unit,
 ) {
-    var selected by remember(review) {
+    var selected by remember(reviewId) {
         mutableStateOf<Set<String>>(review.candidates.mapTo(linkedSetOf()) { it.url })
     }
     val selectedCandidates = remember(review, selected) {
@@ -38,10 +43,13 @@ internal fun BrowserMediaPackageDialog(
                 summary?.let {
                     Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
                 }
-                if (review.candidatesMayBeTruncated) Text(
-                    "A detecção mantém até 96 opções nesta página. Pode haver outros itens que não aparecem aqui; recarregue a página para atualizar a lista.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
+                    Text(if (pagingBusy) "Lendo links…" else pagingLabel)
+                }
+                if (pagingStatus != null) Text(pagingStatus, style = MaterialTheme.typography.bodySmall)
+                else if (review.candidatesMayBeTruncated && pagingLabel == null) {
+                    Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)
+                }
                 if (review.skipped > 0) Text("${review.skipped} itens incompatíveis ou repetidos foram ignorados.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
@@ -81,11 +89,11 @@ internal fun BrowserMediaPackageDialog(
             Column(horizontalAlignment = Alignment.End) {
                 TextButton(
                     onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE) } },
-                    enabled = selectedCandidates != null,
+                    enabled = !pagingBusy && selectedCandidates != null,
                 ) { Text("Adicionar à fila (${selected.size})") }
                 TextButton(
                     onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW) } },
-                    enabled = selectedCandidates != null,
+                    enabled = !pagingBusy && selectedCandidates != null,
                 ) { Text("Baixar agora") }
             }
         },
