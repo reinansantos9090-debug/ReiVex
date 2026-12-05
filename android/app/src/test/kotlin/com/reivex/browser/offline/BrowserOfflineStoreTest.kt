@@ -44,6 +44,73 @@ class BrowserOfflineStoreTest {
         assertTrue(a.list().isEmpty())
     }
 
+    @Test fun profileCeilingCountsExistingDataAndNeverDeletesWhenReduced() {
+        val store = BrowserOfflineStore(temp.root, "quota")
+        val existing = store.reserve()
+        RandomAccessFile(existing, "rw").use { it.setLength(9L * 1024 * 1024) }
+        val old = store.finish(existing, "Existing", "example.test")
+        assertEquals(200L * 1024 * 1024, store.usage().ceilingBytes)
+        assertEquals(9L * 1024 * 1024, store.usage().usedBytes)
+        assertTrue(store.setStorageCeiling(10L * 1024 * 1024))
+        val tooLarge = store.reserve()
+        RandomAccessFile(tooLarge, "rw").use { it.setLength(2L * 1024 * 1024) }
+        assertThrows(OfflineLimitException::class.java) { store.finish(tooLarge, "New", "example.test") }
+        assertTrue(store.file(old.id)?.isFile == true)
+        val reopened = BrowserOfflineStore(temp.root, "quota")
+        assertEquals(1, reopened.usage().pageCount)
+        assertEquals(10L * 1024 * 1024, reopened.usage().ceilingBytes)
+        assertFalse(reopened.setStorageCeiling(201L * 1024 * 1024))
+        assertEquals(200L * 1024 * 1024, BrowserOfflineStore.STORAGE_CEILING_OPTIONS.max())
+    }
+
+    @Test fun usageIncludesPriorMetadataAndStaysScopedToItsExactProfile() {
+        val store = BrowserOfflineStore(temp.root, "existing")
+        val page = store.finish(store.reserve().apply { writeText("legacy bytes") }, "Old", "example.test")
+        val metadata = File(temp.root, "${profileDir("existing")}/${page.id}.json")
+        metadata.writeText(JSONObject().put("title", "Old").put("site", "example.test")
+            .put("savedAt", page.savedAt).toString())
+        assertEquals(1, BrowserOfflineStore(temp.root, "existing").usage().pageCount)
+        assertEquals("legacy bytes".length.toLong(), store.usage().usedBytes)
+        assertEquals(0, BrowserOfflineStore(temp.root, "existing ").usage().pageCount)
+    }
+
+    @Test fun duplicateArticleMatchingUsesVisibleTextOnlyAndNeverMixesProfiles() {
+        val a = BrowserOfflineStore(temp.root, "articles")
+        val b = BrowserOfflineStore(temp.root, "other-articles")
+        val body = "A long article body with enough visible words to make a stable content match across saved copies. ".repeat(4)
+        val first = a.finish(a.reserve().apply {
+            writeText(article("$body https://first.example/private token=private-one"))
+        }, "First title", "one.example", isArticle = true)
+        val second = a.finish(a.reserve().apply {
+            writeText(article("$body https://second.example/private password=private-two"))
+        }, "Second title", "two.example", isArticle = true)
+        val full = a.finish(a.reserve().apply { writeText(article(body)) }, "Full page", "three.example")
+        b.finish(b.reserve().apply { writeText(article(body)) }, "Other profile", "four.example", isArticle = true)
+        assertEquals(setOf(first.id, second.id, full.id), a.possibleDuplicatePages().single().map { it.id }.toSet())
+        assertTrue(b.possibleDuplicatePages().isEmpty())
+        val metadata = File(temp.root, "${profileDir("articles")}/${first.id}.json").readText()
+        assertFalse(metadata.contains("fingerprint", ignoreCase = true))
+        assertFalse(metadata.contains("https://", ignoreCase = true))
+        assertEquals(3, a.usage().pageCount)
+    }
+
+    @Test fun recognizesPreQuotaOfflineArticleArchivesWithoutChangingTheirMetadata() {
+        val store = BrowserOfflineStore(temp.root, "old-articles")
+        val body = "Previously saved article content remains available and can be compared safely. ".repeat(4)
+        val oldArchive = article(body).replace("MIME-Version: 1.0", "MIME-Version: 1.0\nSnapshot-Content-Location: $LEGACY_ARTICLE_LOCATION")
+        val first = store.finish(store.reserve().apply { writeText(oldArchive) }, "Old one", "one.example")
+        val second = store.finish(store.reserve().apply { writeText(oldArchive) }, "Old two", "two.example")
+        listOf(first, second).forEach { page ->
+            File(temp.root, "${profileDir("old-articles")}/${page.id}.json").writeText(
+                JSONObject().put("title", page.title).put("site", page.site).put("savedAt", page.savedAt).toString(),
+            )
+        }
+        assertTrue(store.list().all { it.isArticle })
+        assertEquals(2, store.possibleDuplicatePages().single().size)
+        assertTrue(store.list().all { !File(temp.root, "${profileDir("old-articles")}/${it.id}.json")
+            .readText().contains("isArticle") })
+    }
+
     @Test fun siteLabelNeverIncludesUserInfoQueriesFragmentsOrInternalSchemes() {
         assertEquals("example.test", offlineSite("https://example.test/path?token=123#private"))
         assertNull(offlineSite("https://user:pw@example.test/path"))
@@ -114,4 +181,18 @@ Content-Type: text/html; charset=UTF-8
     private fun profileDir(workspace: String): String =
         MessageDigest.getInstance("SHA-256").digest(workspace.toByteArray(Charsets.UTF_8))
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+    private fun article(body: String) = """MIME-Version: 1.0
+Content-Type: multipart/related; boundary="article"
+
+--article
+Content-Type: text/html; charset=UTF-8
+
+<html><head><title>not part of the match</title></head><body><main>$body</main></body></html>
+--article--
+"""
+
+    companion object {
+        private const val LEGACY_ARTICLE_LOCATION = "https://reivex.invalid/offline-article"
+    }
 }

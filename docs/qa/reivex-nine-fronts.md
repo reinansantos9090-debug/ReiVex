@@ -129,9 +129,9 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 ## 7. Vídeo e áudio
 
-- **M01** ~ transcodificação integrada ao download; falta ferramenta genérica local
-- **M02** extrair áudio
-- **M03** recortar vídeo
+- **M01** ✓ ferramenta local com MP4 H.264/AAC e M4A AAC: outros formatos e qualidade avançada pendentes
+- **M02** ✓ extrair áudio para M4A para fonte compatível
+- **M03** ✓ recortar vídeo MP4 com início e fim configuráveis
 - **M04** compactar vídeo
 - **M05** qualidade/bitrate configuráveis
 - **M06** editar metadados
@@ -167,10 +167,10 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **O06** #43 controle lido/não lido
 - **O07** atualizar cópia manualmente
 - **O08** versões anteriores
-- **O09** → limite configurável com proteção das cópias
+- **O09** ✓ limite de espaço por perfil, padrão igual ao teto global anterior, não apaga cópias
 - **O10** backup e importação de coleções
 - **O11** salvamento em lote
-- **O12** → identificar duplicadas sem remoção automática
+- **O12** ✓ comparação manual do texto local de páginas compatíveis, sem remover automaticamente
 
 ## Critérios de aceite e dependências
 

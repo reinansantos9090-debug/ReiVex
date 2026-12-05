@@ -37,6 +37,8 @@ class ReiVexShellNavigationTest {
         assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.SETTINGS, Destination.DOWNLOADS))
         assertEquals(Destination.DOWNLOADS, shellParentRoute(Destination.TOOLS))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.LINK_CHECK, Destination.MORE))
+        assertEquals(Destination.TOOLS, shellParentRoute(Destination.MEDIA_CONVERSION))
+        assertEquals(Destination.TOOLS, selectedPrimaryRoute(Destination.MEDIA_CONVERSION))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.INTEGRITY, Destination.MORE))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.SCHEDULED, Destination.MORE))
         assertEquals(Destination.TOOLS, shellParentRoute(Destination.DEVICES, Destination.MORE))

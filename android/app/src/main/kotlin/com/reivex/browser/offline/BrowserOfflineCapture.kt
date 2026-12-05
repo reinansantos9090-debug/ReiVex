@@ -43,7 +43,7 @@ internal suspend fun saveBrowserOfflineArticle(
     val temp = store.reserve()
     try {
         temp.writeText(offlineArticleArchive(document), Charsets.US_ASCII)
-        store.finish(temp, document.title, site)
+        store.finish(temp, document.title, site, isArticle = true)
     } finally {
         temp.delete()
     }

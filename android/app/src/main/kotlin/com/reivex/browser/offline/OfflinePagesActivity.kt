@@ -70,11 +70,22 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     var collectionFilter by remember(workspace) { mutableStateOf<String?>(null) }
     var unreadOnly by remember(workspace) { mutableStateOf(false) }
     var collectionMenu by remember(workspace) { mutableStateOf(false) }
+    var quotaMenu by remember(workspace) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pages by produceState<List<OfflinePage>?>(null, workspace, updates) {
         val result = withContext(Dispatchers.IO) { runCatching { store.list() } }
         value = result.getOrDefault(emptyList())
         if (result.isFailure) message = "Não foi possível ler a biblioteca offline."
+    }
+    val usage by produceState<OfflineStorageUsage?>(null, workspace, updates) {
+        value = withContext(Dispatchers.IO) { runCatching { store.usage() }.getOrNull() }
+    }
+    var duplicateScan by remember(workspace) { mutableIntStateOf(0) }
+    val duplicatePages by produceState<List<List<OfflinePage>>?>(null, duplicateScan, updates) {
+        value = null
+        if (duplicateScan > 0) value = withContext(Dispatchers.IO) {
+            store.possibleDuplicatePages { ensureActive() }
+        }
     }
     val collections = remember(pages) { pages.orEmpty().map { it.collection }.distinct().sorted() }
     val appliedCollection = collectionFilter?.takeIf(collections::contains)
@@ -109,12 +120,55 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     } ?: LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { VexScreenHeader("Biblioteca offline", "Páginas guardadas neste perfil", onBack = onBack) }
         item {
-            Text(
-                "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(
+                    "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(usage?.let { "${it.pageCount} páginas · ${formatOfflineBytes(it.usedBytes)} de ${formatOfflineBytes(it.ceilingBytes)}" }
+                        ?: "Calculando espaço usado…", Modifier.weight(1f).padding(top = 12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box {
+                        TextButton(onClick = { quotaMenu = true }) { Text("Limite") }
+                        DropdownMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
+                            BrowserOfflineStore.STORAGE_CEILING_OPTIONS.forEach { bytes ->
+                                DropdownMenuItem(text = { Text("${bytes / (1024 * 1024)} MB") }, onClick = {
+                                    quotaMenu = false
+                                    scope.launch {
+                                        val saved = withContext(Dispatchers.IO) { store.setStorageCeiling(bytes) }
+                                        if (saved) updates++ else message = "Não foi possível salvar o limite deste perfil."
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+                Text("O limite vale para este perfil. Reduzi-lo não apaga páginas salvas; novas cópias não serão salvas até liberar espaço ou aumentar o limite.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!pages.isNullOrEmpty()) TextButton(
+                    onClick = { duplicateScan++ }, enabled = duplicateScan == 0 || duplicatePages != null,
+                ) { Text(if (duplicateScan > 0 && duplicatePages == null) "Comparando cópias…" else "Buscar páginas duplicadas") }
+                if (duplicateScan > 0 && duplicatePages?.isEmpty() == true) {
+                    Text("Nenhuma cópia com o mesmo texto compatível foi encontrada.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (!duplicatePages.isNullOrEmpty()) {
+                    Text("Possíveis páginas repetidas", Modifier.padding(top = 12.dp),
+                        style = MaterialTheme.typography.titleSmall)
+                    Text("Compare estas cópias antes de excluir. Nada é removido automaticamente.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    duplicatePages.orEmpty().take(12).forEach { group ->
+                        Text("${group.size} cópias com texto parecido", Modifier.padding(top = 4.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                        group.forEach { candidate ->
+                            TextButton(onClick = { preview = candidate }) {
+                                Text(listOf(candidate.title, candidate.site).filter(String::isNotBlank).joinToString(" · "), maxLines = 2)
+                            }
+                        }
+                    }
+                }
+            }
             message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
         }
         when {
@@ -260,6 +314,9 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
             dismissButton = { TextButton(onClick = { remove = null }) { Text("Cancelar") } })
     }
 }
+
+private fun formatOfflineBytes(bytes: Long): String =
+    if (bytes < 1024 * 1024) "${bytes / 1024} KB" else "${bytes / (1024 * 1024)} MB"
 
 @Composable
 private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack: () -> Unit) {

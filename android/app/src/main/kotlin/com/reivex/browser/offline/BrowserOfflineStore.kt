@@ -18,7 +18,10 @@ internal data class OfflinePage(
     val tags: List<String> = emptyList(),
     val notes: String = "",
     val isRead: Boolean = false,
+    val isArticle: Boolean = false,
 )
+
+internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
 
 internal class OfflineLimitException : IOException()
 
@@ -33,6 +36,28 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
     }
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
+
+    /** Counts the calling profile's existing snapshots; callers do this on Dispatchers.IO. */
+    fun usage(): OfflineStorageUsage = synchronized(lock) {
+        val pages = listUnlocked()
+        OfflineStorageUsage(pages.size, pages.sumOf(OfflinePage::bytes), ceilingUnlocked())
+    }
+
+    /** Lowering the ceiling only affects future saves and never removes existing snapshots. */
+    fun setStorageCeiling(bytes: Long): Boolean = synchronized(lock) {
+        if (bytes !in STORAGE_CEILING_OPTIONS) return@synchronized false
+        if (!dir.isDirectory && !dir.mkdirs()) return@synchronized false
+        writeJsonAtomically(File(dir, QUOTA_FILE), JSONObject().put("ceilingBytes", bytes))
+    }
+
+    /** Text fingerprints are transient, profile-local, and never include the source URL. */
+    fun possibleDuplicatePages(checkpoint: () -> Unit = {}): List<List<OfflinePage>> {
+        return list().mapNotNull { page ->
+            checkpoint()
+            val visible = searchText(page.id)
+            fingerprint(visible)?.let { it to page }
+        }.groupBy({ it.first }, { it.second }).values.filter { it.size > 1 }
+    }
 
     fun reserve(): File = synchronized(lock) {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
@@ -50,7 +75,7 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         }
     }
 
-    fun finish(temp: File, title: String, site: String): OfflinePage = synchronized(lock) {
+    fun finish(temp: File, title: String, site: String, isArticle: Boolean = false): OfflinePage = synchronized(lock) {
         val id = temp.name.removeSuffix(".part.mhtml")
         require(validId(id) && File(dir, "$id.part.mhtml").canonicalFile == temp.canonicalFile)
         val size = temp.length()
@@ -59,10 +84,12 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
             .filter { it.isDirectory && it.name.length == 64 }.flatMap { it.listFiles()?.asSequence().orEmpty() }
             .filter { it.isFile && it.name.endsWith(".mhtml") && !it.name.endsWith(".part.mhtml") }
             .map { it.length() }.take(MAX_GLOBAL_FILES + 1).toList()
+        val currentPages = listUnlocked()
         if (size > MAX_PAGE || global.size >= MAX_GLOBAL_FILES || global.sum() + size > MAX_GLOBAL_BYTES ||
-            listUnlocked().size >= MAX_PER_WORKSPACE) throw OfflineLimitException()
+            currentPages.size >= MAX_PER_WORKSPACE || currentPages.sumOf(OfflinePage::bytes) + size > ceilingUnlocked())
+            throw OfflineLimitException()
         val page = OfflinePage(id, label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
-            label(site, 120), System.currentTimeMillis(), size)
+            label(site, 120), System.currentTimeMillis(), size, isArticle = isArticle)
         val dest = File(dir, "$id.mhtml")
         try {
             if (!temp.renameTo(dest)) throw IOException("Cannot save snapshot")
@@ -149,18 +176,42 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
                 OfflinePage(id, label(json.optString("title"), 160), label(json.optString("site"), 120),
                     json.optLong("savedAt"), length, label(json.optString("collection", "Salvos"), 80)
                         .ifBlank { "Salvos" }, tags, note(json.optString("notes")),
-                    json.optBoolean("isRead", false))
+                    json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive))
             }.getOrNull()
         }.sortedByDescending(OfflinePage::savedAt).take(MAX_PER_WORKSPACE).toList()
 
     private fun metadata(page: OfflinePage) = JSONObject()
         .put("title", page.title).put("site", page.site).put("savedAt", page.savedAt)
         .put("collection", page.collection).put("tags", JSONArray(page.tags))
-        .put("notes", page.notes).put("isRead", page.isRead)
+        .put("notes", page.notes).put("isRead", page.isRead).put("isArticle", page.isArticle)
 
     private fun readMetadata(file: File): JSONObject? =
         if (!file.isFile || file.length() !in 1..MAX_METADATA_BYTES) null
         else runCatching { JSONObject(file.readText()) }.getOrNull()
+
+    private fun ceilingUnlocked(): Long = runCatching {
+        val file = File(dir, QUOTA_FILE)
+        val value = if (file.isFile && file.length() in 1..MAX_METADATA_BYTES)
+            JSONObject(file.readText()).optLong("ceilingBytes", DEFAULT_STORAGE_CEILING) else DEFAULT_STORAGE_CEILING
+        STORAGE_CEILING_OPTIONS.firstOrNull { it == value } ?: DEFAULT_STORAGE_CEILING
+    }.getOrDefault(DEFAULT_STORAGE_CEILING)
+
+    private fun legacyArticle(archive: File): Boolean = runCatching {
+        if (!archive.isFile || archive.length() > MAX_PAGE) return@runCatching false
+        archive.inputStream().use { input ->
+            val header = ByteArray(16 * 1024)
+            val count = input.read(header)
+            count > 0 && String(header, 0, count, Charsets.ISO_8859_1)
+                .contains(LEGACY_ARTICLE_MARKER, ignoreCase = true)
+        }
+    }.getOrDefault(false)
+
+    private fun fingerprint(text: String): String? = runCatching {
+        val safeText = OfflineSearchText.normalize(text.replace(URL_PATTERN, " ").replace(CREDENTIAL_PATTERN, " "))
+        if (safeText.length < MIN_DUPLICATE_TEXT_CHARS) return@runCatching null
+        MessageDigest.getInstance("SHA-256").digest(safeText.toByteArray(Charsets.UTF_8))
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }.getOrNull()
 
     /** Same-directory rename makes a complete replacement visible in one filesystem operation. */
     private fun writeJsonAtomically(target: File, json: JSONObject): Boolean {
@@ -181,6 +232,15 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
     companion object {
         private val lock = Any()
         const val MAX_PAGE = 12L * 1024 * 1024
+        const val DEFAULT_STORAGE_CEILING = 200L * 1024 * 1024
+        val STORAGE_CEILING_OPTIONS = listOf(10L, 25L, 50L, 100L, 200L).map { it * 1024 * 1024 }
+        private const val QUOTA_FILE = "quota.json"
+        private const val LEGACY_ARTICLE_MARKER = "https://reivex.invalid/offline-article"
+        private const val MIN_DUPLICATE_TEXT_CHARS = 80
+        private val URL_PATTERN = Regex("""(?i)\b(?:https?|ftp)://[^\s<>"']+""")
+        private val CREDENTIAL_PATTERN = Regex(
+            """(?i)\b(?:password|passwd|passcode|token|authorization|api[_ -]?key|secret|credential)\s*[:=]\s*\S+""",
+        )
         private const val MAX_PER_WORKSPACE = 50
         private const val MAX_GLOBAL_FILES = 120
         private const val MAX_GLOBAL_BYTES = 200L * 1024 * 1024

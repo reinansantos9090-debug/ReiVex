@@ -211,6 +211,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     BATCH("Importar links", Icons.Filled.PlaylistAdd),
     INTEGRITY("Integridade", Icons.Filled.Verified),
     LINK_CHECK("Checar link", Icons.Filled.Link),
+    MEDIA_CONVERSION("Converter mídia", Icons.Filled.Build),
     ACTIVITY("Atividades", Icons.Filled.History),
     DEVICES("Entre dispositivos", Icons.Filled.Devices),
     DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
@@ -261,7 +262,7 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
         Destination.BACKUP -> Destination.SETTINGS
         Destination.DEVICE_PEER -> Destination.DEVICES
         Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
+        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
         Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
         else -> Destination.DOWNLOADS
     }
@@ -313,7 +314,7 @@ private fun ReiVexShell(
                 if (next == Destination.SETTINGS) settingsParent = destination
                 if (next != Destination.DEVICE_PEER) {
                     toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.DEVICES)) destination else null
+                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.DEVICES)) destination else null
                 }
                 savedDestination = next
             }
@@ -358,6 +359,9 @@ private fun ReiVexShell(
                                 Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                                 Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
                                 Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
+                                Destination.MEDIA_CONVERSION -> if (page == destination) {
+                                    com.reivex.browser.medialibrary.conversion.MediaConversionScreen(onBack = ::goBack)
+                                }
                                 Destination.DEVICES -> if (page == destination) {
                                     // Never retain a live network session in an outgoing animated page.
                                     LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
@@ -417,7 +421,7 @@ private fun ReiVexShell(
                 Column(Modifier.fillMaxSize()) {
                     movableBody(Modifier.weight(1f).fillMaxWidth())
                     // Keep editors/scanners focused, especially while the keyboard is open.
-                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK)) {
+                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION)) {
                         NavigationBar(
                             modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
                             containerColor = MaterialTheme.colorScheme.background,
@@ -456,6 +460,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
         Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
         Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
+        Destination.MEDIA_CONVERSION to "Recorte vídeo MP4 ou extraia áudio M4A de um arquivo local",
         Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
         Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
     ),
