@@ -47,6 +47,59 @@ class DownloadRangesAndroidEntryTest {
         }
     }
 
+    @Test fun resumedProgressiveDownloadSkipsOnlySparsePartsWithMatchingDigests() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val id = UUID.randomUUID().toString()
+        val part = 128 * 1024
+        val data = ByteArray(7 * part).also { java.util.Random(389).nextBytes(it) }
+        val prefix = part.toLong()
+        val known = "\"fixture\""
+        val generation = 3L
+        DownloadRangeWindowTest.Loopback(data, part, AtomicLong(prefix)).use { server ->
+            val resource = DownloadStore.digest(ResolvedDownloadResource.key(server.url, server.url).toByteArray())
+            val row = JSONObject().put("id", id).put("name", "fixture.mp4").put("state", "DOWNLOADING")
+                .put("bytes", prefix).put("total", data.size).put("generation", generation)
+                .put("validator", known).put("rangeFallbackResource", resource)
+            SparseHttpCheckpoint(data.size.toLong(), generation, resource, known).apply {
+                record(3L * part, data.copyOfRange(3 * part, 4 * part), prefix, prefix)
+                record(5L * part, data.copyOfRange(5 * part, 6 * part), prefix, prefix)
+                store(row)
+            }
+            assertTrue(SparseHttpCheckpoint.canKeep(row))
+            ReiVexDownloadsDatabase(app).use { database ->
+                database.transaction { connection ->
+                    connection.insertOrThrow("native_downloads", null, ContentValues().apply {
+                        put("id", id); put("data", row.toString())
+                    })
+                }
+            }
+            val store = DownloadStore(app)
+            val target = DownloadTransferFile(app, store, id)
+            target.legacyFile.writeBytes(data.copyOfRange(0, part) + ByteArray(6 * part))
+            java.io.RandomAccessFile(target.legacyFile, "rw").use {
+                it.seek(3L * part); it.write(data, 3 * part, part)
+                // The other interval was modified outside the app after checkpoint.
+                it.seek(5L * part)
+                it.write(data.copyOfRange(5 * part, 6 * part).also { bytes -> bytes[0] = (bytes[0].toInt() xor 1).toByte() })
+                it.fd.sync()
+            }
+            val session = ProgressiveDownloadSession(
+                ProgressiveMediaKey(id, 0L), android.net.Uri.parse("content://test/$id"),
+                refreshObserved = { ProgressiveObservedState("DOWNLOADING", generation, data.size.toLong()) },
+                readerFactory = { target.openReader() },
+            )
+            session.configure(generation, data.size.toLong(), rangeSafe = true, initialCommittedPrefix = prefix)
+            assertTrue(DownloadRanges.receive(app, store, id, server.url, emptyMap(), target, prefix,
+                data.size.toLong(), known, 3, DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() },
+                expectedResource = server.url, progressiveSession = session, progressiveBlockBytes = part.toLong(),
+                inspectionGeneration = generation, savedSparse = row.getJSONObject(SPARSE_HTTP_CHECKPOINT)))
+            assertEquals(listOf(1L, 2L, 4L, 5L, 6L).map { it * part }, server.requests.map { it.offset }.sorted())
+            assertArrayEquals(data, target.legacyFile.readBytes())
+            assertEquals(data.size.toLong(), store.get(id)?.bytes)
+            assertFalse(store.get(id)!!.json.has(SPARSE_HTTP_CHECKPOINT))
+        }
+    }
+
     @Test fun resumeWritesToTheRealTargetAndRunsCaptureProbeAtWaveCheckpoints() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val id = UUID.randomUUID().toString()

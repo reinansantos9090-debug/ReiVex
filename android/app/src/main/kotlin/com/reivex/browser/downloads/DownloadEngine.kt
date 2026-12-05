@@ -167,14 +167,24 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
                     it.remove(ADAPTIVE_OUTPUT_FORMAT)
-                    it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
+                    it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
                     if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
                 }
                 progressiveSession?.reset(item.generation)
             }
             // A crash can leave uncommitted bytes. Only persisted, fsynced bytes are reusable.
             val offset=minOf(item.bytes,target.size())
-            target.open().use { it.setLength(offset); it.sync() }
+            // Keep candidate sparse bytes physically present until negotiation and
+            // digest validation. Neither the player nor progress sees them yet.
+            val savedSparse = item.json.optJSONObject(SPARSE_HTTP_CHECKPOINT)?.takeIf {
+                progressiveSession != null && !item.json.optBoolean("parallelDisabled") &&
+                    !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash") &&
+                    offset == item.bytes && SparseHttpCheckpoint.canKeep(item.json)
+            }
+            if (savedSparse == null) {
+                target.open().use { it.setLength(offset); it.sync() }
+                if (item.json.has(SPARSE_HTTP_CHECKPOINT)) store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
+            }
             progressiveSession?.reset(item.generation)
             val requestHeaders=DownloadSessionHeaders.resolve(
                 context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)},
@@ -398,6 +408,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 progressiveSession != null, rangeSafe, connections, useExistingParallelRanges,
                 item.json.optBoolean("parallelDisabled"),
             )
+            val reusableSparse = savedSparse?.takeIf { useProgressiveRanges && code == 206 && resume == offset }
+            if (savedSparse != null && reusableSparse == null) {
+                target.open().use { it.setLength(resume); it.sync() }
+                store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
+            }
             if(useExistingParallelRanges || useProgressiveRanges) {
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
@@ -415,6 +430,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
                         allowMediaHttpDowngrade=!ordinaryOnly,
                         followRedirects=!webDavTransfer,
+                        savedSparse=reusableSparse,
                         inspectionGeneration = item.generation,
                         progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
@@ -434,6 +450,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
                             checkpoint.json.optString("validator"),newValidator)
+                    // Explicit transient transport/server failures can retry our
+                    // same-range plan; an invalid range must take the normal fallback.
+                    if ((error is DownloadRetryableHttpFailure || error is java.net.SocketTimeoutException) &&
+                        SparseHttpCheckpoint.canKeep(checkpoint.json)
+                    ) throw error
                     // On the next attempt transfer() trims any bytes beyond
                     // the committed checkpoint before opening the response.
                     if (!keep) restart(id,target,progressiveSession)
@@ -715,7 +736,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
             it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
-            it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
+            it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
             if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
         }
         progressiveSession?.reset(item.generation)

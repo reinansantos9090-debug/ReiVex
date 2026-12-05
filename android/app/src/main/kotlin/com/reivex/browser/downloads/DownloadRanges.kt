@@ -64,13 +64,37 @@ internal object DownloadRanges {
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
         followRedirects: Boolean = true,
+        savedSparse: org.json.JSONObject? = null,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
     ): Boolean = target.open().use { out ->
-        out.setLength(start)
+        val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
+            inspectionGeneration != null && RangeFallbackCheckpoint.strong(validator) }
+            ?.let { DownloadStore.digest(ResolvedDownloadResource.key(url, it).toByteArray()) }
+        val restored = if (fingerprint != null && savedSparse != null && inspectionGeneration != null) {
+            SparseHttpCheckpoint.restore(savedSparse, total, inspectionGeneration, fingerprint, validator,
+                start, out.length(), out::readAt)
+        } else emptyList()
+        val ledger = fingerprint?.let {
+            SparseHttpCheckpoint(total, checkNotNull(inspectionGeneration), it, validator, restored)
+        }
+        val safeLength = restored.lastOrNull()?.range?.endExclusive ?: start
+        out.setLength(safeLength)
+        if (restored.isNotEmpty() && progressiveSession != null) {
+            progressiveSession.replaceVerifiedRanges(buildList {
+                if (start > 0) add(ProgressiveByteRange(0, start))
+                restored.forEach { add(it.range) }
+            }, total)
+        }
         if (preallocate) runCatching { out.setLength(total) }
         out.seek(start)
+        if (savedSparse != null) store.mutate(id) {
+            if (ledger == null) it.remove(SPARSE_HTTP_CHECKPOINT)
+            else if (it.optLong("generation", 0) == ledger.generation &&
+                it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+            ) ledger.store(it)
+        }
         val statePoller = DownloadStatePoller(
             checkState = { store.get(id)?.state == "DOWNLOADING" },
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
@@ -96,11 +120,17 @@ internal object DownloadRanges {
                 store.mutate(id) {
                     it.put("bytes", position).put("speed", speed)
                     progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                    if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
+                        it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+                    ) ledger.store(it)
                 }
                 if (progressiveSession == null)
                     DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
             },
             writeAt = { offset, bytes -> out.seek(offset); out.write(bytes) },
+            onSparseCommit = ledger?.let { current -> { part, before, after ->
+                current.record(part.offset, part.bytes, before, after)
+            } },
             afterProgressivePrefix = { prefix ->
                 if (prefix > 0L) DownloadCaptureGuard.probe(context, store, id, target.readUri(), prefix)
             },
@@ -270,6 +300,7 @@ internal object DownloadRanges {
         private val useOkHttp: Boolean = false,
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
+        private val onSparseCommit: ((Part, Long, Long) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
         private val followRedirects: Boolean = true,
@@ -390,6 +421,7 @@ internal object DownloadRanges {
             availability.publishCommitted(range, total)
             val nowPrefix = availability.contiguousBytes()
             position = nowPrefix
+            onSparseCommit?.invoke(part, previousPrefix, nowPrefix)
             publish(nowPrefix, (availability.committedBytes() - previousBytes).coerceAtLeast(0L), time)
             if (nowPrefix > previousPrefix) {
                 // Player capture validation only sees the exact synced prefix, never sparse file length.
