@@ -17,6 +17,36 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class DownloadRangesAndroidEntryTest {
+    @Test fun balancedTailUsesTheSameNegotiatedEntityAndExactBytes() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val id = UUID.randomUUID().toString()
+        val data = ByteArray(3 * 1024 * 1024 + 17).also { java.util.Random(91).nextBytes(it) }
+        val row = JSONObject().put("id", id).put("name", "fixture.bin")
+            .put("state", "DOWNLOADING").put("bytes", 0).put("total", data.size)
+        ReiVexDownloadsDatabase(app).use { database ->
+            database.transaction { connection ->
+                connection.insertOrThrow("native_downloads", null, ContentValues().apply {
+                    put("id", id)
+                    put("data", row.toString())
+                })
+            }
+        }
+        val store = DownloadStore(app)
+        val target = DownloadTransferFile(app, store, id)
+        target.legacyFile.writeBytes(ByteArray(0))
+        DownloadRangeWindowTest.Loopback(data, 1024 * 1024, AtomicLong()).use { server ->
+            assertTrue(DownloadRanges.receive(
+                app, store, id, server.url, emptyMap(), target, 0, data.size.toLong(),
+                "\"fixture\"", 4, DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() },
+                expectedResource = server.url, partPreference = "4", balanceTail = true,
+            ))
+            assertEquals(4, server.requests.size)
+            assertTrue(server.requests.all { it.validator == "\"fixture\"" })
+            assertEquals(data.size.toLong(), store.get(id)?.bytes)
+            assertArrayEquals(data, target.legacyFile.readBytes())
+        }
+    }
+
     @Test fun resumeWritesToTheRealTargetAndRunsCaptureProbeAtWaveCheckpoints() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val id = UUID.randomUUID().toString()
