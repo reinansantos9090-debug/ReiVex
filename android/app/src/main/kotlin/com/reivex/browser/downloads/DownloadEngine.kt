@@ -211,7 +211,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(dash) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput)) {
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput,pacer)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -293,7 +293,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
-                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput))
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput,pacer))
                     verifyAndSave(id,target)
                 return
             }
@@ -671,9 +671,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun receiveDash(
         id:String,url:String,target:DownloadTransferFile,headers:Map<String,String>,
         cookieProvider:DownloadCookieProvider,browserProfileBound:Boolean,outputFormat:StreamOutputFormat,
+        pacer:DownloadChunkPacer,
     ):Boolean = try {
         DownloadAdaptiveTransfer(context,store).receiveDash(
-            id,url,target,headers,cookieProvider,browserProfileBound,outputFormat,
+            id,url,target,headers,cookieProvider,browserProfileBound,outputFormat,pacer,
         )
     } catch(error:IllegalArgumentException) {
         throw PermanentFailure(error.message ?: "Transmissão DASH incompatível com o contêiner escolhido.")
