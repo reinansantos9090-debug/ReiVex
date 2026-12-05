@@ -22,3 +22,29 @@ internal fun reviewableTorrentMagnet(input: String, allowBareInfoHash: Boolean):
     }
     return torrentMagnetInput("magnet:?xt=$xt")?.source
 }
+
+internal data class IndexedTorrentReference(val magnet: String, val memberIndex: Int?)
+
+/**
+ * The local Nuvio P2P source is a reference, not an HTTP endpoint. Accept only the
+ * observed v1 hash and optional index syntax; do not interpret arbitrary hosts,
+ * credentials, additional query fields, nested URLs or temporary playback URLs.
+ */
+internal fun nuvioTorrentReference(input: String): IndexedTorrentReference? {
+    if (input.length > 128 || input.any(Char::isISOControl)) return null
+    val uri = runCatching { java.net.URI(input.trim()) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("torrent", true) || uri.isOpaque || uri.rawFragment != null) return null
+    val hash = uri.rawAuthority?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) } ?: return null
+    val rawPath = uri.rawPath.orEmpty()
+    val query = uri.rawQuery
+    val indexText = when {
+        query != null && rawPath.isEmpty() -> query.takeIf { it.matches(Regex("index=[0-9]{1,5}")) }
+            ?.substringAfter('=') ?: return null
+        query == null && rawPath.matches(Regex("/[0-9]{1,5}")) -> rawPath.drop(1)
+        query == null && rawPath.isEmpty() -> null
+        else -> return null
+    }
+    val index = indexText?.let { it.toIntOrNull()?.takeIf { v -> v in 0 until TorrentFilePriorityPolicy.MAX_FILES } ?: return null }
+    val magnet = reviewableTorrentMagnet(hash, allowBareInfoHash = true) ?: return null
+    return IndexedTorrentReference(magnet, index)
+}

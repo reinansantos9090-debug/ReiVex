@@ -32,4 +32,16 @@ class TorrentExternalInputTest {
             "torrent://invalid?index=1",
         ).forEach { assertNull(reviewableTorrentMagnet(it, true)) }
     }
+
+    @Test fun nuvioIndexIsBoundToExactHashAndNotGuessedFromHttp() {
+        val magnet = "magnet:?xt=urn:btih:$hash"
+        assertEquals(IndexedTorrentReference(magnet, 3), nuvioTorrentReference("torrent://$hash?index=3"))
+        assertEquals(IndexedTorrentReference(magnet, 0), nuvioTorrentReference("torrent://$hash/0"))
+        assertEquals(IndexedTorrentReference(magnet, null), nuvioTorrentReference("torrent://$hash"))
+        listOf("torrent://$hash?index=-1", "torrent://$hash?index=10000",
+            "torrent://$hash/3?index=3", "torrent://$hash?index=3&index=4",
+            "torrent://$hash?index=3&tr=udp://private.example", "torrent://user@$hash?index=3",
+            "torrent://$hash?index=%33", "torrent://$hash:123?index=3",
+            "http://127.0.0.1:8888/stream?link=$hash&index=3").forEach { assertNull(nuvioTorrentReference(it)) }
+    }
 }
