@@ -26,6 +26,22 @@ class AdaptiveStreamAssemblyTest {
         assertEquals("video/x-matroska", StreamOutputFormat.MKV.mime)
     }
 
+    @Test fun onlyPlainWebVttMayUseTheMp4TextCodec() {
+        val cue = "WEBVTT\n\n00:00.200 --> 00:01.200\nLegenda de teste"
+        assertTrue(plainlyTimedWebVtt(cue))
+        assertFalse(plainlyTimedWebVtt(cue + " <b>estilo</b>"))
+        assertFalse(plainlyTimedWebVtt(cue.replace("01.200", "01.200 align:start")))
+        assertFalse(plainlyTimedWebVtt(cue.replace("WEBVTT", "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000")))
+        val inputs = listOf(StreamMuxInput("/local/video"),StreamMuxInput(
+            "/local/text",LocalStreamDemuxer.WEBVTT,StreamTrackType.SUBTITLE))
+        val mp4=StreamRemuxArguments.build(inputs,"/local/video.mp4",StreamOutputFormat.MP4,
+            simpleWebVttOrdinals=setOf(0)).toList()
+        assertTrue(mp4.containsAll(listOf("-c","copy","-c:s:0","mov_text")))
+        val mkv=StreamRemuxArguments.build(inputs,"/local/video.mkv",StreamOutputFormat.MKV,
+            simpleWebVttOrdinals=setOf(0)).toList()
+        assertFalse(mkv.contains("mov_text"))
+    }
+
     @Test fun hlsKeepsOnlyChosenGroupsIncludingAlternateAudioAndSubtitles() {
         val master = """
             #EXTM3U

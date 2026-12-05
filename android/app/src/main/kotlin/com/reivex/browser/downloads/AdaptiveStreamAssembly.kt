@@ -2,6 +2,7 @@ package com.reivex.browser.downloads
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -39,6 +40,10 @@ internal class AdaptiveStreamAssembly(
             val inputs = stage(directory)
             checkActive()
             val output = File(directory, "output.${format.extension}")
+            val stagedBytes = inputs.sumOf { File(it.path).length() }
+            val available = runCatching { StatFs(directory.absolutePath).availableBytes }.getOrNull()
+            if (available != null && (available < stagedBytes || available - stagedBytes < 16L*1024*1024))
+                throw DownloadStorageFailure(IOException("Espaço insuficiente para montar as faixas da transmissão."))
             require(DownloadFfmpegRemux.tryAssemble(context, inputs, Uri.fromFile(output), format)) {
                 "As faixas desta transmissão não puderam ser preservadas em ${format.extension.uppercase()}."
             }

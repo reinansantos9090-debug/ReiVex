@@ -21,6 +21,7 @@ internal object StreamRemuxArguments {
     fun build(
         inputs: List<StreamMuxInput>, output: String, format: StreamOutputFormat,
         trackCounts: List<Map<StreamTrackType, Int>> = emptyList(),
+        simpleWebVttOrdinals: Set<Int> = emptySet(),
     ): Array<String> =
         buildList {
             addAll(listOf("-hide_banner", "-loglevel", "error", "-nostdin",
@@ -60,8 +61,10 @@ internal object StreamRemuxArguments {
                     typeOrdinals[type] = ordinal + count
                 }
             }
-            addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero",
-                "-f", format.muxer, "-y", output))
+            addAll(listOf("-c", "copy"))
+            if (format == StreamOutputFormat.MP4)
+                simpleWebVttOrdinals.sorted().forEach { addAll(listOf("-c:s:$it", "mov_text")) }
+            addAll(listOf("-avoid_negative_ts", "make_zero", "-f", format.muxer, "-y", output))
         }.toTypedArray()
 }
 
@@ -69,3 +72,16 @@ internal object StreamRemuxArguments {
 // concat lists or URLs embedded in a redirect response stored as a file.
 internal const val LOCAL_STREAM_FORMATS =
     "mov,mp4,m4a,3gp,3g2,mj2,mpegts,matroska,webm,aac,ac3,eac3,mp3,webvtt,avi,flv,asf,mpeg,ogg,wav,flac"
+
+/** Only plain WebVTT needs no styling/position metadata that mov_text could lose. */
+internal fun plainlyTimedWebVtt(text: String): Boolean {
+    val lines = text.removePrefix("\uFEFF").lineSequence().map(String::trim).filter(String::isNotEmpty)
+        .take(20_001).toList()
+    if (lines.size !in 3..20_000 || lines.first() != "WEBVTT") return false
+    val cueTime = Regex("""(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}\s+-->\s+(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}""")
+    if (lines.drop(1).any { line ->
+        line.startsWith("STYLE") || line.startsWith("REGION") || line.startsWith("X-TIMESTAMP-MAP") ||
+            '<' in line || '>' in line && !cueTime.matches(line) || "-->" in line && !cueTime.matches(line)
+    }) return false
+    return lines.any(cueTime::matches)
+}

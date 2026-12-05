@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 /** Copies video, audio and subtitle streams to a local pending file/SAF document. */
 internal object DownloadFfmpegRemux {
@@ -73,7 +74,20 @@ internal object DownloadFfmpegRemux {
                     StreamTrackType.entries.filter { index == 0 || it == inputs[index].required }
                         .associateWith { type -> probe.streams.count { it.type == type.probeName } }
                 }
-                val args = StreamRemuxArguments.build(inputArgs, output, format, counts)
+                val subtitleConversions = mutableSetOf<Int>()
+                if(staged && format == StreamOutputFormat.MP4) {
+                    var ordinal = 0
+                    inputs.forEachIndexed { index, spec ->
+                        val subtitleCount = counts[index][StreamTrackType.SUBTITLE] ?: 0
+                        if(subtitleCount == 1 && spec.demuxer == LocalStreamDemuxer.WEBVTT) {
+                            val text = File(spec.path).takeIf { it.length() in 1..2L*1024*1024 }
+                                ?.readText(Charsets.UTF_8)
+                            if(text != null && plainlyTimedWebVtt(text)) subtitleConversions.add(ordinal)
+                        }
+                        ordinal += subtitleCount
+                    }
+                }
+                val args = StreamRemuxArguments.build(inputArgs, output, format, counts, subtitleConversions)
                 val done = CompletableDeferred<Boolean>()
                 val session = FFmpegKit.executeWithArgumentsAsync(args, { result ->
                     done.complete(ReturnCode.isSuccess(result.returnCode))
@@ -83,7 +97,12 @@ internal object DownloadFfmpegRemux {
                 val actual = probe(checkedPath) ?: return@withContext false
                 val types = actual.format.split(',')
                 val correctFormat = if (format == StreamOutputFormat.MP4) "mp4" in types else "matroska" in types
-                correctFormat && expected.groupingBy { it }.eachCount() ==
+                var ordinal = 0
+                val expectedOutput = expected.map { track ->
+                    if (track.type == "subtitle" && ordinal++ in subtitleConversions)
+                        track.copy(codec = "mov_text") else track
+                }
+                correctFormat && expectedOutput.groupingBy { it }.eachCount() ==
                     actual.streams.groupingBy { it }.eachCount()
             }
         } catch (cancelled: CancellationException) {
