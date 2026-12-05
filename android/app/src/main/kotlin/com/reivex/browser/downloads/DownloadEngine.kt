@@ -18,8 +18,8 @@ import java.net.HttpURLConnection
 import java.security.MessageDigest
 
 /** Single transfer runner shared by UIDT and WorkManager; never two writers for a partial. */
-class DownloadEngine(private val context: Context) {
-    private val store=DownloadStore(context)
+class DownloadEngine internal constructor(private val context: Context, private val store: DownloadStore) {
+    constructor(context: Context) : this(context, DownloadStore(context))
     private val limiter=DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() }
     suspend fun run(onProgress: (String)->Unit, budgetMs: Long = Long.MAX_VALUE): Boolean = withContext(Dispatchers.IO) {
         runner.lock()
@@ -34,8 +34,15 @@ class DownloadEngine(private val context: Context) {
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
                 val preferences=ReiVexPreferences(context)
+                var domainRateBatch = DownloadDomainRateBatch(null)
+                var hostConnections: DownloadHostConnections? = null
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
+                    if (active.isEmpty()) {
+                        domainRateBatch = domainRateBatch.atIdle(preferences.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, ""))
+                        val cap = parseDownloadHostConnectionLimit(preferences.getPreference(DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0"))
+                        hostConnections = cap.takeIf { it > 0 }?.let { DownloadHostConnections(it) }
+                    }
                     val jobs=store.all()
                     val heldQueues = store.heldDownloadQueueIds()
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
@@ -88,7 +95,9 @@ class DownloadEngine(private val context: Context) {
                         it.id !in active && it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
                     }
                         .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
-                            active[item.id]=launch { transfer(item.id) }
+                            val itemDomainBatch = domainRateBatch
+                            val itemHostConnections = hostConnections
+                            active[item.id]=launch { transfer(item.id, itemDomainBatch, itemHostConnections) }
                         }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
@@ -117,17 +126,23 @@ class DownloadEngine(private val context: Context) {
             } finally {guards.close();runner.unlock()}
         }
     }
-    private suspend fun transfer(id: String) {
+    private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
         val advanced = DownloadAdvancedPreferences(context)
         val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
+        var httpResponse: DownloadHttpResponse? = null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
-            val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
+            val prefs=ReiVexPreferences(context)
+            val elapsed = { android.os.SystemClock.elapsedRealtime() }
+            val pacerFactory=DownloadDomainRatePacerFactory(
+                limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,
+            )
+            val pacer=pacerFactory.forHost(null)
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val sources = secret.optJSONArray("metalinkSources")
             val metalinkTransfer = sources != null
@@ -148,6 +163,7 @@ class DownloadEngine(private val context: Context) {
                 target.open().use { it.setLength(0); it.sync() }
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
+                    it.remove(ADAPTIVE_OUTPUT_FORMAT)
                     it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
                     if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
                 }
@@ -168,6 +184,7 @@ class DownloadEngine(private val context: Context) {
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
+            val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!metalinkTransfer && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
             val dash=!metalinkTransfer && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
             if(resume>0 && validator==null && !hls && !dash) {
@@ -175,11 +192,17 @@ class DownloadEngine(private val context: Context) {
                 item=store.get(id) ?: return
             }
             if(!isDownloading(id)) return
+            if ((hls || dash) && DownloadPublicationPolicy.assembledAdaptiveCanBeSaved(
+                    item.json.optString(ADAPTIVE_OUTPUT_FORMAT),streamOutput.name,resume,item.bytes,item.total)) {
+                phase=DownloadFailureMessage.Phase.FINISHING
+                verifyAndSave(id,target)
+                return
+            }
             if(hls) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound)) {
+                        cookieProvider,browserProfileBound,streamOutput)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -188,8 +211,7 @@ class DownloadEngine(private val context: Context) {
             if(dash) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound)) {
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput,pacer)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -199,14 +221,20 @@ class DownloadEngine(private val context: Context) {
             if(item.total>=0 && resume==item.total && resume>0) {
                 verifyAndSave(id,target); return
             }
-            connection=DownloadHttp.connect(sourceUrl,requestHeaders,resume,validator,
+            val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
+            httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
                 allowMediaHttpDowngrade=!metalinkTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
-                browserProfileBound=browserProfileBound)
+                browserProfileBound=browserProfileBound,
+                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
+                hostConnections = hostConnections, stillActive = { isDownloading(id) })
+            connection=httpResponse.connection
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
+            responseHosts?.add(actualHost)
+            val hostPacer=if (responseHosts == null) pacer else pacerFactory.forHosts(responseHosts)
             store.mutate(id) {
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
@@ -223,7 +251,7 @@ class DownloadEngine(private val context: Context) {
             val fallbackResource=item.json.optString("rangeFallbackResource")
             if (resume > 0L && code == 206 && fallbackResource.isNotBlank() &&
                 !RangeFallbackCheckpoint.matches(item.total, validator, fallbackResource, range?.total,
-                    connection.getHeaderField("ETag"), DownloadStore.digest(connection.url.toString().toByteArray()))) {
+                    connection.getHeaderField("ETag"), DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, connection.url.toString()).toByteArray()))) {
                 restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão da parte salva; reiniciando com segurança")
             }
@@ -246,24 +274,26 @@ class DownloadEngine(private val context: Context) {
             }
             val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if(item.json.has("playerCapture") && contentType.startsWith("image/"))throw DownloadCaptureGuard.Rejected("A captura retornou uma imagem, não o episódio")
-            if(contentType in setOf("text/html","application/xhtml+xml")) throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
+            val disposition=connection.getHeaderField("Content-Disposition")
+            val htmlAttachment = DownloadPublicationPolicy.namedHtmlAttachment(disposition)
+            if(contentType in setOf("text/html","application/xhtml+xml") && !htmlAttachment)
+                throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
             if(!metalinkTransfer && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                connection.disconnect(); connection=null
+                httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound)) verifyAndSave(id,target)
+                        cookieProvider,browserProfileBound,streamOutput)) verifyAndSave(id,target)
                 return
             }
-            if(contentType.contains("dash+xml",true)) {
+            if(!metalinkTransfer && contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                connection.disconnect();connection=null
+                httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
-                if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound))
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput,pacer))
                     verifyAndSave(id,target)
                 return
             }
@@ -285,11 +315,21 @@ class DownloadEngine(private val context: Context) {
                 if(knownFreeBytes!=null && (required>Long.MAX_VALUE-reserve || knownFreeBytes<required+reserve))
                     throw DownloadStorageFailure(IOException("Espaço insuficiente para baixar o arquivo"))
             }
-            val serverHash=if(resume==0L && (code==200 || range?.end?.plus(1)==range?.total)) serverHash(connection) else null
-            val disposition=connection.getHeaderField("Content-Disposition")
+            val responseForDigest = connection
+            val digestHeaders by lazy(LazyThreadSafetyMode.NONE) { responseForDigest.headerFields }
+            fun digestField(name: String): List<String> =
+                digestHeaders.entries.filter { it.key.equals(name, ignoreCase = true) }.flatMap { it.value }
+            val serverHash = DownloadHttpDigestPolicy.select(
+                resume, code, responseForDigest.getHeaderField("Content-Range"),
+                responseForDigest.getHeaderField("Content-Encoding"), contentType,
+                reprDigest = { digestField("Repr-Digest") },
+                contentDigest = { digestField("Content-Digest") },
+                legacy = { serverHash(responseForDigest) },
+            )
             val resolvedUrl=connection.url.toString()
-            val responseFileName=DownloadResourceIdentity.bestName(disposition,resolvedUrl,contentType)
-                ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
+            val responseResourceFingerprint = if (RangeFallbackCheckpoint.strong(newValidator) && total > 0L)
+                DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, resolvedUrl).toByteArray()) else null
+            val responseFileName=DownloadResourceIdentity.resolvedName(disposition,resolvedUrl,sourceUrl,contentType)
             store.mutate(id) {
                 // Keep independently verified HTTP file identity so a bogus
                 // page-derived '.mp4' can be corrected after inspecting bytes.
@@ -302,19 +342,19 @@ class DownloadEngine(private val context: Context) {
                     it.put("mime",contentType)
                 } else it.remove("responseMime")
                 if(it.optBoolean("automaticName") && !it.has("playerCapture")) {
-                    val candidate=DownloadResourceIdentity.bestName(disposition,
-                        resolvedUrl,contentType)
-                        ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
+                    val candidate=responseFileName
+                    val declared=DownloadResourceIdentity.authoritativeName(disposition)!=null
                     if(!candidate.isNullOrBlank() && candidate.length<=200 &&
                         candidate.none { char -> char=='/' || char=='\\' || char.code<32 } &&
-                        !DownloadIdentity.isGenericMediaName(candidate)) {
+                        (declared || !DownloadIdentity.isGenericMediaName(candidate))) {
                         val previous=it.optString("name")
                         val episodeContext=Regex("""(?i)(?:epis[oó]dio|episode|ep)[\s._-]*\d+""")
                             .containsMatchIn(previous)
                         val matchingStem=previous.substringBeforeLast('.',previous)
                             .equals(candidate.substringBeforeLast('.',candidate),true)
-                        if(!episodeContext &&
-                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem)) {
+                        if((!episodeContext || !DownloadPublicationPolicy.managedVideo(
+                                it.has("playerCapture"),it.optBoolean("hls"),it.optBoolean("adaptiveDash"))) &&
+                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem || declared)) {
                             it.put("name",candidate).put("serverNameResolved",true)
                             // The virtual URI is the stable player source. Server name
                             // refinement updates the label and public row only.
@@ -324,6 +364,7 @@ class DownloadEngine(private val context: Context) {
                 it.put("total",total).put("validator",newValidator ?: "")
                 if(contentType.startsWith("video/")) it.put("mime",contentType)
                 if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
+                if(responseResourceFingerprint!=null) it.put("rangeFallbackResource",responseResourceFingerprint)
                 if(serverHash!=null) it.put("serverHash",serverHash.first).put("serverHashType",serverHash.second)
             }
             item = store.get(id) ?: return
@@ -340,7 +381,6 @@ class DownloadEngine(private val context: Context) {
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             val useExistingParallelRanges = connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
@@ -352,22 +392,25 @@ class DownloadEngine(private val context: Context) {
                 item.json.optBoolean("parallelDisabled"),
             )
             if(useExistingParallelRanges || useProgressiveRanges) {
-                // Record a preservable prefix only for a clean plan whose
-                // initial request and every fragment reference the same URL.
-                val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }
-                connection.disconnect(); connection=null
+                // Each fragment must still refer to the negotiated resource, and only a strong
+                // tag plus the same total can make a committed prefix reusable.
+                val knownResource = resolvedUrl
+                httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,pacer,expectedResource=knownResource,
+                        resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
                         allowMediaHttpDowngrade=!metalinkTransfer,
-                        progressiveBlockBytes=(if (pacer.rateLimited) 1L else
+                        inspectionGeneration = item.generation,
+                        progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
-                                ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L)
+                                ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
+                        pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
+                        hostConnections = hostConnections)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -376,7 +419,7 @@ class DownloadEngine(private val context: Context) {
                 }
                 catch(error: IOException) {
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
-                    val keep = knownResource != null && checkpoint.total == total &&
+                    val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
                             checkpoint.json.optString("validator"),newValidator)
                     // On the next attempt transfer() trims any bytes beyond
@@ -384,8 +427,9 @@ class DownloadEngine(private val context: Context) {
                     if (!keep) restart(id,target,progressiveSession)
                     store.mutate(id) {
                         it.put("parallelDisabled",true)
-                        if (keep && knownResource != null)
-                            it.put("rangeFallbackResource",DownloadStore.digest(knownResource.toByteArray()))
+                        if (keep) it.put("rangeFallbackResource", DownloadStore.digest(
+                            ResolvedDownloadResource.key(sourceUrl, knownResource).toByteArray(),
+                        ))
                     }
                     store.get(id)?.let { progressiveSession?.reset(it.generation) }
                     if (error is DownloadRetryableHttpFailure) throw error
@@ -418,9 +462,9 @@ class DownloadEngine(private val context: Context) {
                                 return
                             }
                         }
-                        val read=input.read(buffer, 0, pacer.readSize(buffer.size))
+                        val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))
                         if(read<0) break
-                        pacer.consume(read)
+                        hostPacer.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
@@ -433,18 +477,17 @@ class DownloadEngine(private val context: Context) {
                                 store.mutate(id){it.put("adaptiveDash",true)}
                                 throw IOException("Manifesto DASH detectado; preparando MP4")
                             }
-                            if(prefix.startsWith("<!doctype html") || prefix.startsWith("<html") ||
-                                (store.get(id)?.mime?.startsWith("video/")==true && (prefix.startsWith("{") || prefix.startsWith("[")))) {
-                                throw PermanentFailure("O link retornou uma página ou mensagem de erro, não o vídeo")
+                            if((!htmlAttachment && (prefix.startsWith("<!doctype html") || prefix.startsWith("<html"))) ||
+                                (item.json.has("playerCapture") && (prefix.startsWith("{") || prefix.startsWith("[")))) {
+                                throw PermanentFailure("O link retornou uma página ou mensagem de erro, não o arquivo solicitado")
                             }
                         }
                         // A binary CDN response may be an actual MP4/TS/MKV.
                         // Identify the file by its first bytes while the transfer is
                         // already running; this adds NO network request or waiting.
-                        if(count==0L && read>=512) {
+                        if(count==0L && read>=512 && item.json.has("playerCapture")) {
                             val current=store.get(id)
-                            if(current!=null && (current.name.endsWith(".bin",true) ||
-                                current.mime.equals("application/octet-stream",true))) {
+                            if(current!=null && current.name.endsWith(".bin",true)) {
                                 val found=DownloadContainerDetector.sniff(buffer.copyOf(minOf(read,4096)))
                                 if(found!=null) {
                                     val corrected=DownloadContainerDetector.outputName(current.name,found.extension)
@@ -508,6 +551,8 @@ class DownloadEngine(private val context: Context) {
                 runCatching { store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","QUEUED").put("speed",0) } }
             }
             throw cancelled
+        } catch (_: DownloadHostWaitStopped) {
+            return
         } catch(error: Exception) {
             val item=store.get(id) ?: return
             if(item.state !in DownloadState.pending && item.state != "PAUSED") return
@@ -602,7 +647,7 @@ class DownloadEngine(private val context: Context) {
             }
         } finally {
             try {
-                connection?.disconnect()
+                httpResponse?.close()
             } finally {
                 activeTransfers.remove(id)
                 if (store.get(id)?.state == "CANCELLED") runCatching { store.cleanupCancelledTransfer(id) }
@@ -616,12 +661,25 @@ class DownloadEngine(private val context: Context) {
     private suspend fun receiveHls(
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
+        outputFormat:StreamOutputFormat,
     ): Boolean = try {
         DownloadHls(context,store).receive(
-            id,url,headers,target,pacer,cookieProvider,browserProfileBound,
+            id,url,headers,target,pacer,cookieProvider,browserProfileBound,outputFormat,
         )
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
+    private suspend fun receiveDash(
+        id:String,url:String,target:DownloadTransferFile,headers:Map<String,String>,
+        cookieProvider:DownloadCookieProvider,browserProfileBound:Boolean,outputFormat:StreamOutputFormat,
+        pacer:DownloadChunkPacer,
+    ):Boolean = try {
+        DownloadAdaptiveTransfer(context,store).receiveDash(
+            id,url,target,headers,cookieProvider,browserProfileBound,outputFormat,pacer,
+        )
+    } catch(error:IllegalArgumentException) {
+        throw PermanentFailure(error.message ?: "Transmissão DASH incompatível com o contêiner escolhido.")
+    }
+
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"
 
     private fun publishProgressivePrefix(
@@ -642,7 +700,7 @@ class DownloadEngine(private val context: Context) {
         target.open().use { it.setLength(0); it.sync() }
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
-            it.remove("validator"); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
+            it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
             it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
             if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
         }
@@ -689,8 +747,13 @@ class DownloadEngine(private val context: Context) {
         // unsupported video remains in its real container, never a fake MP4.
         val beforePublication=store.get(id) ?: return
         val savedOriginal=beforePublication.json.optString("remuxSourceName")
+        val managedVideo = DownloadPublicationPolicy.managedVideo(
+            beforePublication.json.has("playerCapture"),
+            beforePublication.json.optBoolean("hls"),
+            beforePublication.json.optBoolean("adaptiveDash"),
+        )
         val originalName=savedOriginal.ifBlank {
-            if(beforePublication.mime.equals("video/mp2t",true) &&
+            if(managedVideo && beforePublication.mime.equals("video/mp2t",true) &&
                 !beforePublication.name.endsWith(".ts",true))
                 DownloadContainerDetector.outputName(beforePublication.name,"ts")
             else beforePublication.name
@@ -698,16 +761,28 @@ class DownloadEngine(private val context: Context) {
         val header=runCatching {
             target.inputStream().use { input ->
                 val buffer=ByteArray(4096)
-                val count=input.read(buffer)
-                if(count>0) buffer.copyOf(count) else byteArrayOf()
+                var count=0
+                while(count<buffer.size) {
+                    val read=input.read(buffer,count,buffer.size-count)
+                    if(read<=0) break
+                    count+=read
+                }
+                buffer.copyOf(count)
             }
         }.getOrDefault(byteArrayOf())
-        val actualContainer=DownloadContainerDetector.sniff(header)
-        val correctedOrdinaryName=if(actualContainer==null) DownloadFileKind.recoveredName(
+        val actualContainer=if (managedVideo) DownloadContainerDetector.sniff(header) else null
+        val inferDirectName = !managedVideo && DownloadPublicationPolicy.canInferNewName(
+            beforePublication.json.optBoolean("automaticName"), originalName,
+        )
+        val directContainer = if (!managedVideo)
+            DirectDownloadContainerEvidence.specificType(header) else null
+        val correctedOrdinaryName=if(inferDirectName && directContainer==null) DownloadFileKind.recoveredName(
             originalName,beforePublication.json.optString("responseFileName"),
             beforePublication.json.optString("responseMime"),header)
             else null
-        val verifiedOriginalName=correctedOrdinaryName ?: originalName
+        val verifiedOriginalName=directContainer?.takeIf { inferDirectName }
+            ?.let { DownloadContainerDetector.outputName(originalName,it.extension) }
+            ?: correctedOrdinaryName ?: originalName
         val originalExtension=verifiedOriginalName.substringAfterLast('.', "").lowercase()
         // A .bin response may contain valid MP4/TS/MKV data, but an arbitrary
         // binary is not an episode. Do not publish it as a playable video.
@@ -719,7 +794,8 @@ class DownloadEngine(private val context: Context) {
             throw PermanentFailure("A captura do player não contém vídeo reconhecido.")
         // A recognizable ftyp header alone does not make an arbitrary .bin
         // playable. Confirm a genuine video track before publishing as MP4.
-        if((originalExtension=="bin" || beforePublication.json.optBoolean("sourceWasOpaque")) && actualContainer?.extension=="mp4") {
+        if(managedVideo && (originalExtension=="bin" || beforePublication.json.optBoolean("sourceWasOpaque")) &&
+            actualContainer?.extension=="mp4") {
             val playable=runCatching {
                 val extractor=android.media.MediaExtractor()
                 try {
@@ -734,8 +810,28 @@ class DownloadEngine(private val context: Context) {
             if(!playable)
                 throw PermanentFailure("O arquivo .bin possui assinatura MP4, mas não contém vídeo reproduzível.")
         }
-        val sourceExtension=actualContainer?.extension ?: originalExtension
-        val sourceMime=actualContainer?.mime ?: correctedOrdinaryName?.let {
+        val trustedManagedContainer = actualContainer.takeIf { managedVideo }
+        val sourceExtension=trustedManagedContainer?.extension ?: originalExtension
+        val signatureMime = if (!managedVideo && directContainer == null) {
+            val proof = DownloadFileKind.signatureExtension(header)
+            val packagedZip = proof == "zip" && DownloadFileKind.extension(verifiedOriginalName) in setOf(
+                "apk", "apks", "apkm", "xapk", "aab", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "war",
+            )
+            proof?.takeUnless { packagedZip }?.let { ext ->
+                when(ext) {
+                    "rar" -> "application/vnd.rar"
+                    "7z" -> "application/x-7z-compressed"
+                    "gz" -> "application/gzip"
+                    "xz" -> "application/x-xz"
+                    "zst" -> "application/zstd"
+                    "flac" -> "audio/flac"
+                    "wav" -> "audio/wav"
+                    "webp" -> "image/webp"
+                    else -> android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                }
+            }
+        } else null
+        val sourceMime=trustedManagedContainer?.mime ?: directContainer?.mime ?: signatureMime ?: correctedOrdinaryName?.let {
             val ext=DownloadFileKind.extension(it)
             android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: when(ext) {
@@ -745,15 +841,27 @@ class DownloadEngine(private val context: Context) {
                     else -> null
                 }
         } ?: beforePublication.mime
-        val realSourceName=if(actualContainer!=null && originalExtension!=sourceExtension)
+        val realSourceName=if(trustedManagedContainer!=null && originalExtension!=sourceExtension)
             DownloadContainerDetector.outputName(verifiedOriginalName,sourceExtension)
             else verifiedOriginalName
         val advanced = DownloadAdvancedPreferences(context)
-        val needsRemux=sourceExtension in DownloadContainerDetector.convertibleExtensions &&
-            (sourceExtension !in setOf("ts", "m2ts") || advanced.enabled(AdvancedDownloadFlag.CONVERT_TS))
+        val adaptiveStream=beforePublication.json.optBoolean("hls") || beforePublication.json.optBoolean("adaptiveDash")
+        val outputFormat=if (adaptiveStream)
+            preferredStreamOutputFormat(beforePublication.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
+            else StreamOutputFormat.MP4
+        val isTransport=sourceExtension in setOf("ts","m2ts")
+        val needsRemux=DownloadPublicationPolicy.shouldRemux(
+            managedVideo,sourceExtension,advanced.enabled(AdvancedDownloadFlag.CONVERT_TS),
+            adaptiveStream,outputFormat.extension,
+        )
         // These expectations apply to EVERY conversion path, including the
         // Media3 fallback. Keep audio present and reject truncated timelines.
-        val sourceTracks=DownloadMp4Integrity.sourceTracks(context,target.readUri())
+        val sourceTracks=if (needsRemux || managedVideo && sourceExtension=="mp4")
+            DownloadMp4Integrity.sourceTracks(context,target.readUri()) else null
+        // The legacy encoder can only keep one audio/video selection.
+        // Keep the source if we cannot prove this would preserve its tracks.
+        val allowLegacyFallback=!adaptiveStream && outputFormat==StreamOutputFormat.MP4 &&
+            sourceTracks?.canUseSingleTrackFallback==true
         val expectedDurationUs=beforePublication.json.optLong("hlsDurationUs").takeIf {it>0L}
             ?: sourceTracks?.durationUs?.takeIf {it>0L && sourceExtension!="ts"}
         val expectedAudio=sourceTracks?.hasAudio
@@ -772,23 +880,25 @@ class DownloadEngine(private val context: Context) {
                     // Fast first path: FFmpeg's native muxer parses the entire
                     // original and writes directly to the pending MediaStore/
                     // SAF candidate, without private full-episode staging.
-                    val fastCandidate=target.sibling("native.mp4")
+                    val fastCandidate=target.sibling("native.${outputFormat.extension}",outputFormat.mime)
                     store.mutate(id){it.put("remuxCandidateUri",fastCandidate.toString())}
-                    if(DownloadFfmpegRemux.tryRemux(context,target.readUri(),fastCandidate) &&
+                    if(DownloadFfmpegRemux.tryRemux(context,target.readUri(),fastCandidate,outputFormat) &&
                         DownloadMp4Integrity.verifyFast(context,fastCandidate,expectedAudio,expectedDurationUs)) {
                         publicRemux=fastCandidate
                     } else {
                         target.discard(fastCandidate)
-                        // Android media muxer remains the conservative fallback
-                        // if FFmpeg/SAF/codec combinations are unsupported.
-                        val androidCandidate=target.sibling("remux.mp4")
-                        store.mutate(id){it.put("remuxCandidateUri",androidCandidate.toString())}
-                        if(DownloadTsRemux.tryRemux(context,target.readUri(),androidCandidate) &&
-                            DownloadMp4Integrity.verify(context,androidCandidate,expectedAudio,expectedDurationUs)) {
-                            publicRemux=androidCandidate
-                        } else {
-                            target.discard(androidCandidate)
-                            store.mutate(id){it.remove("remuxCandidateUri")}
+                        store.mutate(id){it.remove("remuxCandidateUri")}
+                        if(allowLegacyFallback) {
+                            // Preserve the fallback for the existing direct player capture.
+                            val androidCandidate=target.sibling("remux.mp4")
+                            store.mutate(id){it.put("remuxCandidateUri",androidCandidate.toString())}
+                            if(DownloadTsRemux.tryRemux(context,target.readUri(),androidCandidate) &&
+                                DownloadMp4Integrity.verify(context,androidCandidate,expectedAudio,expectedDurationUs)) {
+                                publicRemux=androidCandidate
+                            } else {
+                                target.discard(androidCandidate)
+                                store.mutate(id){it.remove("remuxCandidateUri")}
+                            }
                         }
                     }
                 } else {
@@ -799,14 +909,16 @@ class DownloadEngine(private val context: Context) {
                     if(file.isFile && file.length()>0L &&
                         file.length()<=(Long.MAX_VALUE-reserve)/2 &&
                         free>=file.length()*2+reserve) {
-                        val fastFile=File(file.parentFile,file.name+".native.mp4")
+                        val fastFile=File(file.parentFile,file.name+".native.${outputFormat.extension}")
                         fastFile.delete()
-                        if(DownloadFfmpegRemux.tryRemux(context,Uri.fromFile(file),Uri.fromFile(fastFile)) &&
-                            DownloadMp4Integrity.verifyFast(context,Uri.fromFile(fastFile),expectedAudio,expectedDurationUs)) {
-                            privateRemux=fastFile
-                        } else fastFile.delete()
+                        try {
+                            if(DownloadFfmpegRemux.tryRemux(context,Uri.fromFile(file),Uri.fromFile(fastFile),outputFormat) &&
+                                DownloadMp4Integrity.verifyFast(context,Uri.fromFile(fastFile),expectedAudio,expectedDurationUs)) {
+                                privateRemux=fastFile
+                            }
+                        } finally { if(privateRemux!=fastFile) fastFile.delete() }
                     }
-                    if(privateRemux==null) {
+                    if(privateRemux==null && allowLegacyFallback) {
                         val remux=DownloadTsRemux.tryRemux(context,file)
                         if(remux!=null) {
                             if(DownloadMp4Integrity.verify(context,Uri.fromFile(remux),expectedAudio,expectedDurationUs))
@@ -819,7 +931,7 @@ class DownloadEngine(private val context: Context) {
             // A source with unsupported MP4 sample types may still be converted
             // by the Android device's codecs. Media3 transcodes H.264/AAC only
             // when lossless remux cannot work; it may not decode every legacy format.
-            if(needsRemux && publicRemux==null && privateRemux==null) {
+            if(needsRemux && allowLegacyFallback && publicRemux==null && privateRemux==null) {
                 stagedTranscode=DownloadMediaTranscoder.tryTranscode(context,target.readUri(),beforePublication.bytes)
                 stagedTranscode?.let { converted ->
                     // Media3 reporting success is not enough: check every
@@ -847,9 +959,14 @@ class DownloadEngine(private val context: Context) {
                 }
             }
             val didRemux=publicRemux!=null || privateRemux!=null
-            if (needsRemux && !didRemux && sourceExtension in setOf("ts", "m2ts") &&
-                !advanced.enabled(AdvancedDownloadFlag.KEEP_TS))
-                throw PermanentFailure("Não foi possível converter para MP4. Ative a opção de salvar o TS ou desative a conversão.")
+            val retainedTransport=needsRemux && !didRemux && isTransport &&
+                advanced.enabled(AdvancedDownloadFlag.KEEP_TS)
+            if (needsRemux && !didRemux && (adaptiveStream || isTransport) && !retainedTransport)
+                throw PermanentFailure("Não foi possível montar ${outputFormat.name} com todas as faixas. Tente outro formato de saída.")
+            if(adaptiveStream) store.mutate(id) {
+                if(retainedTransport) it.put("streamOutputFallback","Mantido como TS: não foi possível copiar todas as faixas para ${outputFormat.name}.")
+                else it.remove("streamOutputFallback")
+            }
             // HLS fMP4 and Media3 HLS/DASH exports are MP4 before they
             // reach this method. They still need the same final verification.
             if(sourceExtension=="mp4" &&
@@ -857,14 +974,14 @@ class DownloadEngine(private val context: Context) {
                 !DownloadMp4Integrity.verify(context,target.readUri(),expectedAudio,expectedDurationUs,
                     normalizedStart=true))
                 throw PermanentFailure("O MP4 baixado falhou na verificação de vídeo, áudio ou duração. Não foi publicado como concluído.")
-            val outputName=if(didRemux || sourceExtension=="mp4")
-                DownloadContainerDetector.outputName(realSourceName,"mp4") else realSourceName
-            val outputMime=if(didRemux || sourceExtension=="mp4") "video/mp4" else sourceMime
+            val outputName=if(didRemux) DownloadContainerDetector.outputName(realSourceName,outputFormat.extension)
+                else realSourceName
+            val outputMime=if(didRemux) outputFormat.mime else sourceMime
             if(didRemux || outputName!=beforePublication.name || outputMime!=beforePublication.mime ||
                 savedOriginal.isNotBlank()) {
                 store.mutate(id) {
                     it.put("name",outputName).put("mime",outputMime)
-                    if(correctedOrdinaryName!=null) it.put("serverNameResolved",true)
+                    if(correctedOrdinaryName!=null || inferDirectName && directContainer!=null) it.put("serverNameResolved",true)
                     if(didRemux) it.put("remuxSourceName",originalName)
                     else it.remove("remuxSourceName")
                 }
@@ -873,6 +990,8 @@ class DownloadEngine(private val context: Context) {
             store.mutate(id){if(it.optString("state") in DownloadState.pending)it.put("state","SAVING")}
             if(store.get(id)?.state!="SAVING") return
             val finalItem=store.get(id) ?: return
+            if (!managedVideo && (finalItem.bytes <= 0L || finalItem.bytes != target.size()))
+                throw DownloadStorageFailure(IOException("O tamanho salvo não confere com os bytes recebidos"))
             val destination=if(target.isPublic) {
                 target.publish(publicRemux ?: (target.uri ?: error("Arquivo público ausente")),
                     finalItem.name,finalItem.mime)
@@ -921,9 +1040,14 @@ class DownloadEngine(private val context: Context) {
                     DownloadAdvancedCleanup.defer(context, staging)
                 else staging.delete()
             }
-            if(!committed && publicRemux!=null) {
-                publicRemux?.let(target::discard)
-                runCatching {store.mutate(id){it.remove("remuxCandidateUri")}}
+            if(!committed) {
+                val staged=publicRemux ?: runCatching {
+                    store.get(id)?.json?.optString("remuxCandidateUri")?.takeIf(String::isNotBlank)?.let(Uri::parse)
+                }.getOrNull()
+                if(staged!=null) {
+                    target.discard(staged)
+                    runCatching {store.mutate(id){it.remove("remuxCandidateUri")}}
+                }
             }
         }
     }

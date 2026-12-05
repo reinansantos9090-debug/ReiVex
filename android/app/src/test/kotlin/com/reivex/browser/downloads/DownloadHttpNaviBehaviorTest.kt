@@ -5,6 +5,8 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 /** A local HTTP server validates real request headers and response fallback. */
 class DownloadHttpNaviBehaviorTest {
@@ -47,6 +49,25 @@ class DownloadHttpNaviBehaviorTest {
                 if(worker.isAlive)worker.interrupt()
             }
         }
+    }
+
+    @Test fun sameHostRedirectsReleaseOldPermitBeforeTakingTheNextOne() = serve(
+        listOf(
+            "HTTP/1.1 302 Found\r\nLocation: /final.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA",
+        ),
+    ) { url, seen ->
+        val cap = DownloadHostConnections(1)
+        runBlocking {
+            withTimeout(4000L) {
+                DownloadHttp.connectTransfer(url, emptyMap(), 0, null, hostConnections = cap, stillActive = { true }).use {
+                    assertEquals(1, cap.activeHosts)
+                    assertEquals("DATA", it.connection.inputStream.bufferedReader().use { body -> body.readText() })
+                }
+                assertEquals(0, cap.activeHosts)
+            }
+        }
+        assertEquals(listOf("GET /media.mp4 HTTP/1.1", "GET /final.mp4 HTTP/1.1"), seen.map { it.line })
     }
 
     @Test fun firstGetRequestsOpenEndedRangeAndAccepts206() = serve(
@@ -131,6 +152,7 @@ class DownloadHttpNaviBehaviorTest {
                 first.soTimeout=8_000
                 second.soTimeout=8_000
                 val received=java.util.Collections.synchronizedMap(mutableMapOf<String,String>())
+                val redirectHosts=java.util.Collections.synchronizedList(mutableListOf<String>())
                 fun request(socket:java.net.Socket):Map<String,String> {
                     val input=socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
                     input.readLine()
@@ -167,7 +189,8 @@ class DownloadHttpNaviBehaviorTest {
                     "Origin" to "https://example.com",
                     "X-Private-Session" to "secret",
                     "User-Agent" to "ReiVex-Test"
-                ),0,null,preferInitialRange=true).withDisconnect {
+                ),0,null,preferInitialRange=true,
+                    onRedirectHost = { host -> redirectHosts.add(host) }).withDisconnect {
                     assertEquals(200,it.responseCode)
                 }
                 firstWorker.join(8_000);secondWorker.join(8_000)
@@ -177,6 +200,7 @@ class DownloadHttpNaviBehaviorTest {
                 assertNull(received["origin"])
                 assertNull(received["x-private-session"])
                 assertEquals("ReiVex-Test",received["user-agent"])
+                assertEquals(listOf("127.0.0.1"), redirectHosts.toList())
             }
         }
     }

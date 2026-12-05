@@ -22,12 +22,12 @@ internal enum class DownloadCategory(val label: String) {
         )
         private val extensions = mapOf(
             VIDEO to setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "flv", "mpeg", "mpg", "wmv", "3gp", "m4v"),
-            AUDIO to setOf("mp3", "aac", "opus", "ogg", "flac", "wav", "m4a", "aiff", "wma"),
-            IMAGE to setOf("png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "bmp", "svg", "tiff"),
+            AUDIO to setOf("mp3", "aac", "opus", "ogg", "oga", "flac", "wav", "m4a", "aiff", "aif", "wma", "alac", "mid", "midi"),
+            IMAGE to setOf("png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "bmp", "svg", "tiff", "tif", "ico", "heif"),
             DOCUMENT to setOf("txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt",
-                "ods", "odp", "rtf", "csv", "md", "epub", "srt", "vtt", "ass"),
+                "ods", "odp", "rtf", "csv", "md", "epub", "srt", "vtt", "ass", "ssa", "ttml"),
             ARCHIVE to setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "zst"),
-            APP to setOf("apk", "apks", "xapk", "aab", "exe", "msi", "dmg", "deb", "rpm", "jar"),
+            APP to setOf("apk", "apks", "apkm", "xapk", "aab", "exe", "msi", "dmg", "deb", "rpm", "jar"),
         )
 
         fun from(mime: String, filename: String): DownloadCategory {

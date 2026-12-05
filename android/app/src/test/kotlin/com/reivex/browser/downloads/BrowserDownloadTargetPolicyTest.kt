@@ -25,4 +25,20 @@ class BrowserDownloadTargetPolicyTest {
         assertTrue(BrowserDownloadTargetPolicy.allows("https://cdn.example/secure?token=a%2Bb", "audio/mpeg",
             responseObserved = true))
     }
+
+    @Test fun acceptsConfirmedOrdinaryFilesWithoutPromotingHtmlErrorPages() {
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://example.test/index.php", "image/webp", responseObserved = true))
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://example.test/watch/report.docx"))
+        assertFalse(BrowserDownloadTargetPolicy.allows("https://example.test/app.apk", "text/html",
+            "attachment; filename=app.apk", responseObserved = true))
+        assertTrue(BrowserDownloadTargetPolicy.allows("https://example.test/download", "text/html",
+            "attachment; filename=report.html", responseObserved = true))
+    }
+
+    @Test fun observedEpubDoesNotGiveDeclaredHintsObservedResponsePrivileges() {
+        val url = "https://cdn.example/index.php?id=book"
+        assertTrue(BrowserDownloadTargetPolicy.allows(url, "application/epub+zip", responseObserved = true))
+        assertFalse(BrowserDownloadTargetPolicy.allows(url, "application/epub+zip"))
+        assertFalse(BrowserDownloadTargetPolicy.allows("https://site.example/page.html", "application/pdf"))
+    }
 }

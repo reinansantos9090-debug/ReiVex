@@ -41,6 +41,7 @@ class NearbyHttpServerTest {
     private lateinit var serverClock: AtomicLong
     private lateinit var pinnedContext: SSLContext
     private lateinit var tlsIdentity: NearbyTlsIdentity
+    private var queueStatusFixture = NearbyQueueStatus(2, 3, 1, 1, 4, 2, 1, 1234)
 
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
@@ -53,7 +54,7 @@ class NearbyHttpServerTest {
         assertNotNull(catalog.addText("Shared link", "https://example.test/path"))
         serverClock = AtomicLong(1_000_000L)
         val address = InetAddress.getByName("127.0.0.1") as Inet4Address
-        tlsIdentity = NearbyTlsIdentity.create(address, sslProvider = "SunJSSE", keyPairProvider = "SunEC")
+        tlsIdentity = NearbyTlsIdentity.create(address, sslProvider = "SunJSSE")
         server = NearbyHttpServer(
             address = address,
             prefixLength = 8,
@@ -64,6 +65,7 @@ class NearbyHttpServerTest {
             tlsIdentity = tlsIdentity,
             pairingCode = "123456",
             clock = serverClock::get,
+            queueStatusSnapshot = { queueStatusFixture },
         )
         pinnedContext = pinnedClientContext(tlsIdentity.certificate)
         host = "127.0.0.1:${server.port}"
@@ -105,7 +107,6 @@ class NearbyHttpServerTest {
         val otherIdentity = NearbyTlsIdentity.create(
             InetAddress.getByName("127.0.0.1") as Inet4Address,
             sslProvider = "SunJSSE",
-            keyPairProvider = "SunEC",
         )
         val wrongPin = pinnedClientContext(otherIdentity.certificate)
         org.junit.Assert.assertThrows(SSLException::class.java) {
@@ -205,6 +206,58 @@ class NearbyHttpServerTest {
         assertEquals(200, closed.status)
         assertEquals(401, request("GET", "/api/offers", headers = mapOf("Host" to host, "Authorization" to auth)).status)
         assertTrue(server.currentSessions().isEmpty())
+    }
+
+    @Test fun queueStatusRequiresPerSessionConsentAndIsThrottledAndRevocable() {
+        val paired = request("POST", "/api/pair", JSONObject().put("code", "123456")
+            .put("deviceName", "Peer fixture").toString().toByteArray(), mapOf(
+                "Host" to host, "Origin" to "https://$host", "Content-Type" to "application/json",
+            ))
+        assertEquals(200, paired.status)
+        val result = JSONObject(String(paired.body, StandardCharsets.UTF_8))
+        val token = result.getString("token")
+        val sessionId = result.getString("deviceId")
+        val headers = mapOf("Host" to host, "Authorization" to "Bearer $token", "Sec-Fetch-Site" to "same-origin")
+
+        val deniedByDefault = request("GET", "/api/v1/queue-status", headers = headers)
+        assertEquals(403, deniedByDefault.status)
+        assertFalse(server.currentSessions().single().queueStatusAllowed)
+
+        assertTrue(server.setQueueStatusAllowed(sessionId, true))
+        assertTrue(server.currentSessions().single().queueStatusAllowed)
+        val first = request("GET", "/api/v1/queue-status", headers = headers)
+        assertEquals(200, first.status)
+        val json = JSONObject(String(first.body, StandardCharsets.UTF_8))
+        assertEquals(1, json.getInt("version"))
+        assertEquals(2, json.getInt("active"))
+        assertEquals(1234, json.getLong("bytesPerSecond"))
+        assertEquals(setOf("version", "active", "queued", "finishing", "paused", "completed", "failed", "cancelled", "bytesPerSecond"), json.keys().asSequence().toSet())
+        assertEquals(429, request("GET", "/api/v1/queue-status", headers = headers).status)
+
+        serverClock.addAndGet(5_000L)
+        assertEquals(200, request("GET", "/api/v1/queue-status", headers = headers).status)
+        assertTrue(server.setQueueStatusAllowed(sessionId, false))
+        assertEquals(403, request("GET", "/api/v1/queue-status", headers = headers).status)
+        assertTrue(server.setQueueStatusAllowed(sessionId, true))
+        assertTrue(server.revoke(sessionId))
+        assertEquals(401, request("GET", "/api/v1/queue-status", headers = headers).status)
+
+        val newPair = request("POST", "/api/pair", JSONObject().put("code", server.pairingCode)
+            .put("deviceName", "New peer").toString().toByteArray(), mapOf(
+                "Host" to host, "Origin" to "https://$host", "Content-Type" to "application/json",
+            ))
+        assertEquals(200, newPair.status)
+        val newToken = JSONObject(String(newPair.body, StandardCharsets.UTF_8)).getString("token")
+        assertEquals(403, request("GET", "/api/v1/queue-status", headers = mapOf(
+            "Host" to host, "Authorization" to "Bearer $newToken", "Sec-Fetch-Site" to "same-origin",
+        )).status)
+
+        val expiredAt = server.currentSessions().single().id
+        server.setQueueStatusAllowed(expiredAt, true)
+        serverClock.addAndGet(NearbySecurityPolicy.SESSION_LIFETIME_MS + 1)
+        assertEquals(401, request("GET", "/api/v1/queue-status", headers = mapOf(
+            "Host" to host, "Authorization" to "Bearer $newToken", "Sec-Fetch-Site" to "same-origin",
+        )).status)
     }
 
     @Test fun serverRejectsCrossSiteGetMissingPostOriginAndWrongHost() {

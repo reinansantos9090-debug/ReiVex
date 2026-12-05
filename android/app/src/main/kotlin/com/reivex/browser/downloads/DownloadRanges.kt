@@ -62,6 +62,9 @@ internal object DownloadRanges {
         progressiveSession: ProgressiveDownloadSession? = null,
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
+        inspectionGeneration: Long? = null,
+        pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
+        hostConnections: DownloadHostConnections? = null,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -76,6 +79,11 @@ internal object DownloadRanges {
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            pacerForHosts = pacerForHosts,
+            hostConnections = hostConnections,
+            beginInspection = inspectionGeneration?.let { generation ->
+                { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
+            },
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
@@ -237,9 +245,16 @@ internal object DownloadRanges {
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
+        private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
+        private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
+        private val hostConnections: DownloadHostConnections? = null,
     ) {
         var position = start
             private set
+        private val expectedKey = expectedResource?.let { ResolvedDownloadResource.key(url, it) }
+        private val reusableAsset = java.util.concurrent.atomic.AtomicReference(expectedResource?.takeIf {
+            RangeFallbackCheckpoint.strong(validator) && ResolvedDownloadResource.publicGitHubAsset(url, it) != null
+        })
 
         fun isDownloadingNow(): Boolean = isDownloadingStrict()
 
@@ -248,17 +263,38 @@ internal object DownloadRanges {
             if (!isDownloading()) throw Paused()
             val offset = range.first
             val end = range.last
-            val connection = DownloadHttp.connect(
-                url, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
-                redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
-                browserProfileBound = browserProfileBound,
-            )
+            val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
+            suspend fun open(target: String): DownloadHttpResponse = try {
+                DownloadHttp.connectTransfer(
+                    target, headers, offset, validator, end,
+                    allowMediaHttpDowngrade = allowMediaHttpDowngrade && target == url,
+                    redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
+                    browserProfileBound = browserProfileBound,
+                    onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
+                    hostConnections = hostConnections, credentialOrigin = url, stillActive = isDownloading,
+                )
+            } catch (_: DownloadHostWaitStopped) { throw Paused() }
+            val cachedAsset = reusableAsset.get()
+            val response = if (cachedAsset == null) open(url) else {
+                val cached = open(cachedAsset)
+                // Reacquire a possibly expired signed URL from the original source.
+                // Close first to release the slot; never retry a server rate limit here.
+                if (cached.connection.responseCode in setOf(401, 403, 404, 410)) {
+                    cached.close()
+                    reusableAsset.compareAndSet(cachedAsset, null)
+                    open(url)
+                } else cached
+            }
+            val connection = response.connection
+            var inspected: DownloadRangeInspection.Reading? = null
             try {
+                responseHosts?.add(connection.url.host)
+                val bodyPacer = responseHosts?.let { pacerForHosts?.invoke(it) } ?: limiter
                 val status = connection.responseCode
                 if (status in setOf(401, 403, 404, 410)) throw Refused(status)
                 if (status in setOf(408, 425, 429) || status >= 500)
                     throw DownloadRetryableHttpFailure(status, connection.getHeaderField("Retry-After"))
-                if (expectedResource != null && connection.url.toString() != expectedResource)
+                if (expectedKey != null && ResolvedDownloadResource.key(url, connection.url.toString()) != expectedKey)
                     throw IOException("Destino da faixa mudou")
                 val responseRange = DownloadHttp.range(connection.getHeaderField("Content-Range"))
                 if (status != 206 || responseRange?.start != offset || responseRange.end != end ||
@@ -267,22 +303,28 @@ internal object DownloadRanges {
                 if (connection.getHeaderField("Content-Encoding")?.let { it != "identity" } == true)
                     throw IOException("Representação comprimida")
 
+                if (expectedKey != null && RangeFallbackCheckpoint.strong(validator) &&
+                    ResolvedDownloadResource.publicGitHubAsset(url, connection.url.toString()) == expectedKey) {
+                    reusableAsset.compareAndSet(null, connection.url.toString())
+                }
+
+                inspected = beginInspection?.invoke(offset, end + 1)
                 val bytes = ByteArray((end - offset + 1).toInt())
                 var read = 0
                 connection.inputStream.use { input ->
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
-                        val count = input.read(bytes, read, limiter.readSize(bytes.size - read))
+                        val count = input.read(bytes, read, bodyPacer.readSize(bytes.size - read))
                         if (count < 0) throw IOException("Faixa incompleta")
-                        limiter.consume(count)
+                        bodyPacer.consume(count)
                         read += count
                     }
                     if (input.read() != -1) throw IOException("Faixa maior que o esperado")
                 }
                 return Part(offset, bytes)
             } finally {
-                connection.disconnect()
+                try { response.close() } finally { DownloadRangeInspection.end(inspected) }
             }
         }
 

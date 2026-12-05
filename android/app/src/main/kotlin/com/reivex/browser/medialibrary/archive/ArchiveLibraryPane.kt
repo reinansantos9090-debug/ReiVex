@@ -31,6 +31,9 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var loading by remember(selected) { mutableStateOf(false) }
     var name by remember(selected) { mutableStateOf("Arquivo") }
     var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingFolderSource by remember { mutableStateOf<Uri?>(null) }
+    var pendingGzipSource by remember { mutableStateOf<Uri?>(null) }
+    var pendingTarSource by remember { mutableStateOf<Uri?>(null) }
     var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingEntrySelection by remember { mutableStateOf<Pair<Uri, Set<String>>?>(null) }
 
@@ -42,6 +45,16 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 result = work()
             } catch (c: CancellationException) {
                 throw c
+            } catch (e: GzipExtractionLimit) {
+                result = e.message ?: "O arquivo excede os limites de extração."
+            } catch (e: GzipExtractionTimeout) {
+                result = e.message ?: "A extração excedeu o tempo limite."
+            } catch (e: GzipPartialOutputFailure) {
+                result = e.message ?: "A pasta incompleta não pôde ser removida. Confira o destino escolhido."
+            } catch (e: TarExtractionFailure) {
+                result = e.message ?: "Não foi possível concluir a extração TAR."
+            } catch (e: FolderZipFailure) {
+                result = e.message ?: "Não foi possível criar o ZIP da pasta."
             } catch (e: IllegalArgumentException) {
                 result = e.message ?: "Não foi possível processar o arquivo."
             } catch (e: Exception) {
@@ -70,6 +83,40 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
         if (tree != null && compressFiles.isNotEmpty()) {
             val picked = compressFiles
             perform { "Arquivo criado: ${SafeZipOperations.compress(context, picked, tree)}" }
+        }
+    }
+    val folderDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingFolderSource
+        pendingFolderSource = null
+        if (tree != null && source != null) perform {
+            val output = SafeZipFolderOperations.compress(context, source, tree)
+            "ZIP criado: $output. A estrutura e as pastas vazias foram mantidas; arquivos ocultos listados pelo provedor também foram incluídos."
+        }
+    }
+    val folderSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        pendingFolderSource = tree
+        if (tree != null) folderDestination.launch(null)
+    }
+    val gzipDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingGzipSource
+        pendingGzipSource = null
+        if (tree != null && source != null && source == selected && source.let { it in files }) perform {
+            try {
+                val output = SafeGzipOperations.extract(context, source, tree)
+                "GZIP descomprimido: $output. O original foi mantido."
+            } catch (_: java.util.zip.ZipException) {
+                "O arquivo GZIP está inválido ou contém um CRC incorreto."
+            } catch (_: java.io.EOFException) {
+                "O arquivo GZIP terminou antes do esperado."
+            }
+        }
+    }
+    val tarDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingTarSource
+        pendingTarSource = null
+        if (tree != null && source != null && source == selected && source in files) perform {
+            val count = SafeTarOperations.extract(context, source, tree)
+            "Extração TAR concluída: $count itens em uma nova pasta. O original foi mantido."
         }
     }
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
@@ -103,6 +150,37 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 Text("Selecione os arquivos e a pasta de destino. O ReiVex cria um ZIP novo e mantém os originais.")
                 OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
                     Text("Selecionar arquivos")
+                }
+                HorizontalDivider()
+                Text("Compactar uma pasta mantendo sua estrutura", style = MaterialTheme.typography.titleLarge)
+                Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
+                OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
+                    Text("Selecionar pasta")
+                }
+            } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
+                item {
+                    Text("Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
+                    Text("Somente ustar padrão, arquivos e pastas comuns; extensões GNU/PAX não são aceitas. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e 2 minutos.",
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(enabled = task == null, onClick = {
+                        selected?.let { source -> pendingTarSource = source; tarDestination.launch(null) }
+                    }) { Text("Extrair .tar") }
+                }
+            } else if (name.endsWith(".gz", true) && selected?.let { it in files } == true) {
+                item {
+                    Text("Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
+                    Text("Limites: até 256 MB comprimidos, 1 GB descomprimido e 2 minutos.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (name.endsWith(".tar.gz", true)) {
+                        Text("Será criado um arquivo .tar. Se quiser, selecione-o depois para abrir o conteúdo TAR separadamente.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(enabled = task == null, onClick = {
+                        selected?.let { source ->
+                            pendingGzipSource = source
+                            gzipDestination.launch(null)
+                        }
+                    }) { Text("Descomprimir .gz") }
                 }
             } else if (!name.endsWith(".zip", true)) item {
                 VexEmptyState("Prévia indisponível", "Use “Abrir em outro app” na lista para tipos que o ReiVex não visualiza.")

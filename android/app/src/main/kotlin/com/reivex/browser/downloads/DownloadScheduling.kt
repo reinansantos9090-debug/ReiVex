@@ -17,7 +17,7 @@ object DownloadScheduling {
     private const val JOB=8702
     // Completed notifications must outlive the temporary WorkManager/UIDT
     // foreground group, which Android removes when the transfer job ends.
-    private const val COMPLETED_CHANNEL="downloads_complete"
+    private const val COMPLETED_CHANNEL = DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID
     fun hasUserJob(context: Context): Boolean = Build.VERSION.SDK_INT>=34 &&
         context.getSystemService(JobScheduler::class.java).getPendingJob(JOB)!=null
     suspend fun reconfigure(context: Context) = withContext(Dispatchers.IO) {
@@ -105,22 +105,23 @@ object DownloadScheduling {
         }
     }
 
-    private fun itemNotification(context: Context,item: DownloadItem?,text: String): Notification {
-        val manager=context.getSystemService(NotificationManager::class.java)
-        if(Build.VERSION.SDK_INT>=26) {
-            manager.createNotificationChannel(NotificationChannel("downloads","Downloads",NotificationManager.IMPORTANCE_LOW))
-            manager.createNotificationChannel(NotificationChannel(COMPLETED_CHANNEL,"Downloads concluídos",NotificationManager.IMPORTANCE_DEFAULT))
-        }
+    private fun itemNotification(context: Context,item: DownloadItem?,text: String, separateFailure: Boolean = false): Notification {
+        DownloadOutcomeChannels.ensureOriginal(context)
         val open=PendingIntent.getActivity(context,0,Intent(context,DownloadsActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val completed=item?.state=="COMPLETE"
-        val builder=NotificationCompat.Builder(context,if(completed) COMPLETED_CHANNEL else "downloads")
+        val channel = when {
+            completed -> COMPLETED_CHANNEL
+            separateFailure -> DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID
+            else -> DownloadOutcomeNotificationPolicy.ACTIVE_CHANNEL_ID
+        }
+        val builder=NotificationCompat.Builder(context,channel)
             .setSmallIcon(downloadStateIcon(item?.state))
             .setContentIntent(open).setOnlyAlertOnce(true)
             .setCategory(if(completed) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_PROGRESS)
         officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
         // Active transfers belong to the foreground-job group. Completion must
         // not: the OS may dismiss grouped children when it stops that job.
-        if(!completed) builder.setGroup("reivex.downloads")
+        if(!completed && !separateFailure) builder.setGroup("reivex.downloads")
         if(item==null) return builder.setContentTitle("Downloads do ReiVex").setContentText(text).setOngoing(true).build()
         val active=item.state in DownloadState.pending
         val progress=downloadPercent(item)
@@ -177,6 +178,7 @@ object DownloadScheduling {
         return builder.build()
     }
     private val posted=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val separateFailures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun publish(context: Context) {
         val rows=DownloadSnapshots.items.value
         val quiet = SmartDownloadClipboard(context).silencesStatus()
@@ -184,8 +186,15 @@ object DownloadScheduling {
             val marker=item.state+":"+item.bytes+":"+item.total+":"+item.json.optLong("detectedSize")+
                 ":"+item.json.optBoolean("detectedSizeExact")+":"+item.json.optLong("hlsEstimatedTotal")+
                 ":"+item.json.optLong("speed")+":"+quiet
-            if(posted[item.id]==marker)return@forEach
+            val previous = posted[item.id]
+            if(previous==marker)return@forEach
             val manager=context.getSystemService(NotificationManager::class.java)
+            fun clearSeparateFailure() {
+                if (separateFailures.remove(item.id) || previous == null) {
+                    manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id))
+                }
+            }
+            if (item.state != "ERROR" || quiet) clearSeparateFailure()
             if(item.state in setOf("CANCELLED","CORRUPT")) {
                 manager.cancel(noticeId(item.id))
                 manager.cancel(completedNoticeId(item.id))
@@ -197,7 +206,28 @@ object DownloadScheduling {
                 posted[item.id] = marker
                 return@forEach
             }
-            if(item.state=="COMPLETE") {
+            val splitFailure = item.state == "ERROR" && Build.VERSION.SDK_INT >= 26 &&
+                DownloadOutcomeNotificationPolicy.separateFailureAllowed(
+                    optedIn = DownloadOutcomeChannels.userOptedIn(context),
+                    previousState = previous?.substringBefore(':'),
+                    oldChannelAllows = DownloadOutcomeChannels.legacyAllowsSplit(manager),
+                    appAllows = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
+                        context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                    quiet = quiet,
+                    alreadySplit = item.id in separateFailures,
+                )
+            if (splitFailure) {
+                runCatching {
+                    DownloadOutcomeChannels.ensureFailure(context)
+                    manager.cancel(noticeId(item.id))
+                    manager.cancel(completedNoticeId(item.id))
+                    manager.notify(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id),
+                        itemNotification(context, item, "", separateFailure = true))
+                }.onSuccess {
+                    separateFailures.add(item.id)
+                    posted[item.id] = marker
+                }
+            } else if(item.state=="COMPLETE") {
                 // An independent, non-foreground notification survives jobFinished()
                 // and ForegroundInfo teardown. It stays until user dismissal.
                 runCatching {
@@ -205,6 +235,7 @@ object DownloadScheduling {
                     manager.notify(completedNoticeId(item.id),itemNotification(context,item,""))
                 }.onSuccess {posted[item.id]=marker}
             } else {
+                clearSeparateFailure()
                 runCatching {
                     manager.cancel(completedNoticeId(item.id))
                     manager.notify(noticeId(item.id),itemNotification(context,item,""))
@@ -214,7 +245,9 @@ object DownloadScheduling {
     }
     fun clear(context: Context,id: String) {
         posted.remove(id)
+        separateFailures.remove(id)
         context.getSystemService(NotificationManager::class.java).let {
+            it.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(id))
             it.cancel(noticeId(id))
             it.cancel(completedNoticeId(id))
         }

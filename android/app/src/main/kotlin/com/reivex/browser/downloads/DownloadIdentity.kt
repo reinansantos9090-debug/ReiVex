@@ -149,6 +149,18 @@ object DownloadIdentity {
             .takeIf {it in setOf("mp4","mkv","webm","mov","m4v","ts")} ?: "mp4"
         return "$title.$extension"
     }
+    /** Only an actual media capture or manifest can use the hosting page as the file identity. */
+    internal fun browserOfferName(
+        pageTitle:String, url:String, disposition:String?, mime:String?, capturedVideo:Boolean,
+    ):String {
+        val manifest=DownloadFileKind.extension(url) in setOf("m3u8","mpd") ||
+            mime.orEmpty().contains("mpegurl",true) || mime.orEmpty().contains("dash+xml",true)
+        if(pageTitle.isNotBlank() && (capturedVideo || manifest) &&
+            DownloadFileKind.isVideoDownload(url,disposition,mime,capturedVideo))
+            return capturedFileName(pageTitle,url,mime)
+        return DownloadResourceIdentity.bestName(disposition,url,mime) ?: "download"
+    }
+
     /** A sharing app may supply a series/episode title while its CDN URL is only index.m3u8.
      * Do not fabricate an episode number when the sender provides no episode metadata. */
     fun suggestedName(
@@ -159,7 +171,8 @@ object DownloadIdentity {
         // the GitHub/site title. The former is a real resource identity;
         // the latter only describes the page.
         val actual=DownloadResourceIdentity.bestName(null,url,null)
-        if(DownloadFileKind.isOrdinaryFileName(actual)) return actual!!
+        if(DownloadFileKind.isOrdinaryFileName(actual) ||
+            actual != null && DownloadFileKind.extension(actual) in DownloadContainerDetector.knownExtensions) return actual!!
         val fromContext=DownloadResourceIdentity.contextualEpisodeName(url)
         val episode=episodeTitleFromPage(sharedTitle,url).takeIf {
             episodeMarker.containsMatchIn(it) && usefulPageTitle(it)
@@ -194,7 +207,7 @@ object DownloadIdentity {
         DownloadResourceIdentity.bestName(null,url,null)?.takeUnless(::isGenericMediaName)
             ?.let { return it }
         return providedName.takeIf {it.isNotBlank() && !isGenericMediaName(it)}
-            ?: if(mediaHint) "Episódio.mp4" else "download.bin"
+            ?: if(mediaHint) "Episódio.mp4" else "download"
     }
 
     fun title(value: String): String {

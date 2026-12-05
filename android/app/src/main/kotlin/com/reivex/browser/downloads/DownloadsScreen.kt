@@ -61,6 +61,7 @@ import com.reivex.browser.archives.ArchivePreviewDialog
 import com.reivex.browser.archives.canPreviewArchive
 import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
+import com.reivex.browser.filehub.LocalFolderFavoritesSection
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
 import com.reivex.browser.torrent.TorrentQueue
@@ -112,7 +113,10 @@ private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbi
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
-    fun refresh(context: Context) { runCatching { items.value=DownloadStore(context).all() } }
+    fun refresh(context: Context) { tryRefresh(context) }
+    internal fun tryRefresh(context: Context): Boolean = runCatching {
+        items.value = DownloadStore(context).all()
+    }.isSuccess
 }
 
 class DownloadsActivity: ComponentActivity() {
@@ -309,16 +313,59 @@ onBack: (() -> Unit)? = null) {
     var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
     var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }
+    var recordUndoBusy by remember { mutableStateOf(false) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
+    var segmentDetailsTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var exportSelection by remember(isActive) { mutableStateOf<List<DownloadRecordExportCandidate>?>(null) }
+    var exportPending by remember(isActive) { mutableStateOf<DownloadRecordExportPreview?>(null) }
+    var exportingHistory by remember { mutableStateOf(false) }
+    val historyDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val pending = exportPending
+        exportPending = null
+        if (uri?.scheme != "content" || pending == null || !isActive) {
+            exportingHistory = false
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri, "w")
+                        ?: throw java.io.IOException("CSV destination unavailable")
+                    output.use { it.write(DownloadRecordExport.csvUtf8(pending)) }
+                }
+                android.widget.Toast.makeText(context, "CSV salvo no local escolhido.", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível salvar o CSV."
+            } finally {
+                exportingHistory = false
+            }
+        }
+    }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) preferenceRevision++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                preferenceRevision++
+                scope.launch {
+                    val currentScope = withContext(Dispatchers.IO) {
+                        BrowserProfileRepository(context.applicationContext).selectedId()
+                    }
+                    val currentUndo = recordUndo
+                    if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
+                        recordUndo = null
+                    } else if (currentUndo == null) {
+                        recordUndo = withContext(Dispatchers.IO) {
+                            store.latestCompletedRecordUndo(currentScope)
+                        }
+                    }
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -349,21 +396,30 @@ onBack: (() -> Unit)? = null) {
             catch (_: Exception) { error="Não foi possível acessar os downloads. Abra o app normalmente e tente novamente." }
         }
     }
+    LaunchedEffect(recordUndo?.token) {
+        val undo = recordUndo ?: return@LaunchedEffect
+        delay((undo.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L))
+        if (recordUndo?.token == undo.token) recordUndo = null
+    }
     fun action(item: DownloadItem,command: String) {
         val app = context.applicationContext
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
+                var undo: CompletedDownloadRecordUndo? = null
                 // The bottom bar stays visible: complete a confirmed change and its
                 // scheduler update even if the user switches destinations immediately.
                 withContext(NonCancellable + Dispatchers.IO) {
                     when (command) {
-                        "forget" -> store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
+                        "forget" -> if (item.state == "COMPLETE") {
+                            undo = store.hideCompletedRecord(item, BrowserProfileRepository(app).selectedId())
+                        } else store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
                         "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
                         else -> store.control(item.id,command)
                     }
                     if (command == "resume" || command == "restart") DownloadScheduling.schedule(app)
                     DownloadSnapshots.refresh(app)
                 }
+                if (command == "forget") recordUndo = undo
             } catch (wait: DownloadRetryWait) {
                 error = wait.message.orEmpty()
             } catch (cancelled: CancellationException) {
@@ -371,11 +427,34 @@ onBack: (() -> Unit)? = null) {
             } catch (_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
+    fun restoreRemovedRecord() {
+        val ticket = recordUndo ?: return
+        if (recordUndoBusy) return
+        recordUndoBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val currentScope = BrowserProfileRepository(context.applicationContext).selectedId()
+                    store.undoCompletedRecord(ticket, currentScope)
+                    DownloadSnapshots.refresh(context)
+                }
+                recordUndo = null
+                error = "Registro restaurado. O arquivo permaneceu na pasta original."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                recordUndo = null
+                error = "Não foi possível desfazer. O prazo expirou, o perfil mudou ou o registro já foi alterado."
+            } finally {
+                recordUndoBusy = false
+            }
+        }
+    }
     val summary = remember(items) { summarizeDownloads(items) }
     if (removeRecord != null) AlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
-        text = { Text("O arquivo concluído não será apagado.") },
+        text = { Text("O arquivo concluído será mantido. O registro poderá ser restaurado por 30 segundos neste mesmo perfil.") },
         confirmButton = { TextButton(onClick = {
             removeRecord?.let { action(it, "forget") }
             removeRecord = null
@@ -535,6 +614,10 @@ onBack: (() -> Unit)? = null) {
     val showCategoryFilter = remember(presentation, preferenceRevision) { presentation.showCategoryFilter }
     val showAgeFilter = remember(presentation, preferenceRevision) { presentation.showAgeFilter }
     val speedInBits = remember(presentation, preferenceRevision) { presentation.speedInBits }
+    segmentDetailsTarget?.takeIf { isActive }?.let { id ->
+        val selected = items.firstOrNull { it.id == id }
+        if (selected != null) DownloadSegmentDetailsDialog(selected, onDismiss = { segmentDetailsTarget = null })
+    }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
         AlertDialog(
@@ -622,6 +705,33 @@ onBack: (() -> Unit)? = null) {
         }
         return
     }
+    exportSelection?.takeIf { isActive }?.let { candidates ->
+        val choices = remember(candidates) { candidates.mapIndexed { index, item ->
+            DownloadExportChoice(index.toString(), item.filename, item.status.label, canIncludeLink = false)
+        } }
+        DownloadExportSelectionDialog(choices, DownloadRecordExport.MAX_ROWS,
+            onReview = { selected, _ ->
+                // History cannot prove normal/no-auth provenance. Never read the sealed source,
+                // cookies or headers just to prepare this metadata-only export.
+                val preview = DownloadRecordExport.preview(candidates,
+                    selected.mapNotNull(String::toIntOrNull).toSet(), includeLinks = false)
+                if (preview.canExport && preview.omittedCount == 0 && !exportingHistory) {
+                    exportSelection = null
+                    exportPending = preview
+                    exportingHistory = true
+                    runCatching { historyDestination.launch("reivex-downloads.csv") }.onFailure {
+                        exportPending = null
+                        exportingHistory = false
+                        error = "Não foi possível abrir o local de salvamento do CSV."
+                    }
+                } else {
+                    exportSelection = null
+                    error = "A seleção não pôde ser exportada inteira. Escolha menos downloads."
+                }
+            },
+            onDismiss = { exportSelection = null },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
@@ -649,6 +759,21 @@ onBack: (() -> Unit)? = null) {
                     onOpenSettings?.let { open ->
                         DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
                     }
+                    DropdownMenuItem(
+                        text = { Text("Exportar downloads em CSV") },
+                        enabled = visible.isNotEmpty() && !exportingHistory,
+                        onClick = {
+                            queueMenu = false
+                            exportSelection = visible.take(DownloadRecordExport.MAX_ROWS).map { item ->
+                                DownloadRecordExportCandidate(
+                                    filename = DownloadRecordExport.safeFilename(item.name),
+                                    status = DownloadRecordExportStatus.entries.firstOrNull { it.name == item.state }
+                                        ?: DownloadRecordExportStatus.UNKNOWN,
+                                    knownBytes = item.total.takeIf { it >= 0L },
+                                )
+                            }
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Torrents") },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
@@ -769,6 +894,17 @@ onBack: (() -> Unit)? = null) {
             },
         )
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        recordUndo?.let { undo ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Registro removido. O arquivo foi mantido.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(enabled = !recordUndoBusy && undo.expiresAtMillis > System.currentTimeMillis(),
+                    onClick = ::restoreRemovedRecord) { Text("Desfazer") }
+            }
+        }
         if (!initialized && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             OptionalDownloadRefresh(
@@ -870,6 +1006,8 @@ onBack: (() -> Unit)? = null) {
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") },
                                             onClick = { menu = false; speedChartTarget = item.id })
+                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                            onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") },
@@ -996,6 +1134,12 @@ onBack: (() -> Unit)? = null) {
                             Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
                         if (eta != null && showEta) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state == "COMPLETE") {
+                            val fallback=item.json.optString("streamOutputFallback")
+                            if (fallback.isNotBlank())
+                                Text(fallback, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         val reason = item.json.optString("message")
                             .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
                             .orEmpty()
@@ -1247,6 +1391,7 @@ private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queue
 @Composable
 internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolean = true) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val store = remember(context) { DownloadStore(context) }
     val scope = rememberCoroutineScope()
     val snapshots by DownloadSnapshots.items.collectAsStateWithLifecycle()
@@ -1254,6 +1399,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var categoryName by rememberSaveable { mutableStateOf("") }
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
+    var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1266,6 +1412,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var customVideoSort by rememberSaveable { mutableStateOf<CompletedFilesSort?>(null) }
     val videoPreferences = remember(context) { VideoLibraryPreferences(context) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -1275,6 +1422,23 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
+                val currentScope = withContext(Dispatchers.IO) {
+                    BrowserProfileRepository(context.applicationContext).selectedId()
+                }
+                val currentUndo = recordUndo
+                if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
+                    recordUndo = null
+                } else if (currentUndo == null) {
+                    recordUndo = withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(currentScope) }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
     val currentSort = if (category == FileLibraryCategory.VIDEOS) {
         customVideoSort ?: when (videoPreferences.defaultSortOrder) {
@@ -1284,7 +1448,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         }
     } else sort
     fun goBack() {
-        if (fileManagerOpen) {
+        if (storageReviewOpen) {
+            storageReviewOpen = false
+        } else if (fileManagerOpen) {
             fileManagerOpen = false
             refresh++
         } else if (viewerCategory != null) {
@@ -1301,7 +1467,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             extension = ""
         }
     }
-    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null || fileManagerOpen)) { goBack() }
+    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null || fileManagerOpen || storageReviewOpen)) { goBack() }
 
     LaunchedEffect(store, refresh, isActive) {
         if (!isActive) return@LaunchedEffect
@@ -1317,6 +1483,11 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         } catch (_: Exception) {
             loadFailed = true
         }
+    }
+    LaunchedEffect(recordUndo?.token) {
+        val undo = recordUndo ?: return@LaunchedEffect
+        delay((undo.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L))
+        if (recordUndo?.token == undo.token) recordUndo = null
     }
 
     val entries = remember(snapshots) {
@@ -1476,6 +1647,11 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         }
     }
 
+    if (storageReviewOpen && isActive) {
+        StorageDownloadReviewScreen(entries.map { it.item }, onBack = ::goBack)
+        return
+    }
+
     if (fileManagerOpen && isActive) {
         FilesManagerRoute(store, onBack = ::goBack)
         return
@@ -1511,6 +1687,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         .semantics { heading() },
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
                 )
+                IconButton(onClick = { storageReviewOpen = true }) {
+                    Icon(Icons.Filled.Storage, contentDescription = "Downloads grandes e antigos")
+                }
                 IconButton(onClick = { fileManagerOpen = true }) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
                 }
@@ -1583,9 +1762,42 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         }
                     }
                     if (!initialized && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    message?.let {
-                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    message?.let { text ->
+                        Text(text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    recordUndo?.let { undo ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("O arquivo foi mantido.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(
+                                    enabled = busyId == null && undo.expiresAtMillis > System.currentTimeMillis(),
+                                    onClick = {
+                                        if (busyId != null) return@TextButton
+                                        busyId = undo.id
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    val currentScope = BrowserProfileRepository(context.applicationContext).selectedId()
+                                                    store.undoCompletedRecord(undo, currentScope)
+                                                    DownloadSnapshots.items.value = store.all()
+                                                }
+                                                recordUndo = null
+                                                refresh++
+                                                message = "Registro restaurado. O arquivo permaneceu na pasta original."
+                                                isError = false
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                recordUndo = null
+                                                message = "Não foi possível desfazer. O prazo expirou, o perfil mudou ou o registro já foi alterado."
+                                                isError = true
+                                            } finally {
+                                                busyId = null
+                                            }
+                                        }
+                                    },
+                                ) { Text("Desfazer") }
+                        }
                     }
                 }
             }
@@ -1711,19 +1923,22 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         AlertDialog(
             onDismissRequest = { confirmRemovalId = null },
             title = { Text("Remover do histórico?") },
-            text = { Text("O arquivo deixará de aparecer no ReiVex, mas não será apagado da pasta onde foi salvo.") },
+            text = { Text("O arquivo continuará na pasta onde foi salvo. Você poderá restaurar o registro por 30 segundos, desde que permaneça no mesmo perfil e não surja outro registro para o mesmo arquivo.") },
             confirmButton = { TextButton(onClick = {
                 confirmRemovalId = null
+                var undo: CompletedDownloadRecordUndo? = null
                 perform(file, "Não foi possível remover o registro do arquivo.") {
                     withContext(Dispatchers.IO) {
-                        val current = store.get(file.item.id)
-                        if (current != null) {
-                            check(current.state == "COMPLETE")
-                            store.forget(current.id)
-                        }
+                        val current = checkNotNull(store.get(file.item.id)) { "O registro já foi removido." }
+                        check(current.state == "COMPLETE")
+                        undo = store.hideCompletedRecord(
+                            current, BrowserProfileRepository(context.applicationContext).selectedId(),
+                        )
                         DownloadSnapshots.items.value = store.all()
                     }
-                    message = "Registro removido. O arquivo foi mantido."
+                    recordUndo = checkNotNull(undo)
+                    message = null
+                    isError = false
                 }
             }) { Text("Remover registro") } },
             dismissButton = { TextButton(onClick = { confirmRemovalId = null }) { Text("Cancelar") } },
@@ -1756,7 +1971,32 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var nameTouched by remember {
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
+    var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
+    var reviewedName by remember(editing?.id) { mutableStateOf(false) }
+    var namingRules by remember(editing?.id) { mutableStateOf(emptyList<DownloadNamingRules.Rule>()) }
+    var namingRulesUnavailable by remember(editing?.id) { mutableStateOf(false) }
+    LaunchedEffect(editing?.id, replaceWithInitialSource) {
+        if (editing != null || replaceWithInitialSource) return@LaunchedEffect
+        try {
+            namingRules = DownloadNamingRulePreferences.read(context)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            namingRulesUnavailable = true
+        }
+    }
+    val namingRuleUrl = url.trim()
+    val nameProposal = remember(namingRules, namingRuleUrl, name, reviewedName, editing?.id,
+        replaceWithInitialSource, hlsHint) {
+        DownloadNamingRules.suggest(
+            namingRules, namingRuleUrl, name.trim(),
+            newFileReview = editing == null && !replaceWithInitialSource && !hlsHint,
+            userChoseName = reviewedName,
+        )
+    }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
+    var destinationManual by remember(editing?.id) { mutableStateOf(false) }
+    var folderRules by remember(editing?.id) { mutableStateOf<DownloadFolderRules.Snapshot?>(null) }
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
@@ -1767,6 +2007,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             try {
                 withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
                 destination = uri.toString()
+                destinationManual = true
                 destinationError = ""
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1780,7 +2021,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     LaunchedEffect(editing?.id) {
         if (editing == null) {
             try {
-                destination = ReiVexPreferences(context).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                if (!destinationManual) destination = ReiVexPreferences(context)
+                    .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                folderRules = DownloadFolderRules.read(context)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1789,11 +2032,6 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 destinationChecking = false
             }
         }
-    }
-    LaunchedEffect(destination) {
-        val selected = destination
-        val label = withContext(Dispatchers.IO) { downloadTreeName(context, selected) }
-        destinationName = label.orEmpty()
     }
     var hash by remember { mutableStateOf(editing?.json?.optString("expectedHash").orEmpty()) }
     var hashType by remember { mutableStateOf(editing?.json?.optString("hashType","SHA-256") ?: "SHA-256") }
@@ -1821,6 +2059,14 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     var sizeProbeUrl by remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
+    }
+    val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
+    val suggestedFolder = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
+        if (editing == null && !destinationManual) folderRules?.suggest(url.trim(), name.trim(), ruleSize) else null
+    }
+    val effectiveDestination = suggestedFolder ?: destination
+    LaunchedEffect(effectiveDestination) {
+        destinationName = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }.orEmpty()
     }
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
     var sizeLoading by remember { mutableStateOf(true) }
@@ -1963,12 +2209,29 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
             }
-            require(destination.isBlank() || selectedDownloadTree(context, destination) != null) {
+            val target = effectiveDestination
+            val targetAuthorized = target.isBlank() || selectedDownloadTree(context, target) != null
+            if (!targetAuthorized && suggestedFolder != null) {
+                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - suggestedFolder) }
+                error = "A pasta da regra perdeu acesso. Confira o destino antes de continuar."
+                return
+            }
+            require(targetAuthorized) {
                 "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
-            onSubmit(url.trim(),name.trim(),destination,hash.trim(),hashType,headers,!nameTouched,measured)
+            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
+    }
+    renameRuleOriginal?.let { original ->
+        DownloadFilenameRuleDialog(original, onUseName = { proposed ->
+            renameRuleOriginal = null
+            if (!busy && editing == null && name == original) {
+                name = proposed
+                nameTouched = true
+                reviewedName = true
+            } else error = "O nome foi alterado. Abra a regra novamente para conferir."
+        }, onDismiss = { renameRuleOriginal = null })
     }
     Dialog(
         onDismissRequest={ if(!busy) onDismiss() },
@@ -1990,6 +2253,11 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
+                            if (editing == null) DropdownMenuItem(
+                                text = { Text("Ajustar nome com uma regra") },
+                                enabled = canEdit && name.isNotBlank(),
+                                onClick = { menuExpanded = false; renameRuleOriginal = name },
+                            )
                             DropdownMenuItem(text={Text("Sessão e autenticação")},
                                 onClick={menuExpanded=false;showSession=!showSession})
                             DropdownMenuItem(text={Text("Copiar link")},
@@ -2126,25 +2394,52 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     }
                     TextField(
                         value=name,
-                        onValueChange={name=it;nameTouched=true},
+                        onValueChange={name=it;nameTouched=true;reviewedName=true},
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit && editing==null,
                         singleLine=true,
                         textStyle=MaterialTheme.typography.bodyMedium,
                         colors=lines,
                     )
+                    if (namingRulesUnavailable) Text(
+                        "Não foi possível carregar as regras de nome.",
+                        color = muted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    nameProposal?.let { preview ->
+                        Text("Nome sugerido pela regra: ${preview.proposedFilename}", style = MaterialTheme.typography.bodySmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(enabled = canEdit, onClick = {
+                                if (!busy && !reviewedName && namingRuleUrl == url.trim() &&
+                                    preview.originalFilename == name.trim()) {
+                                    DownloadRenameRule.confirmedFilename(preview, explicitlyConfirmed = true,
+                                        eligibleNewItem = editing == null && !replaceWithInitialSource)?.let {
+                                        name = it
+                                        nameTouched = true
+                                        reviewedName = true
+                                    }
+                                }
+                            }) { Text("Usar sugestão") }
+                            TextButton(enabled = canEdit, onClick = {
+                                if (!busy && !reviewedName && namingRuleUrl == url.trim() &&
+                                    preview.originalFilename == name.trim()) {
+                                    nameTouched = true
+                                    reviewedName = true
+                                }
+                            }) { Text("Manter meu nome") }
+                        }
+                    }
                     Text(
-                        if (destination.isBlank()) "Destino: Downloads/ReiVex"
-                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}",
+                        if (effectiveDestination.isBlank()) "Destino: Downloads/ReiVex"
+                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = canEdit, onClick = {
-                            try { folderPicker.launch(selectedDownloadTree(context, destination)) }
+                            try { folderPicker.launch(selectedDownloadTree(context, effectiveDestination)) }
                             catch (_: ActivityNotFoundException) { destinationError = "O seletor de pastas do Android não está disponível." }
                         }) { Text("Escolher pasta") }
-                        if (destination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
-                            destination = ""; destinationError = ""
+                        if (effectiveDestination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
+                            destination = ""; destinationManual = true; destinationError = ""
                         }) { Text("Usar padrão") }
                     }
                     if (editing != null && destination != editing.json.optString("destination")) Text(
@@ -2187,7 +2482,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading)) {
+                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading ||
+                        (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
                         Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
                     }
                 }
@@ -2217,6 +2513,7 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var showFavoriteFolders by remember { mutableStateOf(false) }
 
     LaunchedEffect(preferences) {
         try {
@@ -2249,7 +2546,11 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Pastas e arquivos", onBack = onBack)
+        VexScreenHeader("Pastas e arquivos", onBack = onBack) {
+            IconButton(onClick = { showFavoriteFolders = true }, enabled = loaded && !selecting) {
+                Icon(Icons.Filled.Star, contentDescription = "Pastas favoritas")
+            }
+        }
         message?.let {
             Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         }
@@ -2259,4 +2560,22 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
             FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
         }
     }
+    if (showFavoriteFolders) AlertDialog(
+        onDismissRequest = { showFavoriteFolders = false },
+        title = { Text("Pastas favoritas") },
+        text = {
+            LocalFolderFavoritesSection(
+                currentFolder = tree,
+                onOpenFolder = { favorite ->
+                    if (loaded && !selecting) {
+                        tree = favorite
+                        message = null
+                        showFavoriteFolders = false
+                    }
+                },
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = { TextButton(onClick = { showFavoriteFolders = false }) { Text("Fechar") } },
+    )
 }

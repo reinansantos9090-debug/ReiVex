@@ -153,7 +153,11 @@ internal fun BrowserReaderDialog(
     document: BrowserReaderDocument,
     saving: Boolean,
     onSave: () -> Unit,
+    exporting: Boolean,
+    onExport: () -> Unit,
     onClose: () -> Unit,
+    saveEnabled: Boolean = true,
+    savingRevision: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onClose,
@@ -170,8 +174,15 @@ internal fun BrowserReaderDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(document.title, style = MaterialTheme.typography.titleLarge,
                             maxLines = 2, fontWeight = FontWeight.SemiBold)
-                        TextButton(onClick = onSave, enabled = !saving) {
-                            Text(if (saving) "Salvando…" else "Salvar artigo offline")
+                        TextButton(onClick = onSave, enabled = saveEnabled && !saving) {
+                            Text(when {
+                                saving -> "Salvando…"
+                                savingRevision -> "Salvar nova versão do artigo"
+                                else -> "Salvar artigo offline"
+                            })
+                        }
+                        TextButton(onClick = onExport, enabled = !exporting) {
+                            Text(if (exporting) "Exportando…" else "Exportar EPUB")
                         }
                         BrowserReaderSpeechControls(document)
                     }

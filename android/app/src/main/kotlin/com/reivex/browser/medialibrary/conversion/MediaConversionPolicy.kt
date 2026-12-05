@@ -24,6 +24,8 @@ internal data class ConversionRequest(
         minOf(sourceHeightPx, preset.maxHeightPx).coerceAtLeast(1)
 
     fun validationError(): String? = when {
+        mode.lossless && (startMs != 0L || endMs != null) ->
+            "A cópia sem perdas usa o arquivo inteiro. Escolha a conversão com recorte para usar um trecho."
         startMs < 0L -> "Informe um início de zero segundo ou mais."
         endMs != null && endMs <= startMs -> "O fim precisa ser posterior ao início."
         mode == ConversionMode.MP4 && videoBitrateBps !in MIN_VIDEO_BITRATE_BPS..MAX_VIDEO_BITRATE_BPS ->
@@ -37,7 +39,14 @@ internal data class ConversionRequest(
     }
 }
 
-internal enum class ConversionMode { MP4, AUDIO_M4A }
+internal enum class ConversionMode(
+    val label: String, val mime: String, val extension: String, val lossless: Boolean = false,
+) {
+    MP4("Compactar vídeo em MP4", "video/mp4", "mp4"),
+    AUDIO_M4A("Extrair áudio M4A", "audio/mp4", "m4a"),
+    COPY_MP4("Copiar faixas para MP4", "video/mp4", "mp4", true),
+    COPY_MKV("Copiar faixas para MKV", "video/x-matroska", "mkv", true),
+}
 
 internal data class ConversionProgress(val percent: Int, val exporting: Boolean = true) {
     init { require(percent in 0..100) }

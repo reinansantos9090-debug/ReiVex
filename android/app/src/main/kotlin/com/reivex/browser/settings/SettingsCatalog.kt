@@ -7,19 +7,19 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos e biblioteca",
         "Player de vídeo Reprodução, gestos, biblioteca de vídeos, miniaturas locais. miniaturas locais retomar continuar último ponto retomada posição reprodução orientação rotação tela cheia modo imersivo bloquear bloqueio controles ocultar margem inferior legendas zoom ampliar aproximar picture-in-picture picture in picture pip miniplayer gestos velocidade proporção autoplay áudio trilhas enquadramento resolução brilho volume avanço retrocesso miniatura miniaturas thumbnail thumbnails ordenação ordenar nome recentes tamanho cache miniaturas locais limpar continuar assistindo restaurar padrões"),
     PASSWORD_GENERATOR("Gerador de senha", "Crie uma senha local sem salvá-la.", "senha aleatória credenciais caracteres gerar"),
-    SITE_DISPLAY("Visualização de sites", "Modo desktop e tamanho do texto", "Visualização de sites Versão para computador e tamanho do texto. versão para computador desktop fonte zoom sessão e visualização"),
+    SITE_DISPLAY("Visualização de sites", "Modo desktop e tamanho do texto", "Visualização de sites Versão para computador e tamanho do texto. Controles deste site, JavaScript, imagens e cookies de terceiros. versão para computador desktop fonte zoom sessão e visualização"),
     NOTIFICATIONS("Notificações", "Permissões e avisos", "Notificações Permissão e categorias de notificação no Android. categorias de notificação no Android permitir avisos"),
     ACTIVITY("Atividades", "Histórico do aplicativo", "Atividades Histórico de downloads e do navegador. downloads navegador eventos registro"),
     TORRENT("Configurações de torrent", "Conexões e preferências", "Configurações de torrent Importação, monitoramento, conexões, descoberta, criptografia e portas. importação monitoramento descoberta criptografia portas torrent adição remoção automática transmissão transporte dht pex lsd semeadura rastreadores sequencial"),
     TORRENT_SEARCH("Buscar torrents", "Provedor de pesquisa", "Buscar torrents Consulte o provedor Torznab que você configurar. torznab jackett prowlarr magnet"),
     QUEUE("Fila e conexões", "Downloads simultâneos e partes", "Fila e transferências Downloads simultâneos, conexões avançadas e novas tentativas. fila e transferências novas tentativas partes http tamanho mínimo para dividir buffer intervalo"),
-    NETWORK("Rede e limites", "Velocidade e restrições", "Rede e limites Restrições de rede e velocidade total. rede velocidade total wifi wi-fi vpn dados móveis carregamento bateria velocidade limite segundo plano background download"),
+    NETWORK("Rede e limites", "Velocidade e restrições", "Rede e limites Restrições de rede, velocidade total, limite por domínio e conexões HTTP por servidor. rede velocidade total wifi wi-fi vpn dados móveis carregamento bateria velocidade limite segundo plano background download host domínio domínio exato site por domínio taxa conexões HTTP por servidor conexões simultâneas"),
     STATS("Estatísticas", "Histórico de transferências", "Estatísticas dos downloads Volume registrado e conclusões por período. estatísticas dos downloads volume registrado conclusões histórico gráfico"),
     SMART("Download inteligente", "Detecção automática de links", "Download inteligente Detecção de links, episódios, extensões e ação da sugestão. episódios extensões ação da sugestão séries área de transferência links copiados ao tocar"),
     FEEDS("RSS / Atom", "Fontes e atualizações", "Fontes RSS / Atom Atualizações periódicas, regras e itens de mídia. fontes rss atom atualizações periódicas regras itens de mídia rss atom filtros anexos"),
     LINK_AUTH("Autenticação", "Cookies e credenciais", "Autenticação por link URL, usuário, senha, cookies e Referer. autenticação por link url usuário senha referer credenciais endereço"),
-    FOLDER("Pasta padrão", "Destino dos downloads", "Pasta padrão Escolha onde guardar novos downloads. guardar novos downloads diretório destino armazenamento"),
-    ADVANCED("Avançado", "Opções adicionais", "Configurações avançadas Arquivos e filtros, energia, vídeos, rede HTTP, guias e links. configurações avançadas arquivos filtros energia vídeos rede HTTP guias links tela cpu wifi wi-fi converter ts para mp4 legendas divisão agendamento"),
+    FOLDER("Pasta padrão", "Destino e regras de nome dos downloads", "Pasta padrão Escolha onde guardar novos downloads. guardar novos downloads diretório destino armazenamento regras de nome do arquivo renomear prefixo sufixo substituir extensão"),
+    ADVANCED("Avançado", "Opções adicionais", "Configurações avançadas Arquivos e filtros, energia, vídeos, rede HTTP, guias e links. configurações avançadas arquivos filtros energia vídeos rede HTTP guias links tela cpu wifi wi-fi converter ts para mp4 mkv formato de saída transmissões hls dash legendas divisão agendamento"),
     PROFILES("Perfis", "Sessões e preferências", "Perfis do navegador Separe sessões, histórico e preferências. perfis do navegador histórico perfil cookies isolamento"),
     ADS("Bloqueio de anúncios", "Proteção e filtros", "Bloqueio de anúncios Nível de proteção e listas de filtros. nível de proteção listas de filtros desativado equilibrado agressivo publicidade adblock"),
     HTTPS_FIRST("Priorizar HTTPS", "Prefira conexões criptografadas no perfil atual do navegador.", "http conexão insegura segurança certificado ssl tls"),
@@ -71,3 +71,7 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
 
 internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }
+
+
+internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
+    SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets).filter { it.matches(query) }

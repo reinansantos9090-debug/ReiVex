@@ -70,6 +70,7 @@ internal class NearbyNetworkHost private constructor(
     val isRunning: Boolean get() = !stopped.get() && http.isRunning
     fun sessions(): List<NearbyDeviceSession> = http.currentSessions()
     fun revoke(sessionId: String): Boolean = http.revoke(sessionId)
+    fun setQueueStatusAllowed(sessionId: String, allowed: Boolean): Boolean = http.setQueueStatusAllowed(sessionId, allowed)
     fun rotatePairingCredentials(): Boolean = http.rotatePairingCredentials()
 
     init {
@@ -102,6 +103,7 @@ internal class NearbyNetworkHost private constructor(
             onSessionsChanged: (List<NearbyDeviceSession>) -> Unit,
             onTransferChanged: () -> Unit,
             onStopped: (String) -> Unit,
+            queueStatusSnapshot: () -> NearbyQueueStatus = { NearbyQueueStatusPolicy.snapshot(emptyList()) },
         ): NearbyNetworkHost {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             require(NearbySecurityPolicy.isPrivateLanAddress(choice.address)) { "Escolha um endereço Wi‑Fi privado." }
@@ -110,7 +112,8 @@ internal class NearbyNetworkHost private constructor(
             require(choice.prefixLength in 1..32) { "Prefixo da rede Wi‑Fi inválido." }
             val server = NearbyHttpServer(choice.address, choice.prefixLength, catalog = catalog, store = store, webPage = webPage,
                 tlsIdentity = tlsIdentity,
-                onSessionsChanged = onSessionsChanged, onTransferChanged = onTransferChanged)
+                onSessionsChanged = onSessionsChanged, onTransferChanged = onTransferChanged,
+                queueStatusSnapshot = queueStatusSnapshot)
             return try {
                 NearbyNetworkHost(manager, choice, server, onStopped)
             } catch (error: Throwable) {

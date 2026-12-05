@@ -27,9 +27,10 @@ internal class PrivateBrowserSessionPolicyTest {
         assertFalse(PrivateBrowserHttpPolicy.shouldReportMainFrameError(
             false, 404, "https://example.test/image.png"
         ))
-        assertFalse(PrivateBrowserHttpPolicy.shouldReportMainFrameError(
+        assertTrue(PrivateBrowserHttpPolicy.shouldReportMainFrameError(
             true, 404, "http://example.test/missing"
         ))
+        assertFalse(PrivateBrowserHttpPolicy.shouldReportMainFrameError(true, 404, "file:///test"))
 
         val errorPage = PrivateBrowserNavigationState()
             .mainFrameStarted()
@@ -45,5 +46,34 @@ internal class PrivateBrowserSessionPolicyTest {
         assertFalse(loaded.mainFrameStarted().showsHttpsFor(url, home = false))
         assertFalse(loaded.mainFrameFailed().showsHttpsFor(url, home = false))
         assertFalse(loaded.showsHttpsFor("https://other.example", home = false))
+    }
+    @Test fun approvalIsForExactHttpOriginAndDoesNotReplayFormsOrInterceptVideoResources() {
+        val policy = PrivateBrowserHttpPolicy
+        val url = "http://EXAMPLE.test:80/watch"
+        assertEquals("http://example.test", policy.cleartextOrigin(url))
+        assertTrue(policy.needsConfirmation(url, null, true, "GET"))
+        assertFalse(policy.needsConfirmation(url, "http://example.test", true, "GET"))
+        assertTrue(policy.needsConfirmation(url, "http://example.test:8080", true, "GET"))
+        assertTrue(policy.needsConfirmation("http://other.test", "http://example.test", true, "GET"))
+        assertFalse(policy.needsConfirmation("https://example.test", null, true, "GET"))
+        assertFalse(policy.needsConfirmation(url, null, true, "POST"))
+        assertFalse(policy.needsConfirmation("http://example.test/video.mp4", null, false, "GET"))
+        assertEquals("https://EXAMPLE.test/watch?q=a%2Fb#start",
+            policy.preferredHttps("$url?q=a%2Fb#start"))
+        assertNull(policy.preferredHttps("http://user:secret@example.test"))
+    }
+
+    @Test fun committedHttpVideoPageCanBeVisibleWithoutEverShowingAsSecure() {
+        val url = "http://example.test/video.mp4"
+        val started = PrivateBrowserNavigationState().mainFrameStarted()
+        assertFalse(started.hasVisibleDocument)
+        val loaded = started.pageCommitted(url)
+        assertTrue(loaded.currentNavigationCommitted)
+        assertTrue(loaded.showsHttpFor(home = false))
+        assertFalse(loaded.showsHttpFor(home = true))
+        assertFalse(loaded.showsHttpsFor(url, home = false))
+        val upgraded = loaded.mainFrameStarted().pageCommitted("https://example.test/video.mp4")
+        assertFalse(upgraded.showsHttpFor(home = false))
+        assertTrue(upgraded.showsHttpsFor("https://example.test/video.mp4", home = false))
     }
 }

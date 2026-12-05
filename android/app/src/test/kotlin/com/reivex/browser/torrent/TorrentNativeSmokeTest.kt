@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -67,6 +68,30 @@ class TorrentNativeSmokeTest {
             val different = TorrentNativeRunner.descriptorIdentities(descriptor("https://first.invalid/announce"))
             assertTrue(identities.intersect(different).isEmpty())
             assertTrue(runCatching { TorrentNativeRunner.descriptorIdentities("invalid".toByteArray()) }.isFailure)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun readsPrivacyAndEmbeddedTrackersOnlyFromLocalDescriptorMetadata() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-tracker-metadata").toFile()
+        try {
+            val payload = File(root, "fixture.txt").apply { writeBytes(ByteArray(128) { it.toByte() }) }
+            val publicBytes = TorrentBuilder().path(payload)
+                .addTracker("https://tracker.example/announce?key=source-secret")
+                .generate().entry().bencode()
+            val privateBytes = TorrentBuilder().path(payload).setPrivate(true)
+                .addTracker("udp://private.example:6969/announce")
+                .generate().entry().bencode()
+
+            val public = TorrentNativeRunner.descriptorTrackerMetadata(publicBytes)
+            val private = TorrentNativeRunner.descriptorTrackerMetadata(privateBytes)
+            assertFalse(public.isPrivate)
+            assertTrue(private.isPrivate)
+            assertEquals(listOf("https://tracker.example/announce?key=source-secret"), public.trackers)
+            assertEquals(listOf("udp://private.example:6969/announce"), private.trackers)
+            assertEquals(public.identities, TorrentNativeRunner.descriptorIdentities(publicBytes))
         } finally {
             root.deleteRecursively()
         }

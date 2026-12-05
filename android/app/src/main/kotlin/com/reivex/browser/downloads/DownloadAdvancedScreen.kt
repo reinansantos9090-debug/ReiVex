@@ -34,8 +34,8 @@ private val advancedGroups = listOf(
         AdvancedControl(AdvancedDownloadFlag.WIFI, "Manter Wi-Fi ativo durante downloads", "Solicita o bloqueio enquanto há uma transferência por Wi-Fi. O Android pode limitar seu efeito."),
     ),
     "Vídeos e legendas" to listOf(
-        AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Converter TS para MP4", "Usa conversão compatível com as faixas disponíveis. A sincronia de legendas externas pode variar."),
-        AdvancedControl(AdvancedDownloadFlag.KEEP_TS, "Salvar TS se a conversão falhar", "Preserva o formato original, sem renomear o arquivo para MP4."),
+        AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Remultiplexar TS de transmissões", "Junta faixas compatíveis no formato de saída escolhido sem reencodificar áudio e vídeo. Não altera arquivos diretos."),
+        AdvancedControl(AdvancedDownloadFlag.KEEP_TS, "Salvar TS se a conversão falhar", "Mantém o TS real se o contêiner escolhido não aceitar as faixas."),
         AdvancedControl(AdvancedDownloadFlag.INTERNAL_MEDIA, "Priorizar armazenamento interno para playlists", "Usa espaço interno para HLS/DASH quando não há um destino específico."),
         AdvancedControl(AdvancedDownloadFlag.CLEAN_LATER, "Limpar temporários de mídia em segundo plano", "Adia a remoção dos arquivos auxiliares de conversão, sem tocar em downloads concluídos."),
         AdvancedControl(AdvancedDownloadFlag.SUBTITLES, "Detectar legendas no navegador", "Mostra legendas vinculadas a players visíveis, sem baixar automaticamente."),
@@ -49,7 +49,7 @@ private val advancedGroups = listOf(
     ),
     "Guias e entrada de links" to listOf(
         AdvancedControl(AdvancedDownloadFlag.SHOW_COUNT, "Mostrar contagem nas guias", "Exibe a quantidade de downloads ao lado do filtro."),
-        AdvancedControl(AdvancedDownloadFlag.PREFER_SHARED, "Revisar links compartilhados no gerenciador", "Prioriza Downloads do ReiVex ao receber um link compartilhado no navegador; não inicia sozinho."),
+        AdvancedControl(AdvancedDownloadFlag.PREFER_SHARED, "Revisar links compartilhados no gerenciador", "Prioriza Downloads ao receber um link sem escolher ReiVex Browser; não inicia sozinho."),
         AdvancedControl(AdvancedDownloadFlag.DISABLE_APP_URLS, "Desativar abertura de URLs em Downloads", "Retira o gerenciador da lista de abertura de links HTTP/HTTPS do Android."),
         AdvancedControl(AdvancedDownloadFlag.DISABLE_BROWSER_URLS, "Desativar abertura de URLs no navegador", "Retira o navegador integrado da lista de abertura de links HTTP/HTTPS do Android."),
     ),
@@ -107,6 +107,12 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
             }
             advancedGroups.forEach { (group, controls) ->
                 item(key = group) { AdvancedHeading(group) }
+                if (group == "Vídeos e legendas") item(key = "streamOutputFormat") {
+                    val format = remember(revision) { prefs.streamOutputFormat }
+                    AdvancedRow("Formato de saída das transmissões", "${format.name} · Novos downloads HLS e DASH") {
+                        menu = "stream-format"
+                    }
+                }
                 controls.forEach { item(key = it.flag.key) {
                     val checked = remember(revision) { prefs.enabled(it.flag) }
                     val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||
@@ -138,6 +144,26 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
     }
 
     when (menu) {
+        "stream-format" -> AlertDialog(onDismissRequest = { menu = "" },
+            title = { Text("Formato de saída das transmissões") },
+            text = {
+                Column {
+                    Text("Aplica-se a novas transmissões HLS e DASH. Arquivos diretos mantêm seu formato.")
+                    StreamOutputFormat.entries.forEach { format ->
+                        val selected = prefs.streamOutputFormat == format
+                        ListItem(headlineContent = { Text(format.name) },
+                            supportingContent = { Text(if (format == StreamOutputFormat.MP4)
+                                "Ampla compatibilidade." else "Aceita mais tipos de áudio e legendas.") },
+                            leadingContent = { RadioButton(selected, onClick = null) },
+                            modifier = Modifier.clickable(role = Role.RadioButton) {
+                                prefs.streamOutputFormat = format
+                                revision++
+                                menu = ""
+                            })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menu = "" }) { Text("Fechar") } })
         "opener" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Aplicativo para abrir arquivos") },
             text = { Column(Modifier.heightIn(max = 360.dp)) {
                 TextButton(onClick = { prefs.defaultOpener = null; revision++; menu = "" }) { Text("Sempre perguntar") }

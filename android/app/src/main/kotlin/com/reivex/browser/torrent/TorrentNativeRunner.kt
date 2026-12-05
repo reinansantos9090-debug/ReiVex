@@ -9,6 +9,7 @@ import com.frostwire.jlibtorrent.TorrentFlags
 import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.Priority
 import com.frostwire.jlibtorrent.TorrentInfo
+import com.frostwire.jlibtorrent.TorrentStatus
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,11 @@ internal data class TorrentManifest(
     val files: List<TorrentMember>,
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
+)
+internal data class TorrentTrackerMetadata(
+    val identities: Set<TorrentIdentity>,
+    val isPrivate: Boolean,
+    val trackers: List<String>,
 )
 
 internal object TorrentNativeRunner {
@@ -53,6 +59,18 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /** Privacy and embedded tracker metadata from the verified local .torrent info dictionary. */
+    fun descriptorTrackerMetadata(bytes: ByteArray): TorrentTrackerMetadata {
+        val info = readTorrentInfo(bytes)
+        try {
+            validatedFiles(info)
+            return TorrentTrackerMetadata(torrentIdentities(info), info.isPrivate,
+                info.trackers().map { it.url() }.distinct())
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,
@@ -60,6 +78,10 @@ internal object TorrentNativeRunner {
         metadataCache: File,
         options: TorrentOptions,
         selectedFiles: Set<Int>? = null,
+        highPriorityFiles: Set<Int> = emptySet(),
+        userTrackerOverrideId: String? = null,
+        userTrackerOverrides: List<String> = emptyList(),
+        userTrackerOverridesFor: suspend (Set<TorrentIdentity>) -> List<String> = { emptyList() },
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         pool: TorrentSessionPool = TorrentSessionPool(),
@@ -67,6 +89,8 @@ internal object TorrentNativeRunner {
         onMembers: suspend (List<TorrentMember>, Long) -> Unit = { _, _ -> },
         onVerifiedFileRanges: suspend (List<TorrentFileAvailability>) -> Unit = {},
         urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
+        onPeerTick: (TorrentHandle, Int, TorrentStatus) -> Unit = { _, _, _ -> },
+        pieceInspection: TorrentPieceInspection.Target? = null,
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -111,16 +135,22 @@ internal object TorrentNativeRunner {
             if (selectedFiles != null) {
                 // Skip unselected files before resume. Pieces shared with a selected file can still be fetched,
                 // but unselected files are never included in the returned/exported manifest.
-                val selected = allFiles.asSequence().map { it.index }.filter { it in selectedFiles }.toHashSet()
-                val priorities = Array(info.numFiles()) { index ->
-                    if (index in selected) Priority.NORMAL else Priority.IGNORE
-                }
+                val priorities = nativeTorrentFilePriorities(info.numFiles(), allFiles, selectedFiles, highPriorityFiles)
                 job.prioritizeFiles(priorities)
             }
             if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
             else {
-                val trackers = job.trackers().map { it.url() }.toHashSet()
-                options.defaultTrackers.filterNot(trackers::contains).forEach { job.addTracker(AnnounceEntry(it)) }
+                val verifiedOverrideList = if (userTrackerOverrideId == null && userTrackerOverrides.isEmpty())
+                    userTrackerOverridesFor(identities) else TorrentTrackerOverrides.verifiedOverrides(
+                    identities, userTrackerOverrideId, userTrackerOverrides,
+                )
+                val additions = TorrentTrackerOverrides.additionalTrackers(
+                    TorrentPrivacy.PUBLIC,
+                    job.trackers().map { it.url() },
+                    options.defaultTrackers,
+                    verifiedOverrideList,
+                )
+                additions.forEach { job.addTracker(AnnounceEntry(it)) }
             }
             job.swig().set_max_connections(options.effectivePerTorrentConnections)
             job.swig().set_max_uploads(options.uploadSlots)
@@ -132,37 +162,44 @@ internal object TorrentNativeRunner {
             val checkStarted = System.nanoTime()
             val deadlinePieces = hashSetOf<Int>()
             val trackProgressiveMedia = seed == null && exported.any { isProgressiveMediaName(it.path) }
+            val pieceCount = info.numPieces()
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val status = if (trackProgressiveMedia) job.status(TorrentHandle.QUERY_PIECES) else job.status()
-                if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
-                if (trackProgressiveMedia && pieceLength > 0L) {
-                    val verifiedPieces = status.pieces()
-                    val availability = exported.asSequence().filter {
-                        it.length > 0L && !it.symbolicLink && isProgressiveMediaName(it.path)
-                    }
-                        .map { member ->
-                            TorrentFileAvailability(member, ProgressiveTorrentMapping.verifiedRanges(
-                                member, pieceLength, info.numPieces(), verifiedPieces::getBit,
-                            ))
-                        }.toList()
-                    onVerifiedFileRanges(availability)
-                    for (request in urgentRanges()) {
-                        val member = exported.firstOrNull { it.index == request.fileIndex } ?: continue
-                        val pieces = ProgressiveTorrentMapping.piecesFor(member, request.range, pieceLength, info.numPieces())
-                        for (piece in pieces) {
-                            if (piece >= 0 && piece < info.numPieces() && !verifiedPieces.getBit(piece) && deadlinePieces.add(piece)) {
-                                // A zero deadline asks libtorrent for the missing piece promptly;
-                                // bytes still become readable only after libtorrent verifies it.
-                                job.setPieceDeadline(piece, 0)
+                val sample = if (seed == null) pieceInspection?.claim(pieceCount) else null
+                val finished = withTickStatus(job, trackProgressiveMedia, sample) { status ->
+                    if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
+                    if (trackProgressiveMedia && pieceLength > 0L) {
+                        val verifiedPieces = status.pieces()
+                        try {
+                            val availability = exported.asSequence().filter {
+                                it.length > 0L && !it.symbolicLink && isProgressiveMediaName(it.path)
                             }
+                                .map { member ->
+                                    TorrentFileAvailability(member, ProgressiveTorrentMapping.verifiedRanges(
+                                        member, pieceLength, pieceCount, verifiedPieces::getBit,
+                                    ))
+                                }.toList()
+                            onVerifiedFileRanges(availability)
+                            for (request in urgentRanges()) {
+                                val member = exported.firstOrNull { it.index == request.fileIndex } ?: continue
+                                val pieces = ProgressiveTorrentMapping.piecesFor(member, request.range, pieceLength, pieceCount)
+                                for (piece in pieces) {
+                                    if (piece >= 0 && piece < pieceCount && !verifiedPieces.getBit(piece) && deadlinePieces.add(piece)) {
+                                        // A zero deadline asks libtorrent for the missing piece promptly;
+                                        // bytes still become readable only after libtorrent verifies it.
+                                        job.setPieceDeadline(piece, 0)
+                                    }
+                                }
+                            }
+                        } finally {
+                            verifiedPieces.swig().delete()
                         }
                     }
+                    if (seed == null) onPeerTick(job, pieceCount, status)
+                    onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
+                    status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()
                 }
-                onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
-                if (status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()) {
-                    break
-                }
+                if (finished) break
                 if (seed != null && System.nanoTime() - checkStarted >= 120_000_000_000L)
                     throw IOException("Não foi possível confirmar os dados completos para semear.")
                 delay(1_000)
@@ -191,19 +228,53 @@ internal object TorrentNativeRunner {
                 val before = job.status().totalPayloadUpload()
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val status = job.status()
-                    if (status.errorCode().isError || !status.isSeeding) break
-                    val rate = seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
-                        (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate())) ?: break
+                    val sample = pieceInspection?.claim(pieceCount)
+                    val rate = withTickStatus(job, false, sample) { status ->
+                        if (status.errorCode().isError || !status.isSeeding) null
+                        else {
+                            onPeerTick(job, pieceCount, status)
+                            seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
+                                (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate()))
+                        }
+                    } ?: break
                     job.setUploadLimit(rate)
                     delay(1_000)
                 }
             }
             payload
         } finally {
+            pieceInspection?.finish()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try { added?.let { session.remove(it) } } finally { pool.release(session) }
             }
+        }
+    }
+
+    private inline fun <T> withTickStatus(
+        handle: TorrentHandle,
+        progressive: Boolean,
+        sample: TorrentPieceInspection.Sample?,
+        read: (TorrentStatus) -> T,
+    ): T {
+        if (!progressive && sample == null) return read(handle.status())
+        // Upgrade this existing status read when the foreground panel requests a sample.
+        val status = try {
+            handle.status(TorrentHandle.QUERY_PIECES)
+        } catch (failure: Exception) {
+            if (progressive || failure is kotlinx.coroutines.CancellationException) throw failure
+            sample?.unavailable()
+            return read(handle.status())
+        } catch (failure: LinkageError) {
+            if (progressive) throw failure
+            sample?.unavailable()
+            return read(handle.status())
+        }
+        return try {
+            sample?.capture(status)
+            read(status)
+        } finally {
+            // status(flags) returns a fresh owned snapshot; status() may return a cached one.
+            status.swig().delete()
         }
     }
 
@@ -269,4 +340,35 @@ internal object TorrentNativeRunner {
             handle
         } ?: throw IOException("Metadados do torrent indisponíveis.")
     }
+}
+
+/** Only reviewed per-descriptor indices can change a selected file's native priority. */
+internal fun nativeTorrentFilePriorities(
+    fileCount: Int,
+    members: List<TorrentMember>,
+    selected: Set<Int>,
+    high: Set<Int>,
+): Array<Priority> {
+    require(fileCount in 1..TorrentFilePriorityPolicy.MAX_FILES)
+    require(high.all { it in selected })
+    val ids = members.map { it.index.toString() }
+    val requested = members.map { member ->
+        TorrentFilePriorityPolicy.FilePreference(member.index.toString(), when {
+            member.index !in selected -> TorrentFilePriorityPolicy.Preference.SKIPPED
+            member.index in high -> TorrentFilePriorityPolicy.Preference.HIGH
+            else -> TorrentFilePriorityPolicy.Preference.NORMAL
+        })
+    }
+    val assignments = requireNotNull(TorrentFilePriorityPolicy.assignments(ids, requested))
+    val result = Array(fileCount) { Priority.IGNORE }
+    for (assignment in assignments) {
+        val index = assignment.fileId.toInt()
+        require(index in result.indices && assignment.preference != null)
+        result[index] = when (assignment.preference) {
+            TorrentFilePriorityPolicy.Preference.HIGH -> Priority.SEVEN
+            TorrentFilePriorityPolicy.Preference.NORMAL -> Priority.NORMAL
+            else -> Priority.IGNORE
+        }
+    }
+    return result
 }

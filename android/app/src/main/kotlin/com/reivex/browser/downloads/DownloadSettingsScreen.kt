@@ -163,7 +163,13 @@ private val backgroundSpeedOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_BACKGROUND_RATE, "1024",
     listOf("256" to "256 KiB/s", "512" to "512 KiB/s", "1024" to "1.024 KiB/s", "2048" to "2.048 KiB/s", "4096" to "4.096 KiB/s"),
 )
-private val networkChoices = listOf(speedOption, backgroundSpeedOption)
+private val hostConnectionOption = DownloadChoice(
+    "Conexões HTTP por servidor",
+    "Limita as respostas HTTP diretas e por partes que o ReiVex mantém abertas por host, contando todos os downloads ativos. Não limita sondagens, HLS, DASH ou torrents. Mudanças valem quando não houver mais downloads ativos.",
+    Icons.Filled.Speed, DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0",
+    downloadHostConnectionChoices.map { it.toString() to if (it == 0) "Sem limite adicional" else "$it" },
+)
+private val networkChoices = listOf(speedOption, backgroundSpeedOption, hostConnectionOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -194,6 +200,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var pauseOnLowBattery by remember(page) { mutableStateOf(false) }
     var requireVpn by remember(page) { mutableStateOf(false) }
     var backgroundCapEnabled by remember(page) { mutableStateOf(false) }
+    var domainRules by remember(page) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var domainHostInput by remember(page) { mutableStateOf("") }
+    var domainRateInput by remember(page) { mutableStateOf("256") }
+    var domainRulesError by remember(page) { mutableStateOf<String?>(null) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
@@ -206,6 +216,11 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 pauseOnLowBattery = prefs.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY, "false") == "true"
                 requireVpn = prefs.getPreference(DOWNLOAD_REQUIRE_VPN, "false") == "true"
                 backgroundCapEnabled = prefs.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED, "false") == "true"
+                val rawDomainRules = prefs.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, "")
+                domainRules = DownloadDomainRatePolicy.parse(rawDomainRules).orEmpty()
+                if (DownloadDomainRatePolicy.parse(rawDomainRules) == null)
+                    domainRulesError = "As regras salvas não são válidas; a fila continua usando os limites total e por arquivo."
+                else domainRulesError = null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -251,6 +266,29 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 throw cancelled
             } catch (_: Exception) {
                 failure = "Não foi possível salvar a preferência."
+            } finally { saving = false }
+        }
+    }
+
+    fun saveDomainRules(next: Map<String, Int>) {
+        val encoded = DownloadDomainRatePolicy.encode(next)
+        if (encoded == null || loading || saving) {
+            domainRulesError = "Confira até ${DownloadDomainRatePolicy.MAX_RULES} domínios exatos e os limites disponíveis."
+            return
+        }
+        saving = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.setPreference(DOWNLOAD_DOMAIN_RATE_RULES, encoded)
+                }
+                domainRules = DownloadDomainRatePolicy.parse(encoded).orEmpty()
+                domainRulesError = null
+                failure = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                domainRulesError = "Não foi possível salvar o limite por domínio."
             } finally { saving = false }
         }
     }
@@ -310,6 +348,53 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
                     selected = backgroundSpeedOption
                 }
+                DownloadSettingRow(hostConnectionOption, values[hostConnectionOption.key], enabled) {
+                    selected = hostConnectionOption
+                }
+                SettingsSectionLabel("Limite por domínio exato")
+                Text("Vale para o corpo de arquivos HTTP diretos. O limite total e o limite do arquivo ainda prevalecem. Em redirecionamentos, aplica os limites de todos os domínios atravessados; não altera as novas tentativas.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = domainHostInput,
+                    onValueChange = { domainHostInput = it.take(253) },
+                    label = { Text("Domínio exato") },
+                    supportingText = { Text("Ex.: downloads.example.org. Sem protocolo, caminho, porta ou curinga.") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                OutlinedTextField(
+                    value = domainRateInput,
+                    onValueChange = { domainRateInput = it.take(4).filter { char -> char in '0'..'9' } },
+                    label = { Text("Limite em KiB/s") },
+                    supportingText = { Text("Opções: ${downloadDomainRateChoicesKiB.joinToString(", ")} KiB/s") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                Button(onClick = {
+                    val host = DownloadDomainRatePolicy.canonicalHost(domainHostInput)
+                    val rate = domainRateInput.toIntOrNull()?.takeIf { it in downloadDomainRateChoicesKiB }
+                    if (host == null || rate == null) {
+                        domainRulesError = "Informe um domínio válido e um limite disponível."
+                    } else if (host !in domainRules && domainRules.size >= DownloadDomainRatePolicy.MAX_RULES) {
+                        domainRulesError = "Você já tem ${DownloadDomainRatePolicy.MAX_RULES} regras."
+                    } else {
+                        saveDomainRules(domainRules + (host to rate))
+                    }
+                }, enabled = enabled && domainHostInput.isNotBlank()) { Text("Adicionar ou atualizar") }
+                domainRulesError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (domainRules.isEmpty()) Text("Nenhum limite por domínio configurado.", style = MaterialTheme.typography.bodySmall)
+                domainRules.toSortedMap().forEach { (host, rate) ->
+                    ListItem(
+                        headlineContent = { Text(host) },
+                        supportingContent = { Text("Até $rate KiB/s quando este domínio participa do download direto") },
+                        trailingContent = {
+                            TextButton(onClick = { saveDomainRules(domainRules - host) }, enabled = enabled) { Text("Remover") }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                    )
+                }
+                Text("As regras são locais e não guardam URLs. Alterações entram em vigor quando não houver mais downloads ativos.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> {
                 SettingsSectionLabel("Fila de downloads")
@@ -393,6 +478,10 @@ private fun DestinationSettings(onBack: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var changing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showFolderRules by remember { mutableStateOf(false) }
+    var showNamingRules by remember { mutableStateOf(false) }
+    if (showFolderRules) DownloadFolderRuleSettings(app, onDismiss = { showFolderRules = false })
+    if (showNamingRules) DownloadNamingRuleSettings(onDismiss = { showNamingRules = false })
 
     LaunchedEffect(app) {
         try {
@@ -454,6 +543,12 @@ private fun DestinationSettings(onBack: () -> Unit) {
             Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
+        }
+        OutlinedButton(enabled = !loading && !changing, onClick = { showFolderRules = true }) {
+            Text("Regras de pasta")
+        }
+        OutlinedButton(onClick = { showNamingRules = true }) {
+            Text("Regras de nome")
         }
         if (value.isNotBlank()) TextButton(
             enabled = !loading && !changing,

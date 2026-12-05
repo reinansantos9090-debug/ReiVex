@@ -24,7 +24,7 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
     tagName:'A',
     textContent:link.label||'',
     getBoundingClientRect:()=>link.hidden?{width:0,height:0}:link.below?{left:0,right:300,top:1000,bottom:1040,width:300,height:40}:rect(),
-    getAttribute:k=>k==='href'?link.url:k==='aria-label'?link.aria||null:k==='rel'?link.rel||null:null,
+    getAttribute:k=>k==='href'?link.url:k==='aria-label'?link.aria||null:k==='rel'?link.rel||null:k==='type'?link.type||null:null,
   }));
   let calls=0;
   const doc={scripts:[],querySelectorAll:s=>s==='a[href]'?ordinary:s==='a[download][href]'?(linkUrl?[anchor]:[]):s==='audio'?(fixture.audio?[audio]:[]):s==='video'?(fixture.noVideo?[]:[video]):s.includes('source')?(fixture.noVideo?[]:[declared]):[],addEventListener:(e,f)=>{(listeners[e]??=[]).push(f)}};
@@ -108,6 +108,44 @@ test('lists declared download anchors before clicking without turning regular pa
   assert.equal(p.messages.find(m=>m.url===url)?.origin,'download-link');
 });
 
+test('offers extensionless visible PDF and EPUB anchors from canonical declared link types',()=>{
+  const p=page(playlist,{},null,{links:[
+    {url:'https://docs.example/get?id=pdf',label:'Download PDF',type:'application/pdf'},
+    {url:'https://docs.example/get?id=epub',label:'Download EPUB',type:'application/epub+zip; charset=binary'},
+  ]});
+  p.listeners.DOMContentLoaded[0]();p.flush();
+  const pdf=p.messages.find(m=>m.url==='https://docs.example/get?id=pdf');
+  const epub=p.messages.find(m=>m.url==='https://docs.example/get?id=epub');
+  assert.equal(pdf?.origin,'download-link');assert.equal(pdf?.mimeHint,'application/pdf');
+  assert.equal(epub?.origin,'download-link');assert.equal(epub?.mimeHint,'application/epub+zip');
+  assert.equal(pdf?.format,'file');assert.equal(epub?.format,'file');
+});
+
+test('does not promote hidden MIME links and keeps contradictory type from overriding extension evidence',()=>{
+  const p=page(playlist,{},null,{links:[
+    {url:'https://docs.example/hidden',label:'Download',type:'application/pdf',hidden:true},
+    {url:'https://docs.example/book.pdf',label:'Download',type:'application/epub+zip'},
+    {url:'https://docs.example/no-extension',label:'Download',type:'text/html'},
+  ]});
+  p.listeners.DOMContentLoaded[0]();p.flush();
+  assert.equal(p.messages.some(m=>m.url==='https://docs.example/hidden'),false);
+  const pdf=p.messages.find(m=>m.url==='https://docs.example/book.pdf');
+  assert.equal(pdf?.origin,'download-link');assert.equal(pdf?.mimeHint,'');
+  assert.equal(p.messages.some(m=>m.url==='https://docs.example/no-extension'),false);
+});
+
+test('recognizes observed EPUB responses only through the existing successful GET response observer',async()=>{
+  const url='https://cdn.example/export?id=epub';
+  const p=page(url,{'content-type':'application/epub+zip'});
+  await p.win.fetch(url);p.flush();
+  const found=p.messages.find(m=>m.url===url);
+  assert.equal(found?.format,'file');assert.equal(found?.origin,'response-file');
+  assert.equal(found?.mimeHint,'application/epub+zip');
+  const post=page(url,{'content-type':'application/epub+zip'});
+  await post.win.fetch(url,{method:'POST'});post.flush();
+  assert.equal(post.messages.some(m=>m.url===url),false);
+});
+
 test('detects a signed audio source declared in a visible player before playback',()=>{
   const url='https://cdn.example/listen?sig=a%2Bb';
   const p=page(playlist,{},null,{audio:url});
@@ -184,6 +222,19 @@ test('explicit scan finds ordinary direct links including those below the fold w
     [zip,'file'],[pdf,'file'],[audio,'audio'],[video,'video'],
   ]);
   assert.equal(p.calls(),0,'listing direct links must not fetch them');
+  assert.equal(p.messages.some(m=>m.kind==='download'),false);
+});
+
+test('explicit direct file scan keeps package, image, office and archive links out of video routing',()=>{
+  const ordinary=['package.xapk','package.apkm','package.apks','report.docx','sheet.xlsx','poster.WEBP','backup.7z','backup.rar'];
+  const media=[['voice.aiff','audio'],['clip.avi','video']];
+  const names=[...ordinary.map(name=>[name,'file']),...media];
+  const urls=names.map(([name])=>'https://cdn.example/files/'+name+'?sig=fixture');
+  const p=page(playlist,{},null,{noVideo:true,links:urls.map(url=>({url}))});
+  p.win.__reiScanPlayers(true);
+  const formats=new Map(p.messages.map(x=>[x.url,x.format]));
+  for(let i=0;i<urls.length;i++)assert.equal(formats.get(urls[i]),names[i][1],urls[i]);
+  assert.equal(p.calls(),0);
   assert.equal(p.messages.some(m=>m.kind==='download'),false);
 });
 

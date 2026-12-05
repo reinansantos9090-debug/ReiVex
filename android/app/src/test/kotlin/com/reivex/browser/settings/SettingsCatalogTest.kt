@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsCatalogTest {
+    @Test fun browserSearchUsesOnlyExistingBrowserRoutes() {
+        assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
+        assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
+        assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
+        assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
+        assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
+    }
+
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
         assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
             "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })

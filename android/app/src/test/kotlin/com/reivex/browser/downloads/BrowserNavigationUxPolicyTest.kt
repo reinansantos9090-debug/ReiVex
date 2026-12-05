@@ -38,6 +38,18 @@ class BrowserNavigationUxPolicyTest {
         assertFalse(restoreNormalBrowserTabs(listOf("https://example.com"), "x").single().desktop)
     }
 
+    @Test fun triStateDesktopFlagsKeepProfileDefaultsAndLegacyExplicitTabChoices() {
+        val inherited = restoreNormalBrowserTabs(listOf("https://example.com"), "d", profileDefaultDesktop = true).single()
+        assertTrue(inherited.desktop)
+        assertNull(inherited.desktopOverride)
+        assertEquals("d", encodeDesktopFlags(listOf(inherited)))
+
+        val legacyMobile = restoreNormalBrowserTabs(listOf("https://example.com"), "0", profileDefaultDesktop = true).single()
+        assertFalse(legacyMobile.desktop)
+        assertEquals(false, legacyMobile.desktopOverride)
+        assertEquals("0", encodeDesktopFlags(listOf(legacyMobile)))
+    }
+
     @Test fun onlySupportedPageTextScalesAreAccepted() {
         assertEquals(100, browserTextScale(null))
         assertEquals(100, browserTextScale("1000"))

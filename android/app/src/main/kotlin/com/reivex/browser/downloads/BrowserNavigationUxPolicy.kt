@@ -19,6 +19,7 @@ internal object BrowserNavigationUxPolicy {
         homeAddress: String?,
         hasExternalHeaders: Boolean,
         desktop: Boolean,
+        desktopOverride: Boolean? = null,
     ): BrowserNormalTabState? {
         val address = committedAddress?.takeIf { it.length in 1..8192 }
             ?.let { BrowserPrivacyPolicy.restorableAddress(it, hasExternalHeaders) } ?: return null
@@ -37,7 +38,7 @@ internal object BrowserNavigationUxPolicy {
         if (DownloadSourceSelection.kind(address) != DownloadSourceSelection.Kind.PAGE_OR_GATEWAY ||
             extension in setOf("meta4", "metalink") ||
             (extension !in setOf("html", "htm") && DownloadFileKind.isOrdinaryFileName(path))) return null
-        return BrowserNormalTabState(address, desktop)
+        return BrowserNormalTabState(address, desktop, desktopOverride)
     }
 
     fun mobileUserAgent(base: String): String = base.replace("; wv", "").replace("Version/4.0 ", "")
@@ -50,41 +51,78 @@ internal object BrowserNavigationUxPolicy {
 internal const val BROWSER_NAVIGATION_PREFS = "reivex.browser_navigation"
 internal const val BROWSER_DESKTOP_DEFAULT = "prefer_desktop"
 internal const val BROWSER_TEXT_SCALE = "web_text_scale"
+internal val BROWSER_TEXT_SCALE_CHOICES = listOf(100, 115, 130, 150)
 internal const val MAX_NORMAL_BROWSER_TABS = 24
 
 internal fun browserTextScale(raw: String?): Int =
-    raw?.toIntOrNull()?.takeIf { it in listOf(100,115,130,150) } ?: 100
+    raw?.toIntOrNull()?.takeIf { it in BROWSER_TEXT_SCALE_CHOICES } ?: 100
 
-internal data class BrowserNormalTabState(val address: String, val desktop: Boolean)
+internal data class BrowserNormalTabState(
+    val address: String,
+    val desktop: Boolean,
+    val desktopOverride: Boolean? = null,
+)
+
+internal data class ClosedNormalBrowserTabEntry(val id: Long, val state: BrowserNormalTabState)
 
 /** Owned by one Activity instance. Entries contain only a validated address and display mode. */
 internal class ClosedNormalBrowserTabs {
-    private val entries = ArrayDeque<BrowserNormalTabState>()
+    private val entries = ArrayDeque<ClosedNormalBrowserTabEntry>()
+    private var nextId = 1L
     val hasEntries: Boolean get() = entries.isNotEmpty()
 
-    fun record(committedAddress: String?, homeAddress: String?, hasExternalHeaders: Boolean, desktop: Boolean) {
+    fun record(
+        committedAddress: String?, homeAddress: String?, hasExternalHeaders: Boolean,
+        desktop: Boolean, desktopOverride: Boolean? = null,
+    ) {
         val target = BrowserNavigationUxPolicy.closedNormalTabTarget(
-            committedAddress, homeAddress, hasExternalHeaders, desktop,
+            committedAddress, homeAddress, hasExternalHeaders, desktop, desktopOverride,
         ) ?: return
-        entries.addLast(target)
+        entries.addLast(ClosedNormalBrowserTabEntry(nextId++, target))
         if (entries.size > 5) entries.removeFirst()
     }
 
+    /** The five latest normal-tab closures, newest first, never persisted. */
+    fun snapshot(privateSession: Boolean): List<ClosedNormalBrowserTabEntry> =
+        if (privateSession) emptyList() else entries.toList().asReversed()
+
     fun reopen(privateSession: Boolean, open: (BrowserNormalTabState) -> Boolean) {
-        if (privateSession) return
         val target = entries.lastOrNull() ?: return
-        if (open(target)) entries.removeLast()
+        reopen(target.id, privateSession, open)
+    }
+
+    fun reopen(entryId: Long, privateSession: Boolean, open: (BrowserNormalTabState) -> Boolean): Boolean {
+        if (privateSession) return false
+        val entry = entries.firstOrNull { it.id == entryId } ?: return false
+        if (!open(entry.state)) return false
+        entries.remove(entry)
+        return true
     }
 }
 
-internal fun restoreNormalBrowserTabs(addresses: List<String>, flags: String?): List<BrowserNormalTabState> {
+internal fun restoreNormalBrowserTabs(
+    addresses: List<String>,
+    flags: String?,
+    profileDefaultDesktop: Boolean = false,
+): List<BrowserNormalTabState> {
     val bounded = addresses.take(MAX_NORMAL_BROWSER_TABS)
-    val matchedFlags = flags?.takeIf { it.length == bounded.size && it.all { f -> f == '0' || f == '1' } }
+    val matchedFlags = flags?.takeIf { it.length == bounded.size && it.all { f -> f == '0' || f == '1' || f == 'd' } }
     return bounded.mapIndexed { index, address ->
-        BrowserNormalTabState(BrowserPrivacyPolicy.restorableAddress(address, false).orEmpty(),
-            matchedFlags?.get(index) == '1')
+        val mode = matchedFlags?.get(index)
+        val override = when (mode) {
+            '0' -> false
+            '1' -> true
+            else -> null
+        }
+        BrowserNormalTabState(
+            BrowserPrivacyPolicy.restorableAddress(address, false).orEmpty(),
+            override ?: profileDefaultDesktop,
+            override,
+        )
     }
 }
 
 internal fun encodeDesktopFlags(tabs: List<BrowserNormalTabState>): String =
-    tabs.take(MAX_NORMAL_BROWSER_TABS).joinToString("") { if (it.desktop) "1" else "0" }
+    tabs.take(MAX_NORMAL_BROWSER_TABS).joinToString("") {
+        it.desktopOverride?.let { desktop -> if (desktop) "1" else "0" } ?: "d"
+    }

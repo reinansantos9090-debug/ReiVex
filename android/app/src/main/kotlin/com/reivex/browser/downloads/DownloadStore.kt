@@ -13,6 +13,8 @@ import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import com.reivex.browser.profiles.isProfileId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -64,6 +66,8 @@ data class DownloadItem(val json: JSONObject) {
     val bytes: Long get() = json.optLong("bytes")
     val total: Long get() = json.optLong("total", -1)
     val generation: Long get() = json.optLong("generation")
+    internal val completedAtEpochMillis: Long? get() =
+        (json.opt("completedAtEpochMillis") as? Number)?.toLong()?.takeIf { state == "COMPLETE" && it > 0 }
     val mime: String get() = json.optString("mime", "application/octet-stream")
     val output: String get() = json.optString("output")
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
@@ -99,6 +103,8 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
 )
 
 /** Queue records live in ReiVex's private download database. */
+internal class DownloadPackageDuplicateException : IllegalStateException()
+
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
     constructor(context: Context) : this(context, DownloadSecrets)
 
@@ -113,14 +119,73 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     suspend fun ready() = withContext(Dispatchers.IO) {
         db.read { Unit }
     }
-    fun all(): List<DownloadItem> = db.read { connection ->
-        connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(DownloadItem(JSONObject(cursor.getString(0)))) }
+    fun all(): List<DownloadItem> {
+        val now = System.currentTimeMillis()
+        val expiredIds = mutableListOf<String>()
+        val visible = db.read { connection ->
+            connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val data = JSONObject(cursor.getString(1))
+                        if (data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) {
+                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += cursor.getString(0)
+                        } else add(DownloadItem(data))
+                    }
+                }
+            }
         }
+        if (expiredIds.isNotEmpty()) db.transaction { connection ->
+            expiredIds.forEach { id ->
+                val stillExpired = connection.rawQuery(
+                    "SELECT data FROM native_downloads WHERE id=?", arrayOf(id),
+                ).use { cursor ->
+                    cursor.moveToFirst() && JSONObject(cursor.getString(0)).let { data ->
+                        data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
+                            data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now
+                    }
+                }
+                if (stillExpired) connection.delete("native_downloads", "id=?", arrayOf(id))
+            }
+        }
+        return visible
     }
     fun get(id: String): DownloadItem? = db.read { connection ->
         connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-            if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0))) else null
+            if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0)))
+                .takeUnless { item -> item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
+            else null
+        }
+    }
+    internal fun latestCompletedRecordUndo(
+        scopeProfileId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): CompletedDownloadRecordUndo? {
+        if (scopeProfileId != DEFAULT_BROWSER_PROFILE_ID && !isProfileId(scopeProfileId)) return null
+        return db.read { connection ->
+            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val data = JSONObject(cursor.getString(0))
+                    if (!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) ||
+                        data.optString(CompletedDownloadRecordUndoPolicy.SCOPE_KEY) != scopeProfileId ||
+                        data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= nowMillis ||
+                        data.optString("state") != "COMPLETE" || data.optString("output").isBlank() ||
+                        data.optString(CompletedDownloadRecordUndoPolicy.TOKEN_KEY).isBlank()) continue
+                    val item = DownloadItem(data)
+                    val binding = runCatching { sessionBinding(item) }.getOrNull() ?: continue
+                    return@use CompletedDownloadRecordUndo(
+                        id = item.id,
+                        token = data.optString(CompletedDownloadRecordUndoPolicy.TOKEN_KEY),
+                        scopeProfileId = scopeProfileId,
+                        recordProfileId = binding.workspaceId,
+                        generation = item.generation,
+                        output = item.output,
+                        signature = data.optString("signature"),
+                        secretFingerprint = digest(data.optString("secret").toByteArray(Charsets.UTF_8)),
+                        expiresAtMillis = data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY),
+                    )
+                }
+                null
+            }
         }
     }
     fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem {
@@ -129,6 +194,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
                 check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
             }
+            check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
             val previousSignature = data.optString("signature")
             change(data)
@@ -156,6 +222,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
+        initialQueueGroupId: String? = null,
+        beforePackageInsert: (suspend () -> Unit)? = null,
+        recordQueueActivity: Boolean = true,
         sessionWorkspaceId: String? = null,
         metalinkSources: List<String> = emptyList(),
         pausedCopy: DownloadCopySettings? = null,
@@ -185,7 +254,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
         }
         require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
-            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty()))
+            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty() &&
+            initialQueueGroupId == null))
+        require(beforePackageInsert == null || initialQueueGroupId != null)
         val id = UUID.randomUUID().toString()
         val effectiveName = if (pausedCopy != null) downloadCopyFilename(name, id)
         else if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
@@ -210,8 +281,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
+        val advancedPreferences = DownloadAdvancedPreferences(context)
+        // Snapshot once: a preference change must not retarget an already queued stream.
+        data.put(DOWNLOAD_STREAM_OUTPUT_FORMAT, advancedPreferences.streamOutputFormat.name)
         val startsAt = initialQueueStart.takeIf { it > 0L }
-            ?: DownloadAdvancedPreferences(context).queueStart(System.currentTimeMillis())
+            ?: advancedPreferences.queueStart(System.currentTimeMillis())
         if (startsAt > 0L) data.put("earliestStart", startsAt)
         if (initialHighPriority) data.put("priority", 1)
         if (pausedCopy != null) {
@@ -237,11 +311,20 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             duplicate
         }
-        val existingId = if (pausedCopy == null) insertOrFind() else queueGroups.withState { groups ->
-            if (groups.any { it.id == pausedCopy.queueGroupId }) data.put(DOWNLOAD_QUEUE_GROUP_ID, pausedCopy.queueGroupId)
+        beforePackageInsert?.invoke()
+        val enqueueContext = currentCoroutineContext()
+        val existingId = if (pausedCopy == null && initialQueueGroupId == null) insertOrFind() else queueGroups.withState { groups ->
+            if (initialQueueGroupId != null) {
+                enqueueContext.ensureActive()
+                require(groups.any { it.id == initialQueueGroupId && it.held }) { "Pacote de downloads indisponível." }
+                data.put(DOWNLOAD_QUEUE_GROUP_ID, initialQueueGroupId)
+            }
+            pausedCopy?.queueGroupId?.takeIf { groupId -> groups.any { it.id == groupId } }
+                ?.let { data.put(DOWNLOAD_QUEUE_GROUP_ID, it) }
             insertOrFind()
         }
         if(existingId!=null) {
+            if (initialQueueGroupId != null) throw DownloadPackageDuplicateException()
             // A fresh share can include refreshed headers for the same URL.
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
@@ -271,7 +354,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             return@withContext get(existingId) ?: earlier
         }
         val created = get(id)!!
-        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
+        if (recordQueueActivity) LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
     internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
@@ -332,6 +415,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
             check(data.optString("state")=="SAVING") { "O download não está na etapa de publicação" }
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
+                .put("completedAtEpochMillis", System.currentTimeMillis())
                 .put("name", DownloadItem(data).name)
             // PR #296: the exported MP4 can have a different byte length from its TS source.
             if (finalBytes > 0L) data.put("bytes", finalBytes).put("total", finalBytes)
@@ -345,15 +429,33 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun heldDownloadQueueIds(): Set<String> =
         downloadQueues().filter { it.held }.mapTo(mutableSetOf()) { it.id }
 
-    internal fun createDownloadQueue(name: String): DownloadQueueGroup = queueGroups.create(name)
+    internal fun createDownloadQueue(name: String, held: Boolean = false): DownloadQueueGroup = queueGroups.create(name, held)
 
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+    internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
+        queueGroups.create(name, held = true, registeringPackage = true)
+    internal fun finishPackageQueueRegistration(id: String, release: Boolean): Boolean =
+        queueGroups.finishPackageRegistration(id, release)
+    internal fun abandonPackageQueueRegistration(id: String) = queueGroups.abandonPackageRegistration(id)
+
+    internal fun removeEmptyHeldDownloadQueue(id: String) = queueGroups.removeEmptyHeld(id) {
+        db.read { connection ->
+            connection.rawQuery("SELECT data FROM native_downloads", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (JSONObject(cursor.getString(0)).downloadQueueGroupId() == id) return@read true
+                }
+                false
+            }
+        }
+    }
 
     internal fun assignDownloadQueue(id: String, groupId: String) = queueGroups.withState { groups ->
         require(groups.any { it.id == groupId }) { "Fila não encontrada." }
+        queueGroups.requireNotRegistering(groupId)
         mutate(id) {
+            queueGroups.requireNotRegistering(it.downloadQueueGroupId())
             check(it.optString("state") !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
                 "Aguarde a transferência atual ou pause-a antes de mover."
             }
@@ -588,6 +690,109 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     }
 
     fun forget(id: String) = withTransferMaintenanceLock(id) { forgetLocked(id) }
+
+    /** Hide one completed row for a short undo window. Keep its file and encrypted payload unchanged. */
+    internal fun hideCompletedRecord(
+        item: DownloadItem,
+        scopeProfileId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): CompletedDownloadRecordUndo = withTransferMaintenanceLock(item.id) {
+        require(item.state == "COMPLETE" && item.output.isNotBlank()) { "Somente downloads concluídos podem ser removidos temporariamente." }
+        require(scopeProfileId == DEFAULT_BROWSER_PROFILE_ID || isProfileId(scopeProfileId)) { "Perfil de histórico inválido." }
+        check(!item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro já foi removido." }
+        check(!DownloadEngine.isTransferActive(item.id)) { "Aguarde o worker liberar o download." }
+        val rowBinding = sessionBinding(item)
+        val secretFingerprint = digest(item.json.optString("secret").toByteArray(Charsets.UTF_8))
+        val token = UUID.randomUUID().toString()
+        val expiresAt = nowMillis + CompletedDownloadRecordUndoPolicy.WINDOW_MILLIS
+        val signature = item.json.optString("signature")
+        db.transaction { connection ->
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(item.id)).use {
+                check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+            }
+            check(data.optString("state") == "COMPLETE" &&
+                !data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
+                data.optString("signature") == signature && data.optLong("generation") == item.generation &&
+                data.optString("output") == item.output &&
+                digest(data.optString("secret").toByteArray(Charsets.UTF_8)) == secretFingerprint) {
+                "O download mudou; atualize a lista antes de removê-lo."
+            }
+            data.put(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY, true)
+                .put(CompletedDownloadRecordUndoPolicy.TOKEN_KEY, token)
+                .put(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY, expiresAt)
+                .put(CompletedDownloadRecordUndoPolicy.SCOPE_KEY, scopeProfileId)
+            check(connection.update("native_downloads", ContentValues().apply {
+                put("data", data.toString())
+                putNull("signature")
+            }, "id=?", arrayOf(item.id)) == 1)
+        }
+        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido temporariamente")
+        CompletedDownloadRecordUndo(
+            id = item.id, token = token, scopeProfileId = scopeProfileId,
+            recordProfileId = rowBinding.workspaceId, generation = item.generation,
+            output = item.output, signature = signature, secretFingerprint = secretFingerprint,
+            expiresAtMillis = expiresAt,
+        )
+    }
+
+    /** Restore only the original completed row. Never enqueue, reopen, or touch its output file. */
+    internal fun undoCompletedRecord(
+        undo: CompletedDownloadRecordUndo,
+        currentScopeProfileId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): DownloadItem = withTransferMaintenanceLock(undo.id) {
+        var restored: DownloadItem? = null
+        db.transaction { connection ->
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(undo.id)).use {
+                check(it.moveToFirst()) { "O registro não está mais disponível para desfazer." }
+                JSONObject(it.getString(0))
+            }
+            val rowBinding = sessionBinding(DownloadItem(data))
+            val duplicateSource = data.optString("signature").let { signature ->
+                signature.isNotBlank() && findExistingDownloadId(connection, signature)?.let { it != undo.id } == true
+            }
+            val duplicateOutput = connection.rawQuery(
+                "SELECT data FROM native_downloads WHERE id<>?", arrayOf(undo.id),
+            ).use { cursor ->
+                var found = false
+                while (cursor.moveToNext() && !found) {
+                    val other = JSONObject(cursor.getString(0))
+                    found = !other.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
+                        other.optString("output") == undo.output
+                }
+                found
+            }
+            check(CompletedDownloadRecordUndoPolicy.canRestore(
+                state = data.optString("state"),
+                hidden = data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY),
+                tokenMatches = data.optString(CompletedDownloadRecordUndoPolicy.TOKEN_KEY) == undo.token &&
+                    data.optString(CompletedDownloadRecordUndoPolicy.SCOPE_KEY) == undo.scopeProfileId,
+                generationMatches = data.optLong("generation") == undo.generation,
+                outputMatches = data.optString("output") == undo.output,
+                signatureMatches = data.optString("signature") == undo.signature &&
+                    digest(data.optString("secret").toByteArray(Charsets.UTF_8)) == undo.secretFingerprint,
+                recordProfileMatches = rowBinding.workspaceId == undo.recordProfileId,
+                scopeProfileId = undo.scopeProfileId,
+                currentScopeProfileId = currentScopeProfileId,
+                expiresAtMillis = data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY),
+                nowMillis = nowMillis,
+                duplicateRecordExists = duplicateSource || duplicateOutput,
+            )) { "O histórico mudou, o prazo expirou ou o perfil atual é diferente; este registro não pode ser restaurado." }
+            validateDownloadWorkspace(context, rowBinding.workspaceId, rowBinding.browserProfileBound)
+            data.remove(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)
+            data.remove(CompletedDownloadRecordUndoPolicy.TOKEN_KEY)
+            data.remove(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY)
+            data.remove(CompletedDownloadRecordUndoPolicy.SCOPE_KEY)
+            check(connection.update("native_downloads", ContentValues().apply {
+                put("data", data.toString())
+                val signature = queueSignature(data)
+                if (signature == null) putNull("signature") else put("signature", signature)
+            }, "id=?", arrayOf(undo.id)) == 1)
+            restored = DownloadItem(data)
+        }
+        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download restaurado")
+        checkNotNull(restored)
+    }
 
     private fun forgetLocked(id: String) {
         val item=get(id) ?: return

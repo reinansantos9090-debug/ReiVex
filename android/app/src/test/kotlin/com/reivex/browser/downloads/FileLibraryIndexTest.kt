@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FileLibraryIndexTest {
+    @Test fun splitPackagesAreGroupedEvenIfServerCallsThemZip() {
+        for (ext in listOf("apk", "apks", "apkm", "xapk", "aab"))
+            org.junit.Assert.assertEquals(FileLibraryCategory.APKS, FileLibraryCategory.classify("application/zip", "app.$ext"))
+    }
+
     @Test fun keepsExactlySixPresentationCategories() {
         val cases = mapOf(
             ("application/octet-stream" to "episodio.MKV") to FileLibraryCategory.VIDEOS,

@@ -22,91 +22,121 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false,
         allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
-        browserProfileBound: Boolean = false): HttpURLConnection {
+        browserProfileBound: Boolean = false,
+        onRedirectHost: ((String) -> Unit)? = null): HttpURLConnection =
+        connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
+            connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
+            closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
+            useOkHttp, browserProfileBound, onRedirectHost, { null }) { connection, _ -> connection }
+
+    internal suspend fun connectTransfer(
+        url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
+        preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
+        retryHtmlWithSelfReferer: Boolean = false, allowMediaHttpDowngrade: Boolean = false,
+        redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
+        browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
+        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url, stillActive: () -> Boolean,
+    ): DownloadHttpResponse =
+        connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
+            preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost,
+            { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
+
+    private inline fun <T> connectInternal(
+        url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long?,
+        credentialOrigin: String, method: String, connectTimeoutMs: Int, readTimeoutMs: Int,
+        probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
+        retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
+        noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
+        noinline onRedirectHost: ((String) -> Unit)?, acquire: (String) -> AutoCloseable?,
+        retain: (HttpURLConnection, AutoCloseable?) -> T,
+    ): T {
         require(method in setOf("GET","HEAD"))
         if(browserProfileBound && redirectCookieProvider==null)
             throw DownloadSessionUnavailableException()
         val origin=URL(validateUrl(credentialOrigin).toASCIIString())
         var target=URL(validateUrl(url).toASCIIString())
         // A full-file initial range is common in download managers, but some
-        // servers reject it. On a 400/405/416/501, unusable 206 or socket
-        // failure, retry once with plain GET. Never use this fallback for 401/403.
+        // servers reject it. On a 400/405/416/501 or unusable 206, retry once
+        // with plain GET. Transport failures go to the queue; 401/403 never fall back.
         var initialRange=preferInitialRange && method=="GET" && offset==0L &&
             end==null && probeRange==null
         var redirects=0
         var selfReferer=false
         val alreadyHasReferer=headers.keys.any {it.equals("Referer",true)}
         repeat(12) {
-            val connection=if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection
-            connection.instanceFollowRedirects=false
-            connection.connectTimeout=connectTimeoutMs.coerceIn(1000,30_000)
-            connection.readTimeout=readTimeoutMs.coerceIn(1000,30_000)
-            connection.requestMethod=method
-            connection.setRequestProperty("Accept-Encoding","identity")
-            connection.setRequestProperty("User-Agent","ReiVex/Downloads")
-            if(closeAfterResponse)connection.setRequestProperty("Connection","close")
-            applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
-                browserProfileBound=browserProfileBound)
-            // Navi's metadata discovery retries some HTML landing responses
-            // with the original source as Referer. Only the original same
-            // origin receives the full referer; never resend a signed query to
-            // a cross-origin redirect.
-            if(selfReferer && sameOrigin(origin,target))
-                connection.setRequestProperty("Referer",origin.toString())
-            if(initialRange) {
-                connection.setRequestProperty("Range","bytes=0-")
-            } else if(method=="GET" && !probeRange.isNullOrBlank()) {
-                require(probeRange.length<=64 && probeRange.startsWith("bytes=") &&
-                    probeRange.drop(6).all { it.isDigit() || it==',' || it=='-' })
-                connection.setRequestProperty("Range",probeRange)
-            } else if(end!=null || (offset>0 && !validator.isNullOrBlank())) {
-                connection.setRequestProperty("Range","bytes="+offset+"-"+(end?.toString() ?: ""))
-                if(!validator.isNullOrBlank()) connection.setRequestProperty("If-Range",validator)
-            }
-            // Validators are used only for metadata checks, not for cross-origin
-            // authentication or to change a download's byte representation.
-            if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
-                conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
-                connection.setRequestProperty("If-None-Match",conditionalEtag)
-            val code=try {connection.responseCode} catch(error: IOException) {
-                connection.disconnect()
+            val permit = acquire(target.host)
+            var opened: HttpURLConnection? = null
+            var returned = false
+            try {
+                val connection = (if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection)
+                    .also { opened = it }
+                connection.instanceFollowRedirects=false
+                connection.connectTimeout=connectTimeoutMs.coerceIn(1000,30_000)
+                connection.readTimeout=readTimeoutMs.coerceIn(1000,30_000)
+                connection.requestMethod=method
+                connection.setRequestProperty("Accept-Encoding","identity")
+                connection.setRequestProperty("User-Agent","ReiVex/Downloads")
+                if(closeAfterResponse)connection.setRequestProperty("Connection","close")
+                applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
+                    browserProfileBound=browserProfileBound)
+                // Navi's metadata discovery retries some HTML landing responses
+                // with the original source as Referer. Only the original same
+                // origin receives the full referer; never resend a signed query to
+                // a cross-origin redirect.
+                if(selfReferer && sameOrigin(origin,target))
+                    connection.setRequestProperty("Referer",origin.toString())
                 if(initialRange) {
+                    connection.setRequestProperty("Range","bytes=0-")
+                } else if(method=="GET" && !probeRange.isNullOrBlank()) {
+                    require(probeRange.length<=64 && probeRange.startsWith("bytes=") &&
+                        probeRange.drop(6).all { it.isDigit() || it==',' || it=='-' })
+                    connection.setRequestProperty("Range",probeRange)
+                } else if(end!=null || (offset>0 && !validator.isNullOrBlank())) {
+                    connection.setRequestProperty("Range","bytes="+offset+"-"+(end?.toString() ?: ""))
+                    if(!validator.isNullOrBlank()) connection.setRequestProperty("If-Range",validator)
+                }
+                // Validators are used only for metadata checks, not for cross-origin
+                // authentication or to change a download's byte representation.
+                if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
+                    conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
+                    connection.setRequestProperty("If-None-Match",conditionalEtag)
+                val code = connection.responseCode
+                if(code in setOf(301,302,303,307,308)) {
+                    val location=connection.getHeaderField("Location")
+                    if(location.isNullOrBlank())throw IOException("Redirecionamento sem destino")
+                    if(++redirects>8)throw IOException("Redirecionamentos demais")
+                    val next=URL(target,location);validateUrl(next.toString())
+                    if(!canFollowRedirect(target,next,allowMediaHttpDowngrade))
+                        throw IOException("Redirecionamento HTTPS para HTTP não permitido")
+                    onRedirectHost?.invoke(next.host)
+                    // All first-party cookies, Authorization and nonstandard
+                    // headers are automatically withheld when scheme/host changes.
+                    // Do not send the original HTTPS Referer to an HTTP target.
+                    target=next
+                    return@repeat
+                }
+                if(retryHtmlWithSelfReferer && !selfReferer && !alreadyHasReferer &&
+                    code==200 && method=="GET" && sameOrigin(origin,target) &&
+                    connection.contentType.orEmpty().substringBefore(';')
+                        .trim().equals("text/html",true)) {
+                    selfReferer=true
                     initialRange=false
                     return@repeat
                 }
-                throw error
-            } catch(error:Exception) {
-                connection.disconnect();throw error
+                if(initialRange && shouldRetryWithoutInitialRange(code,
+                    connection.getHeaderField("Content-Range"))) {
+                    initialRange=false
+                    return@repeat
+                }
+                val result = retain(connection, permit)
+                returned = true
+                return result
+            } finally {
+                if (!returned) {
+                    try { opened?.disconnect() } finally { permit?.close() }
+                }
             }
-            if(code in setOf(301,302,303,307,308)) {
-                val location=connection.getHeaderField("Location");connection.disconnect()
-                if(location.isNullOrBlank())throw IOException("Redirecionamento sem destino")
-                if(++redirects>8)throw IOException("Redirecionamentos demais")
-                val next=URL(target,location);validateUrl(next.toString())
-                if(!canFollowRedirect(target,next,allowMediaHttpDowngrade))
-                    throw IOException("Redirecionamento HTTPS para HTTP não permitido")
-                // All first-party cookies, Authorization and nonstandard
-                // headers are automatically withheld when scheme/host changes.
-                // Do not send the original HTTPS Referer to an HTTP target.
-                target=next
-                return@repeat
-            }
-            if(retryHtmlWithSelfReferer && !selfReferer && !alreadyHasReferer &&
-                code==200 && method=="GET" && sameOrigin(origin,target) &&
-                connection.contentType.orEmpty().substringBefore(';')
-                    .trim().equals("text/html",true)) {
-                connection.disconnect()
-                selfReferer=true
-                initialRange=false
-                return@repeat
-            }
-            if(initialRange && shouldRetryWithoutInitialRange(code,
-                connection.getHeaderField("Content-Range"))) {
-                connection.disconnect()
-                initialRange=false
-                return@repeat
-            }
-            return connection
         }
         throw IOException("Limite de tentativas HTTP excedido")
     }

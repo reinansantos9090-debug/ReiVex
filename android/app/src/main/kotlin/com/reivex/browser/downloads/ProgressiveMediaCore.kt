@@ -454,9 +454,13 @@ internal fun assessAvailablePrefix(session: ProgressiveDownloadSession): Progres
 
 internal fun JSONObject.putProgressiveCheckpoint(session: ProgressiveDownloadSession): JSONObject {
     val encoded = JSONArray()
+    val inspectedGeneration = session.currentGeneration()
     session.committedRanges().forEach { range ->
         encoded.put(JSONObject().put("start", range.start).put("end", range.endExclusive))
     }
+    if (inspectedGeneration >= 0 && inspectedGeneration == session.currentGeneration()) {
+        put("progressiveRangesGeneration", inspectedGeneration)
+    } else remove("progressiveRangesGeneration")
     return put("episodeCommittedBytes", session.committedBytes())
         .put("progressiveRanges", encoded)
 }

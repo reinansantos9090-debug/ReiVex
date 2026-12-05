@@ -65,7 +65,7 @@ internal data class BrowserMediaOption(
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
                 (value.origin !in setOf("response-media", "range-media") || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
                 (value.origin != "response-file" || (value.format == "file" &&
-                    value.mimeHint in setOf("application/pdf", "application/zip"))) &&
+                    value.mimeHint in setOf("application/pdf", "application/epub+zip", "application/zip"))) &&
                 (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "range-media", "download-link", "source-audio", "subtitle-track") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&
@@ -143,7 +143,7 @@ internal object BrowserMediaResults {
                 // gateway/player page. Keep all qualities selectable.
                 val kind=DownloadSourceSelection.kind(it.url)
                 when(kind) {
-                    DownloadSourceSelection.Kind.DIRECT_FILE -> 0
+                    DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE -> 0
                     DownloadSourceSelection.Kind.STREAM_MANIFEST -> 1
                     DownloadSourceSelection.Kind.POSSIBLE_MEDIA -> 2
                     DownloadSourceSelection.Kind.PAGE_OR_GATEWAY -> 3

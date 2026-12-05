@@ -19,13 +19,20 @@ internal data class OfflinePage(
     val notes: String = "",
     val isRead: Boolean = false,
     val isArticle: Boolean = false,
+    /** Trusted only when supplied by finishLocalNormalPage; absent on legacy/imported snapshots. */
+    val sourceUrl: String? = null,
+    /** Stable root snapshot ID shared by immutable recapture revisions. */
+    val lineageId: String? = null,
+    /** Immediate same-profile parent for a revision. */
+    val parentId: String? = null,
+    val folderComponents: List<String> = emptyList(),
 )
 
 internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
 
 internal class OfflineLimitException : IOException()
 
-internal class BrowserOfflineStore(private val root: File, workspace: String) {
+internal class BrowserOfflineStore(private val root: File, private val workspace: String) {
     private val dir = File(root, MessageDigest.getInstance("SHA-256")
         .digest(workspace.toByteArray(Charsets.UTF_8))
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') })
@@ -81,7 +88,7 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
                 }
                 created.add(archive)
                 val page = OfflinePage(id, item.title, item.site, item.savedAt, item.bytes, item.collection,
-                    item.tags, item.notes, item.isRead, item.isArticle)
+                    item.tags, item.notes, item.isRead, item.isArticle, folderComponents = item.folderComponents)
                 page to index
             }
             for ((page, index) in imports) {
@@ -134,6 +141,69 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
     }
 
     fun finish(temp: File, title: String, site: String, isArticle: Boolean = false): OfflinePage = synchronized(lock) {
+        finishUnlocked(temp, title, site, isArticle)
+    }
+
+    /**
+     * Commit a newly captured normal-profile page. The caller must already have enforced normal
+     * profile mode and completed a local top-level WebView capture. Imported packages and legacy
+     * finish() calls never gain a trusted refresh URL from MHTML metadata.
+     */
+    fun finishLocalNormalPage(
+        temp: File,
+        title: String,
+        site: String,
+        sourceUrl: String? = null,
+        isArticle: Boolean = false,
+    ): OfflinePage = synchronized(lock) {
+        val safeUrl = sourceUrl?.let { OfflinePageVersionPolicy.validatedSourceUrl(it)
+            ?: throw IllegalArgumentException("Unsupported source URL") }
+        finishUnlocked(temp, title, site, isArticle, sourceUrl = safeUrl)
+    }
+
+    /**
+     * Commits a caller-confirmed, successful top-level recapture as a new immutable revision.
+     * This method performs no navigation or network access. The parent must still exist in this
+     * exact store/profile and have the same trusted URL and page type.
+     */
+    fun finishTopLevelVersion(
+        temp: File,
+        parentId: String,
+        title: String,
+        sourceUrl: String,
+        isArticle: Boolean,
+        userConfirmed: Boolean,
+        topLevelCaptureSucceeded: Boolean,
+    ): OfflinePage = synchronized(lock) {
+        if (!userConfirmed) throw IllegalStateException("Refresh was not confirmed")
+        if (!topLevelCaptureSucceeded) throw IOException("Top-level recapture failed")
+        val safeUrl = OfflinePageVersionPolicy.validatedSourceUrl(sourceUrl)
+            ?: throw IllegalArgumentException("Unsupported source URL")
+        val existingPages = listUnlocked()
+        val parent = existingPages.firstOrNull { it.id == parentId }
+            ?: throw IllegalArgumentException("Refresh parent is unavailable in this profile")
+        if (!OfflinePageVersionPolicy.matchesParent(parent, safeUrl, isArticle)) {
+            throw IllegalArgumentException("Refresh source does not match its parent")
+        }
+        finishUnlocked(
+            temp, title, parent.site, isArticle,
+            sourceUrl = safeUrl,
+            parentId = parent.id,
+            lineageId = parent.lineageId?.takeIf { candidate -> existingPages.any { it.id == candidate } } ?: parent.id,
+            copyAnnotationsFrom = parent,
+        )
+    }
+
+    private fun finishUnlocked(
+        temp: File,
+        title: String,
+        site: String,
+        isArticle: Boolean = false,
+        sourceUrl: String? = null,
+        parentId: String? = null,
+        lineageId: String? = null,
+        copyAnnotationsFrom: OfflinePage? = null,
+    ): OfflinePage {
         val id = temp.name.removeSuffix(".part.mhtml")
         require(validId(id) && File(dir, "$id.part.mhtml").canonicalFile == temp.canonicalFile)
         val size = temp.length()
@@ -146,13 +216,29 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         if (size > MAX_PAGE || global.size >= MAX_GLOBAL_FILES || global.sum() + size > MAX_GLOBAL_BYTES ||
             currentPages.size >= MAX_PER_WORKSPACE || currentPages.sumOf(OfflinePage::bytes) + size > ceilingUnlocked())
             throw OfflineLimitException()
-        val page = OfflinePage(id, label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
-            label(site, 120), System.currentTimeMillis(), size, isArticle = isArticle)
+        val page = OfflinePage(
+            id = id,
+            title = label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
+            site = label(site, 120),
+            savedAt = System.currentTimeMillis(),
+            bytes = size,
+            collection = copyAnnotationsFrom?.collection ?: "Salvos",
+            tags = copyAnnotationsFrom?.tags.orEmpty(),
+            notes = copyAnnotationsFrom?.notes.orEmpty(),
+            isRead = copyAnnotationsFrom?.isRead ?: false,
+            isArticle = isArticle,
+            folderComponents = copyAnnotationsFrom?.folderComponents.orEmpty(),
+            sourceUrl = sourceUrl,
+            lineageId = lineageId,
+            parentId = parentId,
+        )
         val dest = File(dir, "$id.mhtml")
-        try {
+        val index = File(dir, "$id.json")
+        if (dest.exists() || index.exists()) throw IOException("Offline snapshot already exists")
+        return try {
             if (!temp.renameTo(dest)) throw IOException("Cannot save snapshot")
             val json = metadata(page)
-            if (!writeJsonAtomically(File(dir, "$id.json"), json)) {
+            if (!writeJsonAtomically(index, json)) {
                 dest.delete()
                 throw IOException("Cannot save snapshot index")
             }
@@ -183,12 +269,104 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         }
     }
 
-    fun updateDetails(id: String, collection: String, tags: List<String>, notes: String): Boolean =
+    data class ArticleMarking(
+        val key: OfflineArticleHighlightPolicy.PageKey,
+        val text: String,
+        val truncated: Boolean,
+        val marks: List<OfflineArticleHighlightPolicy.Highlight>,
+        internal val encodedMarks: String,
+    )
+
+    /** Uses extracted plain text only; opening this surface never loads an HTML/WebView resource. */
+    fun articleMarking(id: String): ArticleMarking? {
+        val archive = synchronized(lock) {
+            if (!validId(id) || readMetadata(File(dir, "$id.json"))?.optBoolean("isArticle") != true) return null
+            file(id)
+        } ?: return null
+        val size = archive.length()
+        val stamp = archive.lastModified()
+        val fullText = OfflineSearchText.extract(archive)
+        if (fullText.isBlank()) return null
+        val boundary = ARTICLE_MARKING_TEXT_LIMIT.coerceAtMost(fullText.length)
+        val end = if (boundary < fullText.length && Character.isHighSurrogate(fullText[boundary - 1]) &&
+            Character.isLowSurrogate(fullText[boundary])) boundary - 1 else boundary
+        val text = fullText.substring(0, end)
+        val key = OfflineArticleHighlightPolicy.PageKey(workspace, id)
+        return synchronized(lock) {
+            val meta = readMetadata(File(dir, "$id.json")) ?: return@synchronized null
+            if (!meta.optBoolean("isArticle") || file(id) == null || archive.length() != size ||
+                archive.lastModified() != stamp) return@synchronized null
+            val array = meta.optJSONArray("articleMarks") ?: JSONArray()
+            val entries = (0 until minOf(array.length(), ARTICLE_MARK_LIMIT)).mapNotNull { index ->
+                val entry = array.optJSONObject(index) ?: return@mapNotNull null
+                val start = entry.optInt("start", -1)
+                val endExclusive = entry.optInt("end", -1)
+                if (start !in 0 until text.length || endExclusive !in (start + 1)..text.length ||
+                    endExclusive - start > ARTICLE_MARK_LENGTH_LIMIT) return@mapNotNull null
+                OfflineArticleHighlightPolicy.create(key, text, start, endExclusive)?.takeIf {
+                    it.articleFingerprint == entry.optString("article") && it.rangeFingerprint == entry.optString("range")
+                }
+            }.sortedBy { it.start }
+            var lastEnd = 0
+            val usable = entries.filter { mark ->
+                (mark.start >= lastEnd).also { accepted -> if (accepted) lastEnd = mark.endExclusive }
+            }
+            ArticleMarking(key, text, end < fullText.length, usable, array.toString())
+        }
+    }
+
+    /** Re-reads the exact article, never moves ranges, and refuses stale annotation state. */
+    fun setArticleMark(
+        expected: ArticleMarking,
+        start: Int,
+        end: Int,
+        remove: Boolean,
+    ): ArticleMarking? {
+        if (expected.key.profileId != workspace || end.toLong() - start.toLong() !in 1L..ARTICLE_MARK_LENGTH_LIMIT.toLong()) return null
+        val current = articleMarking(expected.key.pageId) ?: return null
+        if (current != expected) return null
+        val mark = OfflineArticleHighlightPolicy.create(current.key, current.text, start, end) ?: return null
+        val updated = if (remove) {
+            if (mark !in current.marks) return null
+            current.marks - mark
+        } else {
+            if (current.marks.size >= ARTICLE_MARK_LIMIT ||
+                current.marks.any { it.start < mark.endExclusive && mark.start < it.endExclusive }) return null
+            (current.marks + mark).sortedBy { it.start }
+        }
+        // Recheck metadata with the same mutation lock used by other article edits. Only the
+        // marks field changes; notes, reading state, and the immutable MHTML are untouched.
+        return synchronized(lock) {
+            val id = current.key.pageId
+            val target = File(dir, "$id.json")
+            val meta = readMetadata(target) ?: return@synchronized null
+            if (!meta.optBoolean("isArticle") || file(id) == null) return@synchronized null
+            if ((meta.optJSONArray("articleMarks")?.toString() ?: "[]") != current.encodedMarks) return@synchronized null
+            val array = JSONArray()
+            updated.forEach { item ->
+                array.put(JSONObject().put("start", item.start).put("end", item.endExclusive)
+                    .put("article", item.articleFingerprint).put("range", item.rangeFingerprint))
+            }
+            meta.put("articleMarks", array)
+            if (writeJsonAtomically(target, meta)) current.copy(marks = updated, encodedMarks = array.toString()) else null
+        }
+    }
+
+    fun updateDetails(
+        id: String, collection: String, tags: List<String>, notes: String,
+        folderComponents: List<String>? = null,
+    ): Boolean =
         synchronized(lock) {
             if (!validId(id) || !File(dir, "$id.mhtml").isFile) return@synchronized false
             val metaFile = File(dir, "$id.json")
             val json = readMetadata(metaFile) ?: return@synchronized false
-            json.put("collection", label(collection, 80).ifBlank { "Salvos" })
+            val selectedCollection = label(collection, 80).ifBlank { "Salvos" }
+            if (folderComponents != null) {
+                val path = OfflineFolderPathPolicy.create(selectedCollection, folderComponents) ?: return@synchronized false
+                if (path.components.isEmpty()) json.remove("folderComponents")
+                else json.put("folderComponents", JSONArray(path.components))
+            }
+            json.put("collection", selectedCollection)
             json.put("tags", JSONArray(tags.asSequence().map { label(it, 40) }.filter { it.isNotBlank() }
                 .map { it.take(40) }.distinct().take(16).toList()))
             json.put("notes", note(notes))
@@ -231,10 +409,14 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
                 val tagsJson = json.optJSONArray("tags")
                 val tags = (0 until (tagsJson?.length() ?: 0)).mapNotNull { tagsJson?.optString(it) }
                     .map { label(it, 40) }.filter(String::isNotBlank).take(16)
+                val collection = label(json.optString("collection", "Salvos"), 80).ifBlank { "Salvos" }
                 OfflinePage(id, label(json.optString("title"), 160), label(json.optString("site"), 120),
-                    json.optLong("savedAt"), length, label(json.optString("collection", "Salvos"), 80)
-                        .ifBlank { "Salvos" }, tags, note(json.optString("notes")),
-                    json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive))
+                    json.optLong("savedAt"), length, collection, tags, note(json.optString("notes")),
+                    json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive),
+                    if (json.has("sourceUrl")) OfflinePageVersionPolicy.validatedSourceUrl(json.optString("sourceUrl")) else null,
+                    json.optString("lineageId").takeIf(::validId),
+                    json.optString("parentId").takeIf(::validId),
+                    decodeOfflineFolderComponents(collection, json.optJSONArray("folderComponents")).orEmpty())
             }.getOrNull()
         }.sortedByDescending(OfflinePage::savedAt).take(MAX_PER_WORKSPACE).toList()
 
@@ -242,6 +424,12 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         .put("title", page.title).put("site", page.site).put("savedAt", page.savedAt)
         .put("collection", page.collection).put("tags", JSONArray(page.tags))
         .put("notes", page.notes).put("isRead", page.isRead).put("isArticle", page.isArticle)
+        .apply {
+            page.sourceUrl?.let { put("sourceUrl", it) }
+            page.lineageId?.let { put("lineageId", it) }
+            page.parentId?.let { put("parentId", it) }
+            if (page.folderComponents.isNotEmpty()) put("folderComponents", JSONArray(page.folderComponents))
+        }
 
     private fun readMetadata(file: File): JSONObject? =
         if (!file.isFile || file.length() !in 1..MAX_METADATA_BYTES) null
@@ -302,6 +490,9 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         private const val MAX_PER_WORKSPACE = 50
         private const val MAX_GLOBAL_FILES = 120
         private const val MAX_GLOBAL_BYTES = 200L * 1024 * 1024
+        const val ARTICLE_MARK_LIMIT = 24
+        const val ARTICLE_MARK_LENGTH_LIMIT = 400
+        private const val ARTICLE_MARKING_TEXT_LIMIT = 32_000
         private const val MAX_METADATA_BYTES = 16_384L
         private const val TEMP_MIN_AGE = 60 * 60 * 1_000L
         private fun validId(id: String) = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }

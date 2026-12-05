@@ -3,6 +3,7 @@ package com.reivex.browser.downloads
 import android.app.Application
 import android.content.ContentValues
 import java.util.UUID
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,10 @@ import org.robolectric.annotation.Config
 @Config(application = Application::class, sdk = [35])
 class DownloadQueueGroupsTest {
     private val app get() = RuntimeEnvironment.getApplication()
+    private val codec = object : DownloadSecretCodec {
+        override fun encrypt(text: String) = text
+        override fun decrypt(text: String) = text
+    }
 
     private fun seed(state: String = "QUEUED", retryAt: Long = 0L): String {
         val id = UUID.randomUUID().toString()
@@ -89,6 +94,88 @@ class DownloadQueueGroupsTest {
         assertThrows(IllegalArgumentException::class.java) {
             store.deleteDownloadQueue(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
         }
+    }
+
+    @Test fun packageEnqueueIsAssignedBeforeHeldQueueCanClaimIt() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val group = store.createDownloadQueue("Pacote", held = true)
+        val item = store.enqueue(
+            url = "https://cdn.example.test/video.mp4", name = "video.mp4", destination = "",
+            expectedHash = "", hashType = "SHA-256", headers = emptyMap(),
+            initialQueueGroupId = group.id,
+        )
+
+        assertEquals(group.id, item.queueGroupId)
+        assertTrue(store.downloadQueues().single { it.id == group.id }.held)
+        assertNull(store.claimPending(item.id, System.currentTimeMillis()))
+        store.removeEmptyHeldDownloadQueue(group.id)
+        assertEquals(group.id, store.get(item.id)?.queueGroupId)
+        assertTrue(store.downloadQueues().single { it.id == group.id }.held)
+    }
+
+    @Test fun packageRegistrationPreventsConcurrentReleaseUntilRowsAreRegistered() {
+        val groups = DownloadQueueGroups(app)
+        val queueScreen = DownloadQueueGroups(app)
+        val queue = groups.create("Pacote concorrente", held = true, registeringPackage = true)
+
+        assertThrows(IllegalStateException::class.java) { queueScreen.setHeld(queue.id, false) }
+        assertTrue(groups.all().single { it.id == queue.id }.held)
+        assertThrows(IllegalStateException::class.java) {
+            queueScreen.delete(queue.id) { error("Não pode mover membros durante o registro") }
+        }
+
+        assertTrue(groups.finishPackageRegistration(queue.id, release = true))
+        assertFalse(groups.all().single { it.id == queue.id }.held)
+    }
+
+    @Test fun registrationBlocksMovingMembersUntilPackageIsFinished() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val group = store.createRegisteringPackageQueue("Pacote")
+        val item = store.enqueue(
+            "https://example.test/video.mp4", "video.mp4", "", "", "SHA-256", emptyMap(),
+            initialQueueGroupId = group.id,
+        )
+        assertThrows(IllegalStateException::class.java) {
+            store.assignDownloadQueue(item.id, DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
+        }
+        assertNull(store.claimPending(item.id, Long.MAX_VALUE))
+        assertFalse(store.finishPackageQueueRegistration(group.id, release = false))
+        assertTrue(store.downloadQueues().single { it.id == group.id }.held)
+        assertNull(store.claimPending(item.id, Long.MAX_VALUE))
+        store.setDownloadQueueHeld(group.id, false)
+        assertEquals("DOWNLOADING", store.claimPending(item.id, Long.MAX_VALUE)?.state)
+    }
+
+    @Test fun packageDuplicatePreservesOriginalAndEmptyCleanupOnlyRemovesItsOwnGroup() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val url = "https://cdn.example.test/video.mp4"
+        val original = store.enqueue(url, "original.mp4", "", "", "SHA-256", emptyMap(), initialPaused = true)
+        val other = store.createDownloadQueue("Outra fila", held = true)
+        val group = store.createDownloadQueue("Pacote", held = true)
+
+        val duplicate = runCatching {
+            store.enqueue(url, "replacement.mp4", "", "", "SHA-256", emptyMap(), initialQueueGroupId = group.id)
+        }
+        assertTrue(duplicate.exceptionOrNull() is DownloadPackageDuplicateException)
+        store.removeEmptyHeldDownloadQueue(group.id)
+        assertEquals(setOf(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, other.id), store.downloadQueues().map { it.id }.toSet())
+        assertEquals(original.json.toString(), store.all().single().json.toString())
+    }
+
+    @Test fun rejectedInsertLeavesNoRowsAndEmptyHeldGroupCanBeRemoved() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val group = store.createDownloadQueue("Pacote", held = true)
+        val rejected = runCatching {
+            store.enqueue(
+                "https://cdn.example.test/video.mp4", "video.mp4", "", "", "SHA-256", emptyMap(),
+                initialQueueGroupId = group.id, beforePackageInsert = { error("Document changed") },
+            )
+        }
+
+        assertEquals("Document changed", rejected.exceptionOrNull()?.message)
+        assertTrue(store.all().isEmpty())
+        store.removeEmptyHeldDownloadQueue(group.id)
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.downloadQueues().single().id)
     }
 
     @Test fun heldQueueLetsClaimedTransferFinishWithoutReassigningIt() {

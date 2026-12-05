@@ -23,6 +23,31 @@ class BrowserMediaOptionTest {
         assertEquals(file.url,found.url)
     }
 
+    @Test fun declaredExtensionlessDocumentLinksRemainUnverifiedAndNarrowlyEligible() {
+        for (mime in listOf("application/pdf", "application/epub+zip")) {
+            val link = source("https://player.example/get?id=doc", "", "file").copy(
+                origin = "download-link", mimeHint = mime,
+            )
+            assertTrue(BrowserMediaOption.eligible(link))
+            assertFalse(link.fromObservedResponse)
+        }
+        val generic = source("https://player.example/get?id=doc", "", "file").copy(
+            origin = "response-file", mimeHint = "application/octet-stream",
+        )
+        assertFalse("generic response MIME does not satisfy the response-file allowlist", BrowserMediaOption.eligible(generic))
+    }
+
+    @Test fun observedEpubMimePassesTheExistingResponseFilePipeline() {
+        val epub = source("https://cdn.example/export?id=epub", "", "file").copy(
+            origin = "response-file", mimeHint = "application/epub+zip", estimatedBytes = 42_000L,
+        )
+        assertTrue(BrowserMediaOption.eligible(epub))
+        assertTrue(epub.fromObservedResponse)
+        assertFalse(BrowserMediaOption.eligible(epub.copy(mimeHint = "application/octet-stream")))
+        assertFalse(BrowserMediaOption.eligible(epub.copy(format = "video")))
+        assertFalse(BrowserMediaOption.eligible(epub.copy(url = "https://user:secret@cdn.example/export?id=epub")))
+    }
+
     @Test fun listsEveryIndependentQualityInsteadOfOnlyThePlayingRendition() {
         val low=source("https://cdn.example/episode-360p.mp4","360p")
         val high=source("https://cdn.example/episode-720p.mp4","720p")

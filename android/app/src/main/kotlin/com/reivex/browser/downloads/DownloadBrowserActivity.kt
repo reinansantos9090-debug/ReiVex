@@ -1,12 +1,19 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 
 import com.reivex.browser.credentials.CredentialVaultScreen
+import com.reivex.browser.credentials.BrowserVaultFillController
+import com.reivex.browser.credentials.BrowserCredentialFillRequest
 import com.reivex.browser.downloads.translation.AndroidPageTranslationAdapter
 import com.reivex.browser.downloads.translation.BrowserTranslationController
 import com.reivex.browser.downloads.translation.BrowserTranslationDialog
 import com.reivex.browser.downloads.translation.BrowserTranslationPolicy
 import com.reivex.browser.downloads.translation.BrowserTranslationRequest
 import com.reivex.browser.downloads.translation.evaluateTranslationScript
+import com.reivex.browser.ui.components.BrowserPageQrDialog
+import com.reivex.browser.ui.components.BrowserPageQrPolicy
+import com.reivex.browser.ui.components.BrowserPageQrRequest
 import com.reivex.browser.ui.components.vexSectionAccent
 
 import android.content.Intent
@@ -23,11 +30,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.webkit.*
@@ -43,6 +56,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -53,6 +67,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -64,8 +79,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.reivex.browser.offline.OfflineBatchPolicy
+import com.reivex.browser.offline.OfflineBatchReview
+import com.reivex.browser.offline.OfflineBatchRun
+import com.reivex.browser.offline.OfflineBatchScreen
 import com.reivex.browser.offline.OfflineLimitException
-import com.reivex.browser.offline.OfflinePagesActivity
+import com.reivex.browser.offline.OfflinePageRefreshContract
+import com.reivex.browser.offline.OfflinePageVersionPolicy
+import com.reivex.browser.offline.OfflineRefreshNavigation
+import com.reivex.browser.offline.browserOfflineStore
 import com.reivex.browser.offline.offlineSite
 import com.reivex.browser.offline.saveBrowserOfflinePage
 import com.reivex.browser.offline.saveBrowserOfflineArticle
@@ -108,6 +130,10 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val recentlyClosed = ClosedNormalBrowserTabs()
     // The tab overview disposes the WebView before a tab is closed.
     private val committedNormalTabs = mutableSetOf<String>()
+    // A disposed WebView clears observed request headers. Retain only the exclusion bit per tab.
+    private val offlineBatchCredentialTabs = mutableSetOf<String>()
+    private val offlineBatchReadyTabs = mutableSetOf<String>()
+    private var offlineBatch by mutableStateOf<OfflineBatchRun?>(null)
     private var canReopenTab by mutableStateOf(false)
     private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private val profileRepository by lazy { BrowserProfileRepository(applicationContext) }
@@ -120,10 +146,21 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var profileUnavailableReason by mutableStateOf("")
     private var profileCatalogRevision by mutableIntStateOf(0)
     private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
+    // A Service Worker can finish after its pane is closed. Its callback is
+    // process-global and provides no tab identity, so skip media observation
+    // for the remainder of this Activity once a second pane has opened.
+    private val splitUsedServiceWorkers = java.util.concurrent.atomic.AtomicBoolean(false)
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var customSearchTemplate by mutableStateOf<String?>(null)
     private var customSearchEnabled by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
+    private var pageDarkening by mutableStateOf(BrowserPageDarkening.Mode.RESPECT_SITE_AND_SYSTEM)
+    private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
+    private var siteImagePreferences by mutableStateOf<Set<String>>(emptySet())
+    private var siteJavaScriptOrigins by mutableStateOf<Set<String>>(emptySet())
+    private var siteThirdPartyCookieOrigins by mutableStateOf<Set<String>>(emptySet())
+    private var siteTextScalePreferences by mutableStateOf<Set<String>>(emptySet())
+    private var addressBarPlacement by mutableStateOf(BrowserAddressBarPlacement.TOP)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
     private var profileSettingsRequested by mutableStateOf(false)
@@ -131,18 +168,44 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     private fun loadPagePreferences() {
         defaultDesktop = runCatching { profileSessionPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
+        pageDarkening = BrowserPageDarkening.modeFrom(runCatching {
+            profileSessionPreferences.getString(BrowserPageDarkening.PREF, null)
+        }.getOrNull())
         pageTextScale = browserTextScale(runCatching { profileSessionPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
     }
 
-    private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
-        BrowserTab(url, headers).apply { desktopMode = desktop }
+    private fun createNormalTab(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        desktop: Boolean = defaultDesktop,
+        desktopOverride: Boolean? = null,
+        openerId: String? = null,
+    ): BrowserTab = BrowserTab(url, headers, openerId = openerId).apply {
+        desktopMode = desktop
+        desktopModeOverride = desktopOverride
+    }
 
-    private fun addNormalTab(url: String, headers: Map<String, String> = emptyMap(), desktop: Boolean = defaultDesktop): Boolean {
+    private fun saveSiteDisplayMode(origin: String, mode: BrowserSiteDisplayMode): Boolean {
+        if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+        val updated = BrowserSitePreferences.set(siteDisplayPreferences, origin, mode)
+        if (updated == siteDisplayPreferences && mode != BrowserSitePreferences.forOrigin(siteDisplayPreferences, origin)) return false
+        siteDisplayPreferences = updated
+        profileSessionPreferences.edit().putStringSet(BrowserSitePreferences.PREF, updated).apply()
+        return true
+    }
+
+    private fun addNormalTab(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        desktop: Boolean = defaultDesktop,
+        desktopOverride: Boolean? = null,
+        openerId: String? = null,
+    ): Boolean {
         if (tabs.size >= MAX_NORMAL_BROWSER_TABS) {
             Toast.makeText(this, "Limite de guias abertas. Feche uma guia para continuar.", Toast.LENGTH_SHORT).show()
             return false
         }
-        val tab = createNormalTab(url, headers, desktop)
+        val tab = createNormalTab(url, headers, desktop, desktopOverride, openerId)
         tabs.add(tab)
         activeTabId = tab.id
         return true
@@ -205,6 +268,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     private var browserHomeUrl by mutableStateOf<String?>(null)
+    private var offlineRefresh by mutableStateOf<OfflineRefreshNavigation?>(null)
 
     private fun updateBrowserHome(address: String?) {
         browserHomeUrl = address
@@ -244,6 +308,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pendingOffer by mutableStateOf<BrowserDownloadOffer?>(null)
     private var offerError by mutableStateOf("")
     private var web: WebView?=null
+    private var browserActionMode by mutableStateOf<android.view.ActionMode?>(null)
     private var webTabId: String = ""
     internal val browserWorkspaceKey: String get() = activeProfileId
     internal val currentBrowserWebView: WebView? get() =
@@ -253,15 +318,23 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
         sweepAbandonedPrivateProfiles()
-        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) {
+        val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
+            (!fromSiteShortcut && routeSharedDownload(intent))) {
             finish(); return
         }
-        accept(intent)
-        profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
-        intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
-        httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
-        intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
         activeProfileId = profileRepository.selectedId()
+        if (fromSiteShortcut) {
+            requested = siteShortcutAddress(intent).orEmpty()
+            // Never keep externally supplied extras for Activity recreation.
+            setIntent(Intent(this, DownloadBrowserActivity::class.java))
+        } else {
+            accept(intent)
+            profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
+            intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+            httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
+            intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
+        }
         val profileSupportsIsolation = supportsNamedProfiles()
         profileAvailable = profileRepository.ensureProfileOpen(activeProfileId)
         profileUnavailableReason = when {
@@ -275,8 +348,26 @@ class DownloadBrowserActivity: ComponentActivity() {
         customSearchEnabled = customSearchTemplate != null &&
             profileSessionPreferences.getBoolean("custom_search_enabled", false)
         loadPagePreferences()
+        addressBarPlacement = BrowserAddressBarPlacement.fromPreference(
+            runCatching { profileSessionPreferences.getString(BrowserAddressBarPlacement.PREF, null) }.getOrNull(),
+        )
         browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
+        siteDisplayPreferences = BrowserSitePreferences.canonicalize(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.PREF, emptySet()).orEmpty(),
+        )
+        siteImagePreferences = BrowserSitePreferences.canonicalizeImageOrigins(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.IMAGE_PREF, emptySet()).orEmpty(),
+        )
+        siteJavaScriptOrigins = BrowserSitePreferences.canonicalizeRestrictedOrigins(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.JAVASCRIPT_BLOCK_PREF, emptySet()).orEmpty(),
+        )
+        siteThirdPartyCookieOrigins = BrowserSitePreferences.canonicalizeRestrictedOrigins(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.THIRD_PARTY_COOKIE_BLOCK_PREF, emptySet()).orEmpty(),
+        )
+        siteTextScalePreferences = BrowserSitePreferences.canonicalizeTextScales(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.TEXT_SCALE_PREF, emptySet()).orEmpty(),
+        )
         val savedProfileId = savedInstanceState?.getString("browser.profile_id")
         val savedProfileMatches = savedProfileId == activeProfileId ||
             (savedProfileId == null && activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
@@ -295,8 +386,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             minOf(restored.size, MAX_NORMAL_BROWSER_TABS),
         )
         tabGroups.addAll(organization.groups)
-        restoreNormalBrowserTabs(restored, desktopFlags).forEachIndexed { index, saved ->
-            tabs.add(createNormalTab(saved.address, desktop = saved.desktop).apply {
+        restoreNormalBrowserTabs(restored, desktopFlags, defaultDesktop).forEachIndexed { index, saved ->
+            tabs.add(createNormalTab(saved.address, desktop = saved.desktop, desktopOverride = saved.desktopOverride).apply {
                 placement = organization.placementAt(index)
                 if (saved.address.isNotBlank()) title = BrowserAdBlock.host(saved.address)
             })
@@ -307,7 +398,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         val selected = (if (stateUrls != null) savedInstanceState?.getInt("browser.selected")
             else if (diskTabs != null) profileSessionPreferences.getInt("normal_tab_selected", 0) else 0) ?: 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
-        if (requested.isNotBlank() && tabs.none { it.initialUrl == requested }) addNormalTab(requested, sourceHeaders)
+        if (requested.isNotBlank()) {
+            val existing = tabs.firstOrNull { it.initialUrl == requested }
+            if (existing == null) addNormalTab(requested, sourceHeaders)
+            else if (fromSiteShortcut) activeTabId = existing.id
+        }
         setContent { ReiVexComposeTheme { BrowserShell() } }
     }
     override fun finish() {
@@ -317,8 +412,21 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        offlineBatch?.cancel()
         super.onNewIntent(intent)
-        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) return
+        val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
+            (!fromSiteShortcut && routeSharedDownload(intent))) return
+        if (fromSiteShortcut) {
+            val address = siteShortcutAddress(intent) ?: return
+            if (!profileAvailable) return
+            val existing = tabs.firstOrNull { !it.home && it.url == address && it.headers.isEmpty() }
+            if (existing == null) {
+                if (!addNormalTab(address)) return
+            } else activeTabId = existing.id
+            incomingGeneration++
+            return
+        }
         accept(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)) {
             intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
@@ -335,9 +443,22 @@ class DownloadBrowserActivity: ComponentActivity() {
             addNormalTab(requested, sourceHeaders)
         }
     }
+    private fun siteShortcutAddress(intent: Intent): String? {
+        val address = BrowserHomeScreenShortcut.routeAddress(intent.action, intent.dataString, activeProfileId, privateOpen)
+        if (address == null) {
+            val message = if (privateOpen || activeProfileId != DEFAULT_BROWSER_PROFILE_ID)
+                "O atalho de site funciona apenas no perfil padrão, fora da sessão privada."
+            else "Este atalho não contém um endereço compatível."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        return address
+    }
+
     private fun routeSharedDownload(intent: Intent): Boolean {
-        if (intent.action != Intent.ACTION_SEND ||
-            !DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED)) return false
+        if (intent.action != Intent.ACTION_SEND || !BrowserShareRoute.preferDownload(
+                intent.component?.className,
+                DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED),
+            )) return false
         val target = Intent(intent).apply {
             component = android.content.ComponentName(this@DownloadBrowserActivity, DownloadsActivity::class.java)
             selector = null
@@ -368,7 +489,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val window = tabs.drop(start).take(MAX_NORMAL_BROWSER_TABS)
         val addresses = window.map { tab ->
             val address = if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
-            BrowserNormalTabState(address, tab.desktopMode)
+            BrowserNormalTabState(address, tab.desktopMode, tab.desktopModeOverride)
         }
         return Triple(addresses, selected - start, BrowserTabOrganization(tabGroups.toList(), window.map { it.placement }))
     }
@@ -391,6 +512,38 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
+        var tabTreeEnabled by remember(activeProfileId) { mutableStateOf(false) }
+        var tabOverviewLayout by remember(activeProfileId, privateOpen) {
+            mutableStateOf(BrowserTabOverviewLayoutPolicy.decode(
+                BrowserTabOverviewLayoutPolicy.preferenceKey(activeProfileId, privateOpen)
+                    ?.let { runCatching { profileSessionPreferences.getString(it, null) }.getOrNull() },
+            ))
+        }
+        var savedSessionsOpen by remember { mutableStateOf(false) }
+        var offlineBatchReview by remember(activeProfileId) { mutableStateOf<List<OfflineBatchPolicy.Entry>?>(null) }
+        var offlineBatchResult by remember { mutableStateOf<String?>(null) }
+        val offlineScope = rememberCoroutineScope()
+        val offlineLibrary = rememberLauncherForActivityResult(remember { OfflinePageRefreshContract() }) { selection ->
+            if (selection != null && selection.workspace == activeProfileId && !privateOpen && profileAvailable) {
+                offlineScope.launch {
+                    val page = withContext(Dispatchers.IO) {
+                        runCatching { browserOfflineStore(applicationContext, selection.workspace).list()
+                            .firstOrNull { it.id == selection.pageId } }.getOrNull()
+                    }
+                    val source = OfflinePageVersionPolicy.validatedSourceUrl(page?.sourceUrl)
+                    if (activeProfileId != selection.workspace || privateOpen || !profileAvailable) return@launch
+                    if (page == null || source == null) {
+                        Toast.makeText(this@DownloadBrowserActivity, "Esta cópia não pode mais ser atualizada.", Toast.LENGTH_SHORT).show()
+                    } else if (addNormalTab(source)) {
+                        offlineRefresh = OfflineRefreshNavigation(selection.workspace, page.id, source, activeTabId, page.isArticle)
+                        overview = false
+                        val message = if (page.isArticle) "Use Modo de leitura e salve o artigo para guardar uma nova versão."
+                            else "Depois que a página carregar, use Salvar para ler offline para guardar uma nova versão."
+                        Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
         // Persist normal tabs as they change, not only when Android saves the Activity.
         // Private tabs live in BrowserPrivateScreen and are never part of this snapshot.
         LaunchedEffect(profileAvailable) {
@@ -402,21 +555,81 @@ class DownloadBrowserActivity: ComponentActivity() {
                     .putInt("normal_tab_selected", selected).apply()
             }
         }
-        fun newTab(url: String = browserHomeUrl.orEmpty(), desktop: Boolean = defaultDesktop): Boolean {
-            if (!addNormalTab(url, desktop = desktop)) return false
+        fun newTab(
+            url: String = browserHomeUrl.orEmpty(),
+            desktop: Boolean = defaultDesktop,
+            desktopOverride: Boolean? = null,
+            openerId: String? = null,
+        ): Boolean {
+            if (!addNormalTab(url, desktop = desktop, desktopOverride = desktopOverride, openerId = openerId)) return false
             overview = false
             return true
         }
-        LaunchedEffect(incomingGeneration) { overview = false }
+        LaunchedEffect(incomingGeneration) {
+            overview = false
+            savedSessionsOpen = false
+            offlineBatchReview = null
+        }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
+            offlineBatchCredentialTabs.remove(tab.id)
+            offlineBatchReadyTabs.remove(tab.id)
             if (!tab.home && committed) {
-                recentlyClosed.record(tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode)
+                recentlyClosed.record(
+                    tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
+                )
                 canReopenTab = recentlyClosed.hasEntries
             }
         }
+        fun closeTabsByIds(closingIds: List<String>, fallbackTabId: String) {
+            val closing = tabs.filter { it.id in closingIds && !it.placement.pinned }
+            closing.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+            closing.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+            tabs.removeAll(closing.toSet())
+            if (tabs.isEmpty()) newTab()
+            else if (tabs.none { it.id == activeTabId }) activeTabId = fallbackTabId.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id
+        }
+        fun closeBatch(plan: BrowserTabBatchPlan) {
+            if (privateOpen || !profileAvailable) return
+            val snapshot = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
+            val closingIds = BrowserTabBatchPolicy.resolve(plan, snapshot, activeTabId) ?: run {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "As guias mudaram. Abra o menu e tente novamente.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            closeTabsByIds(closingIds, plan.anchorId)
+        }
+        fun closeSelectedBatch(plan: BrowserTabBatchPolicy.MultiClosePlan) {
+            if (privateOpen || !profileAvailable || !overview || activeProfileId != plan.profileId) return
+            val current = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
+            val ids = BrowserTabBatchPolicy.resolveSelected(
+                plan, current, plan.selectedIds.toSet(), activeProfileId, plan.context, privateOpen,
+            ) ?: run {
+                Toast.makeText(this@DownloadBrowserActivity, "As guias mudaram. Selecione-as novamente.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            closeTabsByIds(ids, activeTabId)
+        }
+        fun reorderOverview(expected: List<String>, proposed: List<String>) {
+            if (!overview || privateOpen || !profileAvailable) return
+            val current = tabs.toList()
+            val currentIds = current.map { it.id }
+            if (expected != currentIds || proposed == currentIds ||
+                proposed.size != currentIds.size || proposed.toSet().size != proposed.size ||
+                proposed.toSet() != currentIds.toSet() || activeTabId !in currentIds ||
+                current.any { it.placement.pinned || it.placement.groupId != null }) return
+            val byId = current.associateBy { it.id }
+            // Avoid transient duplicate or missing IDs in snapshotFlow and the lazy grid.
+            // Reuse the original tab objects, including the active tab's state and identity.
+            Snapshot.withMutableSnapshot {
+                proposed.forEachIndexed { index, id ->
+                    val tab = byId.getValue(id)
+                    if (tabs[index] !== tab) tabs[index] = tab
+                }
+            }
+        }
         fun reopenLatest() {
-            recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop) }
+            recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop, it.desktopOverride) }
             canReopenTab = recentlyClosed.hasEntries
         }
         if (!profileAvailable && activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
@@ -436,6 +649,94 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onClose = { privateOpen = false },
             )
             return
+        }
+        offlineBatchResult?.let { result ->
+            AlertDialog(
+                onDismissRequest = { offlineBatchResult = null },
+                title = { Text("Páginas offline") },
+                text = { Text(result) },
+                confirmButton = { TextButton(onClick = { offlineBatchResult = null }) { Text("Fechar") } },
+            )
+        }
+        offlineBatch?.let { run ->
+            OfflineBatchScreen(
+                run,
+                isSessionCurrent = {
+                    !privateOpen && profileAvailable && activeProfileId == run.plan.profile &&
+                        profileRepository.selectedProfileOrNull()?.id == run.plan.profile &&
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                },
+                isTabCurrent = { entry ->
+                    OfflineBatchPolicy.stillOpen(run.plan, entry, activeProfileId, eligibleOfflineBatchTabs(entry.tabId))
+                },
+                bindProfile = { view ->
+                    runCatching {
+                        val cookieManager = if (run.plan.profile == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
+                        else {
+                            val name = requireNotNull(profileRepository.profile(run.plan.profile)?.webViewName)
+                            WebViewCompat.setProfile(view, name)
+                            val profile = WebViewCompat.getProfile(view)
+                            check(profile.name == name)
+                            profile.cookieManager
+                        }
+                        if (profileSessionPreferences.getBoolean(BrowserThirdPartyCookies.BLOCK_PREF, false)) {
+                            cookieManager.setAcceptThirdPartyCookies(view, false)
+                            check(!cookieManager.acceptThirdPartyCookies(view))
+                        }
+                        true
+                    }.getOrDefault(false)
+                },
+                onFinished = { result ->
+                    if (offlineBatch === run) {
+                        offlineBatch = null
+                        offlineBatchResult = result
+                    }
+                },
+            )
+            return
+        }
+        offlineBatchReview?.takeIf { overview }?.let { entries ->
+            OfflineBatchReview(entries, onDismiss = { offlineBatchReview = null }) { selected ->
+                val plan = OfflineBatchPolicy.confirm(activeProfileId, entries, selected)
+                offlineBatchReview = null
+                if (plan != null && !privateOpen && profileAvailable && !savingOfflinePage &&
+                    profileRepository.selectedProfileOrNull()?.id == plan.profile &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ) offlineBatch = OfflineBatchRun(plan)
+            }
+        }
+        if (overview && savedSessionsOpen) {
+            var sessions by remember(activeProfileId) {
+                mutableStateOf(BrowserSavedSessionCodec.decode(
+                    profileSessionPreferences.getString(BrowserSavedSessionPolicy.PREF, null)
+                ))
+            }
+            val pages = tabs.map { tab ->
+                BrowserSavedSessionPage(
+                    url = tab.url.takeIf { !tab.home && tab.id in committedNormalTabs }.orEmpty(),
+                    hasExternalHeaders = tab.headers.isNotEmpty() || hasObservedExportCredential(tab.url),
+                )
+            }
+            BrowserSavedSessionsDialog(sessions, pages, tabs.size,
+                onChange = { updated ->
+                    val encoded = BrowserSavedSessionCodec.encode(updated)
+                    if (privateOpen || !profileAvailable || encoded == null) false
+                    else {
+                        profileSessionPreferences.edit().putString(BrowserSavedSessionPolicy.PREF, encoded).apply()
+                        sessions = updated
+                        true
+                    }
+                },
+                onRestore = { session ->
+                    val plan = BrowserSavedSessionPolicy.previewRestore(session, tabs.size)
+                    if (privateOpen || !profileAvailable || session !in sessions || !plan.canRestore) false
+                    else {
+                        tabs.addAll(plan.addressesToAppend.map { createNormalTab(it) })
+                        true
+                    }
+                },
+                onDismiss = { savedSessionsOpen = false },
+            )
         }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
             onSelect={activeTabId=it.id;overview=false},
@@ -464,6 +765,28 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (index >= 0) tabGroups[index] = group
                 else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
             },
+            onCloseBatch = ::closeBatch,
+            profileScope = activeProfileId,
+            onCloseSelected = ::closeSelectedBatch,
+            onReorder = ::reorderOverview,
+            treeEnabled = tabTreeEnabled,
+            onToggleTree = { tabTreeEnabled = !tabTreeEnabled },
+            overviewLayout = BrowserTabOverviewLayoutPolicy.forSession(tabOverviewLayout, privateOpen),
+            onOverviewLayoutChange = { layout ->
+                val key = BrowserTabOverviewLayoutPolicy.preferenceKey(activeProfileId, privateOpen)
+                if (key != null && profileAvailable) {
+                    tabOverviewLayout = layout
+                    profileSessionPreferences.edit()
+                        .putString(key, BrowserTabOverviewLayoutPolicy.encode(layout))
+                        .apply()
+                }
+            },
+            onSavedSessions = { savedSessionsOpen = true },
+            onSaveOfflineBatch = {
+                if (!privateOpen && profileAvailable && !savingOfflinePage) {
+                    offlineBatchReview = eligibleOfflineBatchTabs()
+                }
+            },
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
                 tabGroups.removeAll { it.id == group.id }
@@ -472,10 +795,83 @@ class DownloadBrowserActivity: ComponentActivity() {
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
             key(tab.id, tab.permissionRevision) {
                 Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
-                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest)
+                    onOpenLinkTab = { newTab(it) },
+                    onOpenChildTab = { url ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id) newTab(url, openerId = tab.id)
+                    },
+                    onDuplicateTab = { url, desktop, override ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id) {
+                            newTab(url, desktop, override, openerId = tab.id)
+                        }
+                    }, onReopenTab = ::reopenLatest,
+                    captureTabPreview = tabOverviewLayout == BrowserTabOverviewLayout.GRID,
+                    onSwitchAdjacentTab = { target ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id &&
+                            tabs.any { it.id == target }) activeTabId = target
+                    },
+                    onOpenOffline = { pageId ->
+                        if (profileAvailable && !privateOpen) {
+                            offlineLibrary.launch(OfflinePageRefreshContract.Open(activeProfileId, pageId))
+                        }
+                    })
             }
         }
     }
+    private fun eligibleOfflineBatchTabs(tabId: String? = null): List<OfflineBatchPolicy.Entry> =
+        OfflineBatchPolicy.eligible(tabs.filter { tabId == null || it.id == tabId }.map { tab ->
+            OfflineBatchPolicy.Tab(
+                tab.id, tab.title, tab.url,
+                committed = !tab.home && tab.id in committedNormalTabs && tab.id in offlineBatchReadyTabs,
+                sensitive = tab.headers.isNotEmpty() || tab.id in offlineBatchCredentialTabs ||
+                    hasObservedExportCredential(tab.url),
+            )
+        }, normalProfile = !privateOpen && profileAvailable)
+
+    private fun hasObservedExportCredential(url: String): Boolean =
+        mediaRequests[mediaRequestKey(url)]?.second?.keys.orEmpty().any { name ->
+            name.equals("Authorization", true) || name.equals("Cookie", true) ||
+                name.contains("token", true) || name.equals("X-API-Key", true)
+        }
+
+    private data class DetectedExportSelection(
+        val request: BrowserReaderRequest,
+        val profile: String,
+        val candidates: List<DetectedLinkExportCandidate>,
+    )
+
+    private data class PendingDetectedExport(
+        val selection: DetectedExportSelection,
+        val preview: DetectedLinkExportPreview,
+        val format: DetectedExportFormat,
+    )
+
+    private data class BrowserMediaPackageRequest(
+        val review: BrowserMediaPackagePolicy.Review,
+        val choices: Map<String, BrowserDownloadChoice>,
+        val profile: String,
+        val pageEpoch: Int,
+        val tabId: String,
+        val webView: WebView,
+        val filter: BrowserFileFilter,
+        val reviewId: String = java.util.UUID.randomUUID().toString(),
+    )
+
+    private data class BrowserMediaPackageInput(
+        val candidate: BrowserMediaPackagePolicy.Candidate,
+        val filename: String,
+        val evidence: String?,
+    )
+
+    private data class BrowserQrCaptureContext(val profileId: String, val tabId: String, val epoch: Int, val viewToken: Any)
+    private data class BrowserTabHistorySheetState(
+        val profileId: String, val tabId: String, val webView: WebView, val epoch: Int,
+        val currentIndex: Int, val currentUrl: String, val direction: BrowserTabHistoryDirection,
+        val entries: List<BrowserTabHistoryEntry>,
+    )
+
+    private class BrowserMediaPackageContextChanged : IllegalStateException()
+    private class BrowserMediaPackageItemUnavailable : IllegalStateException()
+
     private data class SiteDownloadRequest(
         val consent: BrowserSiteDownloadConsent,
         val source: BrowserMediaOption,
@@ -483,11 +879,26 @@ class DownloadBrowserActivity: ComponentActivity() {
     )
 
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
-        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
+        onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,
+        onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,
+        onSwitchAdjacentTab:(String)->Unit,onOpenOffline:(String?)->Unit,
+        captureTabPreview: Boolean) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
+        var editToolbar by remember(activeProfileId) { mutableStateOf(false) }
+        var toolbarLayout by remember(activeProfileId) {
+            mutableStateOf(BrowserToolbarCustomization.decode(runCatching {
+                profileSessionPreferences.getString(BrowserToolbarCustomization.STORAGE_KEY, null)
+            }.getOrNull()))
+        }
+        var toolbarSwipeEnabled by remember(activeProfileId) {
+            mutableStateOf(runCatching { profileSessionPreferences.getBoolean(BROWSER_TOOLBAR_SWIPE_PREF, false) }.getOrDefault(false))
+        }
+        var addressFocused by remember(tab.id) { mutableStateOf(false) }
+        var searchWorkspace by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var showRecentlyClosed by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         var showProfileDialog by remember { mutableStateOf(false) }
         var showCredentialVault by remember(activeProfileId, tab.id) { mutableStateOf(false) }
         LaunchedEffect(profileSettingsRequested) {
@@ -506,7 +917,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         var linkActions by remember { mutableStateOf<String?>(null) }
         val mobileUA = remember { BrowserNavigationUxPolicy.mobileUserAgent(WebSettings.getDefaultUserAgent(this)) }
         val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
+        var siteDisplaySelection by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var privacyNotice by remember { mutableStateOf(false) }
+        var showWebViewDiagnostics by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
         val privateSupported = remember { supportsPrivateBrowser() }
         var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
@@ -566,7 +979,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
+        var showSiteAdExceptions by remember(activeProfileId) { mutableStateOf(false) }
         var showAppearance by remember {mutableStateOf(false)}
+        var showAddressBarPlacement by remember(activeProfileId) { mutableStateOf(false) }
         var showPageFind by remember { mutableStateOf(false) }
         var findQuery by remember { mutableStateOf("") }
         var findActive by remember { mutableIntStateOf(0) }
@@ -582,6 +997,17 @@ class DownloadBrowserActivity: ComponentActivity() {
         var protectionReady by remember {mutableStateOf(false)}
         var protectionError by remember {mutableStateOf("")}
         var rememberedMode by remember {mutableStateOf(BrowserAdBlock.mode)}
+        val siteAdExceptionPreferences = remember(activeProfileId) {
+            val name = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) BROWSER_NAVIGATION_PREFS
+                else "reivex.browser_profile_session.$activeProfileId"
+            applicationContext.getSharedPreferences(name, MODE_PRIVATE)
+        }
+        var siteAdExceptions by remember(activeProfileId) {
+            mutableStateOf(BrowserSiteAdExceptionPolicy.canonicalize(
+                siteAdExceptionPreferences.getStringSet(BrowserSiteAdExceptionPolicy.PREF, emptySet()).orEmpty(),
+            ))
+        }
+        SideEffect { BrowserAdBlock.updateSiteExceptions(activeProfileId, siteAdExceptions) }
         var address by remember { mutableStateOf(if(tab.home)"" else tab.url) }
         var homeSearch by remember(tab.id) { mutableStateOf("") }
         val startPageStore = remember(activeProfileId) { BrowserStartPageStore(applicationContext, activeProfileId) }
@@ -596,8 +1022,125 @@ class DownloadBrowserActivity: ComponentActivity() {
         var pageLoading by remember { mutableStateOf(false) }
         var mainFrameFailed by remember { mutableStateOf(false) }
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
+        var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var splitRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserSplitRequest?>(null) }
+        var splitAddressPrompt by remember(tab.id, activeProfileId) {
+            mutableStateOf<Pair<BrowserSplitSession, Int>?>(null)
+        }
+        fun closeSplit() {
+            splitAddressPrompt = null
+            splitRequest = null
+        }
+        val browserVaultFill = remember(tab.id, activeProfileId) { BrowserVaultFillController(applicationContext) }
+        var vaultPending by remember(tab.id, activeProfileId) { mutableStateOf<BrowserVaultFillController.Pending?>(null) }
+        var vaultJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
+        fun cancelVaultFill() {
+            vaultPending?.request?.cancel()
+            vaultPending = null
+            vaultJob?.cancel()
+        }
+        var pageCaptureJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
+        var pageCaptureRun by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageCapture?>(null) }
+        fun stopPageCapture() {
+            pageCaptureRun?.restore()
+            pageCaptureJob?.cancel()
+        }
+        var historySheet by remember(tab.id, activeProfileId) { mutableStateOf<BrowserTabHistorySheetState?>(null) }
+        var connectionSheet by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf<BrowserConnectionSheet?>(null) }
+        val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
+        val activeBlockToken = remember(tab.id, activeProfileId) {
+            java.util.concurrent.atomic.AtomicReference<BrowserBlockedLoadToken?>(null)
+        }
+        var blockedRequestSnapshot by remember(tab.id, activeProfileId) { mutableStateOf<Int?>(null) }
+        var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
+        var pinSiteRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderRequest?>(null) }
+        var pinSiteInFlight by remember(tab.id) { mutableStateOf(false) }
+        var showAutoScroll by remember(tab.id) { mutableStateOf(false) }
+        var autoScrollSpeed by remember(tab.id) { mutableIntStateOf(60) }
+        var autoScrollPending by remember(tab.id) { mutableStateOf<Int?>(null) }
+        var autoScrollRunning by remember(tab.id) { mutableStateOf(false) }
+        val autoScroll = remember(tab.id) { BrowserAutoScroll() }
+        fun stopAutoScroll(reason: BrowserAutoScroll.StopReason) {
+            autoScroll.stop(reason)
+            autoScrollPending = null
+            autoScrollRunning = false
+        }
+        var selectedTextPreview by remember(tab.id, activeProfileId) {
+            mutableStateOf<Pair<BrowserSelectedTextSearch.RequestStamp, String>?>(null)
+        }
+        var selectedTextCaptureActive by remember(tab.id) { mutableStateOf(false) }
+        val pinSiteSupported = remember { BrowserHomeScreenShortcut.supported(this@DownloadBrowserActivity) }
+        val pinExecutor = remember { Dispatchers.IO.asExecutor() }
         val scope = rememberCoroutineScope()
+        var detectedExportSelection by remember(tab.id, activeProfileId) { mutableStateOf<DetectedExportSelection?>(null) }
+        var pendingDetectedExport by remember(tab.id, activeProfileId) { mutableStateOf<PendingDetectedExport?>(null) }
+        fun completeDetectedExport(uri: Uri?, format: DetectedExportFormat) {
+            val pending = pendingDetectedExport
+            pendingDetectedExport = null
+            if (uri?.scheme != "content" || pending == null || pending.format != format ||
+                pending.selection.profile != activeProfileId || privateOpen || !profileAvailable ||
+                pending.selection.request.tabId != activeTabId ||
+                pending.selection.request.pageEpoch != mainFrameEpoch ||
+                pending.selection.request.pageUrl != currentBrowserWebView?.url) return
+            if (pending.preview.items.any { hasObservedExportCredential(it.url) }) {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "A página informou novos links restritos. Revise a seleção de novo.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            scope.launch {
+                val message = try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = when (format) {
+                            DetectedExportFormat.TXT -> DetectedLinkExport.txtUtf8(pending.preview)
+                            DetectedExportFormat.CSV -> DetectedLinkExport.csvUtf8(pending.preview)
+                        }
+                        val output = contentResolver.openOutputStream(uri) ?: throw java.io.IOException("Sem acesso ao destino")
+                        output.use { it.write(bytes) }
+                    }
+                    "Links salvos em ${format.name}."
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    "Não foi possível salvar os links neste destino."
+                }
+                Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+        val detectedTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DetectedExportFormat.TXT.mimeType)) {
+            completeDetectedExport(it, DetectedExportFormat.TXT)
+        }
+        val detectedCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DetectedExportFormat.CSV.mimeType)) {
+            completeDetectedExport(it, DetectedExportFormat.CSV)
+        }
+        var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
+        var exportingReaderEpub by remember(tab.id, activeProfileId) { mutableStateOf(false) }
+        val epubDestination = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument(BrowserEpubWriter.MIME_TYPE),
+        ) { uri ->
+            val article = pendingEpubArticle
+            pendingEpubArticle = null
+            if (uri != null && article != null && !privateOpen && profileAvailable && activeTabId == tab.id) {
+                exportingReaderEpub = true
+                scope.launch {
+                    val notice = try {
+                        withContext(Dispatchers.IO) {
+                            val output = contentResolver.openOutputStream(uri)
+                                ?: throw java.io.IOException("Sem acesso ao destino")
+                            BrowserEpubWriter.write(article, output)
+                        }
+                        "Artigo exportado em EPUB."
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        "Não foi possível exportar. Escolha outro destino e tente de novo."
+                    } finally {
+                        exportingReaderEpub = false
+                    }
+                    Toast.makeText(this@DownloadBrowserActivity, notice, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         val httpsPrefs = remember(activeProfileId) { BrowserHttpsFirstPrefs(profileSessionPreferences) }
         var httpsFirstEnabled by remember(activeProfileId) { mutableStateOf(httpsPrefs.enabled) }
         var showHttpsSettings by remember(tab.id, activeProfileId) { mutableStateOf(false) }
@@ -637,6 +1180,9 @@ class DownloadBrowserActivity: ComponentActivity() {
             translationController.retryAvailability()
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+            stopPageCapture()
+            cancelVaultFill()
+            stopAutoScroll(BrowserAutoScroll.StopReason.LIFECYCLE_PAUSED)
             pendingHttp = null
             httpsConfirmation.clear()
         }
@@ -647,6 +1193,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
+            stopPageCapture()
+            cancelVaultFill()
+            stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
+            historySheet = null
+            connectionSheet = null
             pendingHttp = null
             if (!approvedHttp) httpsConfirmation.clear()
             translationController.beforeNavigate()
@@ -654,8 +1205,75 @@ class DownloadBrowserActivity: ComponentActivity() {
             action()
         }
         fun httpsScope(view: WebView) = BrowserHttpsFirstConfirmation.Scope(view, tab.id, activeProfileId, mainFrameEpoch)
-        fun loadNormalPage(view: WebView, url: String) {
-            view.loadUrl(BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen))
+        fun applySiteDisplayPreference(view: WebView, url: String) {
+            if (privateOpen) return
+            val mode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, url)
+            val desktop = BrowserSitePreferences.resolve(mode, defaultDesktop, tab.desktopModeOverride)
+            tab.desktopMode = desktop
+            val agent = if (desktop) desktopUA ?: mobileUA else mobileUA
+            // Change the agent only as part of an explicit app navigation. Mutating it
+            // in a commit/redirect callback can make WebView restart an in-flight load.
+            if (view.settings.userAgentString != agent) {
+                if (pageLoading) view.stopLoading()
+                view.settings.userAgentString = agent
+            }
+            if (view.settings.loadWithOverviewMode != desktop) view.settings.loadWithOverviewMode = desktop
+        }
+        var blockThirdPartyCookies by remember(activeProfileId) {
+            mutableStateOf(profileSessionPreferences.getBoolean(BrowserThirdPartyCookies.BLOCK_PREF, false))
+        }
+        val siteControlPolicy = remember(tab.id, activeProfileId) { BrowserSiteControlPolicy() }
+        fun siteControls() = BrowserSiteControlPreferences(siteJavaScriptOrigins, siteImagePreferences, siteThirdPartyCookieOrigins)
+        fun siteCookieManager(view: WebView): CookieManager =
+            if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
+            else WebViewCompat.getProfile(view).cookieManager
+        fun applySiteRestrictions(view: WebView, url: String) {
+            siteControlPolicy.forMainFrame(url, profileAvailable && !privateOpen,
+                siteControls(), blockThirdPartyCookies)?.restrict(view, siteCookieManager(view))
+        }
+        fun reloadNormalPage(view: WebView) {
+            val url = view.url.orEmpty()
+            applySiteRestrictions(view, url)
+            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+                browserVaultFill.prepareExplicitLoad(view, url)
+            else browserVaultFill.close()
+            view.reload()
+        }
+        fun applySiteTextScale(view: WebView, url: String) {
+            if (privateOpen || !profileAvailable || currentBrowserWebView !== view) return
+            val scale = BrowserSitePreferences.textScaleForOrigin(siteTextScalePreferences, url, pageTextScale)
+            if (view.settings.textZoom != scale) view.settings.textZoom = scale
+        }
+        fun saveSiteTextScale(origin: String, scale: Int?): Boolean {
+            if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+            val updated = BrowserSitePreferences.setTextScale(siteTextScalePreferences, origin, scale)
+            if (BrowserSitePreferences.explicitTextScale(updated, origin) != scale) return false
+            if (updated == siteTextScalePreferences) return true
+            siteTextScalePreferences = updated
+            profileSessionPreferences.edit().putStringSet(BrowserSitePreferences.TEXT_SCALE_PREF, updated).apply()
+            return true
+        }
+        fun saveSiteControls(origin: String, rules: BrowserSiteControlRules): Boolean {
+            if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+            val updated = siteControls().set(origin, rules) ?: return false
+            profileSessionPreferences.edit()
+                .putStringSet(BrowserSitePreferences.IMAGE_PREF, updated.imageOrigins)
+                .putStringSet(BrowserSitePreferences.JAVASCRIPT_BLOCK_PREF, updated.javaScriptOrigins)
+                .putStringSet(BrowserSitePreferences.THIRD_PARTY_COOKIE_BLOCK_PREF, updated.thirdPartyCookieOrigins)
+                .apply()
+            siteImagePreferences = updated.imageOrigins
+            siteJavaScriptOrigins = updated.javaScriptOrigins
+            siteThirdPartyCookieOrigins = updated.thirdPartyCookieOrigins
+            return true
+        }
+        fun loadNormalPage(view: WebView, url: String, headers: Map<String, String> = emptyMap()) {
+            val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
+            applySiteDisplayPreference(view, target)
+            applySiteRestrictions(view, target)
+            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+                browserVaultFill.prepareExplicitLoad(view, target)
+            else browserVaultFill.close()
+            if (headers.isEmpty()) view.loadUrl(target) else view.loadUrl(target, headers)
         }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
@@ -682,6 +1300,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
+        var mediaPackageRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserMediaPackageRequest?>(null) }
+        var mediaPackageMessage by remember { mutableStateOf<String?>(null) }
         val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)
         var disabledDetectionOrigins by remember(activeProfileId) {
             mutableStateOf(BrowserDetectionRules.clean(profileSessionPreferences
@@ -701,6 +1321,17 @@ class DownloadBrowserActivity: ComponentActivity() {
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
         val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
+        var pageFocus by remember(activeTabId, activeProfileId) { mutableStateOf(false) }
+        var pageFocusEpoch by remember(activeTabId, activeProfileId) { mutableIntStateOf(mainFrameEpoch) }
+        LaunchedEffect(privateOpen, mainFrameEpoch, error, mainFrameFailed, fullscreen.active) {
+            if (BrowserPageFocusPolicy.shouldExit(
+                    privateMode = privateOpen,
+                    profileChanged = false,
+                    navigationStarted = pageFocus && pageFocusEpoch != mainFrameEpoch,
+                    pageFailed = error.isNotBlank() || mainFrameFailed,
+                    videoFullscreen = fullscreen.active,
+                )) pageFocus = false
+        }
         var discoveryRequested by remember {mutableStateOf(false)}
         var discoveryGeneration by remember {mutableIntStateOf(0)}
         var discoveringHls by remember {mutableIntStateOf(0)}
@@ -798,8 +1429,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        val darkeningApplied = remember(tab.id) { java.util.concurrent.atomic.AtomicReference<BrowserPageDarkening.Mode?>(null) }
+        val adFilterProfileId = activeProfileId
+        val adFilterMainPage = remember(tab.id, activeProfileId) {
+            java.util.concurrent.atomic.AtomicReference(tab.url)
+        }
         val browser=remember {
-            WebView(this).apply {
+            SelectionSearchWebView(this).apply {
+                BrowserPageDarkening.apply(this, pageDarkening)
+                darkeningApplied.set(pageDarkening)
                 if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
                     val profileName = requireNotNull(profileRepository.profile(activeProfileId)?.webViewName)
                     WebViewCompat.setProfile(this, profileName)
@@ -854,7 +1492,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun shouldInterceptRequest(
                                 request:WebResourceRequest,
                             ):WebResourceResponse? {
-                                rememberMediaRequest(request)
+                                if (!splitUsedServiceWorkers.get()) rememberMediaRequest(request)
                                 return null
                             }
                         },
@@ -898,11 +1536,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                 val profileCookies = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
                     CookieManager.getInstance() else WebViewCompat.getProfile(this).cookieManager
                 profileCookies.setAcceptCookie(true)
-                profileCookies.setAcceptThirdPartyCookies(this,true)
+                profileCookies.setAcceptThirdPartyCookies(this, BrowserThirdPartyCookies.pageAcceptance(blockThirdPartyCookies))
                 webViewClient=object: WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
-                        if(!request.isForMainFrame && BrowserAdBlock.blocked(request,tab.url))
-                            return WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf()))
+                        val load = activeBlockToken.get()
+                        if (!request.isForMainFrame && BrowserAdBlock.blocked(
+                                request, adFilterMainPage.get(), profileId = adFilterProfileId,
+                            )) {
+                            blockCounter.record(load, blocked = true)
+                            return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
+                        }
                         rememberMediaRequest(request)
                         return null
                     }
@@ -928,7 +1571,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     url, request.method, true, request.isRedirect, true, false,
                                 )) {
                                     is BrowserHttpsFirstPolicy.Decision.UpgradeToHttps -> {
-                                        navigate { view.loadUrl(decision.url) }
+                                        navigate { loadNormalPage(view, decision.url) }
                                         return true
                                     }
                                     is BrowserHttpsFirstPolicy.Decision.ConfirmHttpRedirect -> {
@@ -940,11 +1583,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }
                         if (request.isForMainFrame) committedNormalTabs.remove(tab.id)
+                        siteControlPolicy.forWebViewRequest(request.url.toString(), request.isForMainFrame,
+                            request.method, profileAvailable && !privateOpen, siteControls(), blockThirdPartyCookies)
+                            ?.restrict(view, profileCookies)
                         return false
                     }
+                    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                        if (isReload || pageQrRequest?.url != url) pageQrRequest = null
+                        if (isReload || url != tab.url) stopPageCapture()
+                    }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        historySheet = null
+                        connectionSheet = null
+                        applySiteRestrictions(view, url)
+                        if (!privateOpen && committedOrigin != BrowserPrivacyPolicy.secureOrigin(url) &&
+                            view.settings.textZoom != pageTextScale) view.settings.textZoom = pageTextScale
+                        adFilterMainPage.set(url)
+                        offlineBatchCredentialTabs.remove(tab.id)
+                        offlineBatchReadyTabs.remove(tab.id)
+                        pageQrRequest = null
+                        siteDisplaySelection = null
+                        blockedRequestSnapshot = null
+                        detectedExportSelection = null
+                        pendingDetectedExport = null
+                        val normalLoad = !privateOpen && profileAvailable && activeTabId == tab.id &&
+                            (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
+                        blockCounter.activate(tab.id.takeIf { normalLoad })
+                        activeBlockToken.set(blockCounter.beginLoad(tab.id.takeIf { normalLoad }))
                         trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
+                        stopPageCapture()
+                        cancelVaultFill()
                         pendingHttp = null
                         httpsConfirmation.onPageStarted(url, httpsScope(view), android.os.SystemClock.elapsedRealtime())
                         translationController.onMainFrameNavigation()
@@ -978,6 +1647,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         if (view.url == url) {
+                            applySiteRestrictions(view, url)
+                            if (!mainFrameFailed && !manuallyStopped) applySiteTextScale(view, url)
                             trackSmartRequests.set(detectionAllowed(url) && !tab.home)
                             committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
                             if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
@@ -998,6 +1669,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
                         if (request.isForMainFrame) {
+                            historySheet = null
+                            connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
@@ -1005,6 +1678,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (request.isForMainFrame) {
+                            historySheet = null
+                            connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                         }
@@ -1077,7 +1752,20 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                             val popupCookies = WebViewCompat.getProfile(popup).cookieManager
                             popupCookies.setAcceptCookie(true)
-                            popupCookies.setAcceptThirdPartyCookies(popup, true)
+                        }
+                        val namedProfile = activeProfileId != DEFAULT_BROWSER_PROFILE_ID
+                        val cookiePolicyApplied = runCatching {
+                            BrowserThirdPartyCookies.popupAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
+                                val cookieManager = if (namedProfile) WebViewCompat.getProfile(popup).cookieManager
+                                    else CookieManager.getInstance()
+                                cookieManager.setAcceptThirdPartyCookies(popup,
+                                    accept && siteControlPolicy.acceptsThirdPartyCookies(blockThirdPartyCookies))
+                                check(cookieManager.acceptThirdPartyCookies(popup) == accept)
+                            }
+                        }.isSuccess
+                        if (!cookiePolicyApplied) {
+                            popup.destroy()
+                            return false
                         }
                         popupViews.add(popup)
                         fun closePopup() {
@@ -1109,7 +1797,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     allowed = sourceOrigin != null && sourceOrigin in popupSites &&
                                         BrowserPrivacyPolicy.secureOrigin(target) != null,
                                 )
-                                if (permitted) navigate { view.loadUrl(target,mapOf("Referer" to sourcePage)) }
+                                if (permitted) navigate {
+                                    applySiteDisplayPreference(view, target)
+                                    applySiteRestrictions(view, target)
+                                    view.loadUrl(target, mapOf("Referer" to sourcePage))
+                                }
                                 closePopup(); return true
                             }
                         }
@@ -1146,6 +1838,94 @@ class DownloadBrowserActivity: ComponentActivity() {
                 navigate { loadNormalPage(browser, destination) }
             }
         }
+        var qrCaptureContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
+        var pendingQrAddress by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var pendingQrContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
+        var qrReaderMessage by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var qrDecoding by remember(tab.id, activeProfileId) { mutableStateOf(false) }
+        fun qrRequestMatches(request: BrowserQrCaptureContext): Boolean =
+            !isFinishing && !isDestroyed && !privateOpen && profileAvailable &&
+                request.profileId == activeProfileId && request.tabId == activeTabId &&
+                request.epoch == mainFrameEpoch && request.viewToken === browser && currentBrowserWebView === browser
+        val qrPreviewLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+            val requested = qrCaptureContext
+            qrCaptureContext = null
+            if (bitmap == null) return@rememberLauncherForActivityResult
+            if (requested == null || !qrRequestMatches(requested)) {
+                bitmap.recycle()
+                return@rememberLauncherForActivityResult
+            }
+            qrDecoding = true
+            scope.launch {
+                val text = try {
+                    withContext(Dispatchers.Default) { BrowserQrReaderPolicy.decodeQr(bitmap) }
+                } finally {
+                    qrDecoding = false
+                }
+                if (!qrRequestMatches(requested)) return@launch
+                val address = BrowserQrReaderPolicy.webAddress(text)
+                if (address == null) qrReaderMessage = "Não foi possível reconhecer um endereço web compatível neste QR code."
+                else {
+                    pendingQrContext = requested
+                    pendingQrAddress = address
+                }
+            }.invokeOnCompletion {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+        fun startQrReader() {
+            val requested = BrowserQrCaptureContext(activeProfileId, tab.id, mainFrameEpoch, browser)
+            if (!qrRequestMatches(requested) || qrCaptureContext != null || qrDecoding) return
+            qrReaderMessage = null
+            pendingQrAddress = null
+            pendingQrContext = null
+            qrCaptureContext = requested
+            try {
+                qrPreviewLauncher.launch(null)
+            } catch (_: Exception) {
+                qrCaptureContext = null
+                qrReaderMessage = "Não foi possível abrir a câmera para ler o QR code."
+            }
+        }
+        LaunchedEffect(tab.id, activeProfileId, mainFrameEpoch, browser) {
+            if (pendingQrContext?.let(::qrRequestMatches) != true) {
+                pendingQrAddress = null
+                pendingQrContext = null
+            }
+        }
+        pendingQrAddress?.takeIf { pendingQrContext?.let(::qrRequestMatches) == true }?.let { address ->
+            AlertDialog(
+                onDismissRequest = { pendingQrAddress = null; pendingQrContext = null },
+                title = { Text("Abrir endereço do QR code?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(BrowserQrReaderPolicy.origin(address).orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                        Text(address, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (BrowserQrReaderPolicy.origin(address)?.startsWith("http://") == true) {
+                            Text("O código aponta para um endereço HTTP, sem criptografia.")
+                        }
+                        Text("O endereço só será aberto depois da sua confirmação.")
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    pendingQrAddress = null
+                    val pending = pendingQrContext
+                    pendingQrContext = null
+                    if (pending != null && qrRequestMatches(pending)) onOpenLinkTab(address)
+                }) { Text("Abrir") } },
+                dismissButton = { TextButton(onClick = { pendingQrAddress = null; pendingQrContext = null }) { Text("Cancelar") } },
+            )
+        }
+        qrReaderMessage?.let { message ->
+            AlertDialog(onDismissRequest = { qrReaderMessage = null }, title = { Text("Leitor de QR code") },
+                text = { Text(message) }, confirmButton = { TextButton(onClick = { qrReaderMessage = null }) { Text("Fechar") } })
+        }
+        LaunchedEffect(browser, pageDarkening) {
+            if (darkeningApplied.get() != pageDarkening && currentBrowserWebView === browser && !privateOpen) {
+                BrowserPageDarkening.apply(browser, pageDarkening)
+                darkeningApplied.set(pageDarkening)
+            }
+        }
         LaunchedEffect(tab.id) {
             // Preferences and filter preparation are independent: neither failure may
             // prevent a tab from loading. The WebView always stays usable.
@@ -1169,7 +1949,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
             } finally {
                 protectionReady=true
-                if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
+                if (tab.saved.isEmpty || runCatching {
+                        applySiteDisplayPreference(browser, tab.url)
+                        applySiteRestrictions(browser, tab.url)
+                        browser.restoreState(tab.saved)
+                    }.getOrNull() == null) {
                     if(tab.url.isNotBlank()) {
                         val destination=validatedBrowserPage(tab.url)
                         if(destination!=null) {tab.home=false;navigate { loadNormalPage(browser, destination) }}
@@ -1189,8 +1973,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browser.findAllAsync(query)
             }
         }
-        LaunchedEffect(browser,pageTextScale) {
-            if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
+        LaunchedEffect(browser, pageTextScale, pageLoading, committedOrigin) {
+            if (privateOpen) {
+                if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
+            } else if (!pageLoading && tab.id in committedNormalTabs &&
+                committedOrigin == BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())) {
+                applySiteTextScale(browser, browser.url.orEmpty())
+            }
         }
         LaunchedEffect(showSettings) {
             if(!showSettings && rememberedMode!=BrowserAdBlock.mode) {
@@ -1207,11 +1996,23 @@ class DownloadBrowserActivity: ComponentActivity() {
                     android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
                 } finally {
                     protectionReady=true
-                    if(!tab.home && browser.url!=null) navigate { browser.reload() }
+                    if(!tab.home && browser.url!=null) navigate {
+                        applySiteDisplayPreference(browser, browser.url.orEmpty())
+                        reloadNormalPage(browser)
+                    }
                 }
             }
         }
         DisposableEffect(browser) {onDispose {
+            val originalScroll = pageCaptureRun?.originalScrollForTab(tab.url)
+            stopPageCapture()
+            cancelVaultFill()
+            browserVaultFill.close()
+            browser.requestSelectedTextSearch = null
+            browser.onUserTouchStart = null
+            stopAutoScroll(BrowserAutoScroll.StopReason.DISPOSED)
+            activeBlockToken.set(null)
+            blockCounter.forgetTab(tab.id)
             cancelLocation()
             mediaPermission?.request?.deny()
             mediaWaiting?.request?.deny()
@@ -1220,8 +2021,14 @@ class DownloadBrowserActivity: ComponentActivity() {
             fullscreen.hide()
             // A same-document URL change can be newer than the tracked page.
             if (browser.url?.let { it != tab.url } == true) committedNormalTabs.remove(tab.id)
+            if (!tab.home && !pageLoading && !mainFrameFailed && !manuallyStopped &&
+                browser.url == tab.url && tab.id in committedNormalTabs
+            ) offlineBatchReadyTabs.add(tab.id)
+            else offlineBatchReadyTabs.remove(tab.id)
+            if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
             tab.saved=Bundle();browser.saveState(tab.saved)
-            tab.scrollX=browser.scrollX;tab.scrollY=browser.scrollY
+            tab.scrollX = originalScroll?.first ?: browser.scrollX
+            tab.scrollY = originalScroll?.second ?: browser.scrollY
             popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
             browser.onPause();browser.stopLoading()
             (browser.parent as? android.view.ViewGroup)?.removeView(browser)
@@ -1282,8 +2089,10 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun captureTab() {
+            closeSplit()
+            if (pageCaptureJob?.isActive == true) stopPageCapture()
             translationController.beforeNavigate()
-            if(browser.width>0 && browser.height>0 && !tab.home)runCatching {
+            if(captureTabPreview && browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
                 val canvas=android.graphics.Canvas(bitmap)
                 canvas.scale(240f/browser.width,420f/browser.height)
@@ -1292,8 +2101,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         BackHandler {
             when {
+                pageCaptureJob?.isActive == true -> stopPageCapture()
                 fullscreen.active -> fullscreen.hide()
+                pageFocus -> pageFocus = false
                 showPageFind -> closePageFind()
+                showAddressBarPlacement -> showAddressBarPlacement = false
                 showAppearance -> showAppearance=false
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
@@ -1304,13 +2116,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
                 translationUi.visible -> translationController.close()
                 showMedia -> showMedia=false
-                browser.canGoBack() -> navigate { browser.goBack() }
+                splitRequest != null -> closeSplit()
+                browser.canGoBack() -> navigate {
+                    val history = browser.copyBackForwardList()
+                    history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
+                        applySiteDisplayPreference(browser, it)
+                    }
+                    browser.goBack()
+                }
                 else -> finish()
             }
         }
+        LaunchedEffect(tab.home, pageFocus, fullscreen.active, showSettings, showAppearance, browsingLibrary) {
+            if (tab.home || pageFocus || fullscreen.active || showSettings || showAppearance || browsingLibrary != null)
+                closeSplit()
+        }
         if (showAppearance) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences) { desktop, scale ->
+                BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences,
+                    onDarkeningChanged = { pageDarkening = it }) { desktop, scale ->
                     defaultDesktop = desktop
                     pageTextScale = scale
                 }
@@ -1360,6 +2184,55 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
             return
         }
+        var duplicatePlan by remember(tab.id, activeProfileId) {
+            mutableStateOf<BrowserTabDuplicationPolicy.Plan?>(null)
+        }
+        fun duplicateContext() = BrowserTabDuplicationPolicy.Context(
+            activeTabId, activeProfileId, mainFrameEpoch, tabs.map(BrowserTab::id),
+            privateMode = privateOpen, profileAvailable = profileAvailable,
+        )
+        fun prepareDuplicate(): BrowserTabDuplicationPolicy.Plan? {
+            val blankHome = tab.home && tab.url.isEmpty()
+            if (!blankHome && (tab.home || pageLoading || mainFrameFailed ||
+                    tab.id !in committedNormalTabs || currentBrowserWebView !== browser ||
+                    browser.url != tab.url)) return null
+            return BrowserTabDuplicationPolicy.prepare(
+                BrowserTabDuplicationPolicy.Source(
+                    tab.id, activeProfileId, mainFrameEpoch, tab.url, blankHome, tab.headers.isNotEmpty(),
+                    tab.desktopMode, tab.desktopModeOverride,
+                ),
+                duplicateContext(),
+                explicitUserChoice = true,
+            )
+        }
+        fun duplicateUnavailable() {
+            Toast.makeText(this@DownloadBrowserActivity,
+                "Não foi possível duplicar esta guia. Confira o endereço e o limite de guias.",
+                Toast.LENGTH_SHORT).show()
+        }
+        duplicatePlan?.let { plan ->
+            AlertDialog(
+                onDismissRequest = { duplicatePlan = null },
+                title = { Text("Duplicar guia?") },
+                text = { Text("O endereço será aberto em uma nova guia do mesmo perfil, sem copiar o histórico da guia, os formulários ou os cabeçalhos originais.") },
+                confirmButton = { TextButton(onClick = {
+                    duplicatePlan = null
+                    val current = BrowserTabDuplicationPolicy.resolve(plan, duplicateContext(), explicitUserChoice = true)
+                    if (current == null || prepareDuplicate() != current) {
+                        duplicateUnavailable()
+                    } else {
+                        val target = when (val destination = current.destination) {
+                            BrowserTabDuplicationPolicy.Destination.BlankLocalHome -> ""
+                            is BrowserTabDuplicationPolicy.Destination.SecurePage -> destination.address
+                        }
+                        captureTab()
+                        onDuplicateTab(target, current.desktop, current.desktopOverride)
+                    }
+                }, colors = browserActionColors) { Text("Duplicar") } },
+                dismissButton = { TextButton(onClick = { duplicatePlan = null }, colors = browserActionColors) { Text("Cancelar") } },
+            )
+        }
+        fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
         val activeLink = linkActions
         if (activeLink != null) AlertDialog(
             onDismissRequest = { linkActions = null },
@@ -1367,7 +2240,32 @@ class DownloadBrowserActivity: ComponentActivity() {
             text = {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }, colors = browserActionColors) { Text("Abrir em nova guia") }
+                    TextButton(onClick = child@{
+                        if (activeLink != linkActions || !profileAvailable || privateOpen ||
+                            activeTabId != tab.id || currentBrowserWebView !== browser) return@child
+                        linkActions = null
+                        captureTab()
+                        onOpenChildTab(activeLink)
+                    }, colors = browserActionColors) { Text("Abrir em nova guia") }
+                    val deferred = BrowserTabOpenPolicy.backgroundLink(
+                        activeLink, linkContext(), privateMode = privateOpen, userGesture = true,
+                    )
+                    TextButton(
+                        enabled = deferred != null && profileAvailable && currentBrowserWebView === browser,
+                        onClick = background@{
+                            if (activeLink != linkActions || deferred == null || !profileAvailable ||
+                                activeTabId != tab.id || currentBrowserWebView !== browser) return@background
+                            val address = BrowserTabOpenPolicy.resolve(
+                                deferred, linkContext(), privateMode = privateOpen, userGesture = true,
+                            ) ?: return@background
+                            linkActions = null
+                            // The browser creates a WebView only for activeTabId; don't change it.
+                            tabs.add(createNormalTab(address, openerId = tab.id))
+                            Toast.makeText(this@DownloadBrowserActivity, "Link aberto em segundo plano.", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = browserActionColors,
+                    ) { Text("Abrir em segundo plano") }
+
                     if (browserDownloadsEnabled) TextButton(onClick = {
                         linkActions = null
                         offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
@@ -1388,6 +2286,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 chooseHome = false
             }
         }
+        if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
         if (privacyNotice) AlertDialog(
             onDismissRequest = { privacyNotice = false },
             title = { Text("Sessão privada indisponível") },
@@ -1481,7 +2380,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     if (activeTabId == tab.id && currentBrowserWebView === browser &&
                         browser.isShown && httpsFirstEnabled && profileAvailable && !privateOpen) {
                         val authorized = httpsConfirmation.approve(pending, httpsScope(browser), android.os.SystemClock.elapsedRealtime())
-                        if (authorized != null) navigate(approvedHttp = true) { browser.loadUrl(authorized) }
+                        if (authorized != null) navigate(approvedHttp = true) {
+                            applySiteDisplayPreference(browser, authorized)
+                            applySiteRestrictions(browser, authorized)
+                            browser.loadUrl(authorized)
+                        }
                         else cancel()
                     } else cancel()
                 }, colors = browserActionColors) { Text("Continuar em HTTP") } },
@@ -1552,6 +2455,144 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }, colors = browserActionColors) { Text(if (enabled) "Desativar neste site" else "Ativar neste site") } },
                     dismissButton = { TextButton(onClick = { showDetectionRules = false }, colors = browserActionColors) { Text("Cancelar") } },
                 )
+            }
+        }
+        fun eligibleSiteAdOrigin(): String? {
+            if (tab.home || privateOpen || !profileAvailable || pageLoading || mainFrameFailed ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || tab.id !in committedNormalTabs) return null
+            return BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())
+        }
+        if (showSiteAdExceptions && !privateOpen && profileAvailable) {
+            val exceptionProfile = activeProfileId
+            BrowserSiteAdExceptionSettings(
+                currentOrigin = eligibleSiteAdOrigin(),
+                exceptions = siteAdExceptions,
+                onChange = change@{ origin, enabled ->
+                    if (privateOpen || !profileAvailable || activeProfileId != exceptionProfile ||
+                        BrowserPrivacyPolicy.secureOrigin(origin) != origin) return@change
+                    if (enabled && eligibleSiteAdOrigin() != origin) return@change
+                    val next = BrowserSiteAdExceptionPolicy.change(siteAdExceptions, origin, enabled)
+                    if (enabled && origin !in next) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Limite de exceções deste perfil atingido.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        siteAdExceptions = next
+                        siteAdExceptionPreferences.edit()
+                            .putStringSet(BrowserSiteAdExceptionPolicy.PREF, HashSet(next))
+                            .apply()
+                        BrowserAdBlock.updateSiteExceptions(exceptionProfile, next)
+                    }
+                },
+                onClose = { showSiteAdExceptions = false },
+            )
+        }
+        val currentSiteOrigin = siteDisplaySelection?.takeIf { selected ->
+            !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
+                activeTabId == tab.id && currentBrowserWebView === browser && tab.id in committedNormalTabs &&
+                BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) == selected
+        }
+        if (currentSiteOrigin != null) {
+            BrowserSiteDisplaySettings(
+                origin = currentSiteOrigin,
+                selectedMode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, currentSiteOrigin),
+                tabOverride = tab.desktopModeOverride,
+                desktopAvailable = desktopUA != null,
+                imagesDisabled = siteControls().forOrigin(currentSiteOrigin).blockImages,
+                javaScriptBlocked = siteControls().forOrigin(currentSiteOrigin).blockJavaScript,
+                thirdPartyCookiesBlocked = siteControls().forOrigin(currentSiteOrigin).blockThirdPartyCookies,
+                profileBlocksThirdPartyCookies = blockThirdPartyCookies,
+                onControlsChange = change@{ rules ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || !profileAvailable ||
+                        profileRepository.selectedProfileOrNull()?.id != activeProfileId ||
+                        pageLoading || mainFrameFailed || currentBrowserWebView !== browser ||
+                        activeTabId != tab.id || tab.id !in committedNormalTabs ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (!saveSiteControls(currentSiteOrigin, rules))
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Não foi possível salvar os controles deste site.", Toast.LENGTH_SHORT).show()
+                },
+                onOpenInNewTab = open@{
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || !profileAvailable ||
+                        pageLoading || currentBrowserWebView !== browser || activeTabId != tab.id ||
+                        tab.id !in committedNormalTabs) return@open
+                    val current = browser.url.orEmpty()
+                    if (BrowserPrivacyPolicy.secureOrigin(current) == currentSiteOrigin &&
+                        current == tab.url && tab.headers.isEmpty() && !hasObservedExportCredential(current)) {
+                        siteDisplaySelection = null
+                        onOpenLinkTab(current)
+                    } else Toast.makeText(this@DownloadBrowserActivity,
+                        "Abra este endereço manualmente em uma nova guia para aplicar o padrão.",
+                        Toast.LENGTH_SHORT).show()
+                },
+                selectedTextScale = BrowserSitePreferences.explicitTextScale(siteTextScalePreferences, currentSiteOrigin),
+                onTextScaleChange = change@{ scale ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (!saveSiteTextScale(currentSiteOrigin, scale)) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Não foi possível salvar o tamanho do texto deste site.", Toast.LENGTH_SHORT).show()
+                    } else applySiteTextScale(browser, currentSiteOrigin)
+                },
+                onModeChange = change@{ mode ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (mode != BrowserSiteDisplayMode.DESKTOP || desktopUA != null) {
+                        if (!saveSiteDisplayMode(currentSiteOrigin, mode)) {
+                            Toast.makeText(this@DownloadBrowserActivity,
+                                "Não foi possível salvar a preferência deste site.", Toast.LENGTH_SHORT).show()
+                        } else if (tab.desktopModeOverride == null) {
+                            browser.url?.takeIf { BrowserPrivacyPolicy.secureOrigin(it) == currentSiteOrigin }?.let { currentUrl ->
+                                navigate { loadNormalPage(browser, currentUrl) }
+                            }
+                        }
+                    }
+                },
+                onImagesDisabledChange = change@{ disabled ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (!saveSiteControls(currentSiteOrigin, siteControls().forOrigin(currentSiteOrigin).copy(blockImages = disabled))) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Não foi possível salvar a preferência de imagens deste site.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRefresh = refresh@{
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@refresh
+                    siteDisplaySelection = null
+                    navigate {
+                        applySiteRestrictions(browser, currentSiteOrigin)
+                        reloadNormalPage(browser)
+                    }
+                },
+                onClearTabOverride = clear@{
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@clear
+                    tab.desktopModeOverride = null
+                    browser.url?.takeIf { BrowserPrivacyPolicy.secureOrigin(it) == currentSiteOrigin }?.let { currentUrl ->
+                        navigate { loadNormalPage(browser, currentUrl) }
+                    }
+                },
+                onClose = { siteDisplaySelection = null },
+            )
+        }
+        val currentConnectionSheet = connectionSheet?.takeIf { sheet ->
+            BrowserConnectionDetailsPolicy.canInspect(BrowserConnectionState(
+                normalProfile = !privateOpen && profileAvailable && activeProfileId.isNotBlank(),
+                visibleWebView = sheet.viewToken === browser && currentBrowserWebView === browser && browser.isShown && activeTabId == tab.id,
+                mainDocumentCommitted = !tab.home && !pageLoading && tab.id in committedNormalTabs,
+                failed = mainFrameFailed || error.isNotBlank(),
+                sameUrl = browser.url.orEmpty() == sheet.url && tab.url == sheet.url,
+                sameEpoch = mainFrameEpoch == sheet.epoch,
+            ))
+        }
+        currentConnectionSheet?.let { sheet ->
+            BrowserConnectionDetailsDialog(sheet.details) {
+                if (connectionSheet == sheet) connectionSheet = null
             }
         }
         if (popupSettings) {
@@ -1670,6 +2711,376 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
 
+        fun offlineCaptureReady(): Boolean =
+            !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
+                currentBrowserWebView === browser && tab.id in committedNormalTabs
+
+        fun launchVaultWork(block:suspend () -> Unit) {
+            if (vaultJob != null) return
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                try { block() } finally { vaultJob = null }
+            }
+            vaultJob = job
+            if (!job.start()) vaultJob = null
+        }
+        fun credentialPage(): BrowserCredentialFillRequest.Page? {
+            if (Build.VERSION.SDK_INT < 30 || tab.home || privateOpen || !profileAvailable ||
+                profileRepository.selectedProfileOrNull()?.id != activeProfileId || pageLoading ||
+                mainFrameFailed || manuallyStopped || splitRequest != null || fullscreen.active ||
+                pageFocus || showCredentialVault || translationUi.visible || !browser.isShown ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || tab.id !in committedNormalTabs ||
+                !browser.settings.javaScriptEnabled ||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return null
+            val url = browser.url ?: return null
+            if (url != tab.url || committedOrigin != BrowserPrivacyPolicy.secureOrigin(url)) return null
+            return BrowserCredentialFillRequest.Page(activeProfileId, tab.id, browser, mainFrameEpoch, url, url, true)
+        }
+        vaultPending?.let { pending ->
+            AlertDialog(
+                onDismissRequest = ::cancelVaultFill,
+                title = { Text("Preencher senha salva?") },
+                text = { Text("Usar a credencial do cofre somente em ${pending.origin}. O login não será enviado automaticamente.") },
+                confirmButton = { TextButton(onClick = {
+                    if (vaultJob != null || vaultPending !== pending) return@TextButton
+                    vaultPending = null
+                    launchVaultWork {
+                        val message = browserVaultFill.fill(this@DownloadBrowserActivity, pending, ::credentialPage)
+                        Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Autenticar e preencher") } },
+                dismissButton = { TextButton(onClick = ::cancelVaultFill) { Text("Cancelar") } },
+            )
+        }
+
+        var pageCaptureRequest by remember(tab.id, activeProfileId) { mutableStateOf<PageCaptureDocument?>(null) }
+        val pageCaptureBlocked by rememberUpdatedState(
+            pageFocus || fullscreen.active || keyboardVisible || addressFocused || showPageFind || showAutoScroll ||
+                autoScrollRunning || autoScrollPending != null || pendingOffer != null ||
+                showMedia || imageGallery != null || mediaPackageRequest != null || siteDownloadRequest != null ||
+                mediaPermission != null || locationConsent != null || pendingHttp != null ||
+                showProfileDialog || editToolbar || readerDocument != null || showSettings ||
+                browsingLibrary != null || showAppearance || linkActions != null || translationUi.visible ||
+                browserActionMode != null || showCredentialVault || vaultPending != null || vaultJob?.isActive == true || privacyNotice || showWebViewDiagnostics || popupSettings ||
+                siteDisplaySelection != null || showDetectionRules || showSiteAdExceptions ||
+                historySheet != null || connectionSheet != null || blockedRequestSnapshot != null ||
+                pageQrRequest != null || pinSiteRequest != null || showRecentlyClosed || searchWorkspace != null,
+        )
+        fun pageCaptureDocument(): PageCaptureDocument? {
+            val url = browser.url ?: return null
+            if (isFinishing || isDestroyed || tab.home || privateOpen || !profileAvailable ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || url != tab.url ||
+                !BrowserReaderPolicy.isHttpDocument(url)) return null
+            return PageCaptureDocument(activeProfileId, tab.id, mainFrameEpoch, url, browser)
+        }
+        fun pageCaptureAllowed(): Boolean = offlineCaptureReady() && error.isBlank() && !manuallyStopped &&
+            splitRequest == null && !pageCaptureBlocked &&
+            (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
+        fun pageCaptureForeground(): Boolean = pageCaptureAllowed() && !menu &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            browser.hasWindowFocus() && browser.isAttachedToWindow && browser.isShown
+        val pageCapturePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+            val request = pageCaptureRequest
+            pageCaptureRequest = null
+            if (uri == null || request == null || Build.VERSION.SDK_INT < 26) return@rememberLauncherForActivityResult
+            pageCaptureJob = scope.launch {
+                val destination = BrowserPagePngDestination(applicationContext, uri)
+                var bitmap: Bitmap? = null
+                try {
+                    if (!destination.verifyNew())
+                        throw BrowserPageCaptureAbort("Escolha um novo documento PNG em um destino compatível.")
+                    val resumed = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                        while (request.matches(pageCaptureDocument()) && !pageCaptureForeground())
+                            kotlinx.coroutines.delay(25)
+                        true
+                    } == true
+                    if (!resumed || !request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página mudou ou saiu da tela antes da captura.")
+                    val operation = BrowserPageCapture(browser, window,
+                        sameDocument = { request.matches(pageCaptureDocument()) },
+                        canCapture = ::pageCaptureForeground,
+                    )
+                    pageCaptureRun = operation
+                    val image = operation.capture()
+                    bitmap = image
+                    if (!request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página mudou antes de salvar a captura.")
+                    if (!destination.save(image))
+                        throw BrowserPageCaptureAbort("Não foi possível gravar o PNG neste destino.")
+                    if (!request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página saiu da tela antes de concluir a gravação.")
+                    destination.acceptSaved()
+                    Toast.makeText(this@DownloadBrowserActivity, "Página salva em PNG.", Toast.LENGTH_SHORT).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (aborted: BrowserPageCaptureAbort) {
+                    Toast.makeText(this@DownloadBrowserActivity, aborted.message, Toast.LENGTH_LONG).show()
+                } catch (_: OutOfMemoryError) {
+                    Toast.makeText(this@DownloadBrowserActivity, "Memória insuficiente para capturar a página inteira.", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this@DownloadBrowserActivity, "Não foi possível capturar ou salvar a página.", Toast.LENGTH_LONG).show()
+                } finally {
+                    bitmap?.recycle()
+                    pageCaptureRun = null
+                    val cleanupComplete = withContext(kotlinx.coroutines.NonCancellable) { destination.discard() }
+                    pageCaptureJob = null
+                    if (!cleanupComplete) Toast.makeText(applicationContext,
+                        "Pode ter restado um PNG incompleto na pasta escolhida. O destino não permitiu removê-lo.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        LaunchedEffect(pageCaptureBlocked, menu, mainFrameEpoch, activeTabId, activeProfileId) {
+            if ((pageCaptureBlocked || menu) && pageCaptureRun != null) stopPageCapture()
+        }
+
+        fun webHistorySnapshot(): Pair<Int, List<BrowserTabHistoryItem>> {
+            val history = browser.copyBackForwardList()
+            val current = history.currentIndex
+            if (current < 0 || history.size <= 0) return current to emptyList()
+            val first = (current - BrowserTabHistoryPolicy.MAX_ENTRIES_PER_DIRECTION).coerceAtLeast(0)
+            val last = (current + BrowserTabHistoryPolicy.MAX_ENTRIES_PER_DIRECTION).coerceAtMost(history.size - 1)
+            val items = (first..last).mapNotNull { index ->
+                val item = history.getItemAtIndex(index) ?: return@mapNotNull null
+                BrowserTabHistoryItem(index, item.url.orEmpty(), item.title.orEmpty())
+            }
+            return current to items
+        }
+
+        fun showTabHistory(direction: BrowserTabHistoryDirection) {
+            if (privateOpen || !profileAvailable || tab.home || pageLoading || mainFrameFailed ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || !browser.isShown ||
+                tab.id !in committedNormalTabs) return
+            val (currentIndex, items) = webHistorySnapshot()
+            val currentUrl = browser.url?.takeIf { url -> items.any { it.index == currentIndex && it.url == url } } ?: return
+            val entries = BrowserTabHistoryPolicy.entries(items, currentIndex, direction, httpsOnly = httpsFirstEnabled)
+            historySheet = BrowserTabHistorySheetState(
+                activeProfileId, tab.id, browser, mainFrameEpoch, currentIndex, currentUrl, direction, entries,
+            )
+        }
+
+        fun chooseTabHistoryEntry(sheet: BrowserTabHistorySheetState, entry: BrowserTabHistoryEntry) {
+            if (historySheet !== sheet || entry !in sheet.entries) return
+            val current = activeTabId == sheet.tabId && activeProfileId == sheet.profileId &&
+                currentBrowserWebView === sheet.webView && sheet.webView === browser &&
+                mainFrameEpoch == sheet.epoch && !privateOpen && profileAvailable && !pageLoading &&
+                !mainFrameFailed && !tab.home && tab.id in committedNormalTabs && browser.isShown && browser.url == sheet.currentUrl
+            if (!current) { historySheet = null; return }
+            val (currentIndex, items) = webHistorySnapshot()
+            if (currentIndex != sheet.currentIndex || items.none { it.index == currentIndex && it.url == sheet.currentUrl } ||
+                (httpsFirstEnabled && entry.origin.startsWith("http://"))) {
+                historySheet = null
+                return
+            }
+            val delta = BrowserTabHistoryPolicy.resolve(entry, items, currentIndex)
+            historySheet = null
+            if (delta != null && browser.canGoBackOrForward(delta)) navigate {
+                applySiteDisplayPreference(browser, entry.expectedUrl)
+                browser.goBackOrForward(delta)
+            }
+        }
+
+        val visibleHistorySheet = historySheet?.takeIf { sheet ->
+            activeProfileId == sheet.profileId && activeTabId == sheet.tabId && currentBrowserWebView === sheet.webView &&
+                sheet.webView === browser && mainFrameEpoch == sheet.epoch && !privateOpen && profileAvailable &&
+                !pageLoading && !mainFrameFailed && !tab.home && tab.id in committedNormalTabs && browser.isShown &&
+                browser.url == sheet.currentUrl
+        }
+        visibleHistorySheet?.let { sheet ->
+            BrowserTabHistoryDialog(sheet.direction, sheet.entries,
+                onChoose = { chooseTabHistoryEntry(sheet, it) },
+                onDismiss = { if (historySheet == sheet) historySheet = null })
+        }
+
+        fun canRetainOfflineSource(url: String): Boolean =
+            offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
+
+        fun toolbarBack() {
+            if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
+            else navigate {
+                val history = browser.copyBackForwardList()
+                history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
+                    applySiteDisplayPreference(browser, it)
+                    applySiteRestrictions(browser, it)
+                }
+                browser.goBack()
+            }
+        }
+        fun toolbarForward() = navigate {
+            val history = browser.copyBackForwardList()
+            history.getItemAtIndex(history.currentIndex + 1)?.url?.let {
+                    applySiteDisplayPreference(browser, it)
+                    applySiteRestrictions(browser, it)
+                }
+            browser.goForward()
+        }
+        fun toolbarHome() {
+            captureTab()
+            val home = browserHomeUrl
+            if (!tab.home && tab.url != home) onOpenLinkTab(home.orEmpty())
+        }
+        fun toolbarTabs() { captureTab(); onTabs() }
+        fun toolbarPrimary() {
+            if (tab.home) {
+                startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+            } else if (pageLoading) {
+                manuallyStopped = true
+                committedNormalTabs.remove(tab.id)
+                browser.stopLoading()
+                pageLoading = false
+                progress = 0
+            } else {
+                error = ""
+                navigate {
+                    applySiteDisplayPreference(browser, browser.url.orEmpty())
+                    reloadNormalPage(browser)
+                }
+            }
+        }
+        if (editToolbar && !privateOpen && profileAvailable) {
+            val actions = BrowserToolbarCustomization.Action.entries
+            BrowserToolbarEditDialog(
+                actions.map { action ->
+                    val label = when (action) {
+                        BrowserToolbarCustomization.Action.BACK -> "Voltar"
+                        BrowserToolbarCustomization.Action.FORWARD -> "Avançar"
+                        BrowserToolbarCustomization.Action.HOME -> "Início"
+                        BrowserToolbarCustomization.Action.TABS -> "Guias"
+                        BrowserToolbarCustomization.Action.PRIMARY -> "Atualizar, parar ou Downloads"
+                    }
+                    BrowserToolbarEditEntry(action.id, label, action.mandatory)
+                },
+                initialOrder = toolbarLayout.visible.map { it.id },
+                defaultOrder = BrowserToolbarCustomization.reset().visible.map { it.id },
+                onSave = { order ->
+                    editToolbar = false
+                    if (!privateOpen && profileAvailable) {
+                        toolbarLayout = BrowserToolbarCustomization.layout(order.mapNotNull { id -> actions.firstOrNull { it.id == id } })
+                        profileSessionPreferences.edit().putString(BrowserToolbarCustomization.STORAGE_KEY,
+                            BrowserToolbarCustomization.encode(toolbarLayout)).apply()
+                    }
+                },
+                onDismiss = { editToolbar = false },
+            )
+        }
+
+        fun autoScrollContext() = BrowserAutoScroll.Context(
+            tabId = activeTabId,
+            profileId = activeProfileId,
+            navigationEpoch = mainFrameEpoch.toLong(),
+            visible = offlineCaptureReady() && browser.isAttachedToWindow && browser.isShown &&
+                browser.hasWindowFocus() && !menu && !tab.home,
+            resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            privateMode = privateOpen,
+            fullscreen = fullscreen.active,
+            scrollY = browser.scrollY,
+            maxScrollY = if (browser.canScrollVertically(1)) browser.maxViewScrollY() else browser.scrollY,
+        )
+        fun pageJumpContext() = BrowserPageJumpPolicy.Context(
+            activeTabId = activeTabId,
+            activeProfileNormal = !privateOpen && profileAvailable,
+            currentPageUrl = browser.url.orEmpty(),
+            currentPageEpoch = mainFrameEpoch,
+            liveWebView = offlineCaptureReady() && browser.isAttachedToWindow && browser.isShown &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            isHome = tab.home,
+            fullscreen = fullscreen.active,
+            pageLoading = pageLoading,
+            scrollY = browser.scrollY,
+            maxScrollY = if (browser.canScrollVertically(1)) browser.maxViewScrollY() else browser.scrollY,
+        )
+        fun jumpPage(request: BrowserPageJumpPolicy.Request, destination: BrowserPageJumpPolicy.Destination) {
+            val target = BrowserPageJumpPolicy.decide(request, pageJumpContext(), destination).targetY ?: return
+            stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+            browser.scrollTo(browser.scrollX, target)
+        }
+        SideEffect {
+            browser.onUserTouchStart = {
+                if (pageCaptureJob?.isActive == true) stopPageCapture()
+                if (autoScrollRunning || autoScrollPending != null) stopAutoScroll(BrowserAutoScroll.StopReason.USER_TOUCH)
+            }
+        }
+        LaunchedEffect(autoScrollPending) {
+            val requestedSpeed = autoScrollPending ?: return@LaunchedEffect
+            // The speed dialog briefly owns window focus. Wait for the page to receive it again.
+            repeat(8) {
+                if (!browser.hasWindowFocus()) withFrameNanos { }
+            }
+            if (autoScrollPending != requestedSpeed) return@LaunchedEffect
+            autoScrollPending = null
+            autoScrollRunning = autoScroll.start(requestedSpeed, browser.resources.displayMetrics.density, autoScrollContext())
+            if (!autoScrollRunning) {
+                Toast.makeText(this@DownloadBrowserActivity, "Não há mais espaço para rolar nesta página.",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+        LaunchedEffect(autoScrollRunning, mainFrameEpoch, activeTabId, activeProfileId) {
+            if (!autoScrollRunning) return@LaunchedEffect
+            var previous = withFrameNanos { it }
+            while (autoScrollRunning && autoScroll.state == BrowserAutoScroll.State.RUNNING) {
+                val now = withFrameNanos { it }
+                val delta = autoScroll.advanceFrame((now - previous) / 1_000_000L, autoScrollContext())
+                if (delta > 0) browser.scrollBy(0, delta)
+                previous = now
+            }
+            autoScrollRunning = false
+        }
+        if (showAutoScroll && !privateOpen && activeProfileId == DEFAULT_BROWSER_PROFILE_ID) {
+            BrowserAutoScrollDialog(autoScrollSpeed,
+                BrowserAutoScroll.MIN_SPEED_DP_PER_SECOND..BrowserAutoScroll.MAX_SPEED_DP_PER_SECOND,
+                onStart = { speed ->
+                    showAutoScroll = false
+                    autoScrollSpeed = speed
+                    autoScrollPending = speed
+                },
+                onDismiss = { showAutoScroll = false },
+            )
+        }
+
+        fun selectedTextCurrentPage() = BrowserSelectedTextSearch.CurrentPage(
+            activeTabId, activeProfileId, mainFrameEpoch.toLong(),
+            browser.url.takeIf { offlineCaptureReady() }, privateOpen,
+        )
+
+        SideEffect {
+            browser.requestSelectedTextSearch = capture@{ mode ->
+                if (selectedTextCaptureActive || selectedTextPreview != null) return@capture
+                val current = selectedTextCurrentPage()
+                val stamp = BrowserSelectedTextSearch.beginRequest(
+                    current.tabId, current.profileId, current.navigationEpoch,
+                    current.documentUrl, current.privateMode, explicitUserAction = true,
+                ) ?: return@capture
+                selectedTextCaptureActive = true
+                browser.evaluateJavascript(BrowserSelectedTextSearch.extractionScript) { result ->
+                    selectedTextCaptureActive = false
+                    if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage())) return@evaluateJavascript
+                    val selected = BrowserSelectedTextSearch.decodeWebViewResult(result)
+                    if (selected == null) {
+                        Toast.makeText(this@DownloadBrowserActivity, "Não há um trecho de texto compatível selecionado.",
+                            Toast.LENGTH_SHORT).show()
+                    } else {
+                        mode.finish()
+                        selectedTextPreview = stamp to selected
+                    }
+                }
+            }
+        }
+
+        fun preparedPinSite(url: String?): BrowserHomeScreenShortcut.Prepared? {
+            if (!pinSiteSupported || url == null || browser.url != url || activeTabId != tab.id ||
+                !canRetainOfflineSource(url) ||
+                DownloadAdvancedPreferences(this@DownloadBrowserActivity).enabled(AdvancedDownloadFlag.DISABLE_BROWSER_URLS)) return null
+            return (BrowserHomeScreenShortcut.prepare(url, loaded = true, privateMode = privateOpen,
+                profileId = activeProfileId, directDownload = false) as? BrowserHomeScreenShortcut.Eligibility.Eligible)?.prepared
+        }
+
+        fun offlineRevision(url: String, articleOnly: Boolean): OfflineRefreshNavigation? {
+            val normalized = OfflinePageVersionPolicy.validatedSourceUrl(url)
+            return offlineRefresh?.takeIf { pending ->
+                pending.canCapture(activeProfileId, activeTabId, normalized,
+                    !privateOpen && profileAvailable, canRetainOfflineSource(url), articleOnly)
+            }
+        }
+
         fun startReader() {
             val pageUrl = browser.url.orEmpty()
             val eligible = !privateOpen && !tab.home && !pageLoading &&
@@ -1698,12 +3109,57 @@ class DownloadBrowserActivity: ComponentActivity() {
                         "Esta página não tem texto suficiente para o modo de leitura.",
                         Toast.LENGTH_SHORT).show()
                 } else {
+                    offlineArticleRequest = request
                     readerDocument = extracted
                 }
             }
         }
+        if (showAddressBarPlacement && !privateOpen && profileAvailable) {
+            BrowserAddressBarPlacementDialog(
+                placement = addressBarPlacement,
+                onSelect = { placement ->
+                    if (!privateOpen && profileAvailable) {
+                        addressBarPlacement = placement
+                        profileSessionPreferences.edit()
+                            .putString(BrowserAddressBarPlacement.PREF, placement.preferenceValue).apply()
+                    }
+                    showAddressBarPlacement = false
+                },
+                onClose = { showAddressBarPlacement = false },
+            )
+        }
+        fun splitSessionCurrent(session: BrowserSplitSession): Boolean =
+            session.isCurrent(activeProfileId, activeTabId, currentBrowserWebView,
+                !tab.home && !privateOpen && profileAvailable && !isFinishing && !isDestroyed) &&
+                profileRepository.selectedProfileOrNull()?.id == session.profileId
+
+        fun splitCanOpen(): Boolean =
+            offlineCaptureReady() && error.isBlank() && !pageFocus && !fullscreen.active &&
+                pendingOffer == null && pageCaptureJob == null &&
+                profileRepository.selectedProfileOrNull()?.id == activeProfileId &&
+                (activeProfileId == DEFAULT_BROWSER_PROFILE_ID || supportsNamedProfiles())
+
+        splitAddressPrompt?.let { (owner, epoch) ->
+            if (splitSessionCurrent(owner) && epoch == mainFrameEpoch && splitCanOpen()) {
+                BrowserSplitAddressDialog(onDismiss = { splitAddressPrompt = null }) { address ->
+                    splitAddressPrompt = null
+                    if (splitSessionCurrent(owner) && epoch == mainFrameEpoch && splitCanOpen()) {
+                        splitUsedServiceWorkers.set(true)
+                        splitRequest = BrowserSplitRequest(owner, address)
+                    }
+                }
+            }
+        }
+        LaunchedEffect(mainFrameEpoch) {
+            if (splitAddressPrompt?.second != mainFrameEpoch) splitAddressPrompt = null
+        }
+        val activeSplit = splitRequest?.takeIf {
+            splitSessionCurrent(it.session) && !pageFocus && !fullscreen.active
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            // Move the existing chrome, not the WebView or a second address field.
+            val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
+            val addressChrome: @Composable () -> Unit = {
                 BrowserAddressBar(
                     address = address,
                     onAddressChange = { address = it },
@@ -1718,6 +3174,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             navigate { loadNormalPage(browser, destination) }
                         }
                     },
+                    onAddressFocus = { addressFocused = it },
                     httpsLoaded = !tab.home && committedOrigin != null &&
                         committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
                 ) {
@@ -1781,9 +3238,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                             BrowserMenuLabel("Navegação")
                             DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
                                 onClick={menu=false;captureTab();onNewTab()})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Duplicar guia") },
+                                onClick = {
+                                    menu = false
+                                    duplicatePlan = prepareDuplicate()
+                                    if (duplicatePlan == null) duplicateUnavailable()
+                                },
+                            )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Ler endereço de QR code") },
+                                enabled = activeTabId == tab.id && currentBrowserWebView === browser &&
+                                    qrCaptureContext == null && !qrDecoding,
+                                onClick = { menu = false; startQrReader() },
+                            )
                             DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
                                 menu=false
                                 if (privateSupported) {
+                                    activeBlockToken.set(null)
+                                    blockCounter.activate(null)
                                     captureTab()
                                     privateOpen = true
                                 } else privacyNotice = true
@@ -1805,33 +3278,196 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         Toast.LENGTH_LONG).show()
                                 },
                             )
-                            if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                            if (canReopenTab) {
+                                DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                                DropdownMenuItem(text = { Text("Guias fechadas recentemente") },
+                                    onClick = { menu = false; showRecentlyClosed = true })
+                            }
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Buscar neste navegador") },
+                                onClick = { menu = false; searchWorkspace = activeProfileId },
+                            )
                             DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                                if (!privateOpen && profileAvailable) {
+                                    DropdownMenuItem(text = { Text("Voltar no histórico desta guia") },
+                                        enabled = !tab.home && backAvailable && !pageLoading && !mainFrameFailed,
+                                        onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.BACK) })
+                                    DropdownMenuItem(text = { Text("Avançar no histórico desta guia") },
+                                        enabled = !tab.home && forwardAvailable && !pageLoading && !mainFrameFailed,
+                                        onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.FORWARD) })
+                                }
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                             DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
                                 menu = false
-                                startReiVexPane(this@DownloadBrowserActivity,
-                                    OfflinePagesActivity.intent(this@DownloadBrowserActivity, browserWorkspaceKey))
+                                onOpenOffline(null)
                             })
                             HorizontalDivider()
                             BrowserMenuLabel("Preferências")
+                            if (!privateOpen && profileAvailable) {
+                                DropdownMenuItem(text = { Text("Personalizar barra inferior") }, onClick = {
+                                    menu = false
+                                    editToolbar = true
+                                })
+                                toolbarLayout.hidden.forEach { action ->
+                                    when (action) {
+                                        BrowserToolbarCustomization.Action.FORWARD -> DropdownMenuItem(
+                                            text = { Text("Avançar página") }, enabled = forwardAvailable && !tab.home,
+                                            onClick = { menu = false; toolbarForward() },
+                                        )
+                                        BrowserToolbarCustomization.Action.HOME -> DropdownMenuItem(
+                                            text = { Text("Início do navegador") }, onClick = { menu = false; toolbarHome() },
+                                        )
+                                        BrowserToolbarCustomization.Action.TABS -> DropdownMenuItem(
+                                            text = { Text("Abrir guias") }, onClick = { menu = false; toolbarTabs() },
+                                        )
+                                        BrowserToolbarCustomization.Action.PRIMARY -> DropdownMenuItem(
+                                            text = { Text(when {
+                                                tab.home -> "Downloads"
+                                                pageLoading -> "Parar carregamento"
+                                                else -> "Atualizar página"
+                                            }) },
+                                            onClick = { menu = false; toolbarPrimary() },
+                                        )
+                                        BrowserToolbarCustomization.Action.BACK -> Unit
+                                    }
+                                }
+                            }
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text(if (toolbarSwipeEnabled) "Desativar deslize entre guias" else "Ativar deslize entre guias") },
+                                onClick = {
+                                    menu = false
+                                    toolbarSwipeEnabled = !toolbarSwipeEnabled
+                                    profileSessionPreferences.edit().putBoolean(BROWSER_TOOLBAR_SWIPE_PREF, toolbarSwipeEnabled).apply()
+                                },
+                            )
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Posição da barra de endereço") },
+                                onClick = { menu = false; showAddressBarPlacement = true },
+                            )
                             DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Filtros de anúncios deste site") },
+                                onClick = { menu = false; showSiteAdExceptions = true },
+                            )
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text(if (blockThirdPartyCookies) "Permitir cookies de terceiros" else "Bloquear cookies de terceiros") },
+                                onClick = {
+                                    menu = false
+                                    if (currentBrowserWebView === browser && activeTabId == tab.id &&
+                                        profileRepository.selectedProfileOrNull()?.id == activeProfileId) {
+                                        val next = !blockThirdPartyCookies
+                                        val applied = runCatching {
+                                            val manager = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
+                                                else WebViewCompat.getProfile(browser).cookieManager
+                                            val accept = siteControlPolicy.acceptsThirdPartyCookies(next)
+                                            if (!accept || !pageLoading) {
+                                                manager.setAcceptThirdPartyCookies(browser, accept)
+                                                check(manager.acceptThirdPartyCookies(browser) == accept)
+                                            }
+                                            profileSessionPreferences.edit().putBoolean(BrowserThirdPartyCookies.BLOCK_PREF, next).apply()
+                                        }.isSuccess
+                                        if (applied) {
+                                            blockThirdPartyCookies = next
+                                            popupViews.toList().forEach { popup ->
+                                                if (popupViews.remove(popup)) { popup.stopLoading(); popup.destroy() }
+                                            }
+                                        }
+                                        Toast.makeText(this@DownloadBrowserActivity,
+                                            if (applied) "Preferência deste perfil atualizada. Recarregue se necessário."
+                                            else "Não foi possível aplicar a preferência deste perfil.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
                             DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                            DropdownMenuItem(
+                                text = { Text("Compatibilidade do WebView") },
+                                onClick = { menu = false; showWebViewDiagnostics = true },
+                            )
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
                                 menu=false;captureTab();onOpenLinkTab("")
                             })
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
+                                if (!privateOpen && profileAvailable && activeBlockToken.get() != null) DropdownMenuItem(
+                                    text = { Text("Pedidos bloqueados nesta página") },
+                                    enabled = currentBrowserWebView === browser,
+                                    onClick = {
+                                        menu = false
+                                        blockedRequestSnapshot = blockCounter.count(activeBlockToken.get())
+                                    },
+                                )
+                                val connectionUrl = browser.url.orEmpty()
+                                val connectionEligible = BrowserConnectionDetailsPolicy.origin(connectionUrl) != null
+                                if (!privateOpen) DropdownMenuItem(
+                                    text = { Text("Informações da conexão") },
+                                    enabled = connectionEligible && profileAvailable &&
+                                        !pageLoading && !mainFrameFailed && error.isBlank() &&
+                                        currentBrowserWebView === browser && browser.isShown &&
+                                        activeTabId == tab.id && tab.id in committedNormalTabs &&
+                                        tab.url == connectionUrl,
+                                    onClick = {
+                                        menu = false
+                                        if (!privateOpen && connectionEligible && profileAvailable &&
+                                            !pageLoading && !mainFrameFailed && error.isBlank() &&
+                                            currentBrowserWebView === browser && browser.isShown &&
+                                            activeTabId == tab.id && tab.id in committedNormalTabs &&
+                                            tab.url == connectionUrl && browser.url == connectionUrl) {
+                                            val url = connectionUrl
+                                            val certificate = if (BrowserPrivacyPolicy.secureOrigin(url) != null)
+                                                runCatching { browser.certificate }.getOrNull() else null
+                                            fun date(value: java.util.Date?): String? = value?.let {
+                                                java.text.DateFormat.getDateTimeInstance().format(it)
+                                            }
+                                            val facts = certificate?.let { cert -> BrowserCertificateFacts(
+                                                subject = runCatching { cert.issuedTo?.dName }.getOrNull(),
+                                                issuer = runCatching { cert.issuedBy?.dName }.getOrNull(),
+                                                validFrom = runCatching { date(cert.validNotBeforeDate) }.getOrNull(),
+                                                validUntil = runCatching { date(cert.validNotAfterDate) }.getOrNull(),
+                                            ) }
+                                            BrowserConnectionDetailsPolicy.inspect(url, facts)?.let { details ->
+                                                connectionSheet = BrowserConnectionSheet(url, mainFrameEpoch, browser, details)
+                                            }
+                                        }
+                                    },
+                                )
                                 if (browserDownloadsEnabled && BrowserPrivacyPolicy.secureOrigin(tab.url) != null) DropdownMenuItem(
                                     text = { Text("Detecção de downloads neste site") },
                                     enabled = !pageLoading && currentBrowserWebView === browser && tab.id in committedNormalTabs,
                                     onClick = { menu = false; showDetectionRules = true },
                                 )
+                                if (browserVaultFill.ready(credentialPage())) DropdownMenuItem(
+                                    text = { Text("Preencher senha do cofre") },
+                                    enabled = vaultJob == null && vaultPending == null && pageCaptureJob == null,
+                                    onClick = {
+                                        menu = false
+                                        if (vaultJob == null && vaultPending == null && pageCaptureJob == null) {
+                                            val requested = credentialPage()
+                                            launchVaultWork {
+                                                vaultPending = browserVaultFill.probe(::credentialPage)
+                                                if (vaultPending == null && requested != null && credentialPage() == requested)
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        "Não há um formulário de login compatível visível neste site.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                )
+                                BrowserPrivacyPolicy.secureOrigin(tab.url)?.let { site ->
+                                    DropdownMenuItem(
+                                        text = { Text("Controles deste site") },
+                                        enabled = !pageLoading && !mainFrameFailed && !privateOpen && profileAvailable &&
+                                            currentBrowserWebView === browser && tab.id in committedNormalTabs &&
+                                            BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) == site,
+                                        onClick = {
+                                            menu = false
+                                            siteDisplaySelection = site
+                                        },
+                                    )
+                                }
                                 if (detectionAllowed(tab.url)) DropdownMenuItem(
                                     text = { Text("Selecionar imagens") },
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
@@ -1877,16 +3513,63 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = { menu = false; printCurrentPage() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(if (savingOfflinePage) "Salvando para ler offline…" else "Salvar para ler offline") },
+                                    text = { Text(if (activeSplit == null) "Abrir tela dividida" else "Fechar tela dividida") },
+                                    enabled = activeSplit != null || splitCanOpen(),
+                                    onClick = {
+                                        menu = false
+                                        if (activeSplit != null) closeSplit()
+                                        else if (splitCanOpen()) {
+                                            splitAddressPrompt = BrowserSplitSession(activeProfileId, tab.id, browser) to mainFrameEpoch
+                                        }
+                                    },
+                                )
+                                if (Build.VERSION.SDK_INT >= 26) DropdownMenuItem(
+                                    text = { Text(if (pageCaptureJob?.isActive == true)
+                                        "Capturando a página…" else "Salvar página inteira em PNG") },
+                                    enabled = pageCaptureAllowed() && pageCaptureJob == null &&
+                                        pageCaptureRequest == null && pageCaptureDocument() != null,
+                                    onClick = {
+                                        val request = pageCaptureDocument()
+                                        menu = false
+                                        if (request != null && pageCaptureAllowed() &&
+                                            pageCaptureRequest == null && pageCaptureJob == null) {
+                                            pageCaptureRequest = request
+                                            try {
+                                                pageCapturePicker.launch("Página-ReiVex.png")
+                                            } catch (_: Exception) {
+                                                pageCaptureRequest = null
+                                                Toast.makeText(this@DownloadBrowserActivity,
+                                                    "Não foi possível abrir o seletor de destino.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(when {
+                                        savingOfflinePage -> "Salvando para ler offline…"
+                                        offlineRevision(browser.url.orEmpty(), false) != null -> "Salvar nova versão offline"
+                                        else -> "Salvar para ler offline"
+                                    }) },
                                     enabled = !pageLoading && !savingOfflinePage && offlineSite(tab.url) != null,
                                     onClick = {
                                         menu = false
                                         if (!savingOfflinePage) {
+                                            val sourceUrl = browser.url.orEmpty()
+                                            val workspace = browserWorkspaceKey
+                                            val version = offlineRevision(sourceUrl, false)
+                                            val retainSource = canRetainOfflineSource(sourceUrl)
+                                            val epoch = mainFrameEpoch
                                             savingOfflinePage = true
                                             scope.launch {
                                                 try {
-                                                    saveBrowserOfflinePage(browser, browserWorkspaceKey)
-                                                    Toast.makeText(this@DownloadBrowserActivity, "Página salva na biblioteca offline",
+                                                    saveBrowserOfflinePage(browser, workspace, retainSource, version?.parentPageId) {
+                                                        currentBrowserWebView === browser && browser.url == sourceUrl &&
+                                                            mainFrameEpoch == epoch && activeProfileId == workspace &&
+                                                            (version == null || (offlineRefresh == version && offlineCaptureReady()))
+                                                    }
+                                                    if (version != null && offlineRefresh == version) offlineRefresh = null
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        if (version == null) "Página salva na biblioteca offline" else "Nova versão salva. A cópia anterior foi mantida.",
                                                         Toast.LENGTH_SHORT).show()
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
@@ -1903,6 +3586,30 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         }
                                     },
                                 )
+                                if (!privateOpen && profileAvailable) {
+                                    val request = BrowserPageJumpPolicy.Request(tab.id, tab.url, mainFrameEpoch)
+                                    DropdownMenuItem(
+                                        text = { Text("Ir ao início da página") },
+                                        enabled = BrowserPageJumpPolicy.decide(request, pageJumpContext(), BrowserPageJumpPolicy.Destination.TOP).allowed,
+                                        onClick = { menu = false; jumpPage(request, BrowserPageJumpPolicy.Destination.TOP) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Ir ao fim da página") },
+                                        enabled = BrowserPageJumpPolicy.decide(request, pageJumpContext(), BrowserPageJumpPolicy.Destination.BOTTOM).allowed,
+                                        onClick = { menu = false; jumpPage(request, BrowserPageJumpPolicy.Destination.BOTTOM) },
+                                    )
+                                }
+                                if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID && !privateOpen) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rolagem automática") },
+                                        enabled = offlineCaptureReady() && browser.canScrollVertically(1),
+                                        onClick = {
+                                            menu = false
+                                            stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+                                            if (offlineCaptureReady()) showAutoScroll = true
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Encontrar na página") },
                                     leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -1924,13 +3631,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                             if (desktopUA != null) DropdownMenuItem(
                                 text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
+                                enabled = !pageLoading,
                                 onClick={
                                     menu=false
                                     val wasLoading = pageLoading
-                                    tab.desktopMode = !tab.desktopMode
-                                    browser.settings.loadWithOverviewMode = tab.desktopMode
-                                    browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
-                                    if (!tab.home && !wasLoading && browser.url != null) navigate { browser.reload() }
+                                    tab.desktopModeOverride = !tab.desktopMode
+                                    applySiteDisplayPreference(browser, browser.url.orEmpty())
+                                    if (!tab.home && !wasLoading && browser.url != null) navigate { reloadNormalPage(browser) }
                                 },
                             )
                             if (!tab.home) {
@@ -1939,6 +3646,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                 )
                                 validatedBrowserPage(tab.url)?.let { url ->
+                                    if (!pageFocus) DropdownMenuItem(
+                                        text = { Text("Foco na página") },
+                                        enabled = BrowserPageFocusPolicy.canEnter(
+                                            privateMode = privateOpen,
+                                            profileAvailable = profileAvailable,
+                                            tabIsActive = activeTabId == tab.id && currentBrowserWebView === browser,
+                                            pageCommitted = tab.id in committedNormalTabs,
+                                            pageUrl = browser.url?.takeIf { it == url },
+                                            loading = pageLoading,
+                                            failed = mainFrameFailed || error.isNotBlank(),
+                                            videoFullscreen = fullscreen.active,
+                                        ),
+                                        onClick = {
+                                            menu = false
+                                            if (BrowserPageFocusPolicy.canEnter(
+                                                    privateMode = privateOpen,
+                                                    profileAvailable = profileAvailable,
+                                                    tabIsActive = activeTabId == tab.id && currentBrowserWebView === browser,
+                                                    pageCommitted = tab.id in committedNormalTabs,
+                                                    pageUrl = browser.url?.takeIf { it == url },
+                                                    loading = pageLoading,
+                                                    failed = mainFrameFailed || error.isNotBlank(),
+                                                    videoFullscreen = fullscreen.active,
+                                                )
+                                            ) {
+                                                stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+                                                pageFocusEpoch = mainFrameEpoch
+                                                pageFocus = true
+                                            }
+                                        },
+                                    )
                                     DropdownMenuItem(text={Text("Copiar endereço")},onClick={
                                         menu=false
                                         copyWebAddress(url)
@@ -1947,6 +3685,28 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         menu=false
                                         shareWebAddress(url)
                                     })
+                                    if (BrowserPageQrPolicy.canReveal(url, privateOpen)) DropdownMenuItem(
+                                        text = { Text("QR code da página") },
+                                        enabled = !pageLoading && !mainFrameFailed && currentBrowserWebView === browser &&
+                                            browser.url == url && tab.id in committedNormalTabs,
+                                        onClick = {
+                                            menu = false
+                                            if (!privateOpen && profileAvailable && !tab.home && !pageLoading &&
+                                                !mainFrameFailed && activeTabId == tab.id && currentBrowserWebView === browser &&
+                                                browser.url == url && tab.id in committedNormalTabs
+                                            ) pageQrRequest = BrowserPageQrRequest(tab.id, activeProfileId, mainFrameEpoch, url)
+                                        },
+                                    )
+                                    if (preparedPinSite(url) != null) DropdownMenuItem(
+                                        text = { Text("Adicionar à tela inicial") },
+                                        enabled = !pinSiteInFlight,
+                                        onClick = {
+                                            menu = false
+                                            if (!pinSiteInFlight && preparedPinSite(url) != null) {
+                                                pinSiteRequest = BrowserReaderRequest(tab.id, url, mainFrameEpoch)
+                                            }
+                                        },
+                                    )
                                     val cleanLink = BrowserSharePrivacy.stripTrackingParameters(url)
                                     if (cleanLink != url) DropdownMenuItem(text={Text("Compartilhar link limpo")},onClick={
                                         menu=false
@@ -2005,6 +3765,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator()
@@ -2038,38 +3801,75 @@ class DownloadBrowserActivity: ComponentActivity() {
                         recents = emptyList()
                     },
                     modifier = Modifier.weight(1f),
-                ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
-                if (!keyboardVisible) BrowserNavigationBar(
+                ) else Box(Modifier.weight(1f).fillMaxWidth()) {
+                    BrowserSplitViewport(
+                        modifier = Modifier.fillMaxSize(),
+                        secondary = activeSplit?.let { split ->
+                            {
+                                BrowserSplitPanel(
+                                    request = split,
+                                    preferences = BrowserSplitPreferences(blockThirdPartyCookies, defaultDesktop, mobileUA,
+                                        desktopUA, pageTextScale, siteDisplayPreferences, siteImagePreferences,
+                                        siteTextScalePreferences, pageDarkening, siteJavaScriptOrigins, siteThirdPartyCookieOrigins),
+                                    sessionCurrent = { splitSessionCurrent(split.session) },
+                                    bindProfile = bind@{ secondary ->
+                                        if (!splitSessionCurrent(split.session)) return@bind null
+                                        val name = if (split.session.profileId == DEFAULT_BROWSER_PROFILE_ID) null
+                                            else profileRepository.profile(split.session.profileId)?.webViewName
+                                                ?: return@bind null
+                                        bindBrowserSplitProfile(browser, secondary, name)
+                                    },
+                                    onClose = ::closeSplit,
+                                )
+                            }
+                        },
+                    ) {
+                        Column(Modifier.fillMaxSize()) {
+                            if (activeSplit != null) Text(
+                                "Painel principal",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            AndroidView(factory = { browser }, modifier = Modifier.weight(1f).fillMaxWidth())
+                        }
+                    }
+                    if (pageFocus) Button(
+                        onClick = { pageFocus = false },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    ) { Text("Sair do foco") }
+                }
+                if (autoScrollRunning && !pageFocus) {
+                    TextButton(
+                        onClick = { stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) { Text("Parar rolagem") }
+                }
+                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
+                if (!pageFocus && toolbarSwipeEnabled && !privateOpen && profileAvailable && !keyboardVisible &&
+                    !addressFocused && tabs.size > 1 && !menu && !editToolbar && !showPageFind &&
+                    !fullscreen.active && pendingOffer == null) {
+                    BrowserToolbarSwipeStrip(tabs.map(BrowserTab::id), tab.id, onSwitch = { target ->
+                        if (toolbarSwipeEnabled && !keyboardVisible && !addressFocused && !menu &&
+                            !editToolbar && !showPageFind && pendingOffer == null && !fullscreen.active) {
+                            captureTab()
+                            onSwitchAdjacentTab(target)
+                        }
+                    })
+                }
+                if (!pageFocus && !keyboardVisible) BrowserNavigationBar(
                     canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
                     canForward = forwardAvailable && !tab.home,
                     tabCount = tabs.size,
                     home = tab.home,
                     loading = pageLoading,
-                    onBack = {
-                        if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
-                        else navigate { browser.goBack() }
-                    },
-                    onForward = { navigate { browser.goForward() } },
-                    onHome = {
-                        captureTab()
-                        val home = browserHomeUrl
-                        if (!tab.home && tab.url != home) onOpenLinkTab(home.orEmpty())
-                    },
-                    onTabs = { captureTab(); onTabs() },
-                    onAction = {
-                        if (tab.home) {
-                            startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
-                        } else if (pageLoading) {
-                            manuallyStopped = true
-                            committedNormalTabs.remove(tab.id)
-                            browser.stopLoading()
-                            pageLoading = false
-                            progress = 0
-                        } else {
-                            error = ""
-                            navigate { browser.reload() }
-                        }
-                    },
+                    onBack = ::toolbarBack,
+                    onForward = ::toolbarForward,
+                    onHome = ::toolbarHome,
+                    onTabs = ::toolbarTabs,
+                    onAction = ::toolbarPrimary,
+                    layout = toolbarLayout,
+                    onBackLongClick = if (!privateOpen && profileAvailable && !tab.home) ({ showTabHistory(BrowserTabHistoryDirection.BACK) }) else null,
+                    onForwardLongClick = if (!privateOpen && profileAvailable && forwardAvailable) ({ showTabHistory(BrowserTabHistoryDirection.FORWARD) }) else null,
                 )
             }
         }
@@ -2261,7 +4061,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             item.format=="audio" -> "Fonte de áudio"
                                             item.format=="subtitle" -> "Legenda"
                                             item.format=="file" -> "Link de arquivo"
-                                            mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
+                                            mediaKind in setOf(DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE) -> "Arquivo direto"
                                             else -> "Fonte encontrada"
                                         }
                                         val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
@@ -2287,7 +4087,350 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     }
                 },
-                confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+                dismissButton = {
+                    if (visible.isNotEmpty() && !privateOpen && browserDownloadsEnabled && tab.headers.isEmpty()) TextButton(
+                        onClick = prepare@{
+                            val page = browser.url.orEmpty()
+                            if (privateOpen || tab.home || currentBrowserWebView !== browser ||
+                                activeTabId != tab.id || pageLoading || tab.url != page ||
+                                !BrowserReaderPolicy.isHttpDocument(page)) return@prepare
+                            val entries = visible.take(DetectedLinkExport.MAX_CANDIDATES).map {
+                                DetectedLinkExportCandidate(it.url, it.format, it.quality, hasObservedExportCredential(it.url))
+                            }
+                            showMedia = false
+                            detectedExportSelection = DetectedExportSelection(
+                                BrowserReaderRequest(tab.id, page, mainFrameEpoch), activeProfileId, entries,
+                            )
+                        },
+                    ) { Text("Exportar links") }
+                },
+                confirmButton={
+                    Row {
+                        TextButton(onClick = packageClick@{
+                            val page = browser.url.orEmpty()
+                            if (privateOpen || !browserDownloadsEnabled || tab.home || pageLoading || mainFrameFailed ||
+                                tab.id !in committedNormalTabs || !browser.isShown ||
+                                currentBrowserWebView !== browser || activeTabId != tab.id || tab.url != page ||
+                                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                            ) return@packageClick
+                            val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
+                                item.url, item.page, item.format,
+                                item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
+                                observedCredential = hasObservedExportCredential(item.url),
+                                targetAllowed = BrowserDownloadTargetPolicy.allows(
+                                    item.url, item.mimeHint, item.disposition, item.confirmedResponse,
+                                    item.capture != null, item.declaredAudio,
+                                ),
+                            ) }
+                            BrowserMediaPackagePolicy.review(
+                                inputs, page, eligible = true,
+                                candidatesMayBeTruncated = visible.size >= 96,
+                            )?.let { review ->
+                                mediaPackageRequest = BrowserMediaPackageRequest(
+                                    review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
+                                    filter = activeFilter,
+                                )
+                                showMedia = false
+                            }
+                        }, enabled = (visible.isNotEmpty() || BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != null) &&
+                            detectionAllowed(browser.url) && !submitting) {
+                            Text("Adicionar pacote")
+                        }
+                        TextButton(onClick={showMedia=false}){Text("Fechar")}
+                    }
+                },
+            )
+        }
+        mediaPackageRequest?.let { request ->
+            fun requestStillCurrent(): Boolean =
+                profileAvailable && detectionAllowed(request.review.page) &&
+                    activeTabId == request.tabId && currentBrowserWebView === request.webView &&
+                    !tab.home && !pageLoading && !mainFrameFailed && request.tabId in committedNormalTabs &&
+                    request.webView.isShown && tab.url == request.review.page &&
+                    BrowserMediaPackagePolicy.isCurrent(
+                        request.review, request.webView.url.orEmpty(), activeProfileId, request.profile,
+                        mainFrameEpoch, request.pageEpoch,
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED), privateOpen,
+                    )
+
+            val pager = remember(request.reviewId) { BrowserPackageLinkPaging() }
+            var cursor by remember(request.reviewId) { mutableStateOf<BrowserPackageLinkPaging.Cursor?>(null) }
+            var pagingBusy by remember(request.reviewId) { mutableStateOf(false) }
+            var pagingDone by remember(request.reviewId) { mutableStateOf(false) }
+            var pagingStatus by remember(request.reviewId) { mutableStateOf<String?>(null) }
+            var pagingJob by remember(request.reviewId) { mutableStateOf<Job?>(null) }
+            fun closePagingCursor() {
+                val old = cursor ?: return
+                pager.invalidate(old)
+                cursor = null
+                // Never run cleanup against an unrelated or destroyed WebView.
+                if (currentBrowserWebView === request.webView && request.webView.url == request.review.page) {
+                    runCatching { request.webView.evaluateJavascript(pager.cleanupScript(old), null) }
+                }
+            }
+            DisposableEffect(request.reviewId) {
+                onDispose {
+                    pagingJob?.cancel()
+                    closePagingCursor()
+                }
+            }
+            fun pagingContext(): BrowserPackageLinkPaging.Context = BrowserPackageLinkPaging.Context(
+                request.webView.url.orEmpty(), activeProfileId, mainFrameEpoch, request.webView,
+                isMainFrame = true, privateMode = privateOpen,
+            )
+            fun loadMorePackageLinks() {
+                if (pagingBusy || pagingDone || !requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                    mediaPackageRequest?.reviewId != request.reviewId ||
+                    tab.headers.isNotEmpty() || !request.webView.settings.javaScriptEnabled) return
+                val context = pagingContext()
+                val start = cursor ?: pager.begin(context, userGesture = true) ?: return
+                val script = pager.script(context, start, userGesture = true) ?: return
+                cursor = start
+                pagingBusy = true
+                pagingJob = scope.launch {
+                    try {
+                        val result = withTimeoutOrNull(2_500L) {
+                            suspendCancellableCoroutine<String?> { waiter ->
+                                try {
+                                    request.webView.evaluateJavascript(script) { raw ->
+                                        if (waiter.isActive) waiter.resume(raw)
+                                    }
+                                } catch (_: RuntimeException) {
+                                    if (waiter.isActive) waiter.resume(null)
+                                }
+                            }
+                        }
+                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                            mediaPackageRequest?.reviewId != request.reviewId) {
+                            closePagingCursor()
+                            pagingStatus = "A página ou o perfil mudou. Reabra o pacote para continuar."
+                            pagingDone = true
+                            return@launch
+                        }
+                        val page = withContext(Dispatchers.Default) {
+                            pager.decode(context, start, userGesture = true, rawResult = result)
+                        }
+                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
+                            mediaPackageRequest?.reviewId != request.reviewId) {
+                            closePagingCursor()
+                            return@launch
+                        }
+                        if (page == null || page.invalidated) {
+                            closePagingCursor()
+                            pagingStatus = if (page?.invalidated == true) "Os links da página mudaram. Você pode recomeçar a leitura."
+                                else "Não foi possível ler este bloco. Você pode tentar novamente."
+                            return@launch
+                        }
+                        cursor = page.next
+                        pagingDone = page.finished
+                        val latest = mediaPackageRequest ?: return@launch
+                        val entries = page.links.filter {
+                            latest.filter.accepts(it.format) && !hasObservedExportCredential(it.url)
+                        }
+                        val updated = BrowserMediaPackagePolicy.appendReviewed(
+                            latest.review,
+                            entries.map { BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format) },
+                        )
+                        val newCount = updated.candidates.size - latest.review.candidates.size
+                        if (newCount > 0) {
+                            val newChoices = updated.candidates.takeLast(newCount).associate { item ->
+                                item.url to BrowserDownloadChoice(
+                                    url = item.url, page = item.page, quality = "",
+                                    format = item.format, separateAudio = false, capture = null,
+                                )
+                            }
+                            mediaPackageRequest = latest.copy(review = updated, choices = latest.choices + newChoices)
+                        }
+                        pagingStatus = when {
+                            page.finished -> "Fim dos links desta página. Confira a seleção antes de confirmar."
+                            newCount == 0 -> "Nenhum link novo neste bloco. Ainda há conteúdo para ler."
+                            else -> "+$newCount links disponíveis. A seleção anterior foi mantida."
+                        }
+                    } finally {
+                        pagingBusy = false
+                    }
+                }
+            }
+
+            BrowserMediaPackageDialog(
+                request.review,
+                reviewId = request.reviewId,
+                pagingLabel = if (!pagingDone && tab.headers.isEmpty() && requestStillCurrent() &&
+                    BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
+                    request.webView.settings.javaScriptEnabled) "Carregar mais links" else null,
+                pagingStatus = pagingStatus,
+                pagingBusy = pagingBusy,
+                onLoadMore = ::loadMorePackageLinks,
+                onDismiss = { mediaPackageRequest = null },
+                onConfirm = confirm@{ selection, action ->
+                    if (submitting) return@confirm
+                    mediaPackageRequest = null
+                    if (!requestStillCurrent()) {
+                        mediaPackageMessage = "A página mudou. Abra os downloads detectados novamente."
+                        return@confirm
+                    }
+                    val selected = BrowserMediaPackagePolicy.selected(request.review, selection.map { it.url }.toSet())
+                        ?: return@confirm
+                    // Snapshot only lightweight references on Main. Names and player
+                    // evidence are prepared in bounded chunks on a worker dispatcher.
+                    val headers = request.webView.settings.userAgentString.orEmpty()
+                        .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
+                        ?.let { mapOf("User-Agent" to it) }.orEmpty()
+                    submitting = true
+                    scope.launch(Dispatchers.Main.immediate) {
+                        var group: DownloadQueueGroup? = null
+                        var added = 0
+                        var duplicates = 0
+                        var skipped = 0
+                        var failed = 0
+                        var packageError = false
+                        var cleanupFailed = false
+                        var packageQueueReleased = false
+                        try {
+                            val destination = withContext(Dispatchers.IO) {
+                                ReiVexPreferences(applicationContext)
+                                    .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                            }
+                            packageLoop@ for (chunkStart in selected.indices step 64) {
+                                currentCoroutineContext().ensureActive()
+                                val chunkEnd = minOf(chunkStart + 64, selected.size)
+                                for (index in chunkStart until chunkEnd) {
+                                    currentCoroutineContext().ensureActive()
+                                    val item = selected[index]
+                                    if (!requestStillCurrent()) break@packageLoop
+                                    val choice = request.choices[item.url]
+                                    if (choice == null || hasObservedExportCredential(item.url)) {
+                                        skipped++
+                                        continue
+                                    }
+                                    val input = withContext(Dispatchers.Default) {
+                                        val mime = when (item.format) {
+                                            "hls" -> "application/vnd.apple.mpegurl"
+                                            "dash" -> "application/dash+xml"
+                                            else -> choice.mimeHint.takeIf(String::isNotBlank)
+                                        }
+                                        val disposition = choice.disposition.takeIf(String::isNotBlank)
+                                        val filename = DownloadIdentity.browserOfferName("", item.url, disposition, mime, capturedVideo = false)
+                                        val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
+                                        BrowserMediaPackageInput(item, filename, evidence)
+                                    }
+                                    if (group == null) {
+                                        withContext(Dispatchers.IO) {
+                                            val suffix = java.util.UUID.randomUUID().toString().take(8)
+                                            // Keep the ID even if cancellation occurs on return to Main.
+                                            group = downloadStore.createRegisteringPackageQueue("Mídia $suffix")
+                                        }
+                                    }
+                                    try {
+                                        downloadStore.enqueue(
+                                            url = item.url, name = input.filename, destination = destination,
+                                            expectedHash = "", hashType = "SHA-256", headers = headers,
+                                            automaticName = true,
+                                            playerCapture = input.evidence?.let { org.json.JSONObject(it) },
+                                            hlsHint = item.format == "hls", detectedSize = item.knownBytes,
+                                            initialQueueGroupId = checkNotNull(group).id,
+                                            recordQueueActivity = false,
+                                            sessionWorkspaceId = request.profile,
+                                            beforePackageInsert = {
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
+                                                    if (hasObservedExportCredential(item.url)) throw BrowserMediaPackageItemUnavailable()
+                                                }
+                                            },
+                                        )
+                                        added++
+                                    } catch (_: BrowserMediaPackageContextChanged) {
+                                        break@packageLoop
+                                    } catch (_: BrowserMediaPackageItemUnavailable) {
+                                        skipped++
+                                    } catch (_: DownloadPackageDuplicateException) {
+                                        duplicates++
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        failed++
+                                    }
+                                }
+                            }
+                            group?.let { queue ->
+                                val canRelease = BrowserMediaPackagePolicy.shouldReleaseQueue(
+                                    action, added, failed == 0 && requestStillCurrent(),
+                                )
+                                withContext(Dispatchers.IO) {
+                                    val stillCurrent = canRelease && withContext(Dispatchers.Main.immediate) {
+                                        requestStillCurrent()
+                                    }
+                                    currentCoroutineContext().ensureActive()
+                                    packageQueueReleased = downloadStore.finishPackageQueueRegistration(queue.id, stillCurrent)
+                                    if (packageQueueReleased) DownloadScheduling.schedule(applicationContext)
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            packageError = true
+                        } finally {
+                            try {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    group?.let { queue ->
+                                        downloadStore.abandonPackageQueueRegistration(queue.id)
+                                        if (added == 0) {
+                                            cleanupFailed = runCatching {
+                                                downloadStore.removeEmptyHeldDownloadQueue(queue.id)
+                                            }.isFailure
+                                        } else {
+                                            LocalActivityLog.record(applicationContext, ActivityKind.DOWNLOAD,
+                                                "Pacote de mídia registrado na fila")
+                                        }
+                                        DownloadSnapshots.refresh(applicationContext)
+                                    }
+                                }
+                            } finally {
+                                submitting = false
+                            }
+                        }
+                        val unprocessed = selected.size - added - duplicates - skipped - failed
+                        if (packageError) failed += unprocessed else skipped += unprocessed
+                        mediaPackageMessage = buildString {
+                            append("Adicionados: $added · Duplicados: $duplicates · Ignorados: $skipped · Falhas: $failed.")
+                            if (added > 0 && !packageQueueReleased) append(" Os itens permanecem retidos; confira a fila antes de liberá-la.")
+                            else if (added > 0 && packageQueueReleased && !packageError)
+                                append(" A fila do pacote foi liberada e enviada à agenda; início depende das regras globais, rede e horários configurados.")
+                            if (packageError) append(" Não foi possível concluir a operação do pacote.")
+                            if (cleanupFailed) append(" Não foi possível remover a fila vazia.")
+                        }
+                    }
+                },
+            )
+        }
+        mediaPackageMessage?.let { message -> AlertDialog(
+            onDismissRequest = { mediaPackageMessage = null }, title = { Text("Pacote de downloads") },
+            text = { Text(message) }, confirmButton = { TextButton(onClick = { mediaPackageMessage = null }) { Text("Fechar") } },
+        ) }
+        detectedExportSelection?.takeIf {
+            !privateOpen && profileAvailable && activeProfileId == it.profile && currentBrowserWebView === browser &&
+                activeTabId == it.request.tabId && mainFrameEpoch == it.request.pageEpoch && browser.url == it.request.pageUrl
+        }?.let { selection ->
+            DetectedLinksExportDialog(selection.candidates,
+                onExport = export@{ preview, format ->
+                    if (!preview.canExport || pendingDetectedExport != null || privateOpen ||
+                        selection.profile != activeProfileId || activeTabId != selection.request.tabId ||
+                        currentBrowserWebView !== browser || mainFrameEpoch != selection.request.pageEpoch ||
+                        browser.url != selection.request.pageUrl) return@export
+                    detectedExportSelection = null
+                    pendingDetectedExport = PendingDetectedExport(selection, preview, format)
+                    try {
+                        when (format) {
+                            DetectedExportFormat.TXT -> detectedTxt.launch(format.filename)
+                            DetectedExportFormat.CSV -> detectedCsv.launch(format.filename)
+                        }
+                    } catch (_: RuntimeException) {
+                        pendingDetectedExport = null
+                        Toast.makeText(this@DownloadBrowserActivity, "Não foi possível abrir o seletor de arquivos.",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onClose = { detectedExportSelection = null },
             )
         }
         imageGallery?.let { snapshot ->
@@ -2312,19 +4455,219 @@ class DownloadBrowserActivity: ComponentActivity() {
             onCheckAgain = translationController::retryAvailability,
             onClose = translationController::close,
         )
+        blockedRequestSnapshot?.takeIf { !privateOpen && !tab.home && currentBrowserWebView === browser }?.let { count ->
+            AlertDialog(
+                onDismissRequest = { blockedRequestSnapshot = null },
+                title = { Text("Pedidos bloqueados nesta página") },
+                text = { Text(
+                    "${if (count == 1) "1 pedido bloqueado" else "$count pedidos bloqueados"} desde o início do último carregamento. " +
+                        "Conta só os pedidos de recursos que o filtro de rede impediu. " +
+                        "Não inclui elementos ocultos, nem todos os pedidos internos do WebView.",
+                ) },
+                confirmButton = { TextButton(onClick = { blockedRequestSnapshot = null }) { Text("Fechar") } },
+            )
+        }
+        if (showRecentlyClosed && !privateOpen && profileAvailable) {
+            ClosedNormalBrowserTabsDialog(
+                entries = recentlyClosed.snapshot(privateSession = false),
+                privateSession = false,
+                onReopen = reopen@{ id ->
+                    if (privateOpen || !profileAvailable || activeTabId != tab.id) return@reopen false
+                    captureTab()
+                    val opened = recentlyClosed.reopen(id, privateOpen) {
+                        addNormalTab(it.address, desktop = it.desktop, desktopOverride = it.desktopOverride)
+                    }
+                    canReopenTab = recentlyClosed.hasEntries
+                    opened
+                },
+                onDismiss = { showRecentlyClosed = false },
+            )
+        }
+        searchWorkspace?.takeIf { it == activeProfileId && !privateOpen && profileAvailable }?.let { workspace ->
+            val session = remember(workspace) { BrowserWorkspaceSearchSession(workspace) }
+            fun stillInWorkspace() = searchWorkspace == workspace && profileAvailable && activeTabId == tab.id &&
+                session.isCurrent(activeProfileId, profileRepository.selectedProfileOrNull()?.id, privateOpen)
+            BrowserWorkspaceResultsDialog(
+                session = session,
+                tabs = tabs.filterNot { it.home }.map { WorkspaceTabSearchInput(it.id, it.title, it.url) },
+                readSources = load@{
+                    if (!stillInWorkspace()) return@load null
+                    val sources = withContext(Dispatchers.IO) {
+                        try {
+                            BrowserWorkspaceSearchSession.Sources(
+                                workspace,
+                                startPageStore.favorites().take(BrowserWorkspaceSearch.MAX_SOURCE_ITEMS)
+                                    .map { WorkspaceLinkSearchInput(it.title, it.url) },
+                                startPageStore.recents().take(BrowserWorkspaceSearch.MAX_SOURCE_ITEMS)
+                                    .map { WorkspaceLinkSearchInput(it.title, it.url) },
+                                browserOfflineStore(applicationContext, workspace).list()
+                                    .map { WorkspaceOfflineSearchInput(it.id, it.title, it.sourceUrl ?: it.site) },
+                            )
+                        } catch (_: java.io.IOException) {
+                            null
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                    }
+                    sources.takeIf { stillInWorkspace() }
+                },
+                onSelect = select@{ result, shownTab ->
+                    if (!stillInWorkspace()) return@select false
+                    val valid = withContext(Dispatchers.IO) {
+                        when (result) {
+                            is BrowserWorkspaceSearchTarget.ExistingTab -> true
+                            is BrowserWorkspaceSearchTarget.Favorite -> startPageStore.favorites().any {
+                                BrowserWorkspaceSearchSession.webAddress(it.url) == result.url
+                            }
+                            is BrowserWorkspaceSearchTarget.Recent -> startPageStore.recents().any {
+                                BrowserWorkspaceSearchSession.webAddress(it.url) == result.url
+                            }
+                            is BrowserWorkspaceSearchTarget.OfflinePage -> try {
+                                browserOfflineStore(applicationContext, workspace).file(result.pageId) != null
+                            } catch (_: SecurityException) {
+                                false
+                            }
+                        }
+                    }
+                    if (!valid || !stillInWorkspace() ||
+                        !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    ) return@select false
+                    when (result) {
+                        is BrowserWorkspaceSearchTarget.ExistingTab -> {
+                            val current = tabs.firstOrNull { it.id == result.tabId && !it.home }
+                            if (current == null || shownTab?.id != current.id || shownTab.url != current.url) {
+                                return@select false
+                            }
+                            if (activeTabId != current.id) {
+                                captureTab()
+                                activeTabId = current.id
+                            }
+                        }
+                        is BrowserWorkspaceSearchTarget.Favorite -> {
+                            val address = BrowserWorkspaceSearchSession.webAddress(result.url) ?: return@select false
+                            captureTab()
+                            onOpenLinkTab(address)
+                        }
+                        is BrowserWorkspaceSearchTarget.Recent -> {
+                            val address = BrowserWorkspaceSearchSession.webAddress(result.url) ?: return@select false
+                            captureTab()
+                            onOpenLinkTab(address)
+                        }
+                        is BrowserWorkspaceSearchTarget.OfflinePage -> onOpenOffline(result.pageId)
+                    }
+                    searchWorkspace = null
+                    true
+                },
+                onDismiss = { searchWorkspace = null },
+            )
+        }
+        selectedTextPreview?.let { (stamp, selected) ->
+            val searchTarget = if (customSearchEnabled) customSearchTemplate?.let {
+                BrowserCustomSearchProvider.search(it, selected)
+            } else searchEngine.search(selected)
+            val searchHost = searchTarget?.let { BrowserPrivacyPolicy.secureOrigin(it) }
+            if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage()) || searchHost == null) {
+                LaunchedEffect(stamp) { if (selectedTextPreview?.first == stamp) selectedTextPreview = null }
+            } else AlertDialog(
+                onDismissRequest = { selectedTextPreview = null },
+                title = { Text("Pesquisar em outra guia?") },
+                text = {
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        Text(selected)
+                        Text("O texto será enviado a $searchHost.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    selectedTextPreview = null
+                    val confirmed = BrowserSelectedTextSearch.confirmedQuery(stamp, selectedTextCurrentPage(),
+                        selected, selectionCollapsed = false, previewConfirmed = true)
+                    // Use the search provider directly: selected text that looks like a URL
+                    // must remain a search query, not navigate to an arbitrary page.
+                    val address = confirmed?.let { query ->
+                        if (customSearchEnabled) customSearchTemplate?.let {
+                            BrowserCustomSearchProvider.search(it, query)
+                        } else searchEngine.search(query)
+                    }
+                    if (address == searchTarget && address != null &&
+                        BrowserPrivacyPolicy.secureOrigin(address) == searchHost) onOpenLinkTab(address)
+                }) { Text("Pesquisar") } },
+                dismissButton = { TextButton(onClick = { selectedTextPreview = null }) { Text("Cancelar") } },
+            )
+        }
+        pinSiteRequest?.let { request ->
+            fun currentPin() = if (request.tabId == activeTabId && request.pageEpoch == mainFrameEpoch)
+                preparedPinSite(request.pageUrl) else null
+            if (currentPin() == null) {
+                LaunchedEffect(request) { if (pinSiteRequest == request) pinSiteRequest = null }
+            } else BrowserPinSiteDialog(request.pageUrl, onDismiss = { pinSiteRequest = null }, onConfirm = {
+                pinSiteRequest = null
+                val prepared = currentPin()
+                if (!pinSiteInFlight && prepared != null) {
+                    pinSiteInFlight = true
+                    BrowserHomeScreenShortcut.requestPin(this@DownloadBrowserActivity, prepared, true, pinExecutor) { result ->
+                        pinSiteInFlight = false
+                        val message = when (result) {
+                            BrowserHomeScreenShortcut.PinResult.REQUEST_ACCEPTED_AWAITING_LAUNCHER ->
+                                "Pedido enviado ao Android. A tela inicial decide se adiciona o atalho."
+                            BrowserHomeScreenShortcut.PinResult.LAUNCHER_UNSUPPORTED,
+                            BrowserHomeScreenShortcut.PinResult.API_UNSUPPORTED -> "Este dispositivo não aceita atalhos de sites."
+                            else -> "Não foi possível solicitar o atalho."
+                        }
+                        if (!isFinishing && !isDestroyed) Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+        }
+        pageQrRequest?.let { request ->
+            if (request.isCurrent(activeTabId, activeProfileId, mainFrameEpoch, browser.url,
+                    !privateOpen && profileAvailable && !tab.home && !pageLoading &&
+                        !mainFrameFailed && currentBrowserWebView === browser && tab.id in committedNormalTabs,
+                )
+            ) {
+                BrowserPageQrDialog(request.url, privateMode = false, onDismiss = { pageQrRequest = null })
+            } else {
+                LaunchedEffect(request) { if (pageQrRequest == request) pageQrRequest = null }
+            }
+        }
         readerDocument?.let { document ->
             BrowserReaderDialog(
                 document, saving = savingOfflinePage, onClose = { readerDocument = null },
+                saveEnabled = offlineArticleRequest?.let { request ->
+                    request.pageUrl == browser.url && request.pageEpoch == mainFrameEpoch &&
+                        request.tabId == activeTabId && !privateOpen && currentBrowserWebView === browser
+                } == true,
+                savingRevision = offlineRevision(browser.url.orEmpty(), true) != null,
+                exporting = exportingReaderEpub || pendingEpubArticle != null,
+                onExport = export@{
+                    if (privateOpen || !profileAvailable || activeTabId != tab.id ||
+                        currentBrowserWebView !== browser || readerDocument !== document ||
+                        document.blocks.isEmpty() || exportingReaderEpub || pendingEpubArticle != null) return@export
+                    pendingEpubArticle = document
+                    try {
+                        epubDestination.launch("artigo.epub")
+                    } catch (_: RuntimeException) {
+                        pendingEpubArticle = null
+                        Toast.makeText(this@DownloadBrowserActivity, "Não foi possível abrir o local de exportação.", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onSave = saveArticle@{
                     val site = offlineSite(tab.url) ?: return@saveArticle
                     if (privateOpen || !profileAvailable || savingOfflinePage ||
                         activeTabId != tab.id || currentBrowserWebView !== browser) return@saveArticle
                     val workspace = browserWorkspaceKey
+                    val loaded = browser.url.orEmpty()
+                    val origin = offlineArticleRequest
+                    val currentOrigin = origin?.pageUrl == loaded && origin?.pageEpoch == mainFrameEpoch
+                    if (!currentOrigin || readerDocument !== document) return@saveArticle
+                    val version = offlineRevision(loaded, true)
                     savingOfflinePage = true
                     scope.launch {
                         val notice = try {
-                            saveBrowserOfflineArticle(applicationContext, workspace, site, document)
-                            "Artigo salvo na biblioteca offline."
+                            saveBrowserOfflineArticle(applicationContext, workspace, site, document,
+                                loaded.takeIf { canRetainOfflineSource(loaded) }, version?.parentPageId)
+                            if (version != null && offlineRefresh == version) offlineRefresh = null
+                            if (version == null) "Artigo salvo na biblioteca offline."
+                            else "Nova versão do artigo salva. A cópia anterior foi mantida."
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (_: OfflineLimitException) {
@@ -2381,15 +4724,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         // the page title/URL may supply an automatic anime filename.
         val pageTitle=DownloadIdentity.episodeTitleFromPage(title, web?.url.orEmpty())
             .ifBlank { DownloadIdentity.episodeTitleFromPage(title, page) }
-        // Only media downloads may inherit a page/anime title. APKs,
-        // PDFs, ZIPs and other browser downloads must retain their actual
-        // filename and extension from Content-Disposition, URL or MIME.
-        val isVideo=DownloadFileKind.isVideoDownload(
-            url,disposition,mime,capture!=null)
-        val filename=if(pageTitle.isNotBlank() && isVideo)
-            DownloadIdentity.capturedFileName(pageTitle,url,mime)
-        else DownloadResourceIdentity.bestName(disposition,url,mime)
-            ?: URLUtil.guessFileName(url,disposition,mime)
+        val filename=DownloadIdentity.browserOfferName(pageTitle,url,disposition,mime,capture!=null)
         offerError=""
         pendingOffer=BrowserDownloadOffer(
             url=url,headers=headers.keySet().associateWith {headers.getString(it).orEmpty()},
@@ -2405,13 +4740,26 @@ class DownloadBrowserActivity: ComponentActivity() {
             providerEstimatedSize=providerEstimatedSize?.takeIf {it>0},
         )
     }
-    override fun onPause() { web?.onPause(); super.onPause() }
+    override fun onPause() {
+        offlineBatch?.cancel()
+        web?.onPause()
+        super.onPause()
+    }
+    override fun onActionModeStarted(mode: android.view.ActionMode) {
+        super.onActionModeStarted(mode)
+        browserActionMode = mode
+    }
+    override fun onActionModeFinished(mode: android.view.ActionMode) {
+        if (browserActionMode === mode) browserActionMode = null
+        super.onActionModeFinished(mode)
+    }
     override fun onResume() {
         super.onResume()
         loadPagePreferences()
         web?.onResume()
     }
     override fun onDestroy() {
+        offlineBatch?.cancel()
         activeServiceWorkerController?.let { controller ->
             runCatching { controller.setServiceWorkerClient(null) }
         }

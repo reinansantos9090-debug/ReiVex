@@ -18,6 +18,15 @@ class DownloadCategoryTest {
         assertEquals(DownloadCategory.OTHER, DownloadCategory.from("application/octet-stream", "payload"))
     }
 
+    @Test fun packageVariantsAndOfficeContainersKeepTheirCategories() {
+        for (name in listOf("app.apk", "app.apks", "app.xapk", "app.apkm")) {
+            assertEquals(name, DownloadCategory.APP, DownloadCategory.from("application/zip", name))
+        }
+        assertEquals(DownloadCategory.DOCUMENT, DownloadCategory.from("application/octet-stream", "book.epub"))
+        assertEquals(DownloadCategory.DOCUMENT, DownloadCategory.from("application/zip", "report.docx"))
+        assertEquals(DownloadCategory.AUDIO, DownloadCategory.from("application/octet-stream", "track.oga"))
+    }
+
     @Test fun historyAndNameFilterDoNotMatchUrlsOrIncludeCancelledByDefault() {
         assertFalse(downloadLibraryMatches("CANCELLED", "image/png", "Capa.png", null, "", false))
         assertTrue(downloadLibraryMatches("CANCELLED", "image/png", "Capa.png", DownloadCategory.IMAGE, " cAp ", true))

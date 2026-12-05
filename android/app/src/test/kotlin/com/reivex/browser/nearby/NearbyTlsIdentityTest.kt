@@ -20,7 +20,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/** These tests use the JDK TLS providers directly; they do not run inside Robolectric. */
+/**
+ * Real JSSE handshakes, outside Robolectric. Match the app's provider-selected EC generation:
+ * Robolectric can install Bouncy Castle ahead of SunEC in the shared test JVM, and forcing
+ * SunEC's generator while EC parameters come from Bouncy Castle fails before TLS starts.
+ */
 class NearbyTlsIdentityTest {
     private val loopback = InetAddress.getByName("127.0.0.1") as Inet4Address
 
@@ -122,5 +126,5 @@ class NearbyTlsIdentityTest {
     }
 
     private fun newIdentity(): NearbyTlsIdentity =
-        NearbyTlsIdentity.create(loopback, sslProvider = "SunJSSE", keyPairProvider = "SunEC")
+        NearbyTlsIdentity.create(loopback, sslProvider = "SunJSSE")
 }

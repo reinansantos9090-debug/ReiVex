@@ -14,6 +14,21 @@ import org.json.JSONObject
 internal object BrowserAdBlock {
     @Volatile var mode="balanced"
     @Volatile private var ready=false
+    private val siteExceptionLock = Any()
+    @Volatile private var siteExceptionSnapshot: Map<String, Set<String>> = emptyMap()
+
+    /** Publish a defensive immutable snapshot for WebView's request interception threads. */
+    fun updateSiteExceptions(profileId: String, origins: Set<String>) {
+        if (profileId.isBlank() || profileId.length > 128) return
+        synchronized(siteExceptionLock) {
+            if (siteExceptionSnapshot[profileId].orEmpty() == origins) return
+            val clean = BrowserSiteAdExceptionPolicy.canonicalize(origins)
+            val next = siteExceptionSnapshot.toMutableMap()
+            if (clean.isEmpty()) next.remove(profileId)
+            else next[profileId] = java.util.Collections.unmodifiableSet(LinkedHashSet(clean))
+            siteExceptionSnapshot = java.util.Collections.unmodifiableMap(next)
+        }
+    }
     suspend fun prepare(context:Context):String = try {
         BrowserCustomHosts.load(context)
         val result=BrowserFilterLists.prepare(context)
@@ -31,11 +46,22 @@ internal object BrowserAdBlock {
         val x=host(a);val y=host(b)
         return x.isNotBlank() && y.isNotBlank() && (x==y || x.endsWith(".$y") || y.endsWith(".$x"))
     }
-    fun blocked(url:String,selected:String=mode,page:String=url,type:ResourceType=ResourceType.UNKNOWN):Boolean {
+    fun blocked(
+        url:String,
+        selected:String=mode,
+        page:String=url,
+        type:ResourceType=ResourceType.UNKNOWN,
+        profileId:String?=null,
+        privateMode:Boolean=false,
+        exceptionInitiatorPage:String?=null,
+    ):Boolean {
         if(selected=="off" || !ready || !url.startsWith("http"))return false
         if(BrowserVerificationPolicy.isVerificationResource(url,page))return false
         // Never block top-level document navigation as a side effect of ad rules.
         if(type==ResourceType.DOCUMENT)return false
+        if (BrowserSiteAdExceptionPolicy.bypassesNetworkFilter(
+                profileId, privateMode, page, type, siteExceptionSnapshot, exceptionInitiatorPage,
+            )) return false
         if(selected=="balanced") {
             val kind=when(type) {
                 ResourceType.CSS -> "stylesheet"
@@ -46,7 +72,7 @@ internal object BrowserAdBlock {
         }
         return BrowserCustomHosts.blocked(url) || BrowserFilterLists.blocked(url,page,type,selected=="advanced")
     }
-    fun blocked(request:WebResourceRequest,page:String):Boolean {
+    fun blocked(request:WebResourceRequest,page:String,profileId:String?=null,privateMode:Boolean=false):Boolean {
         val headers=request.requestHeaders
         val dest=headers.entries.firstOrNull {it.key.equals("Sec-Fetch-Dest",true)}?.value
         val type=when {
@@ -59,8 +85,11 @@ internal object BrowserAdBlock {
             dest=="video" || dest=="audio" -> ResourceType.MEDIA
             else -> ResourceType.from(request)
         }
-        val frame=headers.entries.firstOrNull {it.key.equals("Referer",true)}?.value ?: page
-        return blocked(request.url.toString(),page=frame,type=type)
+        val referrer=headers.entries.firstOrNull {it.key.equals("Referer",true)}?.value
+        return blocked(request.url.toString(),page=referrer ?: page,type=type,profileId=profileId,
+            privateMode=privateMode,exceptionInitiatorPage=page.takeIf {
+                referrer != null && BrowserSiteAdExceptionPolicy.isKnownSubresourceDestination(dest)
+            })
     }
     fun install(context:Context,view:WebView,scope:CoroutineScope) {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||

@@ -20,7 +20,10 @@ class BrowserOfflineStoreTest {
     @Test fun importsCollectionAsIndependentCopiesAndPreservesCurrentPages() {
         val source = BrowserOfflineStore(temp.root, "source")
         val target = BrowserOfflineStore(temp.root, "target")
-        val chosen = source.finish(source.reserve().apply { writeText(article("Backup article")) }, "Saved", "example.test", true)
+        val chosen = source.finishLocalNormalPage(
+            source.reserve().apply { writeText(article("Backup article")) },
+            "Saved", "example.test", "https://example.test/saved", true,
+        )
         source.updateDetails(chosen.id, "Work", listOf("notes"), "Keep this")
         source.setRead(chosen.id, true)
         source.finish(source.reserve().apply { writeText(article("Unselected")) }, "Other", "example.test", true)
@@ -37,6 +40,9 @@ class BrowserOfflineStoreTest {
         assertEquals("Keep this", imported.notes)
         assertTrue(imported.isArticle)
         assertTrue(imported.isRead)
+        assertNull(imported.sourceUrl)
+        assertNull(imported.lineageId)
+        assertNull(imported.parentId)
         assertEquals(source.file(chosen.id)?.readText(), target.file(imported.id)?.readText())
         assertTrue(target.file(old.id)?.isFile == true)
         assertNull(source.file(imported.id))
@@ -216,6 +222,205 @@ Content-Type: text/html; charset=UTF-8
         val upgraded = JSONObject(metadata.readText())
         assertEquals("keep", upgraded.getString("legacyField"))
         assertEquals("Archive", BrowserOfflineStore(temp.root, "legacy").list().single().collection)
+    }
+
+    @Test fun confirmedTopLevelRecaptureCreatesImmutableProfileLocalVersionAndPreservesAnnotations() {
+        val store = BrowserOfflineStore(temp.root, "versioned")
+        val parent = store.finishLocalNormalPage(
+            store.reserve().apply { writeText("original snapshot") },
+            "Original", "example.test", "https://Example.test:443/articles/story", isArticle = false,
+        )
+        assertTrue(store.updateDetails(parent.id, "Research", listOf("saved", "review"), "Keep these notes"))
+        assertTrue(store.setRead(parent.id, true))
+        val annotatedParent = store.list().single { it.id == parent.id }
+        val parentArchive = store.file(parent.id)!!.readBytes()
+
+        val revision = store.finishTopLevelVersion(
+            store.reserve().apply { writeText("refreshed top-level snapshot") },
+            parentId = parent.id,
+            title = "Updated",
+            sourceUrl = "https://example.test/articles/story",
+            isArticle = false,
+            userConfirmed = true,
+            topLevelCaptureSucceeded = true,
+        )
+
+        assertNotEquals(parent.id, revision.id)
+        assertEquals(parent.id, revision.parentId)
+        assertEquals(parent.id, revision.lineageId)
+        assertEquals("https://example.test/articles/story", revision.sourceUrl)
+        assertEquals("Research", revision.collection)
+        assertEquals(listOf("saved", "review"), revision.tags)
+        assertEquals("Keep these notes", revision.notes)
+        assertTrue(revision.isRead)
+        assertArrayEquals(parentArchive, store.file(parent.id)!!.readBytes())
+        assertEquals("refreshed top-level snapshot", store.file(revision.id)!!.readText())
+        assertEquals(2, store.usage().pageCount)
+
+        val reopened = BrowserOfflineStore(temp.root, "versioned")
+        assertEquals(revision, reopened.list().first { it.id == revision.id })
+        assertEquals(annotatedParent, reopened.list().first { it.id == parent.id })
+    }
+
+    @Test fun legacyAndImportedStyleSnapshotsStayUsableButCannotBecomeVersionParents() {
+        val store = BrowserOfflineStore(temp.root, "legacy-version")
+        val legacy = store.finish(
+            store.reserve().apply {
+                writeText("MIME-Version: 1.0\nSnapshot-Content-Location: https://example.test/article\nlegacy archive")
+            }, "Legacy", "example.test",
+        )
+        assertNull(legacy.sourceUrl)
+        assertTrue(store.file(legacy.id)!!.isFile)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.finishTopLevelVersion(
+                store.reserve().apply { writeText("new copy") }, legacy.id, "Refreshed",
+                "https://example.test/article", false, userConfirmed = true, topLevelCaptureSucceeded = true,
+            )
+        }
+        assertEquals(1, store.usage().pageCount)
+        assertTrue(store.file(legacy.id)!!.isFile)
+    }
+
+    @Test fun versionRejectsMissingParentMismatchFailedCaptureAndMissingConfirmation() {
+        val store = BrowserOfflineStore(temp.root, "version-rejections")
+        val parent = store.finishLocalNormalPage(
+            store.reserve().apply { writeText("parent") }, "Parent", "example.test",
+            "https://example.test/article", isArticle = true,
+        )
+        val foreignParent = BrowserOfflineStore(temp.root, "other-profile").finishLocalNormalPage(
+            BrowserOfflineStore(temp.root, "other-profile").reserve().apply { writeText("foreign") },
+            "Foreign", "example.test", "https://example.test/article", isArticle = true,
+        )
+        assertNotEquals(parent.id, foreignParent.id)
+        fun attempt(parentId: String, url: String, article: Boolean, confirmed: Boolean = true, captured: Boolean = true) =
+            store.finishTopLevelVersion(
+                store.reserve().apply { writeText("candidate revision") }, parentId, "Candidate", url,
+                article, confirmed, captured,
+            )
+
+        assertThrows(IllegalArgumentException::class.java) {
+            attempt("0".repeat(32), "https://example.test/article", true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            attempt(foreignParent.id, "https://example.test/article", true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            attempt(parent.id, "https://example.test/other", true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            attempt(parent.id, "https://example.test/article", false)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            attempt(parent.id, "https://example.test/article", true, confirmed = false)
+        }
+        assertThrows(java.io.IOException::class.java) {
+            attempt(parent.id, "https://example.test/article", true, captured = false)
+        }
+        assertEquals(1, store.usage().pageCount)
+        assertTrue(store.file(parent.id)!!.isFile)
+    }
+
+    @Test fun sourceUrlIsStoredOnlyThroughValidatedLocalNormalCaptureAndRejectedForCredentialRoutes() {
+        val store = BrowserOfflineStore(temp.root, "safe-source")
+        val page = store.finishLocalNormalPage(
+            store.reserve().apply { writeText("page") }, "Page", "example.test",
+        )
+        assertNull(page.sourceUrl)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.finishLocalNormalPage(
+                store.reserve().apply { writeText("invalid source") }, "Unsafe", "example.test",
+                "https://example.test/docs/start?token=secret",
+            )
+        }
+
+        listOf(
+            "http://example.test/docs/start",
+            "https://user:secret@example.test/docs/start",
+            "https://example.test/docs/start?",
+            "https://example.test/docs/start#fragment",
+            "https://example.test/login",
+            "https://example.test/%6cogin",
+            "https://accounts.example.test/",
+            "https://example.test/docs\u0001start",
+        ).forEach { assertNull(OfflinePageVersionPolicy.validatedSourceUrl(it)) }
+        assertEquals("https://example.test/docs/start", OfflinePageVersionPolicy.validatedSourceUrl("https://EXAMPLE.test:443/docs/start"))
+    }
+
+    @Test fun versionConsumesQuotaWithoutDeletingParent() {
+        val store = BrowserOfflineStore(temp.root, "version-quota")
+        val parentPart = store.reserve()
+        RandomAccessFile(parentPart, "rw").use { it.setLength(9L * 1024 * 1024) }
+        val parent = store.finishLocalNormalPage(parentPart, "Parent", "example.test", "https://example.test/page")
+        assertTrue(store.setStorageCeiling(10L * 1024 * 1024))
+        val revisionPart = store.reserve()
+        RandomAccessFile(revisionPart, "rw").use { it.setLength(2L * 1024 * 1024) }
+
+        assertThrows(OfflineLimitException::class.java) {
+            store.finishTopLevelVersion(
+                revisionPart, parent.id, "Refreshed", "https://example.test/page", false,
+                userConfirmed = true, topLevelCaptureSucceeded = true,
+            )
+        }
+        assertEquals(1, store.usage().pageCount)
+        assertEquals(9L * 1024 * 1024, store.usage().usedBytes)
+        assertTrue(store.file(parent.id)!!.isFile)
+    }
+
+    @Test fun articleMarksPersistOnlyForTheExactLocalCopy() {
+        val workspace = "highlights"
+        val store = BrowserOfflineStore(temp.root, workspace)
+        val page = store.finishLocalNormalPage(
+            store.reserve().apply { writeText(article("First quote then second quote")) },
+            "Article", "example.test", "https://example.test/article", true,
+        )
+        val initial = store.articleMarking(page.id)!!
+        val offset = initial.text.indexOf("second")
+        val originalArchive = store.file(page.id)!!.readText()
+        assertTrue(offset > 0)
+        val saved = store.setArticleMark(initial, offset, offset + 6, remove = false)!!
+        assertEquals("second", saved.marks.single().snippet)
+        assertNull(store.setArticleMark(initial, 0, 5, remove = false))
+        assertNull(store.setArticleMark(saved, offset - 1, offset + 2, remove = false))
+        assertNull(BrowserOfflineStore(temp.root, "other").articleMarking(page.id))
+        assertTrue(store.updateDetails(page.id, "Test", listOf("tag"), "A separate note"))
+        val reopened = BrowserOfflineStore(temp.root, workspace).articleMarking(page.id)!!
+        assertEquals(saved.marks, reopened.marks)
+        val revision = store.finishTopLevelVersion(
+            store.reserve().apply { writeText(article("First quote then second quote")) },
+            page.id, "Revision", "https://example.test/article", true,
+            userConfirmed = true, topLevelCaptureSucceeded = true,
+        )
+        assertTrue(store.articleMarking(revision.id)!!.marks.isEmpty())
+        assertEquals(originalArchive, store.file(page.id)!!.readText())
+        val removed = store.setArticleMark(reopened, offset, offset + 6, remove = true)!!
+        assertTrue(removed.marks.isEmpty())
+        assertEquals("A separate note", store.list().single { it.id == page.id }.notes)
+    }
+
+    @Test fun articleMarkingDoesNotShowOrdinarySavedWebPages() {
+        val store = BrowserOfflineStore(temp.root, "normal-pages")
+        val page = store.finish(store.reserve().apply { writeText(article("Page content")) }, "Page", "example.test")
+        assertNull(store.articleMarking(page.id))
+    }
+
+    @Test fun collectionExportWithSubfolderRoundTripsWithoutChangingLegacyCollectionName() {
+        val source = BrowserOfflineStore(temp.root, "nested-source")
+        val target = BrowserOfflineStore(temp.root, "nested-target")
+        val page = source.finish(source.reserve().apply { writeText(article("Content")) }, "Page", "example.test", true)
+        assertTrue(source.updateDetails(page.id, "Estudo/Trabalho", listOf("tag"), "nota", listOf("Android", "Rede")))
+        assertEquals(listOf("Android", "Rede"), source.list().single().folderComponents)
+        assertFalse(source.updateDetails(page.id, "Estudo/Trabalho", emptyList(), "", listOf("..")))
+        val staging = temp.newFolder("nested-zip")
+        val zip = File(staging, "pages.zip")
+        source.exportCollection("Estudo/Trabalho", zip, staging)
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("nested-decoded"))
+        assertEquals(1, target.importPages(decoded))
+        val imported = target.list().single()
+        assertEquals("Estudo/Trabalho", imported.collection)
+        assertEquals(listOf("Android", "Rede"), imported.folderComponents)
+        assertEquals(listOf("tag"), imported.tags)
+        assertTrue(source.updateDetails(page.id, "Estudo/Trabalho", listOf("tag"), "nota", emptyList()))
+        assertTrue(source.list().single().folderComponents.isEmpty())
     }
 
     private fun profileDir(workspace: String): String =

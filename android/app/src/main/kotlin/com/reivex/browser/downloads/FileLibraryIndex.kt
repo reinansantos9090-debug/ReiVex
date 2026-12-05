@@ -15,7 +15,7 @@ internal enum class FileLibraryCategory(val label: String, val description: Stri
         fun classify(mime: String, name: String): FileLibraryCategory {
             val type = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
             val extension = normalizedLibraryExtension(name)
-            if (type == "application/vnd.android.package-archive" || extension in setOf("apk", "apks", "xapk")) {
+            if (type == "application/vnd.android.package-archive" || extension in setOf("apk", "apks", "apkm", "xapk", "aab")) {
                 return APKS
             }
             return when (DownloadCategory.from(type, name)) {

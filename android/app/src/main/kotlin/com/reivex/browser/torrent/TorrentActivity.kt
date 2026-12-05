@@ -32,6 +32,7 @@ class TorrentActivity : ComponentActivity() {
     companion object { const val EXTRA_SETTINGS = "com.reivex.browser.torrent.SETTINGS" }
     private var incoming by mutableStateOf<Uri?>(null)
     private var settings by mutableStateOf(false)
+    private var creating by mutableStateOf(false)
     private var openedFromSettings = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,21 +42,30 @@ class TorrentActivity : ComponentActivity() {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        BackHandler(enabled = settings && !openedFromSettings) { settings = false }
-                        if (settings) {
+                        BackHandler(enabled = (settings && !openedFromSettings) || creating) {
+                            if (creating) creating = false else settings = false
+                        }
+                        if (creating) VexScreenHeader("Criar torrent", onBack = { creating = false })
+                        else if (settings) {
                             ReiVexSettingsStyle {
                                 SettingsHeader("Configurações de torrent", onBack = {
                                     if (openedFromSettings) finish() else settings = false
                                 })
                             }
                         } else VexScreenHeader("Torrents", onBack = { finish() }) {
-                            if (Build.VERSION.SDK_INT >= 26) TextButton(onClick = { settings=true }) { Text("Configurações") }
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                TextButton(onClick = { creating = true }) { Text("Criar") }
+                                TextButton(onClick = { settings = true }) { Text("Configurações") }
+                            }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
                         else {
                             val queue=remember { TorrentQueue.get(applicationContext) }
-                            if (settings) ReiVexSettingsStyle { TorrentSettings(queue) }
-                            else TorrentList(queue,incoming) { incoming=null }
+                            when {
+                                creating -> TorrentCreationPane()
+                                settings -> ReiVexSettingsStyle { TorrentSettings(queue) }
+                                else -> TorrentList(queue, incoming) { incoming = null }
+                            }
                         }
                     }
                 }
@@ -69,6 +79,7 @@ class TorrentActivity : ComponentActivity() {
     }
 
     private fun accept(intent: Intent) {
+        creating = false
         openedFromSettings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
         settings = openedFromSettings
         if (intent.action != Intent.ACTION_VIEW) return
@@ -92,9 +103,24 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
     var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
     val selectedFiles = remember { mutableStateSetOf<Int>() }
+    val highPriorityFiles = remember { mutableStateSetOf<Int>() }
+    fun selectTorrentFile(index: Int, checked: Boolean) {
+        if (checked) selectedFiles.add(index) else {
+            selectedFiles.remove(index)
+            highPriorityFiles.remove(index)
+        }
+    }
     var reviewError by remember { mutableStateOf<String?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
+    var peerDialogJob by remember { mutableStateOf<String?>(null) }
+    var piecesDialogJob by remember { mutableStateOf<String?>(null) }
+    var availabilityDialogJob by remember { mutableStateOf<String?>(null) }
+    var trackerDialogJob by remember { mutableStateOf<String?>(null) }
+    var trackerReview by remember { mutableStateOf<TorrentTrackerReview?>(null) }
+    var trackerInput by remember { mutableStateOf("") }
+    var trackerError by remember { mutableStateOf<String?>(null) }
+    var trackerDialogGeneration by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -105,6 +131,42 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             catch (e:CancellationException) { throw e }
             catch (_:Exception) { error=failure }
             finally { busy=false }
+        }
+    }
+    fun loadTrackerReview(id: String, generation: Int) {
+        trackerReview = null
+        trackerError = null
+        scope.launch {
+            try {
+                val result = queue.trackerReview(id)
+                if (trackerDialogJob == id && trackerDialogGeneration == generation) trackerReview = result
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (trackerDialogJob == id && trackerDialogGeneration == generation)
+                    trackerError = "Não foi possível ler os rastreadores deste torrent."
+            }
+        }
+    }
+    fun saveTrackerAction(id: String, generation: Int, action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        trackerError = null
+        scope.launch {
+            try {
+                action()
+                val result = queue.trackerReview(id)
+                if (trackerDialogJob == id && trackerDialogGeneration == generation) trackerReview = result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (trackerDialogJob == id && trackerDialogGeneration == generation)
+                    trackerError = when (failure) {
+                        is java.io.IOException, is IllegalArgumentException -> failure.message?.take(160)
+                        else -> null
+                    } ?: "Não foi possível salvar esta alteração."
+            } finally {
+                busy = false
+            }
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pendingFile=it }
@@ -118,6 +180,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         manifest = null
         reviewError = null
         selectedFiles.clear()
+        highPriorityFiles.clear()
         try {
             val parsed = queue.inspectDocument(uri)
             manifest = parsed
@@ -168,12 +231,23 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total),
                         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                TextButton(enabled = !busy, onClick = {
+                    trackerDialogJob = job.id
+                    trackerDialogGeneration++
+                    trackerInput = ""
+                    loadTrackerReview(job.id, trackerDialogGeneration)
+                }) { Text("Rastreadores") }
                 if (job.seedPending) {
                     Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
                         else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
                     TextButton(enabled = !busy, onClick = {
                         perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
                     }) { Text("Parar semeadura") }
+                }
+                if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
+                    TextButton(onClick = { peerDialogJob = job.id }) { Text("Pares conectados") }
+                    TextButton(onClick = { piecesDialogJob = job.id }) { Text("Peças verificadas") }
+                    TextButton(onClick = { availabilityDialogJob = job.id }) { Text("Disponibilidade das peças") }
                 }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -198,6 +272,84 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
+    }
+    peerDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPeersDialog(queue.peerInspection, current, onDismiss = { peerDialogJob = null })
+        else LaunchedEffect(id) { peerDialogJob = null }
+    }
+    piecesDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPiecesDialog(queue.pieceInspection, current, onDismiss = { piecesDialogJob = null })
+        else LaunchedEffect(id) { piecesDialogJob = null }
+    }
+    availabilityDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPieceAvailabilityDialog(
+            queue.peerInspection, current, onDismiss = { availabilityDialogJob = null },
+        ) else LaunchedEffect(id) { availabilityDialogJob = null }
+    }
+    trackerDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id }
+        if (current == null) LaunchedEffect(id) { trackerDialogJob = null }
+        else AlertDialog(
+            onDismissRequest = { trackerDialogJob = null; trackerInput = "" },
+            title = { Text("Rastreadores do torrent") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("As alterações valem na próxima inicialização. Não reiniciam nem alteram uma transferência ativa.",
+                        style = MaterialTheme.typography.bodySmall)
+                    when (trackerReview?.privacy ?: TorrentPrivacy.UNKNOWN) {
+                        TorrentPrivacy.UNKNOWN -> Text("A privacidade ainda não foi confirmada pelos metadados locais. Overrides ficam bloqueados; esta tela não busca metadados na rede.")
+                        TorrentPrivacy.PRIVATE -> Text("Torrent privado confirmado. Os rastreadores embutidos são preservados e overrides não são aplicados.")
+                        TorrentPrivacy.PUBLIC -> Text("Torrent público confirmado pelos metadados locais. Os rastreadores padrão globais continuam valendo.")
+                    }
+                    if (trackerReview == null && trackerError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    trackerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    trackerReview?.let { review ->
+                        if (review.rows.isEmpty()) Text("Nenhum rastreador local para listar.",
+                            style = MaterialTheme.typography.bodySmall)
+                        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                            items(review.rows, key = { "${it.origin}:${it.displayLabel}" }) { row ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                    Text(row.displayLabel, style = MaterialTheme.typography.bodyMedium)
+                                    Text(when (row.origin) {
+                                        TorrentTrackerOrigin.EMBEDDED -> "Embutido · preservado"
+                                        TorrentTrackerOrigin.GLOBAL_DEFAULT -> "Padrão global · gerenciado nas configurações"
+                                        TorrentTrackerOrigin.USER_OVERRIDE -> if (review.privacy == TorrentPrivacy.PUBLIC)
+                                            "Override deste torrent · próxima inicialização"
+                                        else "Override salvo · não aplicado sem privacidade pública confirmada"
+                                    }, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (row.removable) TextButton(enabled = !busy, onClick = {
+                                        saveTrackerAction(id, trackerDialogGeneration) { queue.removeTrackerOverride(id, row.url) }
+                                    }) { Text("Remover override") }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = trackerInput,
+                            onValueChange = { trackerInput = it.take(512) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("URL de tracker") },
+                            singleLine = true,
+                            enabled = review.canAdd && options.mayDownload && !busy,
+                        )
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { trackerDialogJob = null; trackerInput = "" }) { Text("Fechar") } },
+            confirmButton = { TextButton(
+                enabled = trackerReview?.canAdd == true && options.mayDownload && trackerInput.isNotBlank() && !busy,
+                onClick = {
+                    val value = trackerInput
+                    saveTrackerAction(id, trackerDialogGeneration) {
+                        queue.addTrackerOverride(id, value)
+                        trackerInput = ""
+                    }
+                },
+            ) { Text("Adicionar override") } },
+        )
     }
     removing?.let { job ->
         AlertDialog(
@@ -248,24 +400,32 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             Text("Escolha os arquivos antes de iniciar. A seleção evita baixar os itens desmarcados. A conexão P2P pode compartilhar seu endereço IP.")
                             Text("${selectedFiles.size} de ${parsed.files.size} arquivos • ${Formatter.formatShortFileSize(context, selectedBytes)}")
                             TextButton(enabled = parsed.files.isNotEmpty(), onClick = {
-                                if (selectedFiles.size == parsed.files.size) selectedFiles.clear()
-                                else selectedFiles.addAll(parsed.files.map { it.index })
+                                if (selectedFiles.size == parsed.files.size) {
+                                    selectedFiles.clear()
+                                    highPriorityFiles.clear()
+                                } else selectedFiles.addAll(parsed.files.map { it.index })
                             }) { Text(if (selectedFiles.size == parsed.files.size) "Desmarcar todos" else "Selecionar todos") }
                             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                                 items(parsed.files, key = { it.index }) { file ->
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
-                                            if (!selectedFiles.add(file.index)) selectedFiles.remove(file.index)
+                                            selectTorrentFile(file.index, file.index !in selectedFiles)
                                         }.padding(vertical = 3.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                     ) {
                                         Checkbox(checked = file.index in selectedFiles, onCheckedChange = { checked ->
-                                            if (checked) selectedFiles.add(file.index) else selectedFiles.remove(file.index)
+                                            selectTorrentFile(file.index, checked)
                                         })
                                         Column(Modifier.weight(1f)) {
                                             Text(file.path, style = MaterialTheme.typography.bodyMedium)
                                             Text(Formatter.formatShortFileSize(context, file.length), style = MaterialTheme.typography.bodySmall)
+                                            if (file.index in selectedFiles) TextButton(
+                                                enabled = !busy,
+                                                onClick = {
+                                                    if (!highPriorityFiles.add(file.index)) highPriorityFiles.remove(file.index)
+                                                },
+                                            ) { Text(if (file.index in highPriorityFiles) "Prioridade: alta" else "Prioridade: normal") }
                                         }
                                     }
                                 }
@@ -279,9 +439,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 TextButton(enabled = parsed != null && selectedFiles.isNotEmpty() &&
                     parsed.files.any { it.index in selectedFiles && it.length > 0L } && !busy, onClick = {
                     val chosen = selectedFiles.toSet()
+                    val high = highPriorityFiles.filterTo(mutableSetOf()) { it in chosen }
                     val revision = parsed?.descriptorRevision ?: return@TextButton
                     perform("Não foi possível adicionar. Confira o arquivo .torrent.") {
-                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision)
+                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision,
+                            highPriorityFiles = high)
                         pendingFile = null
                         onDismiss()
                     }

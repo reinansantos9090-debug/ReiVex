@@ -73,16 +73,29 @@ internal class DownloadGlobalLimiter(private val elapsedMillis: () -> Long) : Do
 internal class DownloadCombinedPacer(
     private val global: DownloadGlobalLimiter,
     private val item: DownloadGlobalLimiter,
+    private val domains: List<DownloadGlobalLimiter> = emptyList(),
 ) : DownloadChunkPacer {
-    override val rateLimited: Boolean get() = global.rateLimited || item.rateLimited
-    override fun readSize(remaining: Int): Int = item.readSize(global.readSize(remaining))
+    override val rateLimited: Boolean get() = global.rateLimited || item.rateLimited || domains.any { it.rateLimited }
+    override fun readSize(remaining: Int): Int = domains.fold(item.readSize(global.readSize(remaining))) { size, domain ->
+        domain.readSize(size)
+    }
 
-    internal data class Reservation(val global: DownloadGlobalLimiter.Slot?, val item: DownloadGlobalLimiter.Slot?)
+    internal data class Reservation(
+        val global: DownloadGlobalLimiter.Slot?,
+        val item: DownloadGlobalLimiter.Slot?,
+        val domains: List<DownloadGlobalLimiter.Slot?> = emptyList(),
+    )
 
-    internal fun reserve(bytes: Int): Reservation = Reservation(global.reserve(bytes), item.reserve(bytes))
+    internal fun reserve(bytes: Int): Reservation =
+        Reservation(global.reserve(bytes), item.reserve(bytes), domains.map { it.reserve(bytes) })
 
-    internal fun remaining(slot: Reservation): Long =
-        maxOf(slot.global?.let(global::remaining) ?: 0L, slot.item?.let(item::remaining) ?: 0L)
+    internal fun remaining(slot: Reservation): Long {
+        val waits = slot.domains.mapIndexedNotNull { index, reservation ->
+            reservation?.let { domains[index].remaining(it) }
+        }
+        return maxOf(slot.global?.let(global::remaining) ?: 0L, slot.item?.let(item::remaining) ?: 0L,
+            waits.maxOrNull() ?: 0L)
+    }
 
     override suspend fun consume(bytes: Int) {
         val slot = reserve(bytes)

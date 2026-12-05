@@ -66,6 +66,8 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     var folderName by remember { mutableStateOf("") }
     var destinationReady by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
+    var numberedTemplateOpen by remember { mutableStateOf(false) }
+    var numberedDraft by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var excludedLines by remember { mutableStateOf(emptySet<Int>()) }
@@ -78,10 +80,12 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
             reading = true
             error = ""
             try {
-                text = withContext(Dispatchers.IO) {
+                val imported = withContext(Dispatchers.IO) {
                     app.contentResolver.openInputStream(uri)?.use(::readDownloadBatchText)
                         ?: throw IllegalArgumentException()
                 }
+                text = imported
+                numberedDraft = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -130,7 +134,8 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     fun goBack() {
         if (submitting || reading) return
         error = ""
-        if (result == null && review != null) review = null else onBack()
+        if (numberedTemplateOpen) numberedTemplateOpen = false
+        else if (result == null && review != null) review = null else onBack()
     }
 
     fun pickStart() {
@@ -196,6 +201,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                     outcomes
                 }
                 text = ""
+                numberedDraft = false
                 review = null
                 result = report
                 if (report.accepted > 0 && Build.VERSION.SDK_INT >= 33 &&
@@ -219,6 +225,20 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     val reviewed = review
     val selection = remember(reviewed, excludedLines) { reviewed?.selectedLinks(excludedLines).orEmpty() }
     val finished = result
+    if (numberedTemplateOpen) {
+        DownloadNumberedTemplateDialog(
+            replacesDraft = text.isNotBlank(),
+            onReview = { generated ->
+                numberedTemplateOpen = false
+                text = generated.text
+                numberedDraft = true
+                review = generated.review
+                excludedLines = emptySet()
+                error = ""
+            },
+            onClose = { numberedTemplateOpen = false },
+        )
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
         VexScreenHeader(
             title = "Downloads em lote",
@@ -269,6 +289,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             onValueChange = {
                                 if (it.length <= DOWNLOAD_BATCH_MAX_TEXT) {
                                     text = it
+                                    numberedDraft = false
                                     error = ""
                                 } else error = "O texto excede o limite. Cole trechos menores."
                             },
@@ -292,6 +313,12 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             },
                             enabled = !reading,
                         ) { Text("Abrir TXT") }
+                    }
+                    item {
+                        TextButton(onClick = {
+                            focus.clearFocus()
+                            numberedTemplateOpen = true
+                        }, enabled = !reading && !submitting) { Text("Gerar links numerados") }
                     }
                     item {
                         Text(
@@ -398,8 +425,13 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(checked = included, onCheckedChange = null)
-                            Text("Linha ${link.line} • ${link.host}", maxLines = 2,
-                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                                Text("Linha ${link.line} • ${link.host}", maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                // Manual links can carry signed tokens; only generated drafts have
+                                // already excluded query, fragment and URL userinfo.
+                                if (numberedDraft) Text(link.url, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                     if (reviewed.issues.isNotEmpty()) {
