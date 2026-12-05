@@ -122,6 +122,9 @@ internal fun PlatformSettingsScreen(
 @Composable
 private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
     var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
+    var browserArea by rememberSaveable { mutableStateOf<BrowserSettingsArea?>(null) }
+    var browserSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var browserQuery by rememberSaveable { mutableStateOf("") }
     var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -134,6 +137,11 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         failure = null
         when {
             target != null -> { target = previousTarget; previousTarget = null }
+            browserArea != null -> browserArea = null
+            group == SettingsGroup.BROWSER && browserSearchOpen -> {
+                browserSearchOpen = false
+                browserQuery = ""
+            }
             group != null -> group = null
             searchOpen -> { searchOpen = false; query = "" }
             else -> onBack()
@@ -170,7 +178,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
-    val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
+    val screen = target?.let { "item:${it.name}" } ?: browserArea?.let { "browser:${it.name}" }
+        ?: group?.let { "group:${it.name}" } ?: "root"
     ReiVexPageTransition(screen, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
@@ -209,6 +218,53 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         if (results.isEmpty()) Text("Nenhuma configuração encontrada.", Modifier.padding(20.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
+                    }
+                }
+                route == "group:${SettingsGroup.BROWSER.name}" -> SettingsNavLayout(
+                    "Configurações do navegador",
+                    onBack = ::back,
+                    compactHeader = true,
+                    headerActions = {
+                        if (!browserSearchOpen) IconButton(onClick = { browserSearchOpen = true }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Buscar configurações do navegador")
+                        }
+                    },
+                ) {
+                    if (browserSearchOpen) {
+                        OutlinedTextField(
+                            value = browserQuery,
+                            onValueChange = { browserQuery = it.take(120); failure = null },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            label = { Text("Buscar configurações do navegador") },
+                            singleLine = true,
+                            trailingIcon = if (browserQuery.isBlank()) null else ({
+                                TextButton(onClick = { browserQuery = ""; failure = null }) { Text("Limpar") }
+                            }),
+                        )
+                    }
+                    failure?.let { SettingsMessage(it, error = true) }
+                    if (browserQuery.isBlank()) {
+                        BrowserSettingsArea.entries.forEach { area ->
+                            SettingsFlatRow(area.section.targets.first().icon(), area.section.title, area.preview) {
+                                failure = null
+                                val only = area.section.targets.singleOrNull()
+                                if (only != null) open(only) else browserArea = area
+                            }
+                        }
+                    } else {
+                        val results = findBrowserSettingsTargets(browserQuery)
+                        if (results.isEmpty()) Text("Nenhuma configuração do navegador encontrada.",
+                            Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
+                    }
+                }
+                route.startsWith("browser:") -> {
+                    val area = BrowserSettingsArea.valueOf(route.removePrefix("browser:"))
+                    SettingsNavLayout(area.section.title, onBack = ::back) {
+                        failure?.let { SettingsMessage(it, error = true) }
+                        area.section.targets.forEach { item ->
+                            SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
+                        }
                     }
                 }
                 route.startsWith("group:") -> {

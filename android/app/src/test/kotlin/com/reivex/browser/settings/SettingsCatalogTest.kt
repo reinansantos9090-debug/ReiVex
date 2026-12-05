@@ -22,6 +22,20 @@ class SettingsCatalogTest {
         assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
     }
 
+    @Test fun browserIndexOnlyIncludesReachableBrowserRoutesAndSearchIsScoped() {
+        assertEquals(
+            listOf("Visualização de sites", "Bloqueio de conteúdo", "Privacidade e segurança", "Perfis e senhas"),
+            BrowserSettingsArea.entries.map { it.section.title },
+        )
+        assertEquals(SettingsGroup.BROWSER.sections, BrowserSettingsArea.entries.map { it.section })
+        assertTrue(BrowserSettingsArea.entries.all { it.section.targets.isNotEmpty() && it.preview.isNotBlank() })
+        assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
+        assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
+        assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
+        assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
+        assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
+    }
+
     @Test fun searchPreservesLabelsAndTheUnambiguousFormerSectionAlias() {
         assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("visualizacao de sites"))
         assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("sessao e visualizacao"))

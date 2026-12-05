@@ -41,6 +41,23 @@ internal enum class SettingsTarget(val title: String, val description: String, p
 
 internal data class SettingsSection(val title: String, val targets: List<SettingsTarget>)
 
+/** Only groups with real settings routes belong in the browser index. */
+internal enum class BrowserSettingsArea(
+    val section: SettingsSection,
+    val preview: String,
+) {
+    SITE_DISPLAY(section("Visualização de sites", SettingsTarget.SITE_DISPLAY), "Texto e versão para computador"),
+    CONTENT(section("Bloqueio de conteúdo", SettingsTarget.ADS), "Bloqueio de anúncios e listas de filtros"),
+    PRIVACY(section("Privacidade e segurança", SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST),
+        "Cookies, dados dos sites e preferência por HTTPS"),
+    PROFILES(section("Perfis e senhas", SettingsTarget.PROFILES, SettingsTarget.PASSWORD_GENERATOR),
+        "Sessões independentes e geração local de senhas"),
+    ;
+}
+
+internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
+    BrowserSettingsArea.entries.flatMap { it.section.targets }.filter { it.matches(query) }
+
 internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
     GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
         section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
@@ -53,10 +70,8 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
         section("Regras, RSS e Autenticação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
         section("Avançado e Pastas", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
     )),
-    BROWSER("Navegador", "Perfis • Visualização • Privacidade • Bloqueio de anúncios", listOf(
-        section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
-        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
-    )),
+    BROWSER("Navegador", "Visualização • Bloqueio • Privacidade • Perfis",
+        BrowserSettingsArea.entries.map { it.section }),
     TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
         section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
         section("Agendamento e Envio", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
