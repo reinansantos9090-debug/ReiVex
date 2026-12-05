@@ -531,9 +531,10 @@ internal fun TransferCenterScreen(
     editQueueScheduling?.let { group ->
         var limit by remember(group.id) { mutableIntStateOf(group.parallelLimit) }
         var high by remember(group.id) { mutableStateOf(group.highPriority) }
+        var rate by remember(group.id) { mutableIntStateOf(group.rateKiB) }
         AlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Downloads simultâneos nesta fila")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         (0..MAX_QUEUE_SIMULTANEOUS).forEach { count ->
@@ -543,14 +544,21 @@ internal fun TransferCenterScreen(
                     }
                     FilterChip(selected = high, onClick = { high = !high },
                         label = { Text("Prioridade alta") })
-                    Text("Aplica-se só aos próximos inícios. Não aumenta o limite global nem interrompe downloads ativos.",
+                    Text("Velocidade total da fila")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        downloadableItemRates.forEach { value ->
+                            FilterChip(selected = rate == value, onClick = { rate = value },
+                                label = { Text(if (value == 0) "Sem limite adicional" else "$value KiB/s") })
+                        }
+                    }
+                    Text("Simultaneidade e prioridade só afetam os próximos inícios. A velocidade é compartilhada entre as transferências desta fila e não substitui outros limites.",
                         style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
                 TextButton(enabled = queueControlsEnabled, onClick = {
                     editQueueScheduling = null
-                    executeQueue(requestWake = !group.held) { store.setDownloadQueueScheduling(group.id, limit, high) }
+                    executeQueue(requestWake = !group.held) { store.setDownloadQueueScheduling(group.id, limit, high, rate) }
                 }) { Text("Salvar") }
             },
             dismissButton = { TextButton(onClick = { editQueueScheduling = null }) { Text("Cancelar") } })

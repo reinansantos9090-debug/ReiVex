@@ -121,3 +121,10 @@ Nenhuma alteração cancela um download. A fila suspensa, a espera do
 servidor e as regras de rede continuam valendo. Se uma tarefa mudar de
 fila antes da admissão, reavalie no próximo ciclo; não use a decisão
 antiga para furar o limite da fila de destino.
+
+No mesmo diálogo, a **Velocidade total da fila** compartilha um limite
+entre todos os corpos HTTP da fila e as conexões de cada item, incluindo
+HLS/DASH consumidos pelo gerenciador. O limite é adicional ao global e
+ao individual; HTTP direto continua respeitando limites por domínio.
+Alterações não reiniciam transferências. Não controla a velocidade da
+navegação, das cópias diretas WebDAV ou do motor separado de torrents.

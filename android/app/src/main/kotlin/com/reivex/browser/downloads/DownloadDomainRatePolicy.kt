@@ -75,11 +75,14 @@ internal class DownloadDomainRatePacerFactory(
     private val rules: Map<String, Int>,
     private val domainLimiters: ConcurrentHashMap<String, DownloadGlobalLimiter>,
     private val elapsed: () -> Long,
+    queueLimiter: DownloadGlobalLimiter? = null,
 ) {
     private val itemLimiter = DownloadGlobalLimiter(elapsed).apply {
         setLimit(itemRateKiB.takeIf { it in downloadableItemRates && it > 0 }?.times(1024L) ?: 0L)
     }
-    private val base = if (itemLimiter.rateLimited) DownloadCombinedPacer(global, itemLimiter) else global
+    private val fixedLimiters = listOfNotNull(queueLimiter)
+    private val base = if (itemLimiter.rateLimited || fixedLimiters.isNotEmpty())
+        DownloadCombinedPacer(global, itemLimiter, fixedLimiters) else global
 
     fun forHost(host: String?): DownloadChunkPacer = forHosts(listOfNotNull(host))
 
@@ -91,6 +94,6 @@ internal class DownloadDomainRatePacerFactory(
         val limiters = matching.map { (host, rate) ->
             domainLimiters.computeIfAbsent(host) { DownloadGlobalLimiter(elapsed).apply { setLimit(rate * 1024L) } }
         }
-        return DownloadCombinedPacer(global, itemLimiter, limiters)
+        return DownloadCombinedPacer(global, itemLimiter, fixedLimiters + limiters)
     }
 }

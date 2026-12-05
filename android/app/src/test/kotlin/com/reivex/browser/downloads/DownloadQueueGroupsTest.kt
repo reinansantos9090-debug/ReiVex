@@ -88,12 +88,13 @@ class DownloadQueueGroupsTest {
         store.assignDownloadQueue(high2, high.id)
         store.assignDownloadQueue(low1, low.id)
         store.assignDownloadQueue(held1, held.id)
-        store.setDownloadQueueScheduling(high.id, 1, highPriority = true)
+        store.setDownloadQueueScheduling(high.id, 1, highPriority = true, rateKiB = 1024)
 
         val refreshed = DownloadStore(app)
         val groups = refreshed.downloadQueues()
         assertEquals(1, groups.single { it.id == high.id }.parallelLimit)
         assertTrue(groups.single { it.id == high.id }.highPriority)
+        assertEquals(1024, groups.single { it.id == high.id }.rateKiB)
         val candidates = chooseDownloadQueueAdmissions(
             listOf(low1, held1, high1, high2).map { checkNotNull(refreshed.get(it)) },
             groups, emptyMap(), 2, 10L,

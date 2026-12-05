@@ -34,6 +34,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
                 val activeQueueIds = mutableMapOf<String, String>()
+                val queueRateLimiters = mutableMapOf<String, DownloadGlobalLimiter>()
                 val preferences=ReiVexPreferences(context)
                 var domainRateBatch = DownloadDomainRateBatch(null)
                 var hostConnections: DownloadHostConnections? = null
@@ -47,6 +48,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     }
                     val jobs=store.all()
                     val groups = store.downloadQueues()
+                    val queueRates = groups.associate { it.id to it.rateKiB }
+                    val queueRateIterator = queueRateLimiters.iterator()
+                    while (queueRateIterator.hasNext()) {
+                        val (id, rateLimiter) = queueRateIterator.next()
+                        rateLimiter.setLimit((queueRates[id] ?: 0) * 1024L)
+                        if (id !in queueRates && id !in activeQueueIds.values) queueRateIterator.remove()
+                    }
                     val heldQueues = groups.filter { it.held }.mapTo(hashSetOf()) { it.id }
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
                     val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
@@ -98,8 +106,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     for (planned in chooseDownloadQueueAdmissions(jobs, groups, activeQueueIds, limit, queueTime)) {
                         val itemDomainBatch = domainRateBatch
                         val itemHostConnections = hostConnections
+                        val itemQueueLimiter = queueRateLimiters.getOrPut(planned.groupId) {
+                            DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() }.apply {
+                                setLimit((queueRates[planned.groupId] ?: 0) * 1024L)
+                            }
+                        }
                         activeQueueIds[planned.id] = planned.groupId
-                        active[planned.id]=launch { transfer(planned, itemDomainBatch, itemHostConnections) }
+                        active[planned.id]=launch { transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter) }
                     }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
@@ -128,7 +141,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             } finally {guards.close();runner.unlock()}
         }
     }
-    private suspend fun transfer(planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
+    private suspend fun transfer(
+        planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch,
+        hostConnections: DownloadHostConnections?, queueLimiter: DownloadGlobalLimiter,
+    ) {
         val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
         var connection: HttpURLConnection?=null
@@ -142,7 +158,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val prefs=ReiVexPreferences(context)
             val elapsed = { android.os.SystemClock.elapsedRealtime() }
             val pacerFactory=DownloadDomainRatePacerFactory(
-                limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,
+                limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,queueLimiter,
             )
             val pacer=pacerFactory.forHost(null)
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()

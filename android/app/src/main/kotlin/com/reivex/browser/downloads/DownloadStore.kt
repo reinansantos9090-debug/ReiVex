@@ -446,8 +446,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
-    internal fun setDownloadQueueScheduling(id: String, parallelLimit: Int, highPriority: Boolean) =
-        queueGroups.updateScheduling(id, parallelLimit, highPriority)
+    internal fun setDownloadQueueScheduling(id: String, parallelLimit: Int, highPriority: Boolean, rateKiB: Int = 0) =
+        queueGroups.updateScheduling(id, parallelLimit, highPriority, rateKiB)
 
     internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
         queueGroups.create(name, held = true, registeringPackage = true)
