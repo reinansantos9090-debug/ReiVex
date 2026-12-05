@@ -38,4 +38,38 @@ class DownloadQueueWindowTest {
         assertEquals(at(2026, 3, 15, 2, 15, zone),
             window.nextAllowed(at(2026, 3, 8, 1, 59, zone), zone))
     }
+
+    @Test fun springGapStartsAtTheFirstRealMinuteWithinTheWindow() {
+        val zone = TimeZone.getTimeZone("America/New_York")
+        val window = DownloadQueueWindow(1 shl 6, 2 * 60 + 30, 3 * 60 + 15)
+        assertEquals(at(2026, 3, 8, 7, 0),
+            window.nextAllowed(at(2026, 3, 8, 6, 59), zone))
+    }
+
+    @Test fun fallFoldUsesTheFirstStartThenCanUseTheRepeatedStart() {
+        val zone = TimeZone.getTimeZone("America/New_York")
+        val window = DownloadQueueWindow(1 shl 6, 75, 105)
+        assertEquals(at(2026, 11, 1, 5, 15),
+            window.nextAllowed(at(2026, 11, 1, 4, 59), zone))
+        assertEquals(at(2026, 11, 1, 5, 30),
+            window.nextAllowed(at(2026, 11, 1, 5, 30), zone))
+        assertEquals(at(2026, 11, 1, 6, 15),
+            window.nextAllowed(at(2026, 11, 1, 5, 45), zone))
+    }
+
+    @Test fun backwardJumpCanReopenAnOvernightWindowAtTheTransition() {
+        val zone = TimeZone.getTimeZone("America/New_York")
+        val window = DownloadQueueWindow(1 shl 5, 22 * 60, 90)
+        assertFalse(window.allows(at(2026, 11, 1, 5, 30), zone))
+        assertEquals(at(2026, 11, 1, 6, 0),
+            window.nextAllowed(at(2026, 11, 1, 5, 30), zone))
+        assertFalse(window.allows(at(2026, 11, 1, 6, 30), zone))
+    }
+
+    @Test fun handlesNonHourOffsetChanges() {
+        val zone = TimeZone.getTimeZone("Australia/Lord_Howe")
+        val window = DownloadQueueWindow(1 shl 6, 2 * 60 + 15, 2 * 60 + 40)
+        assertEquals(at(2026, 10, 3, 15, 30),
+            window.nextAllowed(at(2026, 10, 3, 15, 29), zone))
+    }
 }
