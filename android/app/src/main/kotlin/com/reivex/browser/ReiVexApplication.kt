@@ -20,11 +20,24 @@ import kotlinx.coroutines.launch
 class ReiVexApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        // Must run before any browser Activity can load a queued named Profile.
-        runCatching { BrowserProfileRepository(this).recoverPendingDeletions() }
-            .onFailure { Log.w("ReiVex", "Browser profile cleanup was deferred", it) }
+        val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // ProfileStore is UI-thread-only. Remove provider state before named profiles can open;
+        // keep the deletion marker until local file cleanup and its commit finish off the UI thread.
+        val profiles = BrowserProfileRepository(this)
+        val pendingProfileCleanup = runCatching { profiles.schedulePendingDeletions() }
+            .onFailure { Log.w("ReiVex", "Browser profile deletion was deferred", it) }
+            .getOrDefault(emptyList())
+        if (pendingProfileCleanup.isNotEmpty()) startup.launch {
+            try {
+                profiles.finishPendingDeletions(pendingProfileCleanup)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("ReiVex", "Browser profile cleanup was deferred", error)
+            }
+        }
         DownloadAdvancedPreferences(this).registerScreenPolicy(this)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        startup.launch {
             try {
                 val downloads = DownloadStore(this@ReiVexApplication)
                 downloads.ready()

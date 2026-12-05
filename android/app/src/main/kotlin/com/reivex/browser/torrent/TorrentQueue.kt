@@ -43,8 +43,8 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
 
 internal class TorrentQueue(
     private val app: Context,
-    private val scheduleWork: (suspend (String) -> Unit)? = null,
     private val scheduleSeedWork: (suspend (String) -> Unit)? = null,
+    private val scheduleWork: (suspend (String) -> Unit)? = null,
 ) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
     private val records = MutableStateFlow(loadJobs())

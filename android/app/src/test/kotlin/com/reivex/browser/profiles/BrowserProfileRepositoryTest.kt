@@ -1,6 +1,9 @@
 package com.reivex.browser.profiles
 
 import android.content.Context
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import com.reivex.browser.downloads.BrowserStartPageStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,6 +88,74 @@ class BrowserProfileRepositoryTest {
         val supportedLater = FakeApi(supported = true, deleteResult = false)
         assertEquals(1, BrowserProfileRepository(app).recoverPendingDeletions(supportedLater))
         assertEquals(listOf("delete:reivex-profile-${created.id}"), supportedLater.events)
+    }
+
+    @Test fun startupDoesNotConsultWebViewWhenNoDeletionIsPending() {
+        val api = object : BrowserProfileRemovalApi {
+            override fun supportsMultiProfile(): Boolean = error("WebView should not be initialized")
+            override fun deleteProfile(name: String): Boolean = error("No profile to delete")
+        }
+        assertEquals(emptyList<String>(), repository.schedulePendingDeletions(api))
+    }
+
+    @Test fun concurrentRepositoryInstancesDoNotLoseSuccessfulProfileCreations() {
+        val ready = CountDownLatch(8)
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            val futures = (0 until 8).map { index ->
+                executor.submit<BrowserProfile?> {
+                    ready.countDown()
+                    check(start.await(5, TimeUnit.SECONDS))
+                    BrowserProfileRepository(app).create("Concorrente " + index)
+                }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            start.countDown()
+            val created = futures.mapNotNull { it.get(5, TimeUnit.SECONDS) }
+            val storedIds = BrowserProfileRepository(app).profiles().map { it.id }.toSet()
+
+            assertTrue(created.isNotEmpty())
+            assertTrue(storedIds.containsAll(created.map { it.id }))
+        } finally {
+            start.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun scheduledCleanupKeepsTombstoneDuringIoAndMergesConcurrentProfileCreation() {
+        val deleted = requireNotNull(repository.create("A remover"))
+        assertTrue(repository.requestDeletion(deleted.id))
+        val scheduled = repository.schedulePendingDeletions(FakeApi(supported = true))
+        assertEquals(listOf(deleted.id), scheduled)
+        assertNull(repository.profile(deleted.id))
+
+        val cleaning = CountDownLatch(1)
+        val finishCleanup = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        val cleanup = executor.submit<Int> {
+            repository.finishPendingDeletions(scheduled) {
+                cleaning.countDown()
+                check(finishCleanup.await(5, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            assertTrue(cleaning.await(5, TimeUnit.SECONDS))
+            val creation = executor.submit<BrowserProfile?> {
+                BrowserProfileRepository(app).create("Criado durante limpeza")
+            }
+            val createdDuringCleanup = requireNotNull(creation.get(2, TimeUnit.SECONDS))
+            finishCleanup.countDown()
+            assertEquals(1, cleanup.get(5, TimeUnit.SECONDS))
+            assertEquals(
+                createdDuringCleanup.id,
+                BrowserProfileRepository(app).profile(createdDuringCleanup.id)?.id,
+            )
+            assertNull(BrowserProfileRepository(app).profile(deleted.id))
+        } finally {
+            finishCleanup.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test fun browserHistoryIsScopedToItsWorkspaceAndDefaultHistoryIsPreserved() {
