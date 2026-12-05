@@ -2715,6 +2715,14 @@ class DownloadBrowserActivity: ComponentActivity() {
             !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
                 currentBrowserWebView === browser && tab.id in committedNormalTabs
 
+        fun launchVaultWork(block:suspend () -> Unit) {
+            if (vaultJob != null) return
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                try { block() } finally { vaultJob = null }
+            }
+            vaultJob = job
+            if (!job.start()) vaultJob = null
+        }
         fun credentialPage(): BrowserCredentialFillRequest.Page? {
             if (Build.VERSION.SDK_INT < 30 || tab.home || privateOpen || !profileAvailable ||
                 profileRepository.selectedProfileOrNull()?.id != activeProfileId || pageLoading ||
@@ -2735,11 +2743,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                 confirmButton = { TextButton(onClick = {
                     if (vaultJob != null || vaultPending !== pending) return@TextButton
                     vaultPending = null
-                    vaultJob = scope.launch {
-                        try {
-                            val message = browserVaultFill.fill(this@DownloadBrowserActivity, pending, ::credentialPage)
-                            Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
-                        } finally { vaultJob = null }
+                    launchVaultWork {
+                        val message = browserVaultFill.fill(this@DownloadBrowserActivity, pending, ::credentialPage)
+                        Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
                     }
                 }) { Text("Autenticar e preencher") } },
                 dismissButton = { TextButton(onClick = ::cancelVaultFill) { Text("Cancelar") } },
@@ -3441,13 +3447,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         menu = false
                                         if (vaultJob == null && vaultPending == null && pageCaptureJob == null) {
                                             val requested = credentialPage()
-                                            vaultJob = scope.launch {
-                                                try {
-                                                    vaultPending = browserVaultFill.probe(::credentialPage)
-                                                    if (vaultPending == null && requested != null && credentialPage() == requested)
-                                                        Toast.makeText(this@DownloadBrowserActivity,
-                                                            "Não há um formulário de login compatível visível neste site.", Toast.LENGTH_SHORT).show()
-                                                } finally { vaultJob = null }
+                                            launchVaultWork {
+                                                vaultPending = browserVaultFill.probe(::credentialPage)
+                                                if (vaultPending == null && requested != null && credentialPage() == requested)
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        "Não há um formulário de login compatível visível neste site.", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },
