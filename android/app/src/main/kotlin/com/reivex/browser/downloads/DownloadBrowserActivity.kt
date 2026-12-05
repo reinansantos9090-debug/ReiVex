@@ -528,6 +528,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
         var searchWorkspace by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var showRecentlyClosed by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         var showProfileDialog by remember { mutableStateOf(false) }
         var showCredentialVault by remember(activeProfileId, tab.id) { mutableStateOf(false) }
         LaunchedEffect(profileSettingsRequested) {
@@ -1970,7 +1971,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         Toast.LENGTH_LONG).show()
                                 },
                             )
-                            if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                            if (canReopenTab) {
+                                DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                                DropdownMenuItem(text = { Text("Guias fechadas recentemente") },
+                                    onClick = { menu = false; showRecentlyClosed = true })
+                            }
                             if (!privateOpen && profileAvailable) DropdownMenuItem(
                                 text = { Text("Buscar neste navegador") },
                                 onClick = { menu = false; searchWorkspace = activeProfileId },
@@ -2528,6 +2533,22 @@ class DownloadBrowserActivity: ComponentActivity() {
             onCheckAgain = translationController::retryAvailability,
             onClose = translationController::close,
         )
+        if (showRecentlyClosed && !privateOpen && profileAvailable) {
+            ClosedNormalBrowserTabsDialog(
+                entries = recentlyClosed.snapshot(privateSession = false),
+                privateSession = false,
+                onReopen = reopen@{ id ->
+                    if (privateOpen || !profileAvailable || activeTabId != tab.id) return@reopen false
+                    captureTab()
+                    val opened = recentlyClosed.reopen(id, privateOpen) {
+                        addNormalTab(it.address, desktop = it.desktop, desktopOverride = it.desktopOverride)
+                    }
+                    canReopenTab = recentlyClosed.hasEntries
+                    opened
+                },
+                onDismiss = { showRecentlyClosed = false },
+            )
+        }
         searchWorkspace?.takeIf { it == activeProfileId && !privateOpen && profileAvailable }?.let { workspace ->
             val offlineMatches by produceState<List<WorkspaceOfflineSearchInput>?>(null, workspace) {
                 value = withContext(Dispatchers.IO) {

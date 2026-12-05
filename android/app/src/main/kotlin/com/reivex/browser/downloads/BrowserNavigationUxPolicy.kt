@@ -62,9 +62,12 @@ internal data class BrowserNormalTabState(
     val desktopOverride: Boolean? = null,
 )
 
+internal data class ClosedNormalBrowserTabEntry(val id: Long, val state: BrowserNormalTabState)
+
 /** Owned by one Activity instance. Entries contain only a validated address and display mode. */
 internal class ClosedNormalBrowserTabs {
-    private val entries = ArrayDeque<BrowserNormalTabState>()
+    private val entries = ArrayDeque<ClosedNormalBrowserTabEntry>()
+    private var nextId = 1L
     val hasEntries: Boolean get() = entries.isNotEmpty()
 
     fun record(
@@ -74,14 +77,25 @@ internal class ClosedNormalBrowserTabs {
         val target = BrowserNavigationUxPolicy.closedNormalTabTarget(
             committedAddress, homeAddress, hasExternalHeaders, desktop, desktopOverride,
         ) ?: return
-        entries.addLast(target)
+        entries.addLast(ClosedNormalBrowserTabEntry(nextId++, target))
         if (entries.size > 5) entries.removeFirst()
     }
 
+    /** The five latest normal-tab closures, newest first, never persisted. */
+    fun snapshot(privateSession: Boolean): List<ClosedNormalBrowserTabEntry> =
+        if (privateSession) emptyList() else entries.toList().asReversed()
+
     fun reopen(privateSession: Boolean, open: (BrowserNormalTabState) -> Boolean) {
-        if (privateSession) return
         val target = entries.lastOrNull() ?: return
-        if (open(target)) entries.removeLast()
+        reopen(target.id, privateSession, open)
+    }
+
+    fun reopen(entryId: Long, privateSession: Boolean, open: (BrowserNormalTabState) -> Boolean): Boolean {
+        if (privateSession) return false
+        val entry = entries.firstOrNull { it.id == entryId } ?: return false
+        if (!open(entry.state)) return false
+        entries.remove(entry)
+        return true
     }
 }
 

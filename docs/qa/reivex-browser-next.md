@@ -86,3 +86,13 @@ e o indicador de carregamento mudam de posição juntos; a barra de
 navegação continua na parte inferior. Conferir no Galaxy A15 o teclado,
 o campo de busca na página, o menu, a rotação e a manutenção da página
 e do foco ao alternar posições. A sessão privada não usa essa opção.
+
+### Guias fechadas recentemente
+
+No navegador normal, o menu mantém **Reabrir guia fechada** para a
+última e acrescenta **Guias fechadas recentemente** para escolher até
+cinco páginas elegíveis. A lista fica na memória do perfil atual; não
+é gravada nem acessível na sessão privada. Uma guia só sai da lista
+quando a nova guia abre. O modo de visualização explícito desta guia
+é preservado. Testar no A15 a escolha fora de ordem, o limite de guias
+e a troca de perfil.
