@@ -32,6 +32,9 @@ import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import java.io.ByteArrayInputStream
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class OfflinePagesActivity : ComponentActivity() {
@@ -41,7 +44,8 @@ class OfflinePagesActivity : ComponentActivity() {
         setContent {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    OfflinePages(browserOfflineStore(this, workspace), workspace, onBack = ::finish)
+                    val store = remember(workspace) { browserOfflineStore(this, workspace) }
+                    OfflinePages(store, workspace, onBack = ::finish)
                 }
             }
         }
@@ -60,12 +64,37 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     var remove by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var confirmed by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var preview by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
+    var editing by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var message by remember(workspace) { mutableStateOf<String?>(null) }
     var query by remember(workspace) { mutableStateOf("") }
+    var collectionFilter by remember(workspace) { mutableStateOf<String?>(null) }
+    var unreadOnly by remember(workspace) { mutableStateOf(false) }
+    var collectionMenu by remember(workspace) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val pages by produceState<List<OfflinePage>?>(null, workspace, updates) {
         val result = withContext(Dispatchers.IO) { runCatching { store.list() } }
         value = result.getOrDefault(emptyList())
         if (result.isFailure) message = "Não foi possível ler a biblioteca offline."
+    }
+    val collections = remember(pages) { pages.orEmpty().map { it.collection }.distinct().sorted() }
+    val appliedCollection = collectionFilter?.takeIf(collections::contains)
+    val visiblePages by produceState<List<OfflinePage>?>(null, pages, query, appliedCollection, unreadOnly) {
+        val current = pages ?: run { value = null; return@produceState }
+        val needle = OfflineSearchText.normalize(query)
+        val selectedPages = current.filter { (appliedCollection == null || it.collection == appliedCollection) &&
+            (!unreadOnly || !it.isRead) }
+        if (needle.isBlank()) { value = selectedPages; return@produceState }
+        value = null
+        delay(180)
+        value = withContext(Dispatchers.IO) {
+            selectedPages.filter { page ->
+                ensureActive()
+                OfflineSearchText.normalize(
+                    listOf(page.title, page.site, page.collection, page.tags.joinToString(" "), page.notes)
+                        .joinToString(" "),
+                ).contains(needle) || store.searchText(page.id).contains(needle)
+            }
+        }
     }
     LaunchedEffect(confirmed?.id) {
         val selected = confirmed ?: return@LaunchedEffect
@@ -88,12 +117,13 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
             )
             message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
         }
-        when (val current = pages) {
-            null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
+        when {
+            pages == null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
             else -> {
+                val current = pages.orEmpty()
                 if (current.isNotEmpty()) item(key = "search") {
                     OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
-                        label = { Text("Procurar páginas salvas") }, singleLine = true,
+                        label = { Text("Procurar títulos e conteúdo") }, singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
@@ -101,55 +131,127 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
                             cursorColor = MaterialTheme.colorScheme.onSurface,
                         ),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
-                }
-                val visible = current.filter { it.title.contains(query.trim(), ignoreCase = true) ||
-                    it.site.contains(query.trim(), ignoreCase = true) }
-                if (current.isNotEmpty() && visible.isEmpty()) item {
-                    VexEmptyState("Nenhum resultado", "Tente outro título ou endereço.", Modifier.padding(horizontal = 16.dp))
-                }
-                if (current.isEmpty()) item {
-                    VexEmptyState(
-                        "Sua biblioteca está vazia",
-                        "Abra uma página no navegador e escolha Salvar para ler offline.",
-                        Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-                items(visible, key = { it.id }) { page ->
-                    var actionsOpen by remember(page.id) { mutableStateOf(false) }
-                    val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
-                    ListItem(
-                        headlineContent = { Text(page.title, maxLines = 2) },
-                        supportingContent = {
-                            Column {
-                                Text(listOf(page.site, day).filter(String::isNotBlank).joinToString(" · "))
-                                Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Busca em páginas salvas, coleções, tags e anotações.",
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) {
+                            TextButton(onClick = { collectionMenu = true }, enabled = collections.size > 1) {
+                                Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             }
-                        },
-                        trailingContent = {
-                            Box {
-                                IconButton(onClick = { actionsOpen = true }) {
-                                    Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
-                                }
-                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Ler sem internet") },
-                                        onClick = { actionsOpen = false; preview = page },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Excluir") },
-                                        leadingIcon = { Icon(Icons.Outlined.Delete, null) },
-                                        onClick = { actionsOpen = false; remove = page },
-                                    )
+                            DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                                DropdownMenuItem(text = { Text("Todas as coleções") },
+                                    onClick = { collectionMenu = false; collectionFilter = null })
+                                collections.forEach { name ->
+                                    DropdownMenuItem(text = { Text(name, maxLines = 1) },
+                                        onClick = { collectionMenu = false; collectionFilter = name })
                                 }
                             }
-                        },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                        modifier = Modifier.fillMaxWidth().clickable { preview = page },
-                    )
+                        }
+                        FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Não lidas") })
+                    }
+                }
+                when (val results = visiblePages) {
+                    null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
+                    else -> {
+                        if (current.isNotEmpty() && results.isEmpty()) item {
+                            VexEmptyState("Nenhum resultado", "Tente outro termo ou altere os filtros.", Modifier.padding(horizontal = 16.dp))
+                        }
+                        if (current.isEmpty()) item {
+                            VexEmptyState(
+                                "Sua biblioteca está vazia",
+                                "Abra uma página no navegador e escolha Salvar para ler offline.",
+                                Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        items(results, key = { it.id }) { page ->
+                            var actionsOpen by remember(page.id) { mutableStateOf(false) }
+                            val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
+                            ListItem(
+                                headlineContent = { Text(page.title, maxLines = 2) },
+                                supportingContent = {
+                                    Column {
+                                        Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida")
+                                            .filter(String::isNotBlank).joinToString(" · "))
+                                        if (page.tags.isNotEmpty()) Text(page.tags.joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (page.notes.isNotBlank()) Text(page.notes, maxLines = 2,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                },
+                                trailingContent = {
+                                    Box {
+                                        IconButton(onClick = { actionsOpen = true }) {
+                                            Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
+                                        }
+                                        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
+                                                onClick = {
+                                                    actionsOpen = false
+                                                    scope.launch {
+                                                        val ok = withContext(Dispatchers.IO) { store.setRead(page.id, !page.isRead) }
+                                                        if (ok) updates++ else message = "Não foi possível atualizar o estado de leitura."
+                                                    }
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Editar coleção, tags e nota") },
+                                                onClick = { actionsOpen = false; editing = page },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Ler sem internet") },
+                                                onClick = { actionsOpen = false; preview = page },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Excluir") },
+                                                leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                                onClick = { actionsOpen = false; remove = page },
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                                modifier = Modifier.fillMaxWidth().clickable { preview = page },
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+    editing?.let { page ->
+        var collection by remember(page.id) { mutableStateOf(page.collection) }
+        var tags by remember(page.id) { mutableStateOf(page.tags.joinToString(", ")) }
+        var notes by remember(page.id) { mutableStateOf(page.notes) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Detalhes da página") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(collection, { collection = it.take(80) }, label = { Text("Coleção") }, singleLine = true)
+                    OutlinedTextField(tags, { tags = it.take(400) }, label = { Text("Tags, separadas por vírgula") }, singleLine = true)
+                    OutlinedTextField(notes, { notes = it.take(1000) }, label = { Text("Nota") }, minLines = 2, maxLines = 4)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    editing = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            store.updateDetails(page.id, collection, tags.split(',').map(String::trim), notes)
+                        }
+                        if (ok) updates++ else message = "Não foi possível salvar os detalhes."
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancelar") } },
+        )
     }
     remove?.let { page ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("Excluir página salva?") },

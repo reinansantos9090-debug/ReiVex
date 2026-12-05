@@ -5,6 +5,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class OfflinePage(
@@ -13,13 +14,23 @@ internal data class OfflinePage(
     val site: String,
     val savedAt: Long,
     val bytes: Long,
+    val collection: String = "Salvos",
+    val tags: List<String> = emptyList(),
+    val notes: String = "",
+    val isRead: Boolean = false,
 )
 
 internal class OfflineLimitException : IOException()
+
 internal class BrowserOfflineStore(private val root: File, workspace: String) {
     private val dir = File(root, MessageDigest.getInstance("SHA-256")
         .digest(workspace.toByteArray(Charsets.UTF_8))
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') })
+
+    private data class IndexedPage(val bytes: Long, val modified: Long, val text: String)
+    private val searchCache = object : android.util.LruCache<String, IndexedPage>(2_000_000) {
+        override fun sizeOf(key: String, value: IndexedPage): Int = value.text.length.coerceAtLeast(1)
+    }
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
 
@@ -53,19 +64,16 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         val page = OfflinePage(id, label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
             label(site, 120), System.currentTimeMillis(), size)
         val dest = File(dir, "$id.mhtml")
-        val json = File(dir, "$id.json")
-        val metaPart = File(dir, "$id.part.json")
         try {
-            metaPart.writeText(JSONObject().put("title", page.title).put("site", page.site)
-                .put("savedAt", page.savedAt).toString())
             if (!temp.renameTo(dest)) throw IOException("Cannot save snapshot")
-            if (!metaPart.renameTo(json)) {
+            val json = metadata(page)
+            if (!writeJsonAtomically(File(dir, "$id.json"), json)) {
                 dest.delete()
                 throw IOException("Cannot save snapshot index")
             }
             page
         } finally {
-            metaPart.delete()
+            temp.delete()
         }
     }
 
@@ -74,30 +82,101 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         File(dir, "$id.mhtml").takeIf { it.isFile && it.length() in 1..MAX_PAGE }
     }
 
+    /** Uses a bounded RAM-only index, with archive parsing outside the shared mutation lock. */
+    fun searchText(id: String): String {
+        val archive = file(id) ?: return ""
+        val originalBytes = archive.length()
+        val originalModified = archive.lastModified()
+        val cached = searchCache.get(id)
+        if (cached != null && cached.bytes == originalBytes && cached.modified == originalModified) return cached.text
+
+        val text = OfflineSearchText.normalize(OfflineSearchText.extract(archive))
+        return synchronized(lock) {
+            val current = file(id)
+            if (current == null || current.length() != originalBytes || current.lastModified() != originalModified) ""
+            else text.also { searchCache.put(id, IndexedPage(originalBytes, originalModified, it)) }
+        }
+    }
+
+    fun updateDetails(id: String, collection: String, tags: List<String>, notes: String): Boolean =
+        synchronized(lock) {
+            if (!validId(id) || !File(dir, "$id.mhtml").isFile) return@synchronized false
+            val metaFile = File(dir, "$id.json")
+            val json = readMetadata(metaFile) ?: return@synchronized false
+            json.put("collection", label(collection, 80).ifBlank { "Salvos" })
+            json.put("tags", JSONArray(tags.asSequence().map { label(it, 40) }.filter { it.isNotBlank() }
+                .map { it.take(40) }.distinct().take(16).toList()))
+            json.put("notes", note(notes))
+            writeJsonAtomically(metaFile, json)
+        }
+
+    fun setRead(id: String, isRead: Boolean): Boolean = synchronized(lock) {
+        if (!validId(id) || !File(dir, "$id.mhtml").isFile) return@synchronized false
+        val metaFile = File(dir, "$id.json")
+        val json = readMetadata(metaFile) ?: return@synchronized false
+        json.put("isRead", isRead)
+        writeJsonAtomically(metaFile, json)
+    }
+
     fun delete(id: String): Boolean = synchronized(lock) {
         if (!validId(id)) return@synchronized false
         val archive = File(dir, "$id.mhtml")
         val meta = File(dir, "$id.json")
         if (archive.exists() && !archive.delete()) return@synchronized false
+        searchCache.remove(id)
         !meta.exists() || meta.delete()
     }
 
     /** Must be called when the corresponding browser workspace is actually deleted. */
-    fun clear(): Boolean = synchronized(lock) { !dir.exists() || dir.deleteRecursively() }
+    fun clear(): Boolean = synchronized(lock) {
+        searchCache.evictAll()
+        !dir.exists() || dir.deleteRecursively()
+    }
 
     private fun listUnlocked(): List<OfflinePage> = dir.listFiles()?.asSequence().orEmpty()
-        .filter { it.extension == "json" && it.length() in 1..8192 }.mapNotNull { meta ->
-            val id = meta.nameWithoutExtension
+        .filter { it.extension == "json" && it.length() in 1..MAX_METADATA_BYTES }
+        .mapNotNull { meta ->
+            val id = meta.name.removeSuffix(".json")
             if (!validId(id)) return@mapNotNull null
             val archive = File(dir, "$id.mhtml")
             val length = archive.length()
             if (length !in 1..MAX_PAGE) return@mapNotNull null
             runCatching {
                 val json = JSONObject(meta.readText())
+                val tagsJson = json.optJSONArray("tags")
+                val tags = (0 until (tagsJson?.length() ?: 0)).mapNotNull { tagsJson?.optString(it) }
+                    .map { label(it, 40) }.filter(String::isNotBlank).take(16)
                 OfflinePage(id, label(json.optString("title"), 160), label(json.optString("site"), 120),
-                    json.optLong("savedAt"), length)
+                    json.optLong("savedAt"), length, label(json.optString("collection", "Salvos"), 80)
+                        .ifBlank { "Salvos" }, tags, note(json.optString("notes")),
+                    json.optBoolean("isRead", false))
             }.getOrNull()
         }.sortedByDescending(OfflinePage::savedAt).take(MAX_PER_WORKSPACE).toList()
+
+    private fun metadata(page: OfflinePage) = JSONObject()
+        .put("title", page.title).put("site", page.site).put("savedAt", page.savedAt)
+        .put("collection", page.collection).put("tags", JSONArray(page.tags))
+        .put("notes", page.notes).put("isRead", page.isRead)
+
+    private fun readMetadata(file: File): JSONObject? =
+        if (!file.isFile || file.length() !in 1..MAX_METADATA_BYTES) null
+        else runCatching { JSONObject(file.readText()) }.getOrNull()
+
+    /** Same-directory rename makes a complete replacement visible in one filesystem operation. */
+    private fun writeJsonAtomically(target: File, json: JSONObject): Boolean {
+        if (!dir.isDirectory && !dir.mkdirs()) return false
+        val temp = File(dir, target.name + ".part.json")
+        return try {
+            val encoded = json.toString().toByteArray(Charsets.UTF_8)
+            if (encoded.size > MAX_METADATA_BYTES) return false
+            temp.writeBytes(encoded)
+            temp.renameTo(target)
+        } catch (_: Exception) {
+            false
+        } finally {
+            temp.delete()
+        }
+    }
 
     companion object {
         private val lock = Any()
@@ -105,9 +184,13 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         private const val MAX_PER_WORKSPACE = 50
         private const val MAX_GLOBAL_FILES = 120
         private const val MAX_GLOBAL_BYTES = 200L * 1024 * 1024
+        private const val MAX_METADATA_BYTES = 16_384L
         private const val TEMP_MIN_AGE = 60 * 60 * 1_000L
         private fun validId(id: String) = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }
-        private fun label(value: String, max: Int) = value.take(max).filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }.trim()
+        private fun note(value: String) = value.take(1000)
+            .filterNot { (it.isISOControl() && it != '\n') || it.category == CharCategory.FORMAT }.trim()
+        private fun label(value: String, max: Int) = value.take(max)
+            .filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }.trim()
     }
 }
 

@@ -60,6 +60,7 @@ import com.reivex.browser.offline.OfflineLimitException
 import com.reivex.browser.offline.OfflinePagesActivity
 import com.reivex.browser.offline.offlineSite
 import com.reivex.browser.offline.saveBrowserOfflinePage
+import com.reivex.browser.offline.saveBrowserOfflineArticle
 import com.reivex.browser.ui.motion.ReiVexPaneMotion
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -569,6 +570,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         var manuallyStopped by remember { mutableStateOf(false) }
         var pageLoading by remember { mutableStateOf(false) }
         var mainFrameFailed by remember { mutableStateOf(false) }
+        var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
+        var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
         fun navigate(action: () -> Unit) {
             committedNormalTabs.remove(tab.id)
             action()
@@ -815,6 +818,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        mainFrameEpoch++
+                        readerDocument = null
                         committedNormalTabs.remove(tab.id)
                         mainFrameFailed = false
                         if (showPageFind) closePageFind()
@@ -1349,6 +1354,38 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = { chooseSearchEngine = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        fun startReader() {
+            val pageUrl = browser.url.orEmpty()
+            val eligible = !privateOpen && !tab.home && !pageLoading &&
+                tab.id == activeTabId && tab.url == pageUrl &&
+                currentBrowserWebView === browser &&
+                BrowserReaderPolicy.isHttpDocument(pageUrl)
+            if (!eligible) {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "O modo de leitura só está disponível para páginas HTTP ou HTTPS carregadas.",
+                    Toast.LENGTH_SHORT).show()
+                return
+            }
+            val request = BrowserReaderRequest(tab.id, pageUrl, mainFrameEpoch)
+            browser.evaluateJavascript(BrowserReaderExtractor.script) { raw ->
+                if (!BrowserReaderPolicy.isCurrent(
+                        request = request,
+                        tabId = activeTabId,
+                        pageUrl = browser.url.orEmpty(),
+                        pageEpoch = mainFrameEpoch,
+                        activeWebView = currentBrowserWebView === browser,
+                        privateMode = privateOpen,
+                    )) return@evaluateJavascript
+                val extracted = BrowserReaderExtractor.decode(raw)
+                if (extracted == null) {
+                    Toast.makeText(this@DownloadBrowserActivity,
+                        "Esta página não tem texto suficiente para o modo de leitura.",
+                        Toast.LENGTH_SHORT).show()
+                } else {
+                    readerDocument = extracted
+                }
+            }
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                 BrowserAddressBar(
@@ -1460,6 +1497,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
+                                DropdownMenuItem(
+                                    text = { Text("Modo de leitura") },
+                                    enabled = !pageLoading && currentBrowserWebView === browser &&
+                                        BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
+                                    onClick = { menu = false; startReader() },
+                                )
                                 DropdownMenuItem(
                                     text = { Text(if (savingOfflinePage) "Salvando para ler offline…" else "Salvar para ler offline") },
                                     enabled = !pageLoading && !savingOfflinePage && offlineSite(tab.url) != null,
@@ -1853,6 +1896,33 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 },
                 confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+            )
+        }
+        readerDocument?.let { document ->
+            BrowserReaderDialog(
+                document, saving = savingOfflinePage, onClose = { readerDocument = null },
+                onSave = saveArticle@{
+                    val site = offlineSite(tab.url) ?: return@saveArticle
+                    if (privateOpen || !profileAvailable || savingOfflinePage ||
+                        activeTabId != tab.id || currentBrowserWebView !== browser) return@saveArticle
+                    val workspace = browserWorkspaceKey
+                    savingOfflinePage = true
+                    scope.launch {
+                        val notice = try {
+                            saveBrowserOfflineArticle(applicationContext, workspace, site, document)
+                            "Artigo salvo na biblioteca offline."
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: OfflineLimitException) {
+                            "A biblioteca offline chegou ao limite. Libere espaço e tente novamente."
+                        } catch (_: Exception) {
+                            "Não foi possível salvar este artigo."
+                        } finally {
+                            savingOfflinePage = false
+                        }
+                        Toast.makeText(this@DownloadBrowserActivity, notice, Toast.LENGTH_SHORT).show()
+                    }
+                },
             )
         }
     }

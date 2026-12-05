@@ -58,9 +58,9 @@
 - **Dispositivos:** descoberta local não implica confiar automaticamente no host.
   Retomada e controle remoto devem preservar autenticação e autorização separadas.
 
-### Pontos de projeto para a próxima etapa
+### Decisões de organização e tradução
 
-- **Grupos:** manter um identificador opaco estável e nome/cor por grupo,
+- **Grupos:** usam um identificador opaco estável e nome/cor por grupo,
   com grupo opcional por guia. A restauração deve manter o vínculo mesmo
   quando uma URL sensível virar guia vazia. Excluir o grupo só desagrupa,
   não fecha páginas. Grupos vazios e abas fixadas precisam de tratamento
@@ -71,3 +71,16 @@
   continuam aplicáveis. Uma alternativa deve ser avaliada por qualidade,
   tamanho, suporte ao WebView, licença e funcionamento offline. Nenhuma
   tradução remota automática para páginas privadas ou autenticadas.
+
+## Limites da implementação
+
+- A pesquisa examina o primeiro documento HTML do MHTML, até 2 MiB
+  de HTML decodificado e 250 mil caracteres de texto. Não indexa anexos,
+  imagens, vídeos, frames externos nem executa scripts. Títulos e detalhes
+  continuam pesquisáveis mesmo quando o MHTML não permite extração.
+- O índice é mantido somente na memória da biblioteca para não duplicar
+  conteúdo privado no disco nem alterar a cota. Busca e leitura não fazem
+  requisições extras. A coleção é de um nível, com múltiplas tags por página.
+- “Salvar artigo offline” grava a versão de texto formatado obtida no
+  modo de leitura: sem mídia, scripts, credenciais ou URL original. “Salvar
+  para ler offline” continua disponível para a página inteira.
