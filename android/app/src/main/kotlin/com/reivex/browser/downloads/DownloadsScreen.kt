@@ -2454,7 +2454,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = canEdit)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            listOf("SHA-256", "SHA-1", "MD5").forEach { algorithm ->
+                            downloadReferenceHashChoices.forEach { algorithm ->
                                 TextButton(enabled = canEdit, onClick = { hashType = algorithm }) {
                                     Text(if (hashType == algorithm) "✓ $algorithm" else algorithm)
                                 }

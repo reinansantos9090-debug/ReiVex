@@ -164,13 +164,9 @@ internal fun MetalinkImportControl(
                             }
                         }
                     }
-                    activeReview.rows.firstOrNull()?.file?.let { file ->
-                        val digest = file.digest
-                        if (digest?.algorithm == "SHA-256") {
-                            Text("Arquivos selecionados só serão marcados íntegros após validar o SHA-256 completo.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    if (activeReview.rows.any { it.enabled }) {
+                        Text("O download só é considerado íntegro depois da verificação completa de SHA-256 ou SHA-512.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
                         "Destino: " + destinationLabel.ifBlank { "Downloads/ReiVex" },
@@ -179,13 +175,7 @@ internal fun MetalinkImportControl(
                     TextButton(onClick = onPickDestination, enabled = !busy) {
                         Text("Escolher outra pasta")
                     }
-                    if (activeReview.rows.any { it.file.digest?.algorithm == "SHA-512" }) {
-                        Text(
-                            "SHA-512 não é compatível com o verificador atual da fila; esses arquivos estão desativados.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+
                 }
             },
             confirmButton = {

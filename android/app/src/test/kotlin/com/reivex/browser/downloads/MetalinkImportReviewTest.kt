@@ -19,7 +19,7 @@ class MetalinkImportReviewTest {
         },
     )
 
-    @Test fun onlyCompleteSha256EntriesStartSelected() {
+    @Test fun onlyEntriesWithCompleteStrongDigestsStartSelected() {
         val plan = MetalinkImportParser.Plan(
             files = listOf(
                 item("verified.bin", MetalinkImportParser.Digest("SHA-256", "a".repeat(64))),
@@ -29,13 +29,14 @@ class MetalinkImportReviewTest {
             warnings = emptyList(),
         )
         val review = MetalinkImportReview.create(plan)
-        assertEquals(setOf(0), review.selectedIndexes)
+        assertEquals(setOf(0, 1), review.selectedIndexes)
         assertTrue(review.rows[0].enabled)
-        assertFalse(review.rows[1].enabled)
-        assertTrue(review.rows[1].disabledReason!!.contains("SHA-512"))
+        assertTrue(review.rows[1].enabled)
         assertFalse(review.rows[2].enabled)
         assertTrue(review.rows[2].disabledReason!!.contains("Sem hash"))
-        assertEquals(listOf("verified.bin"), review.selectedFiles().map { it.name })
+        assertEquals(listOf("verified.bin", "sha512.bin"), review.selectedFiles().map { it.name })
+        assertEquals(listOf("SHA-256", "SHA-512"), review.selectedQueueCandidates().map { it.hashType })
+        assertEquals("b".repeat(128), review.selectedQueueCandidates().last().expectedHash)
     }
 
     @Test fun selectedSha256CarriesEveryConfirmedSourceInManifestOrder() {
@@ -61,6 +62,8 @@ class MetalinkImportReviewTest {
         val plan = MetalinkImportParser.Plan(
             files = listOf(
                 item("bad-hash.bin", MetalinkImportParser.Digest("SHA-256", "z".repeat(64))),
+                item("short-sha512.bin", MetalinkImportParser.Digest("SHA-512", "a".repeat(64))),
+                item("weak.bin", MetalinkImportParser.Digest("MD5", "a".repeat(32))),
                 item("../escape.bin", MetalinkImportParser.Digest("SHA-256", "a".repeat(64))),
                 item("bad-host.bin", MetalinkImportParser.Digest("SHA-256", "a".repeat(64)),
                     listOf("file:///etc/passwd")),

@@ -247,9 +247,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
         require(name.isNotBlank() && name.length <= 200 && name !in setOf(".", "..") && name.none { it == '/' || it == '\\' || it.code < 32 }) { "Nome de arquivo inválido" }
-        require(hashType in setOf("SHA-256", "SHA-1", "MD5"))
+        require(hashType in downloadReferenceHashChoices)
         val hash = expectedHash.trim().lowercase()
-        require(hash.isEmpty() || hash.matches(Regex(when(hashType) { "MD5" -> "[0-9a-f]{32}"; "SHA-1" -> "[0-9a-f]{40}"; else -> "[0-9a-f]{64}" }))) { "Hash de referência inválido" }
+        require(hash.isEmpty() || normalizeExpectedDownloadDigest(hash, hashType) != null) { "Hash de referência inválido" }
         if(playerCapture!=null)require(PlayerMediaCandidate.parse(playerCapture)?.url==url.trim()) {"Não foi possível confirmar o player principal"}
         val confirmedSources = metalinkSources.distinct()
         if (confirmedSources.isNotEmpty()) {
@@ -260,7 +260,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 DownloadHttp.validateUrl(source)
             }
             require(sessionWorkspaceId == null && headers.isEmpty() && playerCapture == null && !hlsHint &&
-                hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
+                strongMetalinkHash(hashType) && hash.isNotEmpty()) { "O manifesto exige SHA-256 ou SHA-512 e não aceita credenciais da sessão." }
         }
         require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
             playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty() &&
@@ -412,8 +412,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         DownloadHttp.validateUrl(url)
         require(data.toString().length<65536)
         val hash=data.optString("hash").trim().lowercase()
-        val size=when(data.optString("hashType","SHA-256")) { "MD5"->32; "SHA-1"->40; else->64 }
-        require(hash.isBlank() || hash.matches(Regex("[0-9a-f]{$size}"))) { "Hash de referência inválido" }
+        require(hash.isBlank() ||
+            normalizeExpectedDownloadDigest(hash, data.optString("hashType", "SHA-256")) != null) { "Hash de referência inválido" }
         db.transaction { c -> c.insertWithOnConflict("native_download_profiles",null,ContentValues().apply {
             put("id",digest(url.trim().toByteArray())); put("secret",secretCodec.encrypt(data.toString()))
         },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) }
@@ -611,10 +611,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
-        require(hashType in setOf("MD5","SHA-1","SHA-256"))
+        require(hashType in downloadReferenceHashChoices)
         val normalized=hash.trim().lowercase()
-        val length=when(hashType) { "MD5"->32; "SHA-1"->40; else->64 }
-        require(normalized.isBlank() || normalized.matches(Regex("[0-9a-f]{$length}"))) { "Hash inválido" }
+        require(normalized.isBlank() || normalizeExpectedDownloadDigest(normalized, hashType) != null) { "Hash inválido" }
         require(url.length<=16384 && headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Link ou cabeçalho inválido" }
         val previousPayload = secret(item)
         require(!previousPayload.has(DOWNLOAD_WEBDAV_SCOPE)) {

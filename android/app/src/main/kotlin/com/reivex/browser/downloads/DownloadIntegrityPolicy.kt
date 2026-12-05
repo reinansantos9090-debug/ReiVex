@@ -28,6 +28,7 @@ internal fun compareDownloadSha256(calculated: String, expected: String): Downlo
 }
 
 internal fun canonicalDownloadHashAlgorithm(algorithm: String): String? = when (algorithm.uppercase().replace("-", "")) {
+    "SHA512" -> "SHA-512"
     "SHA256" -> "SHA-256"
     "SHA1" -> "SHA-1"
     "MD5" -> "MD5"
@@ -36,11 +37,15 @@ internal fun canonicalDownloadHashAlgorithm(algorithm: String): String? = when (
 
 internal fun normalizeExpectedDownloadDigest(text: String, algorithm: String): String? {
     val canonical = canonicalDownloadHashAlgorithm(algorithm) ?: return null
-    val expectedLength = when (canonical) { "SHA-256" -> 64; "SHA-1" -> 40; else -> 32 }
+    val expectedLength = when (canonical) { "SHA-512" -> 128; "SHA-256" -> 64; "SHA-1" -> 40; else -> 32 }
     val value = text.trim()
     return value.takeIf { it.length == expectedLength && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
         ?.lowercase()
 }
+
+internal val downloadReferenceHashChoices = listOf("SHA-256", "SHA-512", "SHA-1", "MD5")
+internal fun strongMetalinkHash(algorithm: String): Boolean =
+    canonicalDownloadHashAlgorithm(algorithm) in setOf("SHA-256", "SHA-512")
 
 /** Calculate several expected hashes in one bounded read of the completed file. */
 internal fun calculateDownloadDigests(
