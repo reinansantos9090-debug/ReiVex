@@ -37,6 +37,64 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
 
+    fun exportCollection(collection: String?, destination: File, staging: File) {
+        val items = synchronized(lock) {
+            listUnlocked().filter { collection == null || it.collection == collection }.map { page ->
+                OfflinePackageCodec.ExportItem(page, File(dir, "${page.id}.mhtml"))
+            }
+        }
+        OfflinePackageCodec.encode(items, dir, destination, staging)
+    }
+
+    /** Decoded archive files live in a private staging directory until this succeeds. */
+    fun importPages(bundle: OfflinePackageCodec.DecodedPackage): Int = synchronized(lock) {
+        val current = listUnlocked()
+        val global = root.listFiles()?.asSequence().orEmpty()
+            .filter { it.isDirectory && it.name.length == 64 }.flatMap { it.listFiles()?.asSequence().orEmpty() }
+            .filter { it.isFile && it.name.endsWith(".mhtml") && !it.name.endsWith(".part.mhtml") }
+            .map { it.length() }.take(MAX_GLOBAL_FILES + 1).toList()
+        if (current.size + bundle.pages.size > MAX_PER_WORKSPACE ||
+            global.size + bundle.pages.size > MAX_GLOBAL_FILES ||
+            current.sumOf(OfflinePage::bytes) + bundle.totalBytes > ceilingUnlocked() ||
+            global.sum() + bundle.totalBytes > MAX_GLOBAL_BYTES
+        ) throw OfflineLimitException()
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
+        val created = mutableListOf<File>()
+        try {
+            val imports = bundle.pages.map { item ->
+                val id = UUID.randomUUID().toString().replace("-", "")
+                val index = File(dir, "$id.json")
+                val archive = File(dir, "$id.mhtml")
+                val part = File(dir, "$id.part.mhtml")
+                if (index.exists() || archive.exists() || !part.createNewFile()) {
+                    throw IOException("Offline page conflict")
+                }
+                created.add(part)
+                if (item.archive.length() != item.bytes || item.bytes !in 1..MAX_PAGE) {
+                    throw IOException("Staged page changed")
+                }
+                item.archive.inputStream().use { input ->
+                    part.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (part.length() != item.bytes || !part.renameTo(archive)) {
+                    throw IOException("Cannot move offline page")
+                }
+                created.add(archive)
+                val page = OfflinePage(id, item.title, item.site, item.savedAt, item.bytes, item.collection,
+                    item.tags, item.notes, item.isRead, item.isArticle)
+                page to index
+            }
+            for ((page, index) in imports) {
+                if (!writeJsonAtomically(index, metadata(page))) throw IOException("Cannot save offline page index")
+                created.add(index)
+            }
+            imports.size
+        } catch (failure: Exception) {
+            created.asReversed().forEach(File::delete)
+            throw failure
+        }
+    }
+
     /** Counts the calling profile's existing snapshots; callers do this on Dispatchers.IO. */
     fun usage(): OfflineStorageUsage = synchronized(lock) {
         val pages = listUnlocked()

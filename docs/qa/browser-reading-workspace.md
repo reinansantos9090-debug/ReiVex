@@ -84,3 +84,21 @@
 - “Salvar artigo offline” grava a versão de texto formatado obtida no
   modo de leitura: sem mídia, scripts, credenciais ou URL original. “Salvar
   para ler offline” continua disponível para a página inteira.
+
+### Transferência de coleções
+
+- O menu na biblioteca offline exporta a coleção selecionada ou toda a
+  biblioteca do perfil. A importação cria cópias com novos IDs no perfil
+  atual, respeitando a cota local e a cota global. Páginas existentes não
+  são substituídas; a importação pode adicionar cópias repetidas.
+- O ZIP do ReiVex tem esquema versionado, ordem previsível, contagem e
+  tamanho limitados e SHA-256 de cada página. Antes de copiar os arquivos,
+  são conferidos índice, nomes e integridade. Os testes cobrem ida e volta
+  entre perfis, adulteração, caminhos inesperados e rollback.
+- O arquivo não contém as configurações nem o armazenamento de cookies do
+  navegador. Pode incluir dados pessoais já presentes na página, inclusive
+  conteúdo visível de sessões autenticadas, além de notas e tags. Não é
+  um arquivo criptografado e deve ser tratado como uma cópia privada.
+- No Galaxy A15: exporte com o seletor do Android, reimporte em outro perfil,
+  confirme que abre sem rede e que não sobrescreve nada. Teste cancelar o
+  seletor, baixar a cota e escolher documento inválido.

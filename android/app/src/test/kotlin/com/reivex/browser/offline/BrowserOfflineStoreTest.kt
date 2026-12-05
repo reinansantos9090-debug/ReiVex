@@ -17,6 +17,46 @@ import org.robolectric.annotation.Config
 class BrowserOfflineStoreTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun importsCollectionAsIndependentCopiesAndPreservesCurrentPages() {
+        val source = BrowserOfflineStore(temp.root, "source")
+        val target = BrowserOfflineStore(temp.root, "target")
+        val chosen = source.finish(source.reserve().apply { writeText(article("Backup article")) }, "Saved", "example.test", true)
+        source.updateDetails(chosen.id, "Work", listOf("notes"), "Keep this")
+        source.setRead(chosen.id, true)
+        source.finish(source.reserve().apply { writeText(article("Unselected")) }, "Other", "example.test", true)
+        val old = target.finish(target.reserve().apply { writeText(article("Existing")) }, "Existing", "example.test", true)
+        val staging = temp.newFolder("collection")
+        val zip = File(staging, "pages.zip")
+        source.exportCollection("Work", zip, staging)
+        val bundle = OfflinePackageCodec.decode(zip, temp.newFolder("decoded"))
+        assertEquals(1, target.importPages(bundle))
+        val imported = target.list().single { it.id != old.id }
+        assertNotEquals(chosen.id, imported.id)
+        assertEquals("Work", imported.collection)
+        assertEquals(listOf("notes"), imported.tags)
+        assertEquals("Keep this", imported.notes)
+        assertTrue(imported.isArticle)
+        assertTrue(imported.isRead)
+        assertEquals(source.file(chosen.id)?.readText(), target.file(imported.id)?.readText())
+        assertTrue(target.file(old.id)?.isFile == true)
+        assertNull(source.file(imported.id))
+    }
+
+    @Test fun failedImportRollsBackOnlyItsOwnCopies() {
+        val store = BrowserOfflineStore(temp.root, "keep")
+        val old = store.finish(store.reserve().apply { writeText(article("Keep")) }, "Keep", "example.test")
+        val dir = temp.newFolder("broken-import")
+        val good = File(dir, "good.mhtml").apply { writeText(article("Valid")) }
+        val broken = File(dir, "missing.mhtml")
+        val one = OfflinePackageCodec.ImportedPage("Test", "example.test", 123, "Saved", emptyList(),
+            "", false, true, good, good.length(), "unused")
+        val two = one.copy(archive = broken)
+        val bundle = OfflinePackageCodec.DecodedPackage(listOf(one, two), one.bytes + two.bytes)
+        assertThrows(java.io.IOException::class.java) { store.importPages(bundle) }
+        assertEquals(listOf(old), store.list())
+        assertEquals(setOf("${old.id}.mhtml", "${old.id}.json"), File(temp.root, profileDir("keep")).list()!!.toSet())
+    }
+
     @Test fun storesOnlySafeLabelsAndKeepsSnapshotsSeparateByProfile() {
         val a = BrowserOfflineStore(temp.root, "default")
         val b = BrowserOfflineStore(temp.root, "work")

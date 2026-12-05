@@ -117,162 +117,167 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     preview?.let { page ->
         BackHandler { preview = null }
         OfflinePreview(page, store) { preview = null }
-    } ?: LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
-        item { VexScreenHeader("Biblioteca offline", "Páginas guardadas neste perfil", onBack = onBack) }
-        item {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(
-                    "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(usage?.let { "${it.pageCount} páginas · ${formatOfflineBytes(it.usedBytes)} de ${formatOfflineBytes(it.ceilingBytes)}" }
-                        ?: "Calculando espaço usado…", Modifier.weight(1f).padding(top = 12.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box {
-                        TextButton(onClick = { quotaMenu = true }) { Text("Limite") }
-                        DropdownMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
-                            BrowserOfflineStore.STORAGE_CEILING_OPTIONS.forEach { bytes ->
-                                DropdownMenuItem(text = { Text("${bytes / (1024 * 1024)} MB") }, onClick = {
-                                    quotaMenu = false
-                                    scope.launch {
-                                        val saved = withContext(Dispatchers.IO) { store.setStorageCeiling(bytes) }
-                                        if (saved) updates++ else message = "Não foi possível salvar o limite deste perfil."
-                                    }
-                                })
-                            }
-                        }
-                    }
-                }
-                Text("O limite vale para este perfil. Reduzi-lo não apaga páginas salvas; novas cópias não serão salvas até liberar espaço ou aumentar o limite.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!pages.isNullOrEmpty()) TextButton(
-                    onClick = { duplicateScan++ }, enabled = duplicateScan == 0 || duplicatePages != null,
-                ) { Text(if (duplicateScan > 0 && duplicatePages == null) "Comparando cópias…" else "Buscar páginas duplicadas") }
-                if (duplicateScan > 0 && duplicatePages?.isEmpty() == true) {
-                    Text("Nenhuma cópia com o mesmo texto compatível foi encontrada.", style = MaterialTheme.typography.bodySmall)
-                }
-                if (!duplicatePages.isNullOrEmpty()) {
-                    Text("Possíveis páginas repetidas", Modifier.padding(top = 12.dp),
-                        style = MaterialTheme.typography.titleSmall)
-                    Text("Compare estas cópias antes de excluir. Nada é removido automaticamente.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    duplicatePages.orEmpty().take(12).forEach { group ->
-                        Text("${group.size} cópias com texto parecido", Modifier.padding(top = 4.dp),
-                            style = MaterialTheme.typography.bodySmall)
-                        group.forEach { candidate ->
-                            TextButton(onClick = { preview = candidate }) {
-                                Text(listOf(candidate.title, candidate.site).filter(String::isNotBlank).joinToString(" · "), maxLines = 2)
-                            }
-                        }
-                    }
-                }
-            }
-            message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
+    } ?: Column(Modifier.fillMaxSize()) {
+        VexScreenHeader("Biblioteca offline", "Páginas guardadas neste perfil", onBack = onBack)
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            OfflineCollectionTransfer(store, appliedCollection, !pages.isNullOrEmpty(), onImported = { updates++ })
         }
-        when {
-            pages == null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
-            else -> {
-                val current = pages.orEmpty()
-                if (current.isNotEmpty()) item(key = "search") {
-                    OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
-                        label = { Text("Procurar títulos e conteúdo") }, singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
-                    Text("Busca em páginas salvas, coleções, tags e anotações.",
-                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.weight(1f)) {
-                            TextButton(onClick = { collectionMenu = true }, enabled = collections.size > 1) {
-                                Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            }
-                            DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
-                                DropdownMenuItem(text = { Text("Todas as coleções") },
-                                    onClick = { collectionMenu = false; collectionFilter = null })
-                                collections.forEach { name ->
-                                    DropdownMenuItem(text = { Text(name, maxLines = 1) },
-                                        onClick = { collectionMenu = false; collectionFilter = name })
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(usage?.let { "${it.pageCount} páginas · ${formatOfflineBytes(it.usedBytes)} de ${formatOfflineBytes(it.ceilingBytes)}" }
+                            ?: "Calculando espaço usado…", Modifier.weight(1f).padding(top = 12.dp),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box {
+                            TextButton(onClick = { quotaMenu = true }) { Text("Limite") }
+                            DropdownMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
+                                BrowserOfflineStore.STORAGE_CEILING_OPTIONS.forEach { bytes ->
+                                    DropdownMenuItem(text = { Text("${bytes / (1024 * 1024)} MB") }, onClick = {
+                                        quotaMenu = false
+                                        scope.launch {
+                                            val saved = withContext(Dispatchers.IO) { store.setStorageCeiling(bytes) }
+                                            if (saved) updates++ else message = "Não foi possível salvar o limite deste perfil."
+                                        }
+                                    })
                                 }
                             }
                         }
-                        FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Não lidas") })
+                    }
+                    Text("O limite vale para este perfil. Reduzi-lo não apaga páginas salvas; novas cópias não serão salvas até liberar espaço ou aumentar o limite.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!pages.isNullOrEmpty()) TextButton(
+                        onClick = { duplicateScan++ }, enabled = duplicateScan == 0 || duplicatePages != null,
+                    ) { Text(if (duplicateScan > 0 && duplicatePages == null) "Comparando cópias…" else "Buscar páginas duplicadas") }
+                    if (duplicateScan > 0 && duplicatePages?.isEmpty() == true) {
+                        Text("Nenhuma cópia com o mesmo texto compatível foi encontrada.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!duplicatePages.isNullOrEmpty()) {
+                        Text("Possíveis páginas repetidas", Modifier.padding(top = 12.dp),
+                            style = MaterialTheme.typography.titleSmall)
+                        Text("Compare estas cópias antes de excluir. Nada é removido automaticamente.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        duplicatePages.orEmpty().take(12).forEach { group ->
+                            Text("${group.size} cópias com texto parecido", Modifier.padding(top = 4.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            group.forEach { candidate ->
+                                TextButton(onClick = { preview = candidate }) {
+                                    Text(listOf(candidate.title, candidate.site).filter(String::isNotBlank).joinToString(" · "), maxLines = 2)
+                                }
+                            }
+                        }
                     }
                 }
-                when (val results = visiblePages) {
-                    null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
-                    else -> {
-                        if (current.isNotEmpty() && results.isEmpty()) item {
-                            VexEmptyState("Nenhum resultado", "Tente outro termo ou altere os filtros.", Modifier.padding(horizontal = 16.dp))
-                        }
-                        if (current.isEmpty()) item {
-                            VexEmptyState(
-                                "Sua biblioteca está vazia",
-                                "Abra uma página no navegador e escolha Salvar para ler offline.",
-                                Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
-                        items(results, key = { it.id }) { page ->
-                            var actionsOpen by remember(page.id) { mutableStateOf(false) }
-                            val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
-                            ListItem(
-                                headlineContent = { Text(page.title, maxLines = 2) },
-                                supportingContent = {
-                                    Column {
-                                        Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida")
-                                            .filter(String::isNotBlank).joinToString(" · "))
-                                        if (page.tags.isNotEmpty()) Text(page.tags.joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (page.notes.isNotBlank()) Text(page.notes, maxLines = 2,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
+            }
+            when {
+                pages == null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
+                else -> {
+                    val current = pages.orEmpty()
+                    if (current.isNotEmpty()) item(key = "search") {
+                        OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
+                            label = { Text("Procurar títulos e conteúdo") }, singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+                        Text("Busca em páginas salvas, coleções, tags e anotações.",
+                            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                TextButton(onClick = { collectionMenu = true }, enabled = collections.size > 1) {
+                                    Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                                DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Todas as coleções") },
+                                        onClick = { collectionMenu = false; collectionFilter = null })
+                                    collections.forEach { name ->
+                                        DropdownMenuItem(text = { Text(name, maxLines = 1) },
+                                            onClick = { collectionMenu = false; collectionFilter = name })
                                     }
-                                },
-                                trailingContent = {
-                                    Box {
-                                        IconButton(onClick = { actionsOpen = true }) {
-                                            Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
+                                }
+                            }
+                            FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Não lidas") })
+                        }
+                    }
+                    when (val results = visiblePages) {
+                        null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
+                        else -> {
+                            if (current.isNotEmpty() && results.isEmpty()) item {
+                                VexEmptyState("Nenhum resultado", "Tente outro termo ou altere os filtros.", Modifier.padding(horizontal = 16.dp))
+                            }
+                            if (current.isEmpty()) item {
+                                VexEmptyState(
+                                    "Sua biblioteca está vazia",
+                                    "Abra uma página no navegador e escolha Salvar para ler offline.",
+                                    Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            items(results, key = { it.id }) { page ->
+                                var actionsOpen by remember(page.id) { mutableStateOf(false) }
+                                val day = java.text.DateFormat.getDateInstance().format(Date(page.savedAt))
+                                ListItem(
+                                    headlineContent = { Text(page.title, maxLines = 2) },
+                                    supportingContent = {
+                                        Column {
+                                            Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida")
+                                                .filter(String::isNotBlank).joinToString(" · "))
+                                            if (page.tags.isNotEmpty()) Text(page.tags.joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (page.notes.isNotBlank()) Text(page.notes, maxLines = 2,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                                            DropdownMenuItem(
-                                                text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
-                                                onClick = {
-                                                    actionsOpen = false
-                                                    scope.launch {
-                                                        val ok = withContext(Dispatchers.IO) { store.setRead(page.id, !page.isRead) }
-                                                        if (ok) updates++ else message = "Não foi possível atualizar o estado de leitura."
-                                                    }
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Editar coleção, tags e nota") },
-                                                onClick = { actionsOpen = false; editing = page },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Ler sem internet") },
-                                                onClick = { actionsOpen = false; preview = page },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Excluir") },
-                                                leadingIcon = { Icon(Icons.Outlined.Delete, null) },
-                                                onClick = { actionsOpen = false; remove = page },
-                                            )
+                                    },
+                                    trailingContent = {
+                                        Box {
+                                            IconButton(onClick = { actionsOpen = true }) {
+                                                Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
+                                            }
+                                            DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
+                                                    onClick = {
+                                                        actionsOpen = false
+                                                        scope.launch {
+                                                            val ok = withContext(Dispatchers.IO) { store.setRead(page.id, !page.isRead) }
+                                                            if (ok) updates++ else message = "Não foi possível atualizar o estado de leitura."
+                                                        }
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Editar coleção, tags e nota") },
+                                                    onClick = { actionsOpen = false; editing = page },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Ler sem internet") },
+                                                    onClick = { actionsOpen = false; preview = page },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Excluir") },
+                                                    leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                                    onClick = { actionsOpen = false; remove = page },
+                                                )
+                                            }
                                         }
-                                    }
-                                },
-                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                                modifier = Modifier.fillMaxWidth().clickable { preview = page },
-                            )
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                                    modifier = Modifier.fillMaxWidth().clickable { preview = page },
+                                )
+                            }
                         }
                     }
                 }
