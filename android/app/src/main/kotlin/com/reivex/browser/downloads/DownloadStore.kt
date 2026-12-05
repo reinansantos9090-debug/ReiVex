@@ -156,7 +156,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
-        sessionWorkspaceId: String? = null): DownloadItem = withContext(Dispatchers.IO) {
+        sessionWorkspaceId: String? = null,
+        metalinkSources: List<String> = emptyList(),
+    ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
         val browserProfileBound = sessionWorkspaceId != null
@@ -170,6 +172,17 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val hash = expectedHash.trim().lowercase()
         require(hash.isEmpty() || hash.matches(Regex(when(hashType) { "MD5" -> "[0-9a-f]{32}"; "SHA-1" -> "[0-9a-f]{40}"; else -> "[0-9a-f]{64}" }))) { "Hash de referência inválido" }
         if(playerCapture!=null)require(PlayerMediaCandidate.parse(playerCapture)?.url==url.trim()) {"Não foi possível confirmar o player principal"}
+        val confirmedSources = metalinkSources.distinct()
+        if (confirmedSources.isNotEmpty()) {
+            require(confirmedSources.first() == url && confirmedSources.size <= MetalinkMirrorPolicy.MAX_SOURCES &&
+                confirmedSources.sumOf { it.length } <= 128 * 1024) { "As fontes deste manifesto não são válidas." }
+            confirmedSources.forEach { source ->
+                require(source.length <= 16384)
+                DownloadHttp.validateUrl(source)
+            }
+            require(sessionWorkspaceId == null && headers.isEmpty() && playerCapture == null && !hlsHint &&
+                hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
+        }
         val effectiveName = if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
             val names = all().filter { it.state != "CANCELLED" && it.json.optString("destination") == destination }
                 .map { item -> item.name to item.bytes.takeIf { item.state == "COMPLETE" && it > 0 } }
@@ -179,6 +192,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val storedHeaders = downloadHeadersForStorage(headers, browserProfileBound)
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         val signature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val data = JSONObject().put("id", id).put("name", effectiveName).put("state", if (initialPaused) "PAUSED" else "QUEUED").put("bytes", 0)
             .put("total", -1).put("generation", 0).put("destination", destination).put("expectedHash", hash)
@@ -461,7 +475,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             throw DownloadProfileMismatchException()
         validateDownloadWorkspace(context, workspaceId, browserProfileBound)
         val sourceChanged = previousUrl != url || previousWorkspaceId != workspaceId ||
-            previousProfileBound != browserProfileBound
+            previousProfileBound != browserProfileBound ||
+            (previousPayload.has("metalinkSources") && item.json.optInt("metalinkMirrorIndex") > 0)
         val newSignature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
         val encrypted=secretCodec.encrypt(JSONObject().put("url",url).put("headers",JSONObject(storedHeaders))
@@ -492,6 +507,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 // the byte count of an entirely different source.
                 it.remove("detectedSize");it.remove("detectedSizeExact")
             }
+            it.remove("metalinkMirrorIndex")
+            it.remove("metalinkFallbackAttempts")
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)

@@ -39,6 +39,57 @@ class DownloadRecoveryHttpFixtureTest {
         }
     }
 
+    @Test fun metalinkAlternativeStartsAtByteZeroAndChecksTheReferenceDigest() {
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).also { it.soTimeout = 5_000 }
+        val requests = CopyOnWriteArrayList<Request>()
+        val serverFailure = AtomicReference<Throwable?>()
+        val body = "verified fixture".toByteArray()
+        val worker = thread(isDaemon = true) {
+            try {
+                server.accept().use { socket ->
+                    requests += readRequest(socket)
+                    socket.getOutputStream().write(
+                        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(),
+                    )
+                }
+                server.accept().use { socket ->
+                    requests += readRequest(socket)
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(body)
+                        flush()
+                    }
+                }
+            } catch (failure: Throwable) {
+                serverFailure.set(failure)
+            }
+        }
+        val sources = listOf("primary", "mirror").map { "http://127.0.0.1:${server.localPort}/$it.bin" }
+        try {
+            val primary = DownloadHttp.connect(sources[0], emptyMap(), 0, null, closeAfterResponse = true)
+            val alternate = try {
+                assertEquals(503, primary.responseCode)
+                assertEquals(5000L, DownloadRetryPolicy.retryAfterDelay(primary.getHeaderField("Retry-After"), 0L))
+                MetalinkMirrorPolicy.nextSourceIndex(sources.size, 0, 0, primary.responseCode, false, false)
+            } finally { primary.disconnect() }
+            assertEquals(1, alternate)
+            val mirror = DownloadHttp.connect(sources[requireNotNull(alternate)], emptyMap(), 0, null, closeAfterResponse = true)
+            try {
+                assertEquals(200, mirror.responseCode)
+                val expected = calculateDownloadDigests(body.inputStream(), setOf("SHA-256"))
+                assertEquals(expected, mirror.inputStream.use { calculateDownloadDigests(it, setOf("SHA-256")) })
+            } finally { mirror.disconnect() }
+        } finally {
+            server.close()
+            worker.join(3_000)
+        }
+        assertFalse(worker.isAlive)
+        assertNull(serverFailure.get())
+        assertEquals(listOf("GET /primary.bin HTTP/1.1", "GET /mirror.bin HTTP/1.1"), requests.map { it.line })
+        assertTrue(requests.all { it.header("Range").isEmpty() && it.header("Cookie").isEmpty() &&
+            it.header("Authorization").isEmpty() })
+    }
+
     @Test fun interruptedPrefixIsNotAppendedWhenTheServerChangesItsEntity() {
         val server=ServerSocket(0,4,InetAddress.getByName("127.0.0.1"))
         val requests=CopyOnWriteArrayList<Request>()

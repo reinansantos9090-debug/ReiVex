@@ -13,6 +13,7 @@ internal data class MetalinkQueueCandidate(
     val index: Int,
     val name: String,
     val url: String,
+    val sourceUrls: List<String>,
     val declaredSize: Long,
     val expectedHash: String,
     val hashType: String,
@@ -37,10 +38,20 @@ internal data class MetalinkImportReview(
         rows.filter { it.enabled && it.index in selectedIndexes }.map { row ->
             val file = row.file
             val digest = requireNotNull(file.digest)
+            val sources = file.sources.asSequence()
+                .map { it.exactUrl }
+                .distinct()
+                .filter { runCatching { DownloadHttp.validateUrl(it) }.isSuccess }
+                .take(MetalinkMirrorPolicy.MAX_SOURCES)
+                .toList()
+            require(sources.isNotEmpty() && sources.first() == file.sources.first().exactUrl) {
+                "A origem primária não é válida."
+            }
             MetalinkQueueCandidate(
                 index = row.index,
                 name = file.name,
-                url = file.sources.first().exactUrl,
+                url = sources.first(),
+                sourceUrls = sources,
                 declaredSize = file.size,
                 expectedHash = requireNotNull(normalizeExpectedDownloadDigest(digest.hex, digest.algorithm)),
                 hashType = "SHA-256",
@@ -56,6 +67,8 @@ internal data class MetalinkImportReview(
                         file.name.length > 180 || file.name.any { it == '/' || it == '\\' || it.isISOControl() } ->
                         "Nome de arquivo inválido."
                     file.sources.isEmpty() -> "Não há endereço primário compatível."
+                    file.sources.size > MetalinkMirrorPolicy.MAX_SOURCES ->
+                        "O manifesto contém fontes demais para este arquivo."
                     runCatching { DownloadHttp.validateUrl(file.sources.first().exactUrl) }.isFailure ->
                         "O endereço primário não é um link HTTP/HTTPS válido."
                     file.digest == null -> "Sem hash completo compatível; não é possível verificar o arquivo."

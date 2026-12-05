@@ -9,12 +9,14 @@ class MetalinkImportReviewTest {
     private fun item(
         name: String,
         digest: MetalinkImportParser.Digest?,
-        url: String = "https://mirror.example.org/file.bin",
+        urls: List<String> = listOf("https://mirror.example.org/file.bin"),
     ) = MetalinkImportParser.File(
         name = name,
         size = 7,
         digest = digest,
-        sources = listOf(MetalinkImportParser.Source(url, 1, 0)),
+        sources = urls.mapIndexed { index, url ->
+            MetalinkImportParser.Source(url, index + 1, index)
+        },
     )
 
     @Test fun onlyCompleteSha256EntriesStartSelected() {
@@ -36,31 +38,32 @@ class MetalinkImportReviewTest {
         assertEquals(listOf("verified.bin"), review.selectedFiles().map { it.name })
     }
 
-    @Test fun selectedSha256CarriesExactPrimaryUrlSizeAndStoreHashFields() {
+    @Test fun selectedSha256CarriesEveryConfirmedSourceInManifestOrder() {
         val digest = "A".repeat(64)
+        val urls = listOf(
+            "https://mirror.example.org/path/file?sig=a%2Fb",
+            "https://backup.example.net/path/file",
+        )
         val plan = MetalinkImportParser.Plan(
-            files = listOf(item(
-                "release.bin",
-                MetalinkImportParser.Digest("sha-256", digest),
-                "https://mirror.example.org/path/file?sig=a%2Fb",
-            )),
+            files = listOf(item("release.bin", MetalinkImportParser.Digest("sha-256", digest), urls)),
             warnings = emptyList(),
         )
         val candidate = MetalinkImportReview.create(plan).selectedQueueCandidates().single()
         assertEquals("release.bin", candidate.name)
-        assertEquals("https://mirror.example.org/path/file?sig=a%2Fb", candidate.url)
+        assertEquals(urls.first(), candidate.url)
+        assertEquals(urls, candidate.sourceUrls)
         assertEquals(7L, candidate.declaredSize)
         assertEquals(digest.lowercase(), candidate.expectedHash)
         assertEquals("SHA-256", candidate.hashType)
     }
 
-    @Test fun invalidDigestNameAndAddressCannotBeSelected() {
+    @Test fun invalidDigestNameAndPrimaryAddressCannotBeSelected() {
         val plan = MetalinkImportParser.Plan(
             files = listOf(
                 item("bad-hash.bin", MetalinkImportParser.Digest("SHA-256", "z".repeat(64))),
                 item("../escape.bin", MetalinkImportParser.Digest("SHA-256", "a".repeat(64))),
                 item("bad-host.bin", MetalinkImportParser.Digest("SHA-256", "a".repeat(64)),
-                    "file:///etc/passwd"),
+                    listOf("file:///etc/passwd")),
             ),
             warnings = emptyList(),
         )

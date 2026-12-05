@@ -19,3 +19,20 @@ até 60 medições dos últimos cinco minutos enquanto o diálogo está aberto,
 sem consultar a rede nem gravar histórico. Pausas e velocidades não medidas
 ficam como lacunas, e o gráfico respeita a preferência de bits ou bytes por
 segundo. Fechar o diálogo descarta as amostras.
+
+### Espelhos Metalink
+
+Na importação de um manifesto confiável, revise as fontes antes de entrar
+na fila. O ReiVex pode tentar outra origem confirmada após falha de conexão
+ou uma resposta elegível, apenas antes de gravar bytes. Ao mudar de fonte,
+recomeça o arquivo e respeita o limite de tentativas e a espera do servidor.
+Não reutiliza cookies, senhas ou cabeçalhos do navegador. Partes de origens
+diferentes nunca são combinadas e o SHA-256 completo do manifesto continua
+obrigatório antes da publicação.
+
+Uma falha depois dos primeiros bytes não troca de origem automaticamente:
+isso preserva a parte disponível para retomar com a mesma fonte. Também
+não há troca automática após divergência de SHA-256. Referências:
+[RFC 5854](https://www.rfc-editor.org/rfc/rfc5854.html),
+[RFC 6249](https://www.rfc-editor.org/rfc/rfc6249.html) e
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).

@@ -111,8 +111,8 @@ internal fun MetalinkImportControl(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "Confira nome, tamanho declarado, verificação SHA-256 e URL primária. " +
-                            "Apenas o endereço primário será usado. Espelhos e cabeçalhos ficam de fora. Confirme apenas manifestos de uma fonte em que você confia.",
+                        "Confira o tamanho, o SHA-256 e as fontes. Se uma fonte falhar antes de enviar dados, a próxima confirmada poderá ser tentada. " +
+                            "Não são reutilizados cookies ou credenciais do navegador. Confirme apenas um manifesto de confiança.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (activeReview.rows.isEmpty()) {
@@ -154,13 +154,14 @@ internal fun MetalinkImportControl(
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            val primary = file.sources.firstOrNull()?.exactUrl ?: "Sem endereço primário"
-                            Text(
-                                "URL primária: " + primary,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 5,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            file.sources.distinctBy { it.exactUrl }.forEachIndexed { index, source ->
+                                Text(
+                                    (if (index == 0) "Fonte primária: " else "Espelho $index: ") + source.exactUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 5,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     activeReview.rows.firstOrNull()?.file?.let { file ->
@@ -224,6 +225,7 @@ internal fun MetalinkImportControl(
                                                 detectedSize = candidate.declaredSize,
                                                 detectedExact = false,
                                                 preserveExisting = true,
+                                                metalinkSources = candidate.sourceUrls,
                                             )
                                         },
                                         schedule = {

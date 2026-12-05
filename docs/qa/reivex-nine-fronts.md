@@ -55,8 +55,8 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D01** = limite individual já aparece em DownloadsScreen e é aplicado em DownloadEngine/DownloadGlobalLimiter
 - **D02** ✓ limite com ReiVex em segundo plano, sem monitorar apps externos
 - **D03** ✓ perfis de velocidade, preservando configurações atuais
-- **D04** espelhos autenticados por hash/conteúdo
-- **D05** ✓ importar Metalink v3/v4 revisando cada arquivo e SHA-256; usa origem principal sem fallback
+- **D04** espelhos verificados ~ fallback sequencial antes dos primeiros bytes, sem unir origens; SHA-256 completo exigido
+- **D05** ✓ importar Metalink v3/v4 revisando cada arquivo e SHA-256; permite revisar todas as fontes
 - **D06** FTP/FTPS
 - **D07** SFTP com host key validada
 - **D08** WebDAV ~ navegação HTTPS e cópia direta via seletor, sem credenciais persistentes; fila, retomada e envio ao servidor ainda não implementados
