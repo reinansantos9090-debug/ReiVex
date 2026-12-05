@@ -58,6 +58,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onSaveGroup: ((BrowserTabGroup) -> Unit)? = null,
     onDeleteGroup: ((BrowserTabGroup) -> Unit)? = null,
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
+    onSavedSessions: (() -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     var query by remember { mutableStateOf("") }
@@ -120,6 +121,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                         if (!privateMode) DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
                             onClick={menu=false;onReopen()})
+                        if (!privateMode && onSavedSessions != null) DropdownMenuItem(
+                            text = { Text("Sessões de guias") },
+                            onClick = { menu = false; onSavedSessions() },
+                        )
                         if (organized && onSaveGroup != null) DropdownMenuItem(
                             text = { Text("Novo grupo") }, enabled = organizationGroups.size < MAX_BROWSER_TAB_GROUPS,
                             onClick = {

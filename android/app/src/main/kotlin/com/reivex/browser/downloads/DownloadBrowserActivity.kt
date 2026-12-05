@@ -424,6 +424,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
+        var savedSessionsOpen by remember { mutableStateOf(false) }
         // Persist normal tabs as they change, not only when Android saves the Activity.
         // Private tabs live in BrowserPrivateScreen and are never part of this snapshot.
         LaunchedEffect(profileAvailable) {
@@ -444,7 +445,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             overview = false
             return true
         }
-        LaunchedEffect(incomingGeneration) { overview = false }
+        LaunchedEffect(incomingGeneration) { overview = false; savedSessionsOpen = false }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
             if (!tab.home && committed) {
@@ -490,6 +491,39 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
             return
         }
+        if (overview && savedSessionsOpen) {
+            var sessions by remember(activeProfileId) {
+                mutableStateOf(BrowserSavedSessionCodec.decode(
+                    profileSessionPreferences.getString(BrowserSavedSessionPolicy.PREF, null)
+                ))
+            }
+            val pages = tabs.map { tab ->
+                BrowserSavedSessionPage(
+                    url = tab.url.takeIf { !tab.home && tab.id in committedNormalTabs }.orEmpty(),
+                    hasExternalHeaders = tab.headers.isNotEmpty() || hasObservedExportCredential(tab.url),
+                )
+            }
+            BrowserSavedSessionsDialog(sessions, pages, tabs.size,
+                onChange = { updated ->
+                    val encoded = BrowserSavedSessionCodec.encode(updated)
+                    if (privateOpen || !profileAvailable || encoded == null) false
+                    else {
+                        profileSessionPreferences.edit().putString(BrowserSavedSessionPolicy.PREF, encoded).apply()
+                        sessions = updated
+                        true
+                    }
+                },
+                onRestore = { session ->
+                    val plan = BrowserSavedSessionPolicy.previewRestore(session, tabs.size)
+                    if (privateOpen || !profileAvailable || session !in sessions || !plan.canRestore) false
+                    else {
+                        tabs.addAll(plan.addressesToAppend.map { createNormalTab(it) })
+                        true
+                    }
+                },
+                onDismiss = { savedSessionsOpen = false },
+            )
+        }
         if(overview) BrowserTabOverview(tabs.toList(),activeTabId,
             onSelect={activeTabId=it.id;overview=false},
             onClose={tab ->
@@ -518,6 +552,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
             },
             onCloseBatch = ::closeBatch,
+            onSavedSessions = { savedSessionsOpen = true },
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
                 tabGroups.removeAll { it.id == group.id }

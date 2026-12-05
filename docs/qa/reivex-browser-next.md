@@ -150,3 +150,24 @@ além de explicar as diferenças de cookies e HTTPS. Não lê sites,
 endereços, histórico, permissões individuais ou sessões. Não é
 um teste de que uma página específica funcionará. Conferir o
 resultado no Galaxy A15 e em um WebView que não suporte perfis.
+
+### Sessões nomeadas de guias normais
+
+Abra Guias → três pontos → Sessões de guias. Salve um conjunto com um
+nome, substitua após confirmação ou exclua sem fechar guias já abertas.
+Há até oito conjuntos por perfil. O armazenamento usa as preferências
+do perfil atual e segue sua exclusão; o modo privado não tem acesso.
+
+Só são copiadas URLs HTTPS de páginas já carregadas que passam pelas
+regras de restauração. Cabeçalhos externos ou de autenticação observados,
+consultas, fragmentos, caminhos com marcadores conhecidos de sessão e
+links de arquivo não são salvos. Não há cópia de cookies, estado do
+WebView, formulários ou histórico. Um endereço aparentemente comum ainda
+pode conter dados sensíveis no caminho; a tela avisa para não salvar
+endereços confidenciais.
+
+Restaurar é explícito e adiciona todo o conjunto como guias em segundo
+plano sem recarregar as guias atuais. Se o conjunto completo ultrapassar o
+limite de guias, a operação não adiciona nada. Restam no aparelho:
+verificar menu, reinicialização, perfil alternativo e guias sem pedidos
+de rede antes de serem selecionadas.
