@@ -655,6 +655,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         var mainFrameFailed by remember { mutableStateOf(false) }
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
+        val activeBlockToken = remember(tab.id, activeProfileId) {
+            java.util.concurrent.atomic.AtomicReference<BrowserBlockedLoadToken?>(null)
+        }
+        var blockedRequestSnapshot by remember(tab.id, activeProfileId) { mutableStateOf<Int?>(null) }
         var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
         val scope = rememberCoroutineScope()
         var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
@@ -1004,8 +1009,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 profileCookies.setAcceptThirdPartyCookies(this,true)
                 webViewClient=object: WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
-                        if(!request.isForMainFrame && BrowserAdBlock.blocked(request,tab.url))
-                            return WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf()))
+                        val load = activeBlockToken.get()
+                        if (!request.isForMainFrame && BrowserAdBlock.blocked(request, tab.url)) {
+                            blockCounter.record(load, blocked = true)
+                            return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
+                        }
                         rememberMediaRequest(request)
                         return null
                     }
@@ -1051,6 +1059,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         pageQrRequest = null
                         siteDisplaySelection = null
+                        blockedRequestSnapshot = null
+                        val normalLoad = !privateOpen && profileAvailable && activeTabId == tab.id &&
+                            (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
+                        blockCounter.activate(tab.id.takeIf { normalLoad })
+                        activeBlockToken.set(blockCounter.beginLoad(tab.id.takeIf { normalLoad }))
                         trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
                         pendingHttp = null
@@ -1329,6 +1342,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            activeBlockToken.set(null)
+            blockCounter.forgetTab(tab.id)
             cancelLocation()
             mediaPermission?.request?.deny()
             mediaWaiting?.request?.deny()
@@ -1965,6 +1980,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
                                 menu=false
                                 if (privateSupported) {
+                                    activeBlockToken.set(null)
+                                    blockCounter.activate(null)
                                     captureTab()
                                     privateOpen = true
                                 } else privacyNotice = true
@@ -2020,6 +2037,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
+                                if (!privateOpen && profileAvailable && activeBlockToken.get() != null) DropdownMenuItem(
+                                    text = { Text("Pedidos bloqueados nesta página") },
+                                    enabled = currentBrowserWebView === browser,
+                                    onClick = {
+                                        menu = false
+                                        blockedRequestSnapshot = blockCounter.count(activeBlockToken.get())
+                                    },
+                                )
                                 if (browserDownloadsEnabled && BrowserPrivacyPolicy.secureOrigin(tab.url) != null) DropdownMenuItem(
                                     text = { Text("Detecção de downloads neste site") },
                                     enabled = !pageLoading && currentBrowserWebView === browser && tab.id in committedNormalTabs,
@@ -2548,6 +2573,18 @@ class DownloadBrowserActivity: ComponentActivity() {
             onCheckAgain = translationController::retryAvailability,
             onClose = translationController::close,
         )
+        blockedRequestSnapshot?.takeIf { !privateOpen && !tab.home && currentBrowserWebView === browser }?.let { count ->
+            AlertDialog(
+                onDismissRequest = { blockedRequestSnapshot = null },
+                title = { Text("Pedidos bloqueados nesta página") },
+                text = { Text(
+                    "${if (count == 1) "1 pedido bloqueado" else "$count pedidos bloqueados"} desde o início do último carregamento. " +
+                        "Conta só os pedidos de recursos que o filtro de rede impediu. " +
+                        "Não inclui elementos ocultos, nem todos os pedidos internos do WebView.",
+                ) },
+                confirmButton = { TextButton(onClick = { blockedRequestSnapshot = null }) { Text("Fechar") } },
+            )
+        }
         if (showRecentlyClosed && !privateOpen && profileAvailable) {
             ClosedNormalBrowserTabsDialog(
                 entries = recentlyClosed.snapshot(privateSession = false),

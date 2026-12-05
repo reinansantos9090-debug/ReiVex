@@ -106,3 +106,14 @@ ou busca ativa, e considera a ordem exibida com as fixadas primeiro.
 Guias fixadas e a guia de referência são preservadas. Fechar várias
 ou atingir a guia ativa pede confirmação; uma mudança na seleção
 invalida a confirmação. Não se aplica à sessão privada.
+
+### Contagem do filtro de rede
+
+Na guia normal, **Pedidos bloqueados nesta página** mostra o total
+observado no carregamento atual ao abrir o diagnóstico. O número conta
+somente pedidos de recursos rejeitados pelo filtro no WebView principal:
+não conta navegações, janelas auxiliares, elementos ocultados nem pedidos
+que o Android não repassa a esse ponto. A contagem usa só um identificador
+volátil e não arquiva URLs. O teste JVM verifica o descarte de eventos de
+um carregamento cujo identificador já mudou. Conferir num aparelho com
+uma página controlada, trocando de guia, recarregando e abrindo o privado.
