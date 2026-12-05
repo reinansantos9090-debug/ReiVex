@@ -23,7 +23,7 @@ internal object TransferPreferencesBackup {
         Setting(DOWNLOAD_HTTP_PART_MIB, "Tamanho das partes (MiB)", "1", downloadHttpPartChoices.toSet()),
         Setting(DOWNLOAD_MINIMUM_SPLIT_MIB, "Tamanho mínimo para dividir (MiB)", "4", downloadMinimumSplitChoices.toSet()),
         Setting("downloads.buffer_kb", "Buffer da conexão única (KiB)", "256", numbers(64, 128, 256, 512)),
-        Setting(DOWNLOAD_GLOBAL_RATE, "Limite de velocidade (KiB/s; 0 = sem limite)", "0", numbers(0, 256, 1024, 4096)),
+        Setting(DOWNLOAD_GLOBAL_RATE, "Limite de velocidade (KiB/s; 0 = sem limite)", "0", numbers(0, 256, 512, 1024, 2048, 4096)),
         Setting(DOWNLOAD_RETRY_LIMIT, "Tentativas automáticas (0 = sem limite)", "0", numbers(0, 3, 5, 10)),
         Setting(DOWNLOAD_RETRY_MINIMUM_SECONDS, "Espera entre tentativas (segundos)", "0",
             DOWNLOAD_RETRY_INTERVALS_SECONDS.map(Int::toString).toSet()),

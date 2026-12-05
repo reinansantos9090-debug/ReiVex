@@ -1,0 +1,73 @@
+package com.reivex.browser.downloads
+
+/**
+ * A screen-scoped, bounded series of values already published by the downloads UI.
+ * Null rates mean unknown or a discontinuity; zero is a real measured zero.
+ */
+internal data class TransferSpeedPoint(
+    val elapsedRealtimeMs: Long,
+    val bytesPerSecond: Long?,
+)
+
+internal class TransferSpeedHistoryState(
+    private val capacity: Int = DEFAULT_CAPACITY,
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+) {
+    init {
+        require(capacity > 0)
+        require(windowMs > 0)
+    }
+
+    private val samples = ArrayDeque<TransferSpeedPoint>(capacity)
+    var transferId: String? = null
+        private set
+
+    fun observe(
+        transferId: String,
+        elapsedRealtimeMs: Long,
+        measuredBytesPerSecond: Long?,
+        paused: Boolean,
+    ): Boolean {
+        require(elapsedRealtimeMs >= 0)
+        if (this.transferId != transferId) {
+            clear()
+            this.transferId = transferId
+        }
+        val lastTime = samples.lastOrNull()?.elapsedRealtimeMs
+        if (lastTime != null && elapsedRealtimeMs <= lastTime) return false
+
+        // A pause is a gap, not a measured zero. A resumed transfer starts a new
+        // segment with its first actual value; no paused duration is interpolated.
+        val value = when {
+            paused -> null
+            measuredBytesPerSecond == null -> null
+            measuredBytesPerSecond < 0L -> null
+            else -> measuredBytesPerSecond
+        }
+        samples.addLast(TransferSpeedPoint(elapsedRealtimeMs, value))
+        prune(elapsedRealtimeMs)
+        while (samples.size > capacity) samples.removeFirst()
+        return true
+    }
+
+    fun snapshot(nowElapsedRealtimeMs: Long? = null): List<TransferSpeedPoint> {
+        nowElapsedRealtimeMs?.let(::prune)
+        return samples.toList()
+    }
+
+    fun clear() {
+        samples.clear()
+        transferId = null
+    }
+
+    private fun prune(now: Long) {
+        while (samples.isNotEmpty() && now - samples.first().elapsedRealtimeMs > windowMs) {
+            samples.removeFirst()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_CAPACITY = 60
+        const val DEFAULT_WINDOW_MS = 5 * 60 * 1000L
+    }
+}

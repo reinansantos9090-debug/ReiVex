@@ -33,6 +33,7 @@ object DownloadState {
 
 data class DownloadItem(val json: JSONObject) {
     val id: String get() = json.getString("id")
+    internal val queueGroupId: String get() = json.downloadQueueGroupId()
     // The app-controlled virtual URI protects the original episode filename from
     // a generic CDN/provider rename. When remux changes TS <-> MP4, the new
     // container extension recorded by the engine must take precedence instead.
@@ -103,6 +104,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     private val context = context.applicationContext
     private val db = ReiVexDownloadsDatabase(context)
+    private val queueGroups = DownloadQueueGroups(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
     fun partial(id: String): File {
         require(id.matches(Regex("[a-f0-9-]{36}")))
@@ -148,13 +150,16 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         return item
     }
-    suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
+    internal suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
-        sessionWorkspaceId: String? = null): DownloadItem = withContext(Dispatchers.IO) {
+        sessionWorkspaceId: String? = null,
+        metalinkSources: List<String> = emptyList(),
+        pausedCopy: DownloadCopySettings? = null,
+    ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
         val browserProfileBound = sessionWorkspaceId != null
@@ -168,15 +173,30 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val hash = expectedHash.trim().lowercase()
         require(hash.isEmpty() || hash.matches(Regex(when(hashType) { "MD5" -> "[0-9a-f]{32}"; "SHA-1" -> "[0-9a-f]{40}"; else -> "[0-9a-f]{64}" }))) { "Hash de referência inválido" }
         if(playerCapture!=null)require(PlayerMediaCandidate.parse(playerCapture)?.url==url.trim()) {"Não foi possível confirmar o player principal"}
-        val effectiveName = if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
+        val confirmedSources = metalinkSources.distinct()
+        if (confirmedSources.isNotEmpty()) {
+            require(confirmedSources.first() == url && confirmedSources.size <= MetalinkMirrorPolicy.MAX_SOURCES &&
+                confirmedSources.sumOf { it.length } <= 128 * 1024) { "As fontes deste manifesto não são válidas." }
+            confirmedSources.forEach { source ->
+                require(source.length <= 16384)
+                DownloadHttp.validateUrl(source)
+            }
+            require(sessionWorkspaceId == null && headers.isEmpty() && playerCapture == null && !hlsHint &&
+                hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
+        }
+        require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
+            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty()))
+        val id = UUID.randomUUID().toString()
+        val effectiveName = if (pausedCopy != null) downloadCopyFilename(name, id)
+        else if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
             val names = all().filter { it.state != "CANCELLED" && it.json.optString("destination") == destination }
                 .map { item -> item.name to item.bytes.takeIf { item.state == "COMPLETE" && it > 0 } }
             smartDistinctFilename(name, detectedSize, names)
         } else name
-        val id = UUID.randomUUID().toString()
         val storedHeaders = downloadHeadersForStorage(headers, browserProfileBound)
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         val signature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val data = JSONObject().put("id", id).put("name", effectiveName).put("state", if (initialPaused) "PAUSED" else "QUEUED").put("bytes", 0)
             .put("total", -1).put("generation", 0).put("destination", destination).put("expectedHash", hash)
@@ -194,6 +214,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             ?: DownloadAdvancedPreferences(context).queueStart(System.currentTimeMillis())
         if (startsAt > 0L) data.put("earliestStart", startsAt)
         if (initialHighPriority) data.put("priority", 1)
+        if (pausedCopy != null) {
+            data.put(DOWNLOAD_EXPLICIT_COPY, true)
+            if (pausedCopy.connections in downloadConnectionChoices) data.put(DOWNLOAD_ITEM_CONNECTIONS, pausedCopy.connections)
+            if (pausedCopy.rateKiB > 0 && pausedCopy.rateKiB in downloadableItemRates) data.put(DOWNLOAD_ITEM_RATE, pausedCopy.rateKiB)
+        }
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.
         detectedSize?.takeIf { it>0L }?.let { size ->
@@ -203,14 +228,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         // Sharing the same URL twice must reopen its existing job instead of
         // creating a duplicate file, restarting bytes, or throwing an error.
         // The decision and insertion are atomic in the same SQLite transaction.
-        val existingId=db.transaction { connection ->
-            val duplicate = findExistingDownloadId(connection, signature)
+        fun insertOrFind(): String? = db.transaction { connection ->
+            val duplicate = if (pausedCopy == null) findExistingDownloadId(connection, signature) else null
             if(duplicate==null) {
                 connection.insertOrThrow("native_downloads", null, ContentValues().apply {
-                    put("id", id); put("data", data.toString()); put("signature", signature)
+                    put("id", id); put("data", data.toString()); put("signature", queueSignature(data))
                 })
             }
             duplicate
+        }
+        val existingId = if (pausedCopy == null) insertOrFind() else queueGroups.withState { groups ->
+            if (groups.any { it.id == pausedCopy.queueGroupId }) data.put(DOWNLOAD_QUEUE_GROUP_ID, pausedCopy.queueGroupId)
+            insertOrFind()
         }
         if(existingId!=null) {
             // A fresh share can include refreshed headers for the same URL.
@@ -245,6 +274,31 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
+    internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
+        val original = get(selection.id) ?: throw IllegalArgumentException("A tarefa não está mais na fila.")
+        require(original.generation == selection.generation &&
+            original.json.optString("signature") == selection.json.optString("signature") &&
+            original.json.optString("destination") == selection.json.optString("destination")) {
+            "A tarefa mudou. Feche e confira os dados novamente."
+        }
+        require(serverRetryDeadline(original.json) <= System.currentTimeMillis()) {
+            "Aguarde o prazo de nova tentativa informado pelo servidor."
+        }
+        val source = secret(original)
+        val binding = downloadSessionBinding(source)
+        val url = source.optString("url")
+        require(downloadSourceMayBeCopied(original.json, source, binding.browserProfileBound, url)) {
+            "Só é possível duplicar downloads HTTP diretos sem sessão, cabeçalhos ou parâmetros de acesso."
+        }
+        // Enqueue a clean record, without old URI, bytes, attempts, auth or media state.
+        enqueue(url, original.name, original.json.optString("destination"), original.json.optString("expectedHash"),
+            original.json.optString("hashType", "SHA-256"), emptyMap(),
+            initialHighPriority = original.json.optInt("priority") > 0,
+            initialPaused = true,
+            pausedCopy = DownloadCopySettings(original.queueGroupId,
+                original.json.optInt(DOWNLOAD_ITEM_CONNECTIONS), original.json.optInt(DOWNLOAD_ITEM_RATE)))
+    }
+
     internal fun existingForUrl(
         url: String,
         sessionWorkspaceId: String = DEFAULT_BROWSER_PROFILE_ID,
@@ -286,15 +340,57 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download concluído")
     }
-    internal fun claimPending(id: String, now: Long): DownloadItem? {
+    internal fun downloadQueues(): List<DownloadQueueGroup> = queueGroups.all()
+
+    internal fun heldDownloadQueueIds(): Set<String> =
+        downloadQueues().filter { it.held }.mapTo(mutableSetOf()) { it.id }
+
+    internal fun createDownloadQueue(name: String): DownloadQueueGroup = queueGroups.create(name)
+
+    internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
+
+    internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+
+    internal fun assignDownloadQueue(id: String, groupId: String) = queueGroups.withState { groups ->
+        require(groups.any { it.id == groupId }) { "Fila não encontrada." }
+        mutate(id) {
+            check(it.optString("state") !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
+                "Aguarde a transferência atual ou pause-a antes de mover."
+            }
+            it.put(DOWNLOAD_QUEUE_GROUP_ID, groupId)
+        }
+    }
+
+    internal fun deleteDownloadQueue(groupId: String) = queueGroups.delete(groupId) {
+        db.transaction { connection ->
+            val members = connection.rawQuery("SELECT id, data FROM native_downloads", null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val data = JSONObject(cursor.getString(1))
+                        if (data.downloadQueueGroupId() == groupId) add(cursor.getString(0) to data)
+                    }
+                }
+            }
+            for ((id, data) in members) {
+                // Keep the record, partial file, user pause and retry/schedule intact.
+                data.put(DOWNLOAD_QUEUE_GROUP_ID, DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
+                connection.update("native_downloads", ContentValues().apply {
+                    put("data", data.toString())
+                }, "id=?", arrayOf(id))
+            }
+        }
+    }
+
+    internal fun claimPending(id: String, now: Long): DownloadItem? = queueGroups.withState { groups ->
         var claimed = false
         val item = mutate(id) {
-            if (downloadQueueEligible(it, now)) {
+            val held = groups.any { group -> group.id == it.downloadQueueGroupId() && group.held }
+            if (!held && downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
         }
-        return item.takeIf { claimed }
+        item.takeIf { claimed }
     }
 
     fun setQueueEarliestStart(id: String, start: Long) {
@@ -417,7 +513,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             throw DownloadProfileMismatchException()
         validateDownloadWorkspace(context, workspaceId, browserProfileBound)
         val sourceChanged = previousUrl != url || previousWorkspaceId != workspaceId ||
-            previousProfileBound != browserProfileBound
+            previousProfileBound != browserProfileBound ||
+            (previousPayload.has("metalinkSources") && item.json.optInt("metalinkMirrorIndex") > 0)
         val newSignature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
         val encrypted=secretCodec.encrypt(JSONObject().put("url",url).put("headers",JSONObject(storedHeaders))
@@ -448,6 +545,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 // the byte count of an entirely different source.
                 it.remove("detectedSize");it.remove("detectedSizeExact")
             }
+            it.remove("metalinkMirrorIndex")
+            it.remove("metalinkFallbackAttempts")
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)

@@ -61,6 +61,7 @@ internal object DownloadRanges {
         browserProfileBound: Boolean = false,
         progressiveSession: ProgressiveDownloadSession? = null,
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
+        allowMediaHttpDowngrade: Boolean = true,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -74,6 +75,7 @@ internal object DownloadRanges {
             redirectCookieProvider = effectiveDownloadCookieProvider(redirectCookieProvider, browserProfileBound),
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
+            allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
@@ -234,6 +236,7 @@ internal object DownloadRanges {
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
+        private val allowMediaHttpDowngrade: Boolean = true,
     ) {
         var position = start
             private set
@@ -246,7 +249,7 @@ internal object DownloadRanges {
             val offset = range.first
             val end = range.last
             val connection = DownloadHttp.connect(
-                url, headers, offset, validator, end, allowMediaHttpDowngrade = true,
+                url, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
                 redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound = browserProfileBound,
             )

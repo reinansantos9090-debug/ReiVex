@@ -51,7 +51,8 @@ internal class NearbyHttpServer(
     @Volatile private var pairingExpiresAt = clock() + NearbySecurityPolicy.PAIR_CODE_LIFETIME_MS
     private val running = AtomicBoolean(true)
     private val server: SSLServerSocket = tlsIdentity.newServerSocket()
-    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val socketLock = Any()
+    private val activeSockets = mutableSetOf<Socket>()
     private val activeSessionBySocket = ConcurrentHashMap<Socket, String>()
     private val requestSlots = Semaphore(MAX_CONNECTIONS)
     private val sessionLock = Any()
@@ -150,7 +151,14 @@ internal class NearbyHttpServer(
                 runCatching { socket.close() }
                 continue
             }
-            activeSockets += socket
+            val registered = synchronized(socketLock) {
+                running.get() && activeSockets.add(socket)
+            }
+            if (!registered) {
+                requestSlots.release()
+                runCatching { socket.close() }
+                continue
+            }
             thread(name = "ReiVex-nearby-request", isDaemon = true) {
                 try {
                     handle(socket)
@@ -159,7 +167,7 @@ internal class NearbyHttpServer(
                 } catch (_: RuntimeException) {
                     runCatching { writeSimple(socket.getOutputStream(), 400, "Bad Request", "Solicitação inválida.") }
                 } finally {
-                    activeSockets -= socket
+                    synchronized(socketLock) { activeSockets.remove(socket) }
                     activeSessionBySocket.remove(socket)
                     requestSlots.release()
                     runCatching { socket.close() }
@@ -256,6 +264,7 @@ internal class NearbyHttpServer(
         val code = payload.optString("code")
         val deviceName = NearbySecurityPolicy.sanitizeDeviceName(payload.optString("deviceName"))
         val result = synchronized(sessionLock) {
+            if (!running.get()) return@synchronized PairResult.Invalid
             val now = clock()
             pruneExpiredLocked()
             if (now < retryAfterMillis) return@synchronized PairResult.Blocked
@@ -551,7 +560,12 @@ internal class NearbyHttpServer(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         runCatching { server.close() }
-        activeSockets.toList().forEach { runCatching { it.close() } }
+        // Admissions and removals share the snapshot's lock. Do not close a socket
+        // under the lock: cleanup can be triggered while its request is unwinding.
+        val sockets = synchronized(socketLock) {
+            activeSockets.toList().also { activeSockets.clear() }
+        }
+        sockets.forEach { runCatching { it.close() } }
         synchronized(sessionLock) { sessions.clear(); tickets.clear() }
         activeSessionBySocket.clear()
         onSessionsChanged(emptyList())

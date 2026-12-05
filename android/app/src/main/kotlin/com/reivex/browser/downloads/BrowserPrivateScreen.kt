@@ -1,11 +1,15 @@
 package com.reivex.browser.downloads
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Window
 import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
@@ -43,38 +47,66 @@ import androidx.webkit.WebViewFeature
 import java.util.UUID
 import kotlinx.coroutines.delay
 
-/** Accessed on the WebView/UI thread only. Never opens a named profile through ProfileStore. */
+/** All operations are on the WebView/UI thread. Private profiles are never reopened. */
 private object PrivateProfiles {
-    private const val prefix = "reivex-private-"
     private val active = mutableSetOf<String>()
-    fun start(): String {
+    private val deleting = mutableSetOf<String>()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun sweepOrphans() {
         val store = ProfileStore.getInstance()
-        store.allProfileNames.filter { it.startsWith(prefix) && it !in active }
+        store.allProfileNames.filter { PrivateBrowserDataPolicy.isTemporaryProfile(it) && it !in active && it !in deleting }
             .forEach { runCatching { store.deleteProfile(it) } }
-        return (prefix + UUID.randomUUID()).also { active.add(it) }
     }
 
-    fun release(name: String, storage: WebStorage? = null) {
-        if (storage != null) runCatching {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA))
-                WebStorageCompat.deleteBrowsingData(storage) {}
-            else storage.deleteAllData()
-        }.onFailure { runCatching { storage.deleteAllData() } }
-        active.remove(name)
-        runCatching { ProfileStore.getInstance().deleteProfile(name) }
-        // A provider that fails deletion will be retried on the next session start.
-        // Profiles are unique and obsolete profiles are never reopened.
+    fun start(): String {
+        sweepOrphans()
+        return ("${PrivateBrowserDataPolicy.PROFILE_PREFIX}${UUID.randomUUID()}").also { active.add(it) }
+    }
+
+    fun release(name: String, storage: WebStorage?, cookies: CookieManager?) {
+        if (!PrivateBrowserDataPolicy.isTemporaryProfile(name) || !active.remove(name)) return
+        deleting.add(name)
+        // Prevent the old WebView's cookie manager from accepting a late reply.
+        runCatching { cookies?.setAcceptCookie(false) }
+        val finish = Runnable {
+            if (deleting.remove(name)) runCatching { ProfileStore.getInstance().deleteProfile(name) }
+        }
+        if (storage != null && WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+            // This includes cookies, network cache and JavaScript-readable storage. Delete
+            // the profile after the purge; also retry profile removal if a provider stalls.
+            main.postDelayed(finish, 5_000L)
+            val started = runCatching {
+                WebStorageCompat.deleteBrowsingData(storage) { main.removeCallbacks(finish); finish.run() }
+            }.isSuccess
+            if (started) return
+            main.removeCallbacks(finish)
+        }
+        runCatching { cookies?.removeAllCookies(null) }
+        runCatching { storage?.deleteAllData() }
+        finish.run()
+        // If provider deletion fails or Android kills the process during cleanup,
+        // the next app/browser start sweeps any orphan without ever opening it.
     }
 }
 
-private class PrivateWebSession(val name: String, val view: WebView, private val storage: WebStorage) {
+internal fun sweepAbandonedPrivateProfiles() {
+    if (supportsPrivateBrowser()) runCatching { PrivateProfiles.sweepOrphans() }
+}
+
+private class PrivateWebSession(
+    val name: String,
+    val view: WebView,
+    private val storage: WebStorage,
+    private val cookies: CookieManager,
+) {
     private var closed = false
     fun close(rendererGone: Boolean = false) {
         if (closed) return
         closed = true
         (view.parent as? ViewGroup)?.removeView(view)
         if (!rendererGone) runCatching { view.stopLoading() }
-        try { view.destroy() } finally { PrivateProfiles.release(name, storage) }
+        try { view.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
     }
 }
 
@@ -86,6 +118,7 @@ internal fun supportsPrivateBrowser(): Boolean = Build.VERSION.SDK_INT >= 28 &&
 internal fun BrowserPrivateScreen(
     engine: BrowserSearchEngine,
     window: Window,
+    activity: Activity,
     onOpenDownloads: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -93,6 +126,10 @@ internal fun BrowserPrivateScreen(
     val focusManager = LocalFocusManager.current
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     val providerSupported = remember { supportsPrivateBrowser() }
+    val completePurgeSupported = remember(providerSupported) {
+        providerSupported && WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
+    }
+    val fullscreen = remember(activity) { BrowserFullscreen(activity) }
     var attempt by remember { mutableIntStateOf(0) }
     var address by remember { mutableStateOf("") } // Deliberately not rememberSaveable.
     var message by remember { mutableStateOf("") }
@@ -106,7 +143,8 @@ internal fun BrowserPrivateScreen(
     var progress by remember { mutableIntStateOf(0) }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var loading by remember { mutableStateOf(false) }
-    var pageVisible by remember { mutableStateOf(false) }
+    var navigation by remember(attempt) { mutableStateOf(PrivateBrowserNavigationState()) }
+    val pageVisible = navigation.hasVisibleDocument
     var submission by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
@@ -124,6 +162,7 @@ internal fun BrowserPrivateScreen(
             val name = PrivateProfiles.start()
             var view: WebView? = null
             var storage: WebStorage? = null
+            var cookies: CookieManager? = null
             var session: PrivateWebSession? = null
             try {
                 val browser = WebView(context).also { view = it }
@@ -131,27 +170,43 @@ internal fun BrowserPrivateScreen(
                 val profile = WebViewCompat.getProfile(browser)
                 check(profile.name == name)
                 val profileStorage = profile.webStorage.also { storage = it }
-                profile.cookieManager.setAcceptCookie(false)
-                profile.cookieManager.setAcceptThirdPartyCookies(browser, false)
-                check(!profile.cookieManager.acceptCookie())
-                val created = PrivateWebSession(name, browser, profileStorage)
+                val privateCookies = profile.cookieManager.also { cookies = it }
+                val mayUseTemporaryCookies = PrivateBrowserDataPolicy.allowFirstPartyCookies(name, completePurgeSupported)
+                privateCookies.setAcceptCookie(mayUseTemporaryCookies)
+                privateCookies.setAcceptThirdPartyCookies(browser, false)
+                check(privateCookies.acceptCookie() == mayUseTemporaryCookies)
+                check(!privateCookies.acceptThirdPartyCookies(browser))
+                val created = PrivateWebSession(name, browser, profileStorage, privateCookies)
                 session = created
                 browser.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 browser.settings.apply {
                     // Activated only after WebView confirmed the separate profile.
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    useWideViewPort = true
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
                     allowFileAccess = false
                     allowContentAccess = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_NO_CACHE
+                    userAgentString = BrowserNavigationUxPolicy.mobileUserAgent(
+                        WebSettings.getDefaultUserAgent(context),
+                    )
                     setSupportMultipleWindows(false)
                     javaScriptCanOpenWindowsAutomatically = false
                     safeBrowsingEnabled = true
                 }
                 browser.webChromeClient = object : WebChromeClient() {
+                    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                        if (home || navigation.committedUrl == null) callback.onCustomViewHidden()
+                        else fullscreen.show(view, callback)
+                    }
+                    override fun onHideCustomView() { fullscreen.hide() }
                     override fun onProgressChanged(view: WebView, newProgress: Int) {
                         progress = newProgress
+                        if (newProgress == 100 && navigation.currentNavigationCommitted) loading = false
                     }
                     override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
                     override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
@@ -162,6 +217,7 @@ internal fun BrowserPrivateScreen(
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val blocked = BrowserPrivacyPolicy.secureOrigin(request.url.toString()) == null
                         if (blocked && request.isForMainFrame) {
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "A sessão privada só abre páginas HTTPS."
                         }
@@ -179,50 +235,66 @@ internal fun BrowserPrivateScreen(
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                         if (BrowserPrivacyPolicy.secureOrigin(url) == null) {
                             view.stopLoading()
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "A sessão privada só abre páginas HTTPS."
                             return
                         }
+                        navigation = navigation.mainFrameStarted()
+                        submission++
                         message = ""
                         loading = true
+                        progress = 0
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        if (message.isBlank() && BrowserPrivacyPolicy.secureOrigin(url) != null) {
-                            if (!pageVisible) loading = false
-                            pageVisible = true
+                        if (loading && view.url == url && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                            navigation = navigation.pageCommitted(url)
+                            if (!home) address = url.take(4096)
+                            if (progress == 100) loading = false
                         }
                     }
                     override fun onPageFinished(view: WebView, url: String) {
                         // onPageFinished is not a paint signal. Keep the first-load placeholder
                         // until a page actually commits or the deadline expires.
-                        if (pageVisible) loading = false
+                        if (navigation.currentNavigationCommitted && navigation.committedUrl == url) loading = false
                     }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) {
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "Não foi possível carregar esta página."
                         }
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                        if (request.isForMainFrame) {
-                            loading = false
-                            message = if (request.url.scheme.equals("http", true)) "A sessão privada só abre páginas HTTPS."
-                                else "O site respondeu com HTTP " + response.statusCode + ". Alguns sites exigem cookies."
+                        if (PrivateBrowserHttpPolicy.shouldReportMainFrameError(
+                                request.isForMainFrame, response.statusCode, request.url.toString(),
+                            )
+                        ) {
+                            // An HTTPS server can still send a legitimate sign-in or error document.
+                            // Only the WebView commit can make that content visible.
+                            message = "O site respondeu com HTTP ${response.statusCode}."
                         }
                     }
                     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
                         handler.cancel()
-                        loading = false
-                        message = "Conexão recusada: certificado inválido."
+                        // Invalid subresources stay blocked but cannot hide a valid main document.
+                        if (error.url == address || error.url == view.url) {
+                            navigation = navigation.mainFrameFailed()
+                            loading = false
+                            message = "Conexão recusada: certificado inválido."
+                        }
                     }
                     override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
                         handler.cancel()
+                        navigation = navigation.mainFrameFailed()
                         loading = false
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        fullscreen.hide()
                         rendererGone = true
+                        navigation = navigation.mainFrameFailed()
                         loading = false
                         runCatching { created.close(rendererGone = true) }
                         return true
@@ -236,21 +308,25 @@ internal fun BrowserPrivateScreen(
             } catch (e: RuntimeException) {
                 val initialized = session
                 if (initialized != null) runCatching { initialized.close() }
-                else try { view?.destroy() } finally { PrivateProfiles.release(name, storage) }
+                else try { view?.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
                 throw e
             }
         }.getOrNull()
         privateView = sessionForEffect
         initializing = false
-        onDispose { runCatching { sessionForEffect?.close() } }
+        onDispose {
+            runCatching { fullscreen.hide() }
+            runCatching { sessionForEffect?.close() }
+        }
     }
     val browser = privateView?.view?.takeUnless { rendererGone }
-    LaunchedEffect(browser, submission, pageVisible, loading) {
-        if (browser != null && loading && !pageVisible) {
+    LaunchedEffect(browser, submission, navigation.currentNavigationCommitted, loading) {
+        if (browser != null && navigation.shouldRunWatchdog(loading)) {
             delay(20_000L)
-            if (!rendererGone && loading && !pageVisible) {
+            if (!rendererGone && navigation.shouldRunWatchdog(loading)) {
+                navigation = navigation.mainFrameFailed()
                 loading = false
-                message = "A página demorou para responder. Confira sua conexão e tente novamente."
+                if (message.isBlank()) message = "A página demorou para responder. Confira sua conexão e tente novamente."
                 browser.stopLoading()
             }
         }
@@ -264,6 +340,7 @@ internal fun BrowserPrivateScreen(
             homeSearch = ""
             message = ""
             addressError = false
+            navigation = navigation.mainFrameStarted()
             loading = true
             progress = 0
             submission++
@@ -271,6 +348,7 @@ internal fun BrowserPrivateScreen(
         } else addressError = true
     }
     fun goBack() {
+        if (fullscreen.active) { fullscreen.hide(); return }
         if (home && pageVisible) {
             home = false
             address = browser?.url.orEmpty()
@@ -291,8 +369,10 @@ internal fun BrowserPrivateScreen(
             !pageVisible -> submit(address)
             else -> {
                 message = ""
+                navigation = navigation.mainFrameStarted()
                 loading = true
                 progress = 0
+                submission++
                 browser.reload()
             }
         }
@@ -311,7 +391,12 @@ internal fun BrowserPrivateScreen(
     if (privacyNote) AlertDialog(
         onDismissRequest = { privacyNote = false },
         title = { Text("Navegação privada") },
-        text = { Text("O ReiVex não grava histórico nem usa os logins das guias normais. Cookies ficam desligados. Sites e redes ainda podem identificar sua visita.") },
+        text = { Text(
+            "O ReiVex não grava histórico nem usa os logins das guias normais. " +
+                (if (completePurgeSupported) "Os cookies do próprio site ficam separados e são apagados ao encerrar. Cookies de terceiros ficam desligados. "
+                 else "Neste WebView os cookies ficam desligados, pois a limpeza completa não está disponível. ") +
+                "Sites e redes ainda podem identificar sua visita."
+        ) },
         confirmButton = { TextButton(onClick = { privacyNote = false }, colors = actionColors) { Text("Entendi") } },
     )
     if (downloadNote) AlertDialog(
@@ -327,7 +412,7 @@ internal fun BrowserPrivateScreen(
                 address = address,
                 onAddressChange = { address = it.take(4096); addressError = false },
                 onGo = { submit(address) },
-                httpsLoaded = pageVisible && !home,
+                httpsLoaded = navigation.showsHttpsFor(address, home),
                 privateMode = true,
                 enabled = browser != null,
             ) {
@@ -396,7 +481,7 @@ internal fun BrowserPrivateScreen(
                         action = if (providerSupported && !initializing) "Tentar em nova sessão" else null,
                         onAction = {
                             rendererGone = false; address = ""; homeSearch = ""; message = ""; loading = false
-                            home = true; addressError = false; pageVisible = false; submission = 0; progress = 0
+                            home = true; addressError = false; navigation = PrivateBrowserNavigationState(); submission = 0; progress = 0
                             canBack = false; canForward = false; attempt++
                         },
                     )

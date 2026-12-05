@@ -6,9 +6,11 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.archives.ArchiveIndex
+import com.reivex.browser.archives.ArchivePreviewRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -39,6 +41,24 @@ internal object SafeZipPathPolicy {
         }
         return parts
     }
+
+    /** Resolves unique, unencrypted file entries and validates every selected output path. */
+    fun select(catalog: List<ArchivePreviewRow>, names: Set<String>): List<ArchivePreviewRow> {
+        require(catalog.size in 1..MAX_ENTRIES && catalog.none { it.encrypted }) {
+            "ZIP vazio, criptografado ou grande demais."
+        }
+        require(names.isNotEmpty() && names.size <= MAX_ENTRIES) { "Selecione ao menos um arquivo." }
+        require(catalog.map { it.rawName }.toSet().size == catalog.size) {
+            "O ZIP contém nomes duplicados."
+        }
+        val selected = catalog.filter { it.rawName in names }
+        require(selected.size == names.size && selected.none { it.directory }) {
+            "A seleção contém um item indisponível."
+        }
+        val paths = mutableMapOf<String, Boolean>()
+        selected.forEach { register(it.rawName, false, paths) }
+        return selected
+    }
 }
 
 internal fun libraryFileName(context: Context, uri: Uri): String =
@@ -58,11 +78,29 @@ internal object SafeZipOperations {
         }
     }
 
-    suspend fun extract(context: Context, archive: Uri, destinationTree: Uri): Int = withContext(Dispatchers.IO) {
+    suspend fun extract(context: Context, archive: Uri, destinationTree: Uri): Int =
+        extractInternal(context, archive, destinationTree, null)
+
+    suspend fun extractSelected(
+        context: Context,
+        archive: Uri,
+        destinationTree: Uri,
+        entryNames: Set<String>,
+    ): Int = extractInternal(context, archive, destinationTree, entryNames)
+
+    private suspend fun extractInternal(
+        context: Context,
+        archive: Uri,
+        destinationTree: Uri,
+        selectedNames: Set<String>?,
+    ): Int = withContext(Dispatchers.IO) {
+        require(archive.scheme == "content") { "Escolha um ZIP disponível." }
         val catalog = list(context, archive)
         require(catalog.isNotEmpty() && catalog.size <= SafeZipPathPolicy.MAX_ENTRIES && catalog.none { it.encrypted }) {
             "ZIP vazio, criptografado ou grande demais."
         }
+        val selected = selectedNames?.let { SafeZipPathPolicy.select(catalog, it) }
+        val extractNames = selected?.map { it.rawName }?.toSet()
         val expected = catalog.map { it.rawName }.sorted()
         val root = destination(context, destinationTree)
         val folderName = "ReiVex ZIP ${UUID.randomUUID().toString().take(12)}"
@@ -71,52 +109,74 @@ internal object SafeZipOperations {
         var total = 0L
         val paths = mutableMapOf<String, Boolean>()
         val names = ArrayList<String>()
+        var extractedFiles = 0
         try {
             val input = context.contentResolver.openInputStream(archive) ?: error("ZIP indisponível.")
             ZipInputStream(input.buffered()).use { zip ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
-                    ensureActive()
+                    coroutineContext.ensureActive()
                     val entry = zip.nextEntry ?: break
                     require(++processed <= catalog.size) { "O conteúdo do ZIP não corresponde ao índice." }
                     names += entry.name
-                    val parts = SafeZipPathPolicy.register(entry.name, entry.isDirectory, paths)
+                    val shouldExtract = extractNames == null || entry.name in extractNames
+                    val parts = if (shouldExtract) SafeZipPathPolicy.register(entry.name, entry.isDirectory, paths) else emptyList()
                     var parent = staging
-                    for (part in parts.dropLast(1)) {
-                        val existing = parent.findFile(part)
-                        parent = existing ?: parent.createDirectory(part) ?: error("Não foi possível criar uma subpasta.")
-                        require(parent.isDirectory) { "O ZIP contém nomes incompatíveis." }
+                    if (shouldExtract) {
+                        for (part in parts.dropLast(1)) {
+                            val existing = parent.findFile(part)
+                            parent = existing ?: parent.createDirectory(part) ?: error("Não foi possível criar uma subpasta.")
+                            require(parent.isDirectory) { "O ZIP contém nomes incompatíveis." }
+                        }
                     }
-                    val leaf = parts.last()
-                    if (entry.isDirectory) {
+
+                    val outputFile = if (shouldExtract && !entry.isDirectory) {
+                        val leaf = parts.last()
+                        require(parent.findFile(leaf) == null) { "Já existe um arquivo com esse nome." }
+                        parent.createFile("application/octet-stream", leaf)
+                            ?: error("Não foi possível criar o arquivo.")
+                    } else null
+
+                    if (shouldExtract && entry.isDirectory) {
                         require(zip.read() == -1) { "O ZIP contém uma pasta inválida." }
-                        val directory = parent.findFile(leaf) ?: parent.createDirectory(leaf)
+                        val directory = parent.findFile(parts.last()) ?: parent.createDirectory(parts.last())
                         require(directory?.isDirectory == true) { "Não foi possível criar uma subpasta." }
                     } else {
-                        require(parent.findFile(leaf) == null) { "Já existe um arquivo com esse nome." }
-                        val file = parent.createFile("application/octet-stream", leaf)
-                            ?: error("Não foi possível criar o arquivo.")
                         var bytes = 0L
-                        context.contentResolver.openOutputStream(file.uri, "w")?.buffered()?.use { output ->
+                        val output = outputFile?.let {
+                            context.contentResolver.openOutputStream(it.uri, "w")?.buffered()
+                                ?: error("Não foi possível gravar o arquivo.")
+                        }
+                        try {
                             while (true) {
-                                ensureActive()
+                                coroutineContext.ensureActive()
                                 val read = zip.read(buffer)
                                 if (read < 0) break
                                 require(bytes <= SafeZipPathPolicy.MAX_ENTRY_BYTES - read &&
-                                    total <= SafeZipPathPolicy.MAX_TOTAL_BYTES - read) { "O ZIP ultrapassa o limite de extração." }
+                                    total <= SafeZipPathPolicy.MAX_TOTAL_BYTES - read) {
+                                    "O ZIP ultrapassa o limite de extração."
+                                }
                                 bytes += read
                                 total += read
-                                output.write(buffer, 0, read)
+                                output?.write(buffer, 0, read)
                             }
-                        } ?: error("Não foi possível gravar o arquivo.")
+                        } finally {
+                            output?.close()
+                        }
+                        if (outputFile != null) extractedFiles++
                     }
                     zip.closeEntry()
                 }
             }
             require(names.sorted() == expected) { "O conteúdo do ZIP não corresponde ao índice." }
-            processed
+            if (selectedNames != null) {
+                require(extractedFiles == selected?.size) { "O conteúdo do ZIP não corresponde à seleção." }
+            }
+            if (selectedNames == null) processed else extractedFiles
         } catch (error: Exception) {
-            runCatching { staging.delete() }
+            if (!deleteTree(staging)) {
+                error.addSuppressed(IOException("Não foi possível remover a pasta temporária da extração."))
+            }
             throw error
         }
     }
@@ -136,13 +196,13 @@ internal object SafeZipOperations {
             context.contentResolver.openOutputStream(output.uri, "w")?.buffered()?.use { raw ->
                 ZipOutputStream(raw).use { zip ->
                     selected.forEach { uri ->
-                        ensureActive()
+                        coroutineContext.ensureActive()
                         val name = SafeZipPathPolicy.register(libraryFileName(context, uri), false, seen).single()
                         zip.putNextEntry(ZipEntry(name))
                         val stream = context.contentResolver.openInputStream(uri) ?: error("Um arquivo não está disponível.")
                         stream.use { input ->
                             while (true) {
-                                ensureActive()
+                                coroutineContext.ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 require(total <= SafeZipPathPolicy.MAX_TOTAL_BYTES - read) { "O arquivo ultrapassa o limite de compactação." }
@@ -159,6 +219,17 @@ internal object SafeZipOperations {
             runCatching { output.delete() }
             throw error
         }
+    }
+
+    private fun deleteTree(node: DocumentFile): Boolean {
+        var deleted = true
+        if (node.isDirectory) {
+            val children = runCatching { node.listFiles() }.getOrNull() ?: return false
+            for (child in children) {
+                if (!deleteTree(child)) deleted = false
+            }
+        }
+        return runCatching { node.delete() }.getOrDefault(false) && deleted
     }
 
     private fun destination(context: Context, tree: Uri): DocumentFile {

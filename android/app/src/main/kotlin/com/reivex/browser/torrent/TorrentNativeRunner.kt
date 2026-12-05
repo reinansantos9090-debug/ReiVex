@@ -107,6 +107,7 @@ internal object TorrentNativeRunner {
                 }
                 addHandle(session, params).also { added = it }
             }
+            if (options.usesSequentialTransfer(seed != null)) job.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
             if (selectedFiles != null) {
                 // Skip unselected files before resume. Pieces shared with a selected file can still be fetched,
                 // but unselected files are never included in the returned/exported manifest.

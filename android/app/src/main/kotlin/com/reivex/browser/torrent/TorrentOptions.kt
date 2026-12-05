@@ -12,6 +12,7 @@ internal data class TorrentOptions(
     val dht: Boolean = true,
     val enabled: Boolean = true,
     val downloading: Boolean = true,
+    val sequentialDownload: Boolean = false,
     val defaultTrackers: List<String> = emptyList(),
     val seeding: Boolean = false,
     val simultaneousSeeds: Int = 2,
@@ -45,6 +46,7 @@ internal data class TorrentOptions(
     val listenPort get() = if (randomPort) 0 else portStart
     val portRetries get() = if (randomPort) 0 else portEnd - portStart
     val effectivePerTorrentConnections get() = minOf(perTorrentConnections, globalConnections)
+    fun usesSequentialTransfer(isSeed: Boolean): Boolean = !isSeed && sequentialDownload
 
     fun allowsSeeding(uploaded: Long, seconds: Long, verifiedBytes: Long): Boolean =
         enabled && seeding && verifiedBytes > 0 &&
@@ -53,7 +55,8 @@ internal data class TorrentOptions(
 
     fun encode(): String = JSONObject()
         .put("download", maxDownloadKiB).put("upload", maxUploadKiB).put("dht", dht)
-        .put("enabled", enabled).put("downloading", downloading).put("trackers", defaultTrackers.joinToString("\n"))
+        .put("enabled", enabled).put("downloading", downloading).put("sequentialDownload", sequentialDownload)
+        .put("trackers", defaultTrackers.joinToString("\n"))
         .put("seeding", seeding).put("seeds", simultaneousSeeds).put("seedUpload", seedUploadKiB)
         .put("ratio", seedRatioPercent).put("minutes", seedMinutes)
         .put("separateStorage", separateStorage).put("catalog", catalog).put("outputTree", outputTree)
@@ -75,6 +78,7 @@ internal data class TorrentOptions(
                 maxUploadKiB = j.optInt("upload", legacy.maxUploadKiB).coerceIn(16, 4096),
                 dht = j.optBoolean("dht", legacy.dht),
                 enabled = j.optBoolean("enabled", true), downloading = j.optBoolean("downloading", true),
+                sequentialDownload = j.optBoolean("sequentialDownload", false),
                 defaultTrackers = defaultTorrentTrackers(j.optString("trackers")) ?: emptyList(),
                 seeding = j.optBoolean("seeding"), simultaneousSeeds = j.optInt("seeds", 2).coerceIn(1, 16),
                 seedUploadKiB = j.optInt("seedUpload", 64).coerceIn(0, 65536),

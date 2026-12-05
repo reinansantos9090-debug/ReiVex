@@ -83,6 +83,24 @@ class NearbyHttpServerTest {
         assertFalse(String(response, StandardCharsets.US_ASCII).startsWith("HTTP/"))
     }
 
+    @Test fun closingServerDisconnectsAnAdmittedClientAndCanBeRepeated() {
+        (pinnedContext.socketFactory.createSocket("127.0.0.1", server.port) as SSLSocket).use { client ->
+            client.soTimeout = 3_000
+            client.startHandshake()
+            server.close()
+            server.close()
+            assertFalse(server.isRunning)
+            val ended = try {
+                client.inputStream.read() == -1
+            } catch (_: SSLException) {
+                true
+            } catch (_: java.net.SocketException) {
+                true
+            }
+            assertTrue("The admitted connection must be closed, not left waiting for its HTTP request.", ended)
+        }
+    }
+
     @Test fun wrongPinAndWrongHostFailDuringTlsBeforeAnyHttpRequest() {
         val otherIdentity = NearbyTlsIdentity.create(
             InetAddress.getByName("127.0.0.1") as Inet4Address,

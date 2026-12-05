@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import com.reivex.browser.offline.browserOfflineStore
+import com.reivex.browser.credentials.AndroidCredentialVault
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -66,6 +67,13 @@ internal class BrowserProfileRepository(context: Context) {
         prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
             ?.takeIf { id -> id == DEFAULT_BROWSER_PROFILE_ID || profiles().any { it.id == id } }
             ?: DEFAULT_BROWSER_PROFILE_ID
+    }
+
+    /** Resolves the stored selection without defaulting when a named profile is invalid. */
+    fun selectedProfileOrNull(): BrowserProfile? = synchronized(browserProfileMetadataLock) {
+        val selected = prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
+            ?: return@synchronized null
+        profiles().firstOrNull { it.id == selected }
     }
 
     fun create(labelInput: String): BrowserProfile? = synchronized(browserProfileMetadataLock) {
@@ -221,4 +229,5 @@ private fun deleteLocalProfileData(context: Context, id: String) {
         "Local favicon cleanup deferred"
     }
     check(browserOfflineStore(context, id).clear()) { "Offline workspace deletion deferred" }
+    AndroidCredentialVault.deleteProfileData(context, id)
 }

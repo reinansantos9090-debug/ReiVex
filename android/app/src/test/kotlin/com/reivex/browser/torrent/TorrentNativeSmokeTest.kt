@@ -85,7 +85,7 @@ class TorrentNativeSmokeTest {
             val staged = File(root, "staging").apply { mkdir() }
             val stagedFile = File(staged, fixture.name).apply { writeBytes(data) }
             val metadata = File(root, "metadata")
-            val options = TorrentOptions(dht = false)
+            val options = TorrentOptions(dht = false, sequentialDownload = true)
             runBlocking {
                 val result = withTimeout(12_000) {
                     TorrentNativeRunner.run(descriptor, "file", staged, metadata, options) {}

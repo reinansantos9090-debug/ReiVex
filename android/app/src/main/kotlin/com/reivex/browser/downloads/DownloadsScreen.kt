@@ -299,9 +299,12 @@ onBack: (() -> Unit)? = null) {
         mutableStateOf(initialCandidates.size>1)
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
+    var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
+    var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -372,6 +375,35 @@ onBack: (() -> Unit)? = null) {
         }) { Text("Remover") } },
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
+    duplicateRecord?.let { item ->
+        AlertDialog(
+            onDismissRequest = { if (!duplicating) duplicateRecord = null },
+            title = { Text("Duplicar download?") },
+            text = { Text("A cópia de ${item.name} será criada pausada, com outro nome. Senhas, cookies, arquivos parciais e agendamentos não serão copiados.") },
+            confirmButton = {
+                TextButton(enabled = !duplicating, onClick = {
+                    duplicating = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            store.duplicatePaused(item)
+                            withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }
+                            android.widget.Toast.makeText(context, "Cópia criada e pausada.", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (invalid: IllegalArgumentException) { error = invalid.message ?: "Não foi possível duplicar a tarefa." }
+                        catch (_: Exception) { error = "Não foi possível duplicar a tarefa." }
+                        finally {
+                            duplicating = false
+                            duplicateRecord = null
+                        }
+                    }
+                }) { Text(if (duplicating) "Criando…" else "Criar cópia pausada") }
+            },
+            dismissButton = {
+                TextButton(enabled = !duplicating, onClick = { duplicateRecord = null }) { Text("Cancelar") }
+            },
+        )
+    }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
         AlertDialog(
@@ -496,6 +528,25 @@ onBack: (() -> Unit)? = null) {
     val showCategoryFilter = remember(presentation, preferenceRevision) { presentation.showCategoryFilter }
     val showAgeFilter = remember(presentation, preferenceRevision) { presentation.showAgeFilter }
     val speedInBits = remember(presentation, preferenceRevision) { presentation.speedInBits }
+    speedChartTarget?.takeIf { isActive }?.let { id ->
+        val live = items.firstOrNull { it.id == id }
+        AlertDialog(
+            onDismissRequest = { speedChartTarget = null },
+            title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
+            text = {
+                if (live != null) TransferSpeedChart(
+                    transferId = id,
+                    // The queue also writes zero when claiming a job, before measuring traffic.
+                    measuredBytesPerSecond = (live.json.opt("speed") as? Number)?.toLong()
+                        ?.takeIf { live.state == "DOWNLOADING" && it > 0L },
+                    downloadedBytes = live.bytes,
+                    paused = live.state == "PAUSED",
+                    bitsPerSecond = speedInBits,
+                ) else Text("O registro não está mais disponível.")
+            },
+            confirmButton = { TextButton(onClick = { speedChartTarget = null }) { Text("Fechar") } },
+        )
+    }
     val showEta = remember(presentation, preferenceRevision) { presentation.showEstimatedTime }
     val showParts = remember(presentation, preferenceRevision) { presentation.showPlaylistPartProgress }
     val showProgressAtBottom = remember(presentation, preferenceRevision) { presentation.showProgressAtBottom }
@@ -778,6 +829,14 @@ onBack: (() -> Unit)? = null) {
                             Box {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                    if (downloadCopyEligibleState(item.json)) DropdownMenuItem(
+                                        text = { Text("Duplicar tarefa") },
+                                        onClick = { menu = false; duplicateRecord = item },
+                                    )
+                                    if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
+                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") },
+                                            onClick = { menu = false; speedChartTarget = item.id })
+                                    }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") },
                                             onClick = { menu = false; pickEarliest(item) })

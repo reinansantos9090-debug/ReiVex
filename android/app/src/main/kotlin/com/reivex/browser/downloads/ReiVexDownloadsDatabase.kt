@@ -56,7 +56,7 @@ internal class ReiVexDownloadsDatabase(context: Context) :
 private val sha256Hex = Regex("[0-9a-f]{64}")
 
 internal fun queueSignature(data: JSONObject): String? =
-    data.optString("signature").takeIf(sha256Hex::matches)
+    data.optString("signature").takeIf { !data.optBoolean(DOWNLOAD_EXPLICIT_COPY) && sha256Hex.matches(it) }
 
 internal fun findExistingDownloadId(connection: SQLiteDatabase, signature: String): String? =
     connection.rawQuery(

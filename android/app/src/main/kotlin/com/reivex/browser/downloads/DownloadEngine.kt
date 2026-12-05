@@ -37,7 +37,13 @@ class DownloadEngine(private val context: Context) {
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
                     val jobs=store.all()
-                    limiter.setLimit(readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0")))
+                    val heldQueues = store.heldDownloadQueueIds()
+                    val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
+                    val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
+                    val backgroundCapEnabled = preferences.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED,"false") == "true"
+                    limiter.setLimit(effectiveDownloadLimit(
+                        configuredLimit, backgroundCap, backgroundCapEnabled, DownloadForegroundTracker.isForeground,
+                    ))
                     val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
                     val wifiOnly=preferences.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY,"false")=="true"
@@ -68,7 +74,8 @@ class DownloadEngine(private val context: Context) {
                         guards.update(false)
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
-                        if(current.none {downloadQueueEligible(it.json,System.currentTimeMillis())})break
+                        val now = System.currentTimeMillis()
+                        if(current.none { it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, now) })break
                         // Release the worker rather than polling while any opt-in transfer
                         // requirement is unmet. Durable scheduling retries when conditions change.
                         onProgress(blocked.message)
@@ -77,15 +84,18 @@ class DownloadEngine(private val context: Context) {
                     }
                     val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
                     val queueTime = System.currentTimeMillis()
-                    jobs.filter { it.id !in active && downloadQueueEligible(it.json, queueTime) }
+                    jobs.filter {
+                        it.id !in active && it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
+                    }
                         .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
                             active[item.id]=launch { transfer(item.id) }
                         }
-                    if(active.isEmpty() && jobs.none { it.state in DownloadState.pending }) break
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
-                    if(active.isEmpty() && jobs.none { downloadQueueEligible(it.json,queueTime) }) break
+                    if(active.isEmpty() && jobs.none {
+                        it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
+                    }) break
                     guards.update(active.isNotEmpty())
                     DownloadSnapshots.items.value=jobs
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
@@ -94,7 +104,11 @@ class DownloadEngine(private val context: Context) {
                 active.values.forEach { it.cancel() }
                 active.values.joinAll()
             }
-            waitingForRequirement || store.all().any { downloadQueueEligible(it.json,System.currentTimeMillis()) }
+            val heldQueues = store.heldDownloadQueueIds()
+            val now = System.currentTimeMillis()
+            waitingForRequirement || store.all().any {
+                it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, now)
+            }
         } finally {
             try {
                 DownloadSnapshots.refresh(context)
@@ -115,13 +129,15 @@ class DownloadEngine(private val context: Context) {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
             val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
-            val sourceUrl=secret.getString("url")
+            val sources = secret.optJSONArray("metalinkSources")
+            val metalinkTransfer = sources != null
+            val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
+            val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
             val binding=downloadSessionBinding(secret)
             val workspaceId=binding.workspaceId
             val browserProfileBound=binding.browserProfileBound
-            val cookieProvider=DownloadSessionHeaders.cookieProviderSuspending(
-                context,workspaceId,browserProfileBound,
-            )
+            val cookieProvider: DownloadCookieProvider = if (metalinkTransfer) ({ _ -> null })
+                else DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
             progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
@@ -152,8 +168,8 @@ class DownloadEngine(private val context: Context) {
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
-            val hls=item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true)
-            val dash=item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true)
+            val hls=!metalinkTransfer && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
+            val dash=!metalinkTransfer && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
             if(resume>0 && validator==null && !hls && !dash) {
                 restart(id,target,progressiveSession); resume=0
                 item=store.get(id) ?: return
@@ -162,7 +178,7 @@ class DownloadEngine(private val context: Context) {
             if(hls) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
+                if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
@@ -173,7 +189,7 @@ class DownloadEngine(private val context: Context) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound)) {
+                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -185,8 +201,8 @@ class DownloadEngine(private val context: Context) {
             }
             connection=DownloadHttp.connect(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
-                retryHtmlWithSelfReferer=(resume==0L),
-                allowMediaHttpDowngrade=true,
+                retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
+                allowMediaHttpDowngrade=!metalinkTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound=browserProfileBound)
             val code=connection.responseCode
@@ -231,12 +247,12 @@ class DownloadEngine(private val context: Context) {
             val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if(item.json.has("playerCapture") && contentType.startsWith("image/"))throw DownloadCaptureGuard.Rejected("A captura retornou uma imagem, não o episódio")
             if(contentType in setOf("text/html","application/xhtml+xml")) throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
-            if(contentType.contains("mpegurl",true)) {
+            if(!metalinkTransfer && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 connection.disconnect(); connection=null
                 restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
-                if(receiveHls(id,secret.getString("url"),requestHeaders,target,pacer,
+                if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound)) verifyAndSave(id,target)
                 return
             }
@@ -247,7 +263,7 @@ class DownloadEngine(private val context: Context) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,secret.getString("url"),target,requestHeaders,cookieProvider,browserProfileBound))
+                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound))
                     verifyAndSave(id,target)
                 return
             }
@@ -273,7 +289,7 @@ class DownloadEngine(private val context: Context) {
             val disposition=connection.getHeaderField("Content-Disposition")
             val resolvedUrl=connection.url.toString()
             val responseFileName=DownloadResourceIdentity.bestName(disposition,resolvedUrl,contentType)
-                ?: DownloadResourceIdentity.bestName(null,secret.getString("url"),contentType)
+                ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
             store.mutate(id) {
                 // Keep independently verified HTTP file identity so a bogus
                 // page-derived '.mp4' can be corrected after inspecting bytes.
@@ -288,7 +304,7 @@ class DownloadEngine(private val context: Context) {
                 if(it.optBoolean("automaticName") && !it.has("playerCapture")) {
                     val candidate=DownloadResourceIdentity.bestName(disposition,
                         resolvedUrl,contentType)
-                        ?: DownloadResourceIdentity.bestName(null,secret.getString("url"),contentType)
+                        ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
                     if(!candidate.isNullOrBlank() && candidate.length<=200 &&
                         candidate.none { char -> char=='/' || char=='\\' || char.code<32 } &&
                         !DownloadIdentity.isGenericMediaName(candidate)) {
@@ -348,6 +364,7 @@ class DownloadEngine(private val context: Context) {
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
+                        allowMediaHttpDowngrade=!metalinkTransfer,
                         progressiveBlockBytes=(if (pacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L)
@@ -509,6 +526,45 @@ class DownloadEngine(private val context: Context) {
             val preferences = ReiVexPreferences(context)
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
+            val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
+            if (meta != null && item.state == "DOWNLOADING" && phase == DownloadFailureMessage.Phase.CONNECTION &&
+                !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
+            ) {
+                val nextSource = MetalinkMirrorPolicy.nextSourceIndex(
+                    sourceCount = meta.length(),
+                    currentIndex = item.json.optInt("metalinkMirrorIndex"),
+                    fallbackAttempts = item.json.optInt("metalinkFallbackAttempts"),
+                    httpStatus = confirmedStatus.takeIf { it > 0 },
+                    connectionFailureBeforeHeaders = connection == null && retryable &&
+                        !storageFailure && error !is javax.net.ssl.SSLException,
+                    bodyStarted = item.bytes > 0L,
+                )
+                if (nextSource != null) {
+                    val minimum = readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0"))
+                    val next = DownloadRetryPolicy.nextAttempt(attempts, id, retryResponse?.retryAfter, now, minimum)
+                    val scheduled = store.mutate(id) {
+                        if (it.optLong("generation") == item.generation &&
+                            it.optString("signature") == item.json.optString("signature") &&
+                            it.optString("state") == "DOWNLOADING" && it.optLong("bytes") == 0L
+                        ) {
+                            it.put("state", "WAITING").put("metalinkMirrorIndex", nextSource)
+                                .put("metalinkFallbackAttempts", item.json.optInt("metalinkFallbackAttempts") + 1)
+                                .put("restart", true).put("bytes", 0).put("total", -1)
+                                .put("attempts", attempts).put("speed", 0).put("nextAttempt", next)
+                                .put(DOWNLOAD_SERVER_RETRY_UNTIL, serverDeadline)
+                                .put("lastHttpStatus", confirmedStatus)
+                                .put("lastFailureKind", error.javaClass.simpleName.take(64))
+                                .put("lastFailurePhase", phase.name)
+                                .put("message", "A próxima fonte confirmada será tentada desde o início.")
+                            listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost")
+                                .forEach(it::remove)
+                        }
+                    }
+                    if (scheduled.state == "WAITING" &&
+                        scheduled.json.optInt("metalinkMirrorIndex", -1) == nextSource
+                    ) return
+                }
+            }
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
                 error is DownloadSessionUnavailableException ||
                 (error is SecurityException && !storageFailure) || error is IllegalArgumentException ||

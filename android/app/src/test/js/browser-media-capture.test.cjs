@@ -339,3 +339,88 @@ test('never treats POST, generic binary or failed document requests as inline fi
     assert.equal(p.messages.some(m=>m.url===url),false);
   }
 });
+
+const galleryScript = fs.readFileSync(
+  path.join(__dirname, '../../main/kotlin/com/reivex/browser/downloads/BrowserImageCapture.kt'), 'utf8'
+).split('private val SCRIPT = """')[1].split('""".trimIndent()')[0];
+function galleryFixture(entries) {
+  let requests = 0;
+  class ImageElement {
+    constructor({src, current=src, variants='', loaded=true, below=false, tainted=false, pictureSources=[]}) {
+      this.src=src; this.currentSrc=current; this.nodeType=1; this.parentElement=null;
+      this.naturalWidth=loaded?1440:0; this.naturalHeight=loaded?960:0;
+      this.below=below; this.variants=variants; this.tainted=tainted; this.alt='Exemplo';
+      this.picture=pictureSources.length?{querySelectorAll:()=>pictureSources.map(s=>({
+        getAttribute:k=>k==='srcset'?s.srcset:k==='media'?s.media||'':k==='type'?s.type||'':null
+      }))}:null;
+    }
+    getAttribute(name) { return name==='srcset'?this.variants:null; }
+    getBoundingClientRect() { return {top:this.below?901:20,bottom:this.below?951:170,left:5,right:160,width:155,height:150}; }
+    closest() { return this.picture; }
+  }
+  const document={images: entries.map(x=>new ImageElement(x)),createElement(kind){
+    assert.equal(kind,'canvas');
+    let source;
+    return {getContext:()=>({drawImage(img){source=img;}}),toDataURL(){
+      if(source.tainted) throw Error('tainted');
+      return 'data:image/jpeg;base64,abcdefghijkl';
+    }};
+  }};
+  const raw=vm.runInNewContext(galleryScript,{
+    URL, document, HTMLImageElement:ImageElement, location:{href:'https://site.example/page#section',protocol:'https:'},
+    innerWidth:400,innerHeight:800,getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),
+    matchMedia:query=>({matches:query==='wide'}),
+    fetch(){requests++;throw Error('unexpected fetch');}
+  });
+  assert.equal(requests,0);
+  return JSON.parse(raw);
+}
+test('gallery shows only loaded images in the viewport without fetching any new source',()=>{
+  const result=galleryFixture([{src:'/visible.jpg'},{src:'/below.jpg',below:true},{src:'/pending.jpg',loaded:false}]);
+  assert.equal(result.page,'https://site.example/page#section');
+  assert.deepEqual(result.images.map(row=>[row.url,row.width,row.preview]),[
+    ['https://site.example/visible.jpg',1440,'abcdefghijkl'],
+  ]);
+});
+test('gallery keeps declared responsive alternatives and does not fake tainted thumbnails',()=>{
+  const result=galleryFixture([
+    {src:'/photo.jpg',current:'/photo.jpg',variants:'/photo.jpg 400w, /extra.webp 1600w',tainted:true},
+    {src:'/second.jpg',variants:'/second.jpg 800w, /second-large.webp 1600w'},
+  ]);
+  const rows=new Map(result.images.map(x=>[x.url,x]));
+  assert.equal(rows.get('https://site.example/photo.jpg').preview,'');
+  assert.equal(rows.get('https://site.example/extra.webp').responsive,true);
+  assert.equal(rows.get('https://site.example/extra.webp').width,0);
+  assert.equal(rows.get('https://site.example/second.jpg').responsive,false);
+  assert.equal(rows.get('https://site.example/second.jpg').width,1440);
+});
+
+test('gallery ranks only the matching picture srcset, preserving unrelated choices for manual review',()=>{
+  const result=galleryFixture([{
+    src:'/fallback.jpg',current:'/wide-2x.jpg',
+    variants:'/fallback.jpg 400w, /fallback-large.jpg 1600w',
+    pictureSources:[
+      {media:'narrow',srcset:'/narrow.jpg 240w, /narrow-large.jpg 800w'},
+      {media:'wide',type:'image/webp',srcset:'/wide-1x.jpg 1x, /wide-2x.jpg 2x'},
+    ]
+  }]);
+  assert.deepEqual(result.images.filter(row=>row.variantGroup).map(row=>[row.url,row.descriptorType,row.descriptorValue]),[
+    ['https://site.example/wide-2x.jpg','x',2],
+    ['https://site.example/wide-1x.jpg','x',1],
+  ]);
+  assert.ok(result.images.some(row=>row.url.endsWith('/narrow-large.jpg') && !row.variantGroup));
+});
+
+test('gallery never assigns a rank to ambiguous or invalid srcsets',()=>{
+  const result=galleryFixture([
+    {src:'/repeat.jpg',current:'/repeat.jpg',variants:'/repeat.jpg 1x, /repeat.jpg 2x'},
+    {src:'/invalid.jpg',current:'/invalid.jpg',variants:'/invalid.jpg 800w, /bad.jpg -2w'},
+    {src:'/mixed.jpg',current:'/mixed.jpg',variants:'/mixed.jpg 800w, /other.jpg 2x'},
+  ]);
+  assert.equal(result.images.filter(row=>row.url==='https://site.example/repeat.jpg').length,1);
+  assert.equal(result.images.filter(row=>row.url==='https://site.example/invalid.jpg').length,1);
+  assert.ok(result.images.some(row=>row.url.endsWith('/bad.jpg') && !row.variantGroup));
+  assert.equal(result.images.filter(row=>row.url==='https://site.example/mixed.jpg').length,1);
+  assert.ok(result.images.some(row=>row.url.endsWith('/other.jpg') && !row.variantGroup));
+  assert.equal(result.images.filter(row=>row.variantGroup).length,0);
+});

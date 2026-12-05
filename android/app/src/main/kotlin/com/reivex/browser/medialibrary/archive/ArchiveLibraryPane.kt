@@ -31,6 +31,8 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var loading by remember(selected) { mutableStateOf(false) }
     var name by remember(selected) { mutableStateOf("Arquivo") }
     var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingEntrySelection by remember { mutableStateOf<Pair<Uri, Set<String>>?>(null) }
 
     fun perform(work: suspend () -> String) {
         if (task?.isActive == true) return
@@ -54,6 +56,14 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
         if (tree != null && selected != null && ready) perform {
             val count = SafeZipOperations.extract(context, selected, tree)
             "Extração concluída. ${if (count == 1) "1 item" else "$count itens"} em uma nova pasta ReiVex ZIP."
+        }
+    }
+    val extractSelectedDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val chosen = pendingEntrySelection
+        pendingEntrySelection = null
+        if (tree != null && chosen != null && ready && selected == chosen.first && chosen.first in files) perform {
+            val count = SafeZipOperations.extractSelected(context, chosen.first, tree, chosen.second)
+            "Extração concluída. ${if (count == 1) "1 arquivo" else "$count arquivos"} em uma nova pasta ReiVex ZIP."
         }
     }
     val compressDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -99,21 +109,45 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
             } else {
                 if (ready && selected in files) item {
                     OutlinedButton(enabled = task == null, onClick = { extractDestination.launch(null) }) {
-                        Text("Extrair para uma pasta")
+                        Text("Extrair todos")
                     }
                     Text("A extração usa uma nova pasta dentro do destino escolhido.")
+                }
+                if (selectedEntries.isNotEmpty() && ready && selected in files) item {
+                    OutlinedButton(enabled = task == null, onClick = {
+                        selected?.let { archive ->
+                            pendingEntrySelection = archive to selectedEntries
+                            extractSelectedDestination.launch(null)
+                        }
+                    }) {
+                        Text("Extrair selecionados (${selectedEntries.size})")
+                    }
                 }
                 if (!loading && entries.isEmpty() && result == null) item {
                     VexEmptyState("ZIP vazio", "Este arquivo não contém itens para extrair.")
                 }
                 items(entries) { entry ->
-                    ListItem(headlineContent = { Text(entry.name) }, supportingContent = {
-                        Text(when {
-                            entry.encrypted -> "Protegido"
-                            entry.directory -> "Pasta"
-                            else -> "${entry.size} bytes"
-                        })
-                    })
+                    val checked = entry.rawName in selectedEntries
+                    ListItem(
+                        headlineContent = { Text(entry.name) },
+                        supportingContent = {
+                            Text(when {
+                                entry.encrypted -> "Protegido"
+                                entry.directory -> "Pasta"
+                                else -> "${entry.size} bytes"
+                            })
+                        },
+                        leadingContent = if (entry.directory) null else ({
+                            Checkbox(
+                                checked = checked,
+                                enabled = ready && task == null && selected in files,
+                                onCheckedChange = { enabled ->
+                                    selectedEntries = if (enabled) selectedEntries + entry.rawName
+                                    else selectedEntries - entry.rawName
+                                },
+                            )
+                        }),
+                    )
                 }
             }
         }

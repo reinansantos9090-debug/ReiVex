@@ -148,9 +148,22 @@ private val bufferOption = DownloadChoice(
 private val speedOption = DownloadChoice(
     "Limite de velocidade total", "É compartilhado entre os downloads ativos compatíveis: HTTP direto, segmentado e HLS. Não é um limite separado por arquivo e não se aplica à conversão adaptativa do Android.",
     Icons.Filled.Speed, DOWNLOAD_GLOBAL_RATE, "0",
-    listOf("0" to "Sem limite", "256" to "256 KiB/s", "1024" to "1.024 KiB/s", "4096" to "4.096 KiB/s"),
+    listOf(
+        "0" to "Máximo · sem limite",
+        "256" to "256 KiB/s",
+        "512" to "Econômico · 512 KiB/s",
+        "1024" to "1.024 KiB/s",
+        "2048" to "Equilibrado · 2.048 KiB/s",
+        "4096" to "4.096 KiB/s",
+    ),
 )
-private val networkChoices = listOf(speedOption)
+private val backgroundSpeedOption = DownloadChoice(
+    "Limite de velocidade em segundo plano",
+    "Limita os downloads quando o ReiVex está em segundo plano. O menor valor entre este limite e o limite total configurado será aplicado.",
+    Icons.Filled.Speed, DOWNLOAD_BACKGROUND_RATE, "1024",
+    listOf("256" to "256 KiB/s", "512" to "512 KiB/s", "1024" to "1.024 KiB/s", "2048" to "2.048 KiB/s", "4096" to "4.096 KiB/s"),
+)
+private val networkChoices = listOf(speedOption, backgroundSpeedOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -180,6 +193,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var chargingOnly by remember(page) { mutableStateOf(false) }
     var pauseOnLowBattery by remember(page) { mutableStateOf(false) }
     var requireVpn by remember(page) { mutableStateOf(false) }
+    var backgroundCapEnabled by remember(page) { mutableStateOf(false) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
@@ -191,6 +205,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 chargingOnly = prefs.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true"
                 pauseOnLowBattery = prefs.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY, "false") == "true"
                 requireVpn = prefs.getPreference(DOWNLOAD_REQUIRE_VPN, "false") == "true"
+                backgroundCapEnabled = prefs.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED, "false") == "true"
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -228,6 +243,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     DOWNLOAD_CHARGING_ONLY -> chargingOnly = value == "true"
                     DOWNLOAD_PAUSE_LOW_BATTERY -> pauseOnLowBattery = value == "true"
                     DOWNLOAD_REQUIRE_VPN -> requireVpn = value == "true"
+                    DOWNLOAD_BACKGROUND_RATE_ENABLED -> backgroundCapEnabled = value == "true"
                     else -> values = values + (key to value)
                 }
                 if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
@@ -283,6 +299,17 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                 SettingsSectionLabel("Velocidade compartilhada")
                 DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
+                SettingsSectionLabel("Quando o ReiVex está em segundo plano")
+                DownloadConditionSwitch(
+                    title = "Limitar velocidade quando o ReiVex está em segundo plano",
+                    explanation = "Usa o limite escolhido abaixo enquanto nenhuma atividade do ReiVex estiver visível. O limite total configurado continua salvo e também será respeitado.",
+                    icon = Icons.Filled.Speed,
+                    checked = backgroundCapEnabled,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_BACKGROUND_RATE_ENABLED, it.toString()) }
+                DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
+                    selected = backgroundSpeedOption
+                }
             }
             else -> {
                 SettingsSectionLabel("Fila de downloads")

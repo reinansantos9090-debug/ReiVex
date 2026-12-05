@@ -1,0 +1,107 @@
+package com.reivex.browser.downloads
+
+import android.app.Application
+import android.content.ContentValues
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class DownloadQueueGroupsTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+
+    private fun seed(state: String = "QUEUED", retryAt: Long = 0L): String {
+        val id = UUID.randomUUID().toString()
+        val row = JSONObject().put("id", id).put("name", "arquivo").put("state", state)
+            .put("bytes", 211L).put("nextAttempt", retryAt)
+        ReiVexDownloadsDatabase(app).use { database ->
+            database.transaction { db ->
+                db.insertOrThrow("native_downloads", null, ContentValues().apply {
+                    put("id", id)
+                    put("data", row.toString())
+                })
+            }
+        }
+        return id
+    }
+
+    @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
+        val store = DownloadStore(app)
+        val oldId = seed()
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.get(oldId)?.queueGroupId)
+        store.setDownloadQueueHeld(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, true)
+        val reopened = DownloadStore(app)
+        assertTrue(reopened.downloadQueues().single().held)
+        assertNull(reopened.claimPending(oldId, 100L))
+        reopened.setDownloadQueueHeld(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, false)
+        assertEquals("DOWNLOADING", reopened.claimPending(oldId, 100L)?.state)
+    }
+
+    @Test fun namedGroupsBlockOnlyTheirOwnStartsAndRetainDeadlinesAndManualPauses() {
+        val store = DownloadStore(app)
+        val waiting = seed("WAITING", retryAt = 100L)
+        val manuallyPaused = seed("PAUSED")
+        val regular = seed()
+        val team = store.createDownloadQueue("Trabalho")
+        store.assignDownloadQueue(waiting, team.id)
+        store.assignDownloadQueue(manuallyPaused, team.id)
+        store.renameDownloadQueue(team.id, "Pessoal")
+        store.setDownloadQueueHeld(team.id, true)
+
+        val reopened = DownloadStore(app)
+        assertEquals("Pessoal", reopened.downloadQueues().first { it.id == team.id }.name)
+        assertTrue(team.id in reopened.heldDownloadQueueIds())
+        assertNull(reopened.claimPending(waiting, 150L))
+        assertEquals("DOWNLOADING", reopened.claimPending(regular, 150L)?.state)
+        reopened.setDownloadQueueHeld(team.id, false)
+        assertFalse(team.id in reopened.heldDownloadQueueIds())
+        assertEquals("PAUSED", reopened.get(manuallyPaused)?.state)
+        assertNull(reopened.claimPending(manuallyPaused, 150L))
+        assertEquals(100L, reopened.get(waiting)?.json?.optLong("nextAttempt"))
+        assertNull(reopened.claimPending(waiting, 99L))
+        assertEquals("DOWNLOADING", reopened.claimPending(waiting, 100L)?.state)
+    }
+
+    @Test fun deletingMovesExistingMembersWithoutRemovingOrRestartingThem() {
+        val store = DownloadStore(app)
+        val id = seed("PAUSED", retryAt = 100L)
+        val queue = store.createDownloadQueue("Filmes")
+        store.assignDownloadQueue(id, queue.id)
+        store.setDownloadQueueHeld(queue.id, true)
+        store.deleteDownloadQueue(queue.id)
+
+        val moved = checkNotNull(store.get(id))
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, moved.queueGroupId)
+        assertEquals("PAUSED", moved.state)
+        assertEquals(211L, moved.bytes)
+        assertEquals(100L, moved.json.optLong("nextAttempt"))
+        assertThrows(IllegalArgumentException::class.java) { store.assignDownloadQueue(id, queue.id) }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.deleteDownloadQueue(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
+        }
+    }
+
+    @Test fun heldQueueLetsClaimedTransferFinishWithoutReassigningIt() {
+        val store = DownloadStore(app)
+        val id = seed()
+        val queue = store.createDownloadQueue("Em andamento")
+        store.assignDownloadQueue(id, queue.id)
+        assertEquals("DOWNLOADING", store.claimPending(id, 0L)?.state)
+        store.setDownloadQueueHeld(queue.id, true)
+        assertEquals("DOWNLOADING", store.get(id)?.state)
+        assertThrows(IllegalStateException::class.java) {
+            store.assignDownloadQueue(id, DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
+        }
+        assertEquals(queue.id, store.get(id)?.queueGroupId)
+    }
+}

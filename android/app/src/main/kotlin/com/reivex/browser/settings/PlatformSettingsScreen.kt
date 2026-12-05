@@ -66,7 +66,6 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
-import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -101,10 +100,10 @@ private fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Filled.History
     SettingsTarget.TORRENT, SettingsTarget.QUEUE, SettingsTarget.SMART, SettingsTarget.BATCH -> Icons.Filled.Download
     SettingsTarget.NETWORK, SettingsTarget.DEVICES -> Icons.Filled.Wifi
-    SettingsTarget.LINK_AUTH -> Icons.Filled.Key
+    SettingsTarget.LINK_AUTH, SettingsTarget.PASSWORD_GENERATOR -> Icons.Filled.Key
     SettingsTarget.FOLDER -> Icons.Filled.FolderOpen
     SettingsTarget.ADS -> Icons.Filled.Shield
-    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY -> Icons.Filled.Security
+    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY, SettingsTarget.HTTPS_FIRST -> Icons.Filled.Security
     SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Filled.Archive
     SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Filled.Storage
     SettingsTarget.FEEDS -> Icons.Filled.RssFeed
@@ -152,6 +151,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
             SettingsTarget.TORRENT -> launch(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
             SettingsTarget.PROFILES -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
+            SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
+                .putExtra(DownloadBrowserActivity.EXTRA_OPEN_HTTPS_SETTINGS, true))
             SettingsTarget.NOTIFICATIONS -> launch(
                 if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -248,6 +249,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         target = SettingsTarget.ADS
                     }
                     SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
+                    SettingsTarget.PASSWORD_GENERATOR -> com.reivex.browser.settings.credentials.CredentialsGeneratorScreen(::back)
                     SettingsTarget.ABOUT -> AboutSettings(::back)
                     else -> item.downloadPage()?.let { DownloadSettingsScreen(page = it, onBack = ::back) }
                 }
@@ -535,6 +537,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
     val profileRepository = remember(context) { BrowserProfileRepository(context) }
     val scope = rememberCoroutineScope()
     var confirmation by remember { mutableStateOf<BrowserPrivacyConfirmation?>(null) }
+    var siteInput by remember { mutableStateOf("") }
     var clearing by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -550,13 +553,13 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                 supportingContent = { Text(item.effect) },
                 trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) {
+                    feedback = null
+                    siteInput = ""
                     if (item == BrowserDataControl.CACHE) {
                         confirmation = BrowserPrivacyConfirmation(item, profileId = null, profileLabel = null)
                     } else {
-                        val selectedProfileId = profileRepository.selectedId()
-                        val selectedProfileLabel = profileRepository.profile(selectedProfileId)?.label
-                            ?: if (selectedProfileId == DEFAULT_BROWSER_PROFILE_ID) "Padrão" else "Perfil indisponível"
-                        confirmation = BrowserPrivacyConfirmation(item, selectedProfileId, selectedProfileLabel)
+                        val profile = profileRepository.selectedProfileOrNull()
+                        confirmation = BrowserPrivacyConfirmation(item, profile?.id, profile?.label)
                     }
                 },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
@@ -567,6 +570,10 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
     }
 
     confirmation?.let { selected ->
+        val isDomain = selected.control == BrowserDataControl.SITE_DOMAIN
+        val site = if (isDomain) normalizeSiteForDeletion(siteInput) else null
+        val canConfirm = !clearing && (selected.control == BrowserDataControl.CACHE ||
+            (selected.profileId != null && (!isDomain || site != null)))
         val profileSuffix = selected.profileLabel?.let { " — " + it }.orEmpty()
         val confirmationText = buildString {
             append(selected.control.effect)
@@ -580,16 +587,39 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { if (!clearing) confirmation = null },
             title = { Text("Limpar: " + selected.control.label + profileSuffix + "?") },
-            text = { Text(confirmationText) },
-            confirmButton = { TextButton(enabled = !clearing, onClick = {
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (isDomain) {
+                        OutlinedTextField(
+                            value = siteInput, onValueChange = { siteInput = it.take(2048) },
+                            label = { Text("Domínio ou endereço do site") },
+                            placeholder = { Text("exemplo.com") },
+                            singleLine = true, enabled = !clearing,
+                        )
+                    }
+                    val label = selected.profileLabel
+                    Text(when {
+                        selected.control != BrowserDataControl.CACHE && label == null ->
+                            "Não foi possível identificar o perfil selecionado. Nenhum dado será apagado."
+                        isDomain && label != null && site != null -> siteDeletionConfirmation(site, label)
+                        else -> confirmationText
+                    })
+                }
+            },
+            confirmButton = { TextButton(enabled = canConfirm, onClick = {
                 clearing = true
                 feedback = null
                 failed = false
                 scope.launch {
                     try {
-                        feedback = clearBrowserData(context, selected.control, selected.profileId)
+                        feedback = if (isDomain) {
+                            clearSelectedSiteData(context, requireNotNull(site), requireNotNull(selected.profileId))
+                        } else clearBrowserData(context, selected.control, selected.profileId)
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (unsupported: BrowserDataUnsupportedException) {
+                        failed = true
+                        feedback = unsupported.message
                     } catch (_: Exception) {
                         failed = true
                         feedback = "Não foi possível limpar esses dados neste aparelho."

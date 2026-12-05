@@ -49,6 +49,9 @@ internal data class BrowserStartLink(
 
 internal data class BrowserFavoriteFolder(val id: String, val name: String)
 
+/** Backup-only projection for the explicitly selected profile. */
+internal data class BrowserFavoritePortableLink(val url: String, val title: String, val folderName: String? = null)
+
 internal class BrowserStartPageStore(context: Context, workspaceId: String? = null) {
     private val app = context.applicationContext
     private val workspace = workspaceId?.takeIf(::isProfileId)
@@ -97,6 +100,66 @@ internal class BrowserStartPageStore(context: Context, workspaceId: String? = nu
     // while a Browser activity also has an instance of this store.
     fun backupFavorites(): List<BrowserStartLink> = synchronized(favoritesLock) {
         decodeFavorites(JSONArray(prefs.getString("favorites", "[]")))
+    }
+
+    fun backupFavoriteRecords(): List<BrowserFavoritePortableLink> = synchronized(favoritesLock) {
+        val namesById = decodeFolders().associate { it.id to it.name }
+        decodeFavorites(JSONArray(prefs.getString("favorites", "[]"))).map { link ->
+            BrowserFavoritePortableLink(link.url, link.title, link.folderId?.let(namesById::get))
+        }
+    }
+
+    /**
+     * Adds favorite links and any new flat folders in one SharedPreferences commit.
+     * Folder names are already flattened by the portable preview.
+     */
+    fun importFavoriteRecords(
+        buildAdditions: (
+            List<BrowserFavoritePortableLink>,
+            List<BrowserFavoriteFolder>,
+        ) -> List<BrowserFavoritePortableLink>,
+    ): Int = synchronized(favoritesLock) {
+        val oldFavorites = prefs.getString("favorites", null)
+        val oldFolders = prefs.getString(FOLDER_KEY, null)
+        val rawFavorites = JSONArray(oldFavorites ?: "[]")
+        val current = decodeFavorites(rawFavorites)
+        val namesById = decodeFolders().associate { it.id to it.name }
+        val baseline = current.map { BrowserFavoritePortableLink(it.url, it.title, it.folderId?.let(namesById::get)) }
+        val existingFolders = decodeFolders()
+        val additions = buildAdditions(baseline, existingFolders)
+        if (additions.isEmpty()) return@synchronized 0
+        check(current.size + additions.size <= BROWSER_FAVORITE_LIMIT)
+
+        val updatedFolders = decodeFolders().toMutableList()
+        val idByName = updatedFolders.associate { it.name.lowercase(java.util.Locale.ROOT) to it.id }.toMutableMap()
+        additions.forEach { item ->
+            val checkedUrl = validatedBrowserPage(item.url)
+            require(checkedUrl == item.url) { "Invalid imported bookmark URL" }
+            val folderId = item.folderName?.let { name ->
+                require(folderName(name) == name) { "Invalid imported folder name" }
+                idByName[name.lowercase(java.util.Locale.ROOT)] ?: run {
+                    check(updatedFolders.size < 40) { "Favorite folder limit reached" }
+                    java.util.UUID.randomUUID().toString().also { id ->
+                        updatedFolders += BrowserFavoriteFolder(id, name)
+                        idByName[name.lowercase(java.util.Locale.ROOT)] = id
+                    }
+                }
+            }
+            val title = item.title.trim().filterNot(Char::isISOControl).take(160)
+                .ifBlank { Uri.parse(item.url).host.orEmpty() }
+            rawFavorites.put(linkJson(BrowserStartLink(item.url, title, folderId = folderId)))
+        }
+
+        val edit = prefs.edit().putString("favorites", rawFavorites.toString())
+        if (updatedFolders != decodeFolders()) edit.putString(FOLDER_KEY, encodeFolders(updatedFolders))
+        if (!edit.commit()) {
+            val rollback = prefs.edit()
+            if (oldFavorites == null) rollback.remove("favorites") else rollback.putString("favorites", oldFavorites)
+            if (oldFolders == null) rollback.remove(FOLDER_KEY) else rollback.putString(FOLDER_KEY, oldFolders)
+            rollback.commit()
+            error("Could not persist imported favorites")
+        }
+        additions.size
     }
 
     fun importFavorites(buildAdditions: (List<BrowserStartLink>) -> List<BrowserStartLink>): Int = synchronized(favoritesLock) {
