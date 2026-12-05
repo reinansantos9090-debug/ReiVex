@@ -27,7 +27,7 @@ internal object DownloadResourceIdentity {
             .replace(Regex("(?i)%(?:2e|2f|5c|00|0[1-9a-f]|1[0-9a-f]|7f)")," ")
             .trim().trim('"','\'').replace(bidiControls,"")
             .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]""")," ")
-            .replace(Regex("""\s+""")," ").trim().trim('.')
+            .replace(Regex("""\s+""")," ").trim { it=='.' || it.isWhitespace() }
         if(cleaned.length<=195 && cleaned.toByteArray(Charsets.UTF_8).size<=240)return cleaned
         val ext=cleaned.substringAfterLast('.',"").takeIf { it.length in 1..16 && it.all(Char::isLetterOrDigit) }
         val stem=if(ext==null) cleaned else cleaned.substringBeforeLast('.')
