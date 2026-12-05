@@ -118,3 +118,18 @@
   com modelo instalado e outro sem modelo, navegação durante tradução,
   retorno à página original e um dispositivo sem provedor disponível.
   O build e os testes controlados não verificam a disponibilidade no telefone.
+
+### Favoritos em HTML
+
+- O backup JSON anterior (somente origens) permanece disponível. O formato
+  Netscape HTML guarda títulos, pastas e caminhos, sem parâmetros, fragmentos
+  ou credenciais embutidas na URL. O arquivo não é criptografado e pode
+  incluir dados pessoais presentes nos nomes e caminhos.
+- A importação usa o seletor do Android, valida o arquivo como texto sem
+  executar conteúdo, apresenta a lista e só grava após confirmação. Pastas
+  aninhadas são achatadas; os limites de favoritos e pastas continuam em
+  vigor. Favoritos existentes não são sobrescritos e a tela recusa uma
+  prévia quando o perfil ou o conteúdo atual muda.
+- No aparelho: teste dois perfis, pasta de destino local e provedor de
+  arquivos, cancelamento do seletor, atualização de favoritos durante a
+  prévia e uma exportação lida pelo navegador de sua preferência.

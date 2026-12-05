@@ -28,7 +28,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **B20** atalho de site na tela inicial Android
 - **B21** busca unificada: favoritos, histórico, guias e offline
 - **B22** ✓ endereço HTTPS personalizado por perfil normal, com consulta codificada e escolha explícita
-- **B23** ~ backup existente; validar importação/exportação de favoritos HTML
+- **B23** ✓ importar e exportar favoritos HTML por perfil, com prévia, deduplicação e backup JSON preservado
 - **B24** pesquisa reversa de imagem com provedor selecionado
 
 ## 2. Privacidade
