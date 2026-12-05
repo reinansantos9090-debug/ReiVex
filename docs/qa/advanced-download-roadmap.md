@@ -202,3 +202,13 @@ manualmente para um arquivo tem precedência. Desativar a opção ignora
 o teto adaptativo, e trocar a origem limpa a recomendação anterior.
 Não faz sondagens extras, não acelera automaticamente servidores e
 não promete ganhos universais.
+
+### Hashes opcionais por peça no Metalink v4
+
+A leitura da tabela opcional aceita apenas SHA-256/SHA-512, com até 2.048
+peças, no máximo 64 MiB por peça e contagem calculada pelo tamanho declarado.
+O verificador exige exatamente os bytes do intervalo, inclusive na última
+peça menor. Tabelas ambíguas ou inválidas são ignoradas sem eliminar a
+verificação do arquivo inteiro. O importador mantém as tabelas somente
+durante o plano de revisão; nenhuma delas muda as requisições ou autoriza
+trocar de espelho durante um download.
