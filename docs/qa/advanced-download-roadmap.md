@@ -69,3 +69,8 @@ Referências técnicas: [semântica de faixas e condicionais HTTP (RFC 9110)](ht
   Validar igualdade byte a byte em servidor de teste; comparar cauda
   com e sem limitação por conexão antes de recomendar a opção como
   ganho de velocidade. Não é um controlador adaptativo de rede completo.
+
+- **Reprodução progressiva**: requisições urgentes e sequenciais
+  param no próximo trecho já sincronizado ou reservado; teste um salto
+  para uma região já em download e confirme que a leitura não trava
+  quando o intervalo anterior finalmente chega.
