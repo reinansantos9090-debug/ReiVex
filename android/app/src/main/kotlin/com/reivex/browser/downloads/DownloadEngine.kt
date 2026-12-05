@@ -163,6 +163,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 target.open().use { it.setLength(0); it.sync() }
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
+                    it.remove(ADAPTIVE_OUTPUT_FORMAT)
                     it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
                     if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
                 }
@@ -191,6 +192,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 item=store.get(id) ?: return
             }
             if(!isDownloading(id)) return
+            if ((hls || dash) && DownloadPublicationPolicy.assembledAdaptiveCanBeSaved(
+                    item.json.optString(ADAPTIVE_OUTPUT_FORMAT),streamOutput.name,resume,item.bytes,item.total)) {
+                phase=DownloadFailureMessage.Phase.FINISHING
+                verifyAndSave(id,target)
+                return
+            }
             if(hls) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
@@ -692,7 +699,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         target.open().use { it.setLength(0); it.sync() }
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
-            it.remove("validator"); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
+            it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
             it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.put("episodeCommittedBytes",0)
             if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
         }

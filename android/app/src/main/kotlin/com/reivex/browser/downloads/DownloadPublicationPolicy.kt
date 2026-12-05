@@ -15,6 +15,11 @@ internal object DownloadPublicationPolicy {
             adaptiveStream && sourceExtension in setOf("mp4", "m4v")
     }
 
+    fun assembledAdaptiveCanBeSaved(
+        recordedFormat:String, requestedFormat:String, savedBytes:Long, rowBytes:Long, total:Long,
+    ):Boolean = savedBytes>0L && savedBytes==rowBytes && savedBytes==total &&
+        recordedFormat==requestedFormat && requestedFormat in setOf("MP4","MKV")
+
     fun canInferNewName(automaticName: Boolean, name: String): Boolean =
         automaticName && DownloadFileKind.extension(name) in setOf("", "bin", "download", "dat")
 

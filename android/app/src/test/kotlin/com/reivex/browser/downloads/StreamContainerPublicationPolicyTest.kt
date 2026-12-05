@@ -19,6 +19,13 @@ class StreamContainerPublicationPolicyTest {
         assertFalse(DownloadPublicationPolicy.shouldRemux(true,"ts",false,true,"mkv"))
     }
 
+    @Test fun onlyAnAlreadyAssembledFileCanSkipTheNetworkAfterPause() {
+        assertTrue(DownloadPublicationPolicy.assembledAdaptiveCanBeSaved("MKV","MKV",512,512,512))
+        assertFalse(DownloadPublicationPolicy.assembledAdaptiveCanBeSaved("MP4","MKV",512,512,512))
+        assertFalse(DownloadPublicationPolicy.assembledAdaptiveCanBeSaved("MKV","MKV",511,512,512))
+        assertFalse(DownloadPublicationPolicy.assembledAdaptiveCanBeSaved("","MP4",512,512,512))
+    }
+
     @Test fun missingOrUnknownPreferencePreservesLegacyMp4() {
         assertEquals(StreamOutputFormat.MP4, preferredStreamOutputFormat(null))
         assertEquals(StreamOutputFormat.MP4, preferredStreamOutputFormat("custom"))
