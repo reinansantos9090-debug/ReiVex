@@ -17,6 +17,7 @@ internal data class MetalinkQueueCandidate(
     val declaredSize: Long,
     val expectedHash: String,
     val hashType: String,
+    val pieceReference: MetalinkPieceReference? = null,
 )
 
 internal data class MetalinkImportReview(
@@ -55,6 +56,9 @@ internal data class MetalinkImportReview(
                 declaredSize = file.size,
                 expectedHash = requireNotNull(normalizeExpectedDownloadDigest(digest.hex, digest.algorithm)),
                 hashType = requireNotNull(canonicalDownloadHashAlgorithm(digest.algorithm)),
+                pieceReference = file.pieceTable?.let { table ->
+                    MetalinkPieceReference.bind(table, file.size, digest.algorithm, digest.hex)
+                },
             )
         }
 

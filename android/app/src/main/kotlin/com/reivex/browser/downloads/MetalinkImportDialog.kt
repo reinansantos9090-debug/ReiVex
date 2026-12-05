@@ -216,6 +216,8 @@ internal fun MetalinkImportControl(
                                                 detectedExact = false,
                                                 preserveExisting = true,
                                                 metalinkSources = candidate.sourceUrls,
+                                                metalinkPieceReference = candidate.pieceReference,
+                                                metalinkDeclaredSize = candidate.pieceReference?.let { candidate.declaredSize },
                                             )
                                         },
                                         schedule = {

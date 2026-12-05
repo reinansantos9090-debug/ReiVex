@@ -229,6 +229,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         metalinkSources: List<String> = emptyList(),
         pausedCopy: DownloadCopySettings? = null,
         webDavScope: String? = null,
+        metalinkPieceReference: MetalinkPieceReference? = null,
+        metalinkDeclaredSize: Long? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -262,6 +264,13 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             require(sessionWorkspaceId == null && headers.isEmpty() && playerCapture == null && !hlsHint &&
                 strongMetalinkHash(hashType) && hash.isNotEmpty()) { "O manifesto exige SHA-256 ou SHA-512 e não aceita credenciais da sessão." }
         }
+        // A reviewed manifest declares an exact size for its table; that is not an HTTP-confirmed
+        // size. Keep the declaration separate from detectedExact and the actual transfer total.
+        require(if (metalinkPieceReference == null) metalinkDeclaredSize == null else
+            confirmedSources.isNotEmpty() && metalinkDeclaredSize == detectedSize &&
+                metalinkPieceReference.matches(metalinkDeclaredSize, hashType, hash)) {
+            "A tabela de partes não corresponde ao tamanho e ao hash completo do manifesto."
+        }
         require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
             playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty() &&
             initialQueueGroupId == null))
@@ -277,6 +286,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
+        metalinkPieceReference?.let { payload.put(METALINK_PIECE_REFERENCE, it.encode()) }
         webDavScope?.let { payload.put(DOWNLOAD_WEBDAV_SCOPE, it) }
         val signature = if (webDavScope == null) downloadSourceSignature(url, workspaceId, browserProfileBound)
             else digest(("webdav" + '\u0000' + webDavScope + '\u0000' + url).toByteArray())
@@ -345,11 +355,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
-            if (preserveExisting) return@withContext earlier
+            if (preserveExisting || metalinkPieceReference != null) return@withContext earlier
             if(earlier.state !in setOf("COMPLETE","CANCELLED","CORRUPT","ERROR")) {
                 // New metadata from the originating app can improve the displayed
                 // size for an existing job. Never change the transfer's total.
                 mutate(existingId) {
+                    // A reviewed table binds the size and the paired sources as well as the
+                    // encrypted request. Do not change any of them on an implicit URL refresh.
+                    // If the secret is unreadable, require explicit renewal rather than replacing it.
+                    if (it.optBoolean(DOWNLOAD_TIMEOUTS_OTHER_SOURCE) &&
+                        runCatching { secret(DownloadItem(it)).has(METALINK_PIECE_REFERENCE) }
+                            .getOrDefault(true)
+                    ) return@mutate
                     val existing=it.optLong("detectedSize")
                     val isExact=it.optBoolean("detectedSizeExact")
                     if(detectedSize!=null && detectedSize>0L &&
@@ -721,6 +738,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             (previousPayload.has("metalinkSources") && item.json.optInt("metalinkMirrorIndex") > 0)
         val newSignature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
+        // Explicit renewal starts an ordinary request: never carry old mirror URLs or piece hashes.
         val encrypted=secretCodec.encrypt(JSONObject().put("url",url).put("headers",JSONObject(storedHeaders))
             .put("workspaceId",workspaceId).put("browserProfileBound",browserProfileBound).toString())
         var previousOutput=""
