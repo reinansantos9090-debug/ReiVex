@@ -512,3 +512,14 @@ Ajustes de som e vibração são feitos pelo usuário no
 No Galaxy A15, verificar som/vibração diferentes por resultado,
 falhas antigas, silêncio do canal anterior, Não Perturbe e acesso
 ao menu de permissões.
+
+### PDF e EPUB no Download Inteligente
+
+Os links diretos com extensão mantêm o comportamento anterior. Um link visível
+sem extensão pode entrar na revisão se o site declarar o tipo PDF ou EPUB no
+atributo `type`, dentro das regras já aplicadas à detecção automática ou à
+varredura manual. Essa declaração não comprova o conteúdo: não tem a mesma
+precedência de uma resposta HTTP observada e não supera o bloqueio de páginas
+intermediárias. EPUB observado numa resposta elegível usa o fluxo existente de
+arquivos, junto com PDF e ZIP. A captura não faz requisições extras, não muda a
+sessão privada e não confirma downloads automaticamente.

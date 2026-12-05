@@ -20,7 +20,7 @@ internal object BrowserDownloadTargetPolicy {
 
         val observedFile = responseObserved && (type.startsWith("video/") || type.startsWith("audio/") ||
             type.contains("mpegurl") || type in setOf("application/dash+xml", "application/octet-stream",
-                "application/pdf", "application/zip"))
+                "application/pdf", "application/epub+zip", "application/zip"))
         if (playerConfirmed || observedFile) return true
         if (DownloadSourceSelection.kind(url) in setOf(DownloadSourceSelection.Kind.DIRECT_FILE,
                 DownloadSourceSelection.Kind.STREAM_MANIFEST)) return true

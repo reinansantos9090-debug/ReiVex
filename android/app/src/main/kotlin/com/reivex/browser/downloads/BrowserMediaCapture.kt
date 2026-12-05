@@ -239,10 +239,16 @@ internal object BrowserMediaCapture {
     const url=new URL(anchor.getAttribute('href'),location.href);
     if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return false;
     const ext=downloadableExtension(url.pathname);
-    if(!explicit&&!ext)return false;
+    const leaf=url.pathname.split('/').pop()||'';
+    const declared=leaf&&!leaf.includes('.')?cleanMime(anchor.getAttribute('type')):'';
+    // A type attribute is only a suggestion for an extensionless URL.
+    // Existing extension and download handling remain independent of the hint.
+    const documentMime=declared==='application/pdf'||declared==='application/epub+zip'?declared:'';
+    if(!explicit&&!ext&&!documentMime)return false;
     if(adElement(anchor)||!((explicit||visibleOnly)?rect(anchor):renderedBox(anchor)))return false;
-    const mimeHint=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
-    const format=mediaFormat(url.href)||(mimeHint?'audio':'file');
+    const audioMime=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
+    const mimeHint=documentMime||audioMime;
+    const format=mediaFormat(url.href)||(audioMime?'audio':'file');
     const key='anchor|'+url.href,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return false;
     if(emittedOptions.size>=96)emittedOptions.clear();
@@ -659,7 +665,7 @@ internal object BrowserMediaCapture {
     if(!attachment&&transportFragment(url))return;
     const audio=supportedAudio(mime);
     const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
-    const ordinaryFile=mime==='application/pdf'||mime==='application/zip';
+    const ordinaryFile=mime==='application/pdf'||mime==='application/epub+zip'||mime==='application/zip';
     const genericResponse=!mime||mime==='application/octet-stream'||mime==='binary/octet-stream';
     const rangedType=!attachment&&!audio&&!video&&!ordinaryFile&&extensionless(url.pathname)&&genericResponse
       ?rangeMediaType(accept,requestRange,status,range,length):'';
