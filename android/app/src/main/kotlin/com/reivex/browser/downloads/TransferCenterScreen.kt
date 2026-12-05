@@ -94,12 +94,17 @@ private fun BatchQueueMoveDialog(
     val valid = remember(chosen, ids) { chosen.intersect(ids) }
     val rows = remember(items, query) { items.filter { it.name.contains(query.trim(), ignoreCase = true) } }
     val target = groups.firstOrNull { it.id == targetId }
+    val invalidated = valid.size != chosen.size
+    val wouldMove = target != null && items.any { it.id in valid && it.queueGroupId != target.id }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Mover vários downloads") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${valid.size} selecionados · até $MAX_QUEUE_BATCH_MOVE por vez")
+                Text("${chosen.size} selecionados · até $MAX_QUEUE_BATCH_MOVE por vez")
+                if (invalidated) TextButton(onClick = { chosen = valid }) {
+                    Text("Atualizar seleção: alguns downloads mudaram")
+                }
                 OutlinedTextField(query, { query = it.take(120) }, label = { Text("Buscar pelo nome") },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
                 Box {
@@ -119,9 +124,9 @@ private fun BatchQueueMoveDialog(
                     items(rows, key = { it.id }) { item ->
                         val marked = item.id in valid
                         Row(Modifier.fillMaxWidth().toggleable(marked,
-                            enabled = enabled && (marked || valid.size < MAX_QUEUE_BATCH_MOVE), role = Role.Checkbox,
+                            enabled = enabled && (marked || chosen.size < MAX_QUEUE_BATCH_MOVE), role = Role.Checkbox,
                             onValueChange = { selected ->
-                                chosen = if (selected) valid + item.id else valid - item.id
+                                chosen = if (selected) chosen + item.id else chosen - item.id
                             }), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(marked, onCheckedChange = null)
                             Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -131,7 +136,7 @@ private fun BatchQueueMoveDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled && target != null && valid.isNotEmpty(),
+            TextButton(enabled = enabled && !invalidated && wouldMove,
                 onClick = { target?.let { onMove(valid, it) } }) { Text("Mover selecionados") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
