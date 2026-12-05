@@ -208,3 +208,19 @@ A ordem é salva no perfil normal. A guia ativa continua selecionada;
 a mudança não cria instâncias novas de guias nem navega em outra página.
 No Galaxy A15, conferir duas colunas, rolagem, cancelar o arraste,
 fechar pela prévia, as ações do menu e restaurar a ordem ao reabrir.
+
+### Atalho de site na tela inicial
+
+No perfil padrão normal, páginas HTTPS elegíveis oferecem **Adicionar à
+tela inicial**. O diálogo exibe o endereço completo antes de encaminhar
+o pedido ao Android. O launcher decide se adiciona o atalho; aceitar o
+pedido não prova que o ícone foi fixado. Requer Android 8.0 ou superior
+e uma tela inicial que aceite atalhos.
+
+O ícone usa a marca do ReiVex e o rótulo usa o host, sem copiar o título,
+credenciais, formulários ou cookies. O endereço é validado de novo ao abrir.
+Se o usuário estiver em um perfil nomeado ou modo privado, o ReiVex não
+abre o endereço nem troca de perfil. Atalhos de links locais, de arquivo,
+com consultas ou fragmentos, ou de rotas de credenciais conhecidas não
+são oferecidos. Validar no Galaxy A15 com o launcher instalado, app aberto
+e fechado, mudança de perfil e cancelamento do pedido.

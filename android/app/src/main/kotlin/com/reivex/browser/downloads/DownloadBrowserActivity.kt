@@ -30,6 +30,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -284,15 +285,23 @@ class DownloadBrowserActivity: ComponentActivity() {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
         sweepAbandonedPrivateProfiles()
-        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) {
+        val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
+            (!fromSiteShortcut && routeSharedDownload(intent))) {
             finish(); return
         }
-        accept(intent)
-        profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
-        intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
-        httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
-        intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
         activeProfileId = profileRepository.selectedId()
+        if (fromSiteShortcut) {
+            requested = siteShortcutAddress(intent).orEmpty()
+            // Never keep externally supplied extras for Activity recreation.
+            setIntent(Intent(this, DownloadBrowserActivity::class.java))
+        } else {
+            accept(intent)
+            profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
+            intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+            httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
+            intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
+        }
         val profileSupportsIsolation = supportsNamedProfiles()
         profileAvailable = profileRepository.ensureProfileOpen(activeProfileId)
         profileUnavailableReason = when {
@@ -344,7 +353,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         val selected = (if (stateUrls != null) savedInstanceState?.getInt("browser.selected")
             else if (diskTabs != null) profileSessionPreferences.getInt("normal_tab_selected", 0) else 0) ?: 0
         activeTabId=tabs.getOrElse(selected){tabs.first()}.id
-        if (requested.isNotBlank() && tabs.none { it.initialUrl == requested }) addNormalTab(requested, sourceHeaders)
+        if (requested.isNotBlank()) {
+            val existing = tabs.firstOrNull { it.initialUrl == requested }
+            if (existing == null) addNormalTab(requested, sourceHeaders)
+            else if (fromSiteShortcut) activeTabId = existing.id
+        }
         setContent { ReiVexComposeTheme { BrowserShell() } }
     }
     override fun finish() {
@@ -355,7 +368,19 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) return
+        val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
+        if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
+            (!fromSiteShortcut && routeSharedDownload(intent))) return
+        if (fromSiteShortcut) {
+            val address = siteShortcutAddress(intent) ?: return
+            if (!profileAvailable) return
+            val existing = tabs.firstOrNull { !it.home && it.url == address && it.headers.isEmpty() }
+            if (existing == null) {
+                if (!addNormalTab(address)) return
+            } else activeTabId = existing.id
+            incomingGeneration++
+            return
+        }
         accept(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)) {
             intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
@@ -372,6 +397,17 @@ class DownloadBrowserActivity: ComponentActivity() {
             addNormalTab(requested, sourceHeaders)
         }
     }
+    private fun siteShortcutAddress(intent: Intent): String? {
+        val address = BrowserHomeScreenShortcut.routeAddress(intent.action, intent.dataString, activeProfileId, privateOpen)
+        if (address == null) {
+            val message = if (privateOpen || activeProfileId != DEFAULT_BROWSER_PROFILE_ID)
+                "O atalho de site funciona apenas no perfil padrão, fora da sessão privada."
+            else "Este atalho não contém um endereço compatível."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        return address
+    }
+
     private fun routeSharedDownload(intent: Intent): Boolean {
         if (intent.action != Intent.ACTION_SEND ||
             !DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED)) return false
@@ -766,6 +802,10 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         var blockedRequestSnapshot by remember(tab.id, activeProfileId) { mutableStateOf<Int?>(null) }
         var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
+        var pinSiteRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderRequest?>(null) }
+        var pinSiteInFlight by remember(tab.id) { mutableStateOf(false) }
+        val pinSiteSupported = remember { BrowserHomeScreenShortcut.supported(this@DownloadBrowserActivity) }
+        val pinExecutor = remember { Dispatchers.IO.asExecutor() }
         val scope = rememberCoroutineScope()
         var detectedExportSelection by remember(tab.id, activeProfileId) { mutableStateOf<DetectedExportSelection?>(null) }
         var pendingDetectedExport by remember(tab.id, activeProfileId) { mutableStateOf<PendingDetectedExport?>(null) }
@@ -2025,6 +2065,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun canRetainOfflineSource(url: String): Boolean =
             offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
 
+        fun preparedPinSite(url: String?): BrowserHomeScreenShortcut.Prepared? {
+            if (!pinSiteSupported || url == null || browser.url != url || activeTabId != tab.id ||
+                !canRetainOfflineSource(url) ||
+                DownloadAdvancedPreferences(this@DownloadBrowserActivity).enabled(AdvancedDownloadFlag.DISABLE_BROWSER_URLS)) return null
+            return (BrowserHomeScreenShortcut.prepare(url, loaded = true, privateMode = privateOpen,
+                profileId = activeProfileId, directDownload = false) as? BrowserHomeScreenShortcut.Eligibility.Eligible)?.prepared
+        }
+
         fun offlineRevision(url: String, articleOnly: Boolean): OfflineRefreshNavigation? {
             val normalized = OfflinePageVersionPolicy.validatedSourceUrl(url)
             return offlineRefresh?.takeIf { pending ->
@@ -2389,6 +2437,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                 !mainFrameFailed && activeTabId == tab.id && currentBrowserWebView === browser &&
                                                 browser.url == url && tab.id in committedNormalTabs
                                             ) pageQrRequest = BrowserPageQrRequest(tab.id, activeProfileId, mainFrameEpoch, url)
+                                        },
+                                    )
+                                    if (preparedPinSite(url) != null) DropdownMenuItem(
+                                        text = { Text("Adicionar à tela inicial") },
+                                        enabled = !pinSiteInFlight,
+                                        onClick = {
+                                            menu = false
+                                            if (!pinSiteInFlight && preparedPinSite(url) != null) {
+                                                pinSiteRequest = BrowserReaderRequest(tab.id, url, mainFrameEpoch)
+                                            }
                                         },
                                     )
                                     val cleanLink = BrowserSharePrivacy.stripTrackingParameters(url)
@@ -2874,6 +2932,30 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
                 onDismiss = { searchWorkspace = null },
             )
+        }
+        pinSiteRequest?.let { request ->
+            fun currentPin() = if (request.tabId == activeTabId && request.pageEpoch == mainFrameEpoch)
+                preparedPinSite(request.pageUrl) else null
+            if (currentPin() == null) {
+                LaunchedEffect(request) { if (pinSiteRequest == request) pinSiteRequest = null }
+            } else BrowserPinSiteDialog(request.pageUrl, onDismiss = { pinSiteRequest = null }, onConfirm = {
+                pinSiteRequest = null
+                val prepared = currentPin()
+                if (!pinSiteInFlight && prepared != null) {
+                    pinSiteInFlight = true
+                    BrowserHomeScreenShortcut.requestPin(this@DownloadBrowserActivity, prepared, true, pinExecutor) { result ->
+                        pinSiteInFlight = false
+                        val message = when (result) {
+                            BrowserHomeScreenShortcut.PinResult.REQUEST_ACCEPTED_AWAITING_LAUNCHER ->
+                                "Pedido enviado ao Android. A tela inicial decide se adiciona o atalho."
+                            BrowserHomeScreenShortcut.PinResult.LAUNCHER_UNSUPPORTED,
+                            BrowserHomeScreenShortcut.PinResult.API_UNSUPPORTED -> "Este dispositivo não aceita atalhos de sites."
+                            else -> "Não foi possível solicitar o atalho."
+                        }
+                        if (!isFinishing && !isDestroyed) Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
         }
         pageQrRequest?.let { request ->
             if (request.isCurrent(activeTabId, activeProfileId, mainFrameEpoch, browser.url,
