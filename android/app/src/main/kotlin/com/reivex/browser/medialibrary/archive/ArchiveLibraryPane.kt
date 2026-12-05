@@ -200,7 +200,7 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                         }
                         if (sevenSelected.isNotEmpty()) {
                             Button(enabled = task == null, onClick = {
-                                if (selected != null && review != null) {
+                                if (review != null) {
                                     pendingSevenSelection = SevenZSelection(selected, review, sevenSelected)
                                     sevenDestination.launch(null)
                                 }
