@@ -1,6 +1,11 @@
 package com.reivex.browser.archives
 
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.text.Normalizer
+import java.util.Locale
+import kotlinx.coroutines.withTimeout
 import java.net.Proxy
 import java.net.URI
 import java.nio.ByteBuffer
@@ -43,49 +48,121 @@ internal enum class RemoteZipFailure {
 
 internal class RemoteZipException(val failure: RemoteZipFailure, val status: Int? = null) : IOException()
 
-/** At most a suffix request and one missing part of the central directory. Nothing is written to disk. */
+/** At most a suffix request and one missing part of the central directory. */
 internal suspend fun previewRemoteZip(
     url: HttpUrl,
     client: Call.Factory = RemoteZipNetwork.client,
-): List<ArchivePreviewRow> = withContext(Dispatchers.IO) {
+): List<ArchivePreviewRow> = withRemoteZipRequests(url, client) { request ->
+    RemoteZipChannel(request::previewRange).use { ArchiveIndex.read(it, request::checkActive) }
+}
+
+internal class RemoteZipIndexed internal constructor(
+    internal val url: HttpUrl,
+    internal val representation: Representation,
+    val rows: List<ArchivePreviewRow>,
+    internal val members: Map<Int, ArchiveMemberIndex>,
+    private val leaves: Map<Int, String>,
+) {
+    fun saveName(index: Int): String? = leaves[index]
+}
+
+internal suspend fun indexRemoteZipForExport(
+    url: HttpUrl,
+    client: Call.Factory = RemoteZipNetwork.client,
+): RemoteZipIndexed = withRemoteZipRequests(url, client) { request ->
+    RemoteZipChannel(request::previewRange).use { channel ->
+        val index = ArchiveIndex.readIndexed(channel, request::checkActive)
+        val counts = index.rows.groupingBy {
+            Normalizer.normalize(it.rawName.removeSuffix("/"), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        }.eachCount()
+        val candidates = linkedMapOf<Int, ArchiveMemberIndex>()
+        val names = linkedMapOf<Int, String>()
+        index.members.forEachIndexed { i, member ->
+            if (member == null) return@forEachIndexed
+            val row = index.rows[i]
+            val key = Normalizer.normalize(row.rawName, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+            if (counts[key] != 1) return@forEachIndexed
+            val leaf = RemoteZipMemberPolicy.safeLeaf(row, member) ?: return@forEachIndexed
+            candidates[i] = member
+            names[i] = leaf
+        }
+        RemoteZipIndexed(url, channel.entity, index.rows, candidates, names)
+    }
+}
+
+/** The caller owns private staging, and must not publish it until validation succeeds. */
+internal suspend fun extractRemoteZipMember(
+    preview: RemoteZipIndexed, index: Int, output: OutputStream,
+    client: Call.Factory = RemoteZipNetwork.client,
+) {
+    val entry = preview.members[index] ?: throw IOException("Unsupported ZIP member")
+    withTimeout(24_000L) {
+        withRemoteZipRequests(preview.url, client) { request ->
+            val headerEnd = entry.offset + RemoteZipMemberPolicy.FIXED_HEADER_BYTES
+            val fixed = request.previewRange(ZipRange(entry.offset, headerEnd), preview.representation).data
+            val local = RemoteZipMemberPolicy.localHeader(entry, fixed)
+            val variable = request.previewRange(ZipRange(headerEnd, local.dataOffset), preview.representation).data
+            RemoteZipMemberPolicy.validateName(entry, local, variable)
+            if (entry.compressedSize == 0L) {
+                RemoteZipMemberPolicy.verifyPayload(entry, ByteArray(0).inputStream(), output, request::checkActive)
+            } else {
+                request.run(ZipRange(local.dataOffset, local.dataOffset + entry.compressedSize), preview.representation) { response ->
+                    val payload = validateRange(response, ZipRange(local.dataOffset, local.dataOffset + entry.compressedSize),
+                        preview.representation, RemoteZipMemberPolicy.MAX_COMPRESSED)
+                    RemoteZipMemberPolicy.verifyPayload(entry, payload.stream, output, request::checkActive)
+                }
+            }
+        }
+    }
+}
+
+private suspend fun <T> withRemoteZipRequests(
+    url: HttpUrl, client: Call.Factory, block: (RemoteZipRequests) -> T,
+): T = withContext(Dispatchers.IO) {
     require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
     suspendCancellableCoroutine { continuation ->
         val activeCall = AtomicReference<Call?>()
         continuation.invokeOnCancellation { activeCall.get()?.cancel() }
-        fun checkActive() {
-            if (!continuation.isActive) throw CancellationException()
-        }
-
         try {
-            val source = RemoteZipChannel { range, known ->
-                checkActive()
-                val request = Request.Builder().url(url).get()
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", range.header)
-                    .apply { known?.let { header("If-Match", it.tag) } }
-                    .build()
-                val call = client.newCall(request)
-                activeCall.set(call)
-                try {
-                    checkActive()
-                    val response = call.execute()
-                    var complete = false
-                    try {
-                        readRange(response, range, known, ::checkActive).also { complete = true }
-                    } finally {
-                        // Closing an unread HTTP/1 response otherwise tries to drain it. In particular
-                        // never drain a 200 from a server that ignored the Range or an error response.
-                        if (!complete) call.cancel()
-                        response.close()
-                    }
-                } finally {
-                    activeCall.set(null)
-                }
+            val requests = RemoteZipRequests(url, client, activeCall) {
+                if (!continuation.isActive) throw CancellationException()
             }
-            val rows = source.use { ArchiveIndex.read(it, ::checkActive) }
-            continuation.resumeWith(Result.success(rows))
+            continuation.resumeWith(Result.success(block(requests)))
         } catch (error: Exception) {
             continuation.resumeWith(Result.failure(error))
+        }
+    }
+}
+
+private class RemoteZipRequests(
+    val url: HttpUrl, val client: Call.Factory, val activeCall: AtomicReference<Call?>,
+    val checkActive: () -> Unit,
+) {
+    fun previewRange(range: ZipRange, known: Representation?): ReceivedRange =
+        run(range, known) { readRange(it, range, known, checkActive) }
+
+    fun <T> run(range: ZipRange, known: Representation?, consume: (Response) -> T): T {
+        checkActive()
+        val request = Request.Builder().url(url).get()
+            .header("Accept-Encoding", "identity")
+            .header("Range", range.header)
+            .apply { known?.let { header("If-Match", it.tag) } }
+            .build()
+        val call = client.newCall(request)
+        activeCall.set(call)
+        try {
+            checkActive()
+            val response = call.execute()
+            var complete = false
+            try {
+                return consume(response).also { complete = true }
+            } finally {
+                // Don't drain a full response or a failed/truncated stream.
+                if (!complete) call.cancel()
+                response.close()
+            }
+        } finally {
+            activeCall.set(null)
         }
     }
 }
@@ -113,7 +190,7 @@ private object RemoteZipNetwork {
     }
 }
 
-private data class Representation(val total: Long, val tag: String)
+internal data class Representation(val total: Long, val tag: String)
 private data class ZipRange(val start: Long, val limit: Long) {
     val header: String
         get() = if (start < 0L) "bytes=-$limit" else "bytes=$start-${limit - 1L}"
@@ -129,12 +206,11 @@ private val strongTag = Regex("\"[\\x21\\x23-\\x7e]*\"")
 
 private fun invalidRange(): Nothing = throw RemoteZipException(RemoteZipFailure.INVALID_RANGE)
 
-private fun readRange(
-    response: Response,
-    expected: ZipRange,
-    known: Representation?,
-    checkActive: () -> Unit,
-): ReceivedRange {
+private data class RangePayload(val representation: Representation, val start: Long, val length: Long, val stream: InputStream)
+
+private fun validateRange(
+    response: Response, expected: ZipRange, known: Representation?, maxLength: Long,
+): RangePayload {
     if (response.code != 206) {
         val reason = when (response.code) {
             200, 416 -> RemoteZipFailure.RANGE_UNSUPPORTED
@@ -167,7 +243,7 @@ private fun readRange(
         invalidRange()
     }
     val length = last - start + 1
-    if (length > maxOf(ArchiveIndex.MAX_END_BYTES, ArchiveIndex.MAX_DIRECTORY_BYTES)) invalidRange()
+    if (length > maxLength) invalidRange()
     val declared = response.headers("Content-Length")
     if (declared.isNotEmpty() && declared.singleOrNull()?.takeIf(contentLength::matches)?.toLongOrNull() != length) {
         invalidRange()
@@ -175,8 +251,16 @@ private fun readRange(
     val body = response.body ?: invalidRange()
     if (body.contentLength() != -1L && body.contentLength() != length) invalidRange()
 
-    val data = ByteArray(length.toInt())
-    val stream = body.byteStream()
+    return RangePayload(representation, start, length, body.byteStream())
+}
+
+private fun readRange(
+    response: Response, expected: ZipRange, known: Representation?, checkActive: () -> Unit,
+): ReceivedRange {
+    val range = validateRange(response, expected, known,
+        maxOf(ArchiveIndex.MAX_END_BYTES, ArchiveIndex.MAX_DIRECTORY_BYTES).toLong())
+    val data = ByteArray(range.length.toInt())
+    val stream = range.stream
     var offset = 0
     while (offset < data.size) {
         checkActive()
@@ -186,7 +270,7 @@ private fun readRange(
     }
     checkActive()
     if (stream.read() != -1) invalidRange()
-    return ReceivedRange(representation, start, data)
+    return ReceivedRange(range.representation, range.start, data)
 }
 
 /** A read-only cursor. The existing parser decides where the central directory starts. */
@@ -194,6 +278,7 @@ private class RemoteZipChannel(
     private val fetch: (ZipRange, Representation?) -> ReceivedRange,
 ) : SeekableByteChannel {
     private val tail = fetch(ZipRange(-1, ArchiveIndex.MAX_END_BYTES.toLong()), null)
+    val entity: Representation get() = tail.entity
     private var prefix: ReceivedRange? = null
     private var open = true
     private var at = 0L
