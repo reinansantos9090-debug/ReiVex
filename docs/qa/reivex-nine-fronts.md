@@ -34,7 +34,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 ## 2. Privacidade
 
 - **P01** controles por site e perfil (JavaScript, imagens, cookies, desktop)
-- **P02** senhas, preenchimento automático e biometria
+- **P02** cofre por perfil ~ busca, gravação e remoção manuais com autenticação do Android; Autofill e testes físicos pendentes
 - **P03** ✓ gerador local, cópia por toque com marca sensível, sem armazenamento
 - **P04** ✓ limpeza por domínio com confirmação do perfil; somente WebViews com DELETE_BROWSING_DATA, sem fallback global
 - **P05** limpeza ao sair quando habilitada

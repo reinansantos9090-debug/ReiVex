@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import com.reivex.browser.offline.browserOfflineStore
+import com.reivex.browser.credentials.AndroidCredentialVault
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -228,4 +229,5 @@ private fun deleteLocalProfileData(context: Context, id: String) {
         "Local favicon cleanup deferred"
     }
     check(browserOfflineStore(context, id).clear()) { "Offline workspace deletion deferred" }
+    AndroidCredentialVault.deleteProfileData(context, id)
 }

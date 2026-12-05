@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.credentials.CredentialVaultScreen
 import com.reivex.browser.downloads.translation.AndroidPageTranslationAdapter
 import com.reivex.browser.downloads.translation.BrowserTranslationController
 import com.reivex.browser.downloads.translation.BrowserTranslationDialog
@@ -478,6 +479,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
         var showProfileDialog by remember { mutableStateOf(false) }
+        var showCredentialVault by remember(activeProfileId, tab.id) { mutableStateOf(false) }
         LaunchedEffect(profileSettingsRequested) {
             if (profileSettingsRequested) {
                 showProfileDialog = true
@@ -1320,6 +1322,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
             confirmButton = { TextButton(onClick = { privacyNotice = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        if (showCredentialVault && !privateOpen && profileAvailable) {
+            CredentialVaultScreen(
+                profileId = activeProfileId,
+                currentPageUrl = tab.url,
+                onDismiss = { showCredentialVault = false },
+            )
+        }
         if (showProfileDialog) BrowserProfileDialog(
             profiles = profileList,
             selectedId = activeProfileId,
@@ -1617,6 +1626,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(
                                 text = { Text("Perfil: ${currentProfile.label}") },
                                 onClick = { menu = false; showProfileDialog = true },
+                            )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Credenciais do perfil atual") },
+                                onClick = { menu = false; showCredentialVault = true },
                             )
                             if (!browserDownloadsEnabled) DropdownMenuItem(
                                 text = { Text("Downloads desativados neste perfil") },
