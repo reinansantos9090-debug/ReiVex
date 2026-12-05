@@ -3940,7 +3940,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         offerError = ""
                     }
                 },
-                onSubmit={url,name,destination,hash,hashType,headers,autoName,detected ->
+                onSubmit={url,name,destination,hash,hashType,headers,autoName,detected,folderRule ->
                     if(!submitting) {
                         if (imageReviewOffer == offer.url && !imageReviewIsCurrent()) {
                             resetImageReview()
@@ -3962,6 +3962,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         hlsHint=offer.hlsHint && url==offer.url,
                                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
                                         sessionWorkspaceId=offer.workspaceId,
+                                        initialHighPriority=DownloadFolderRules.initialHighPriorityForEnqueue(
+                                            applicationContext, destination, folderRule,
+                                        ),
                                     )
                                     else downloadStore.updateSource(task.id,url,headers,hash,hashType,destination,
                                         newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task,

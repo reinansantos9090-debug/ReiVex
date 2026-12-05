@@ -1327,7 +1327,7 @@ onBack: (() -> Unit)? = null) {
             initialTitle = initialTitle.takeIf { usingIncoming && edit == null }.orEmpty(),
             initialName = initialName.takeIf { usingIncoming && edit == null }.orEmpty(),
             editing = edit, busy = busy, submissionError = error,
-            onDismiss={ if(!busy) { add=false; edit=null } },onSubmit={ url,name,dest,hash,type,headers,autoName,detected ->
+            onDismiss={ if(!busy) { add=false; edit=null } },onSubmit={ url,name,dest,hash,type,headers,autoName,detected,folderRule ->
         busy=true; error=""
         scope.launch {
             try {
@@ -1341,7 +1341,8 @@ onBack: (() -> Unit)? = null) {
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
-                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
+                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
+                        initialHighPriority=DownloadFolderRules.initialHighPriorityForEnqueue(context, dest, folderRule))
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
@@ -2049,7 +2050,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String>,initialTitle: String,initialName: String,editing: DownloadItem?,busy: Boolean,submissionError: String,onDismiss: ()->Unit,
-    onSubmit: (String,String,String,String,String,Map<String,String>,Boolean,DownloadSizeProbe.Result?)->Unit,
+    onSubmit: (String,String,String,String,String,Map<String,String>,Boolean,DownloadSizeProbe.Result?,DownloadFolderRules.Suggestion?)->Unit,
     hlsHint: Boolean = false,initialKnownSize:Long? = null,
     initialEstimatedSize:Long? = null, fromBrowser: Boolean = false,
     replaceWithInitialSource: Boolean = false,
@@ -2100,7 +2101,6 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
-    var destinationName by remember { mutableStateOf("") }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) pickerScope.launch {
             destinationChecking = true
@@ -2161,10 +2161,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
     }
     val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
-    val suggestedFolder = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
-        if (editing == null && !destinationManual) folderRules?.suggest(url.trim(), name.trim(), ruleSize) else null
+    val suggestedFolderRule = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
+        if (editing == null) folderRules?.suggest(url.trim(), name.trim(), ruleSize, destinationManual) else null
     }
+    val suggestedFolder = suggestedFolderRule?.tree
     val effectiveDestination = suggestedFolder ?: destination
+    var destinationName by remember(effectiveDestination) { mutableStateOf("") }
     LaunchedEffect(effectiveDestination) {
         destinationName = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }.orEmpty()
     }
@@ -2320,7 +2322,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
-            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured)
+            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured,suggestedFolderRule)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
     }
     renameRuleOriginal?.let { original ->
@@ -2533,6 +2535,20 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
+                    when (suggestedFolderRule?.priority) {
+                        DownloadDestinationRulePolicy.Priority.HIGH -> Text(
+                            "Prioridade na fila: alta (regra, só para download novo).",
+                            style = MaterialTheme.typography.bodySmall, color = muted,
+                        )
+                        DownloadDestinationRulePolicy.Priority.NORMAL -> Text(
+                            "Prioridade na fila: normal (regra, só para download novo).",
+                            style = MaterialTheme.typography.bodySmall, color = muted,
+                        )
+                        null -> if (editing == null && destinationManual && !folderRules?.entries.isNullOrEmpty()) Text(
+                            "Destino escolhido manualmente: nenhuma regra de pasta ou de prioridade será usada.",
+                            style = MaterialTheme.typography.bodySmall, color = muted,
+                        )
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = canEdit, onClick = {
                             try { folderPicker.launch(selectedDownloadTree(context, effectiveDestination)) }

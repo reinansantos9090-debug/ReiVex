@@ -3,6 +3,7 @@ package com.reivex.browser.downloads
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,30 +18,52 @@ internal object DownloadFolderRules {
 
     data class Entry(val rule: DownloadDestinationRulePolicy.Rule, val tree: String)
     data class Folder(val tree: String, val label: String)
+    data class Suggestion(val tree: String, val priority: DownloadDestinationRulePolicy.Priority?) {
+        fun initialHighPriorityForEnqueue(destination: String, hasWritableTree: (String) -> Boolean): Boolean {
+            require(destination == tree && hasWritableTree(tree)) {
+                "A pasta da regra não está mais disponível. Escolha outra pasta ou use o padrão."
+            }
+            return priority == DownloadDestinationRulePolicy.Priority.HIGH
+        }
+    }
+
     data class Snapshot(val entries: List<Entry>, val writeGrants: Set<String>) {
-        fun suggest(url: String, name: String, knownSize: Long?): String? {
-            if (entries.isEmpty()) return null
+        fun suggest(url: String, name: String, exactSize: Long?, manualDestination: Boolean = false): Suggestion? {
+            if (manualDestination || entries.isEmpty()) return null
             val host = runCatching {
                 URI(url).takeIf { it.userInfo == null && (it.scheme.equals("http", true) || it.scheme.equals("https", true)) }?.host
             }.getOrNull()
             val selection = DownloadDestinationRulePolicy.select(
-                DownloadDestinationRulePolicy.Input(host, name, knownSize),
+                DownloadDestinationRulePolicy.Input(host, name, exactSize),
                 entries.map { entry -> entry.rule.copy(
                     destination = entry.rule.destination.copy(writableGrantVerified = entry.tree in writeGrants),
                 ) },
                 DownloadDestinationRulePolicy.Destination("default", DownloadDestinationRulePolicy.DestinationKind.APP_DEFAULT),
             )
-            return entries.firstOrNull { it.rule.id == selection.matchedRuleId }?.tree
-                ?.takeIf { selection.source == DownloadDestinationRulePolicy.Source.RULE }
+            if (selection.source != DownloadDestinationRulePolicy.Source.RULE) return null
+            return entries.firstOrNull { it.rule.id == selection.matchedRuleId }
+                ?.let { Suggestion(it.tree, selection.priority) }
         }
     }
 
-    fun entry(id: String, host: String?, extension: String?, min: Long?, max: Long?, tree: String): Entry? {
+    fun entry(
+        id: String, host: String?, extension: String?, min: Long?, max: Long?, tree: String,
+        priority: DownloadDestinationRulePolicy.Priority? = null,
+    ): Entry? {
         if (!localTree(tree)) return null
         val rule = DownloadDestinationRulePolicy.Rule(id, host, extension, min, max,
-            DownloadDestinationRulePolicy.Destination(id, DownloadDestinationRulePolicy.DestinationKind.SAF_TREE))
+            DownloadDestinationRulePolicy.Destination(id, DownloadDestinationRulePolicy.DestinationKind.SAF_TREE), priority)
         return Entry(rule, tree).takeIf { DownloadDestinationRulePolicy.validRule(rule) }
     }
+
+    /** Off the UI thread, immediately before enqueueing a new task. */
+    fun initialHighPriorityForEnqueue(context: Context, destination: String, suggestion: Suggestion?): Boolean =
+        suggestion?.initialHighPriorityForEnqueue(destination) { tree ->
+            runCatching {
+                selectedDownloadTree(context, tree)?.let { DocumentFile.fromTreeUri(context, it) }
+                    ?.let { it.isDirectory && it.canWrite() } == true
+            }.getOrDefault(false)
+        } ?: false
 
     suspend fun read(context: Context): Snapshot = withContext(Dispatchers.IO) {
         val entries = decode(ReiVexPreferences(context).getPreference(KEY, "[]"))
@@ -65,6 +88,11 @@ internal object DownloadFolderRules {
             entry.rule.extension?.let { put("extension", it) }
             entry.rule.minimumBytes?.let { put("min", it) }
             entry.rule.maximumBytes?.let { put("max", it) }
+            when (entry.rule.priority) {
+                DownloadDestinationRulePolicy.Priority.HIGH -> put("priority", "high")
+                DownloadDestinationRulePolicy.Priority.NORMAL -> put("priority", "normal")
+                null -> Unit
+            }
         }
     }).toString()
 
@@ -83,7 +111,13 @@ internal object DownloadFolderRules {
             ) return@mapNotNull null
             entry(item.opt("id") as? String ?: return@mapNotNull null, host as? String, extension as? String,
                 (min as? Number)?.toLong(), (max as? Number)?.toLong(),
-                item.opt("tree") as? String ?: return@mapNotNull null)
+                item.opt("tree") as? String ?: return@mapNotNull null,
+                when (item.opt("priority")) {
+                    "high" -> DownloadDestinationRulePolicy.Priority.HIGH
+                    "normal" -> DownloadDestinationRulePolicy.Priority.NORMAL
+                    else -> null
+                },
+            )
         }.distinctBy { it.rule.id }
     }.getOrDefault(emptyList())
 

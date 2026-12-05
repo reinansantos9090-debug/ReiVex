@@ -9,6 +9,7 @@ internal object DownloadDestinationRulePolicy {
     const val MAX_ID_CHARS = 128
     const val MAX_DESTINATION_KEY_CHARS = 2_048
 
+    enum class Priority { NORMAL, HIGH }
     enum class DestinationKind { APP_DEFAULT, SAF_TREE }
     enum class Source { MANUAL, RULE, CURRENT_DEFAULT }
     enum class Rejection { INVALID_MANUAL_DESTINATION, NO_TRUSTED_DESTINATION }
@@ -29,6 +30,7 @@ internal object DownloadDestinationRulePolicy {
         val minimumBytes: Long? = null,
         val maximumBytes: Long? = null,
         val destination: Destination,
+        val priority: Priority? = null,
     )
 
     data class Input(val host: String?, val filename: String?, val knownBytes: Long?)
@@ -38,6 +40,7 @@ internal object DownloadDestinationRulePolicy {
         val source: Source?,
         val matchedRuleId: String? = null,
         val rejection: Rejection? = null,
+        val priority: Priority? = null,
     )
 
     /**
@@ -59,7 +62,7 @@ internal object DownloadDestinationRulePolicy {
             for (rule in rules) {
                 if (!validRule(rule) || !ids.add(rule.id)) continue
                 if (matches(rule, input)) {
-                    if (trusted(rule.destination)) return Selection(rule.destination, Source.RULE, rule.id)
+                    if (trusted(rule.destination)) return Selection(rule.destination, Source.RULE, rule.id, priority = rule.priority)
                     // Do not let a revoked/invalid matched destination silently select another rule.
                     break
                 }
