@@ -86,8 +86,8 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **I04** ✓ variantes responsivas declaradas e imagens carregadas ao rolar, com nova captura manual
 - **I05** pacotes de downloads
 - **I06** ~ detecção de arquivos por tipo já existe; conferir PDF/EPUB
-- **I07** regras de detecção por domínio
-- **I08** exclusão por site
+- **I07** regras de detecção por domínio ~ controle por origem HTTPS exata no perfil normal, com ação na página atual; sem regras personalizadas de extração.
+- **I08** exclusão por site ~ bloqueia sugestões e consultas inteligentes, sem bloquear o download explícito do site. Recarga necessária ao reativar; fluxo físico pendente.
 - **I09** prévia visual de mídias
 - **I10** checagem de link antes de baixar tudo
 - **I11** exportação TXT/CSV

@@ -2,8 +2,10 @@ package com.reivex.browser.downloads
 
 import android.net.Uri
 import android.webkit.WebView
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A bounded URL-only message channel. Pages cannot enqueue, read files or obtain app secrets. */
@@ -14,11 +16,12 @@ internal object BrowserMediaCapture {
         onOption: (BrowserMediaOption)->Unit,
         onDownload: (BrowserMediaOption,String)->Unit = { _,_ -> },
         captureSubtitles: Boolean = false,
-    ) {
+        acceptOrigin: (String) -> Boolean = { true },
+    ): ((Set<String>) -> Unit)? {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
         WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,_,_ ->
-            if(sourceOrigin.scheme !in setOf("http","https"))return@addWebMessageListener
+            if(sourceOrigin.scheme !in setOf("http","https") || !acceptOrigin(sourceOrigin.toString()))return@addWebMessageListener
             if(message.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=message.data ?: return@addWebMessageListener
             if(raw.length>32768)return@addWebMessageListener
@@ -40,8 +43,14 @@ internal object BrowserMediaCapture {
                 onMedia(frame,item)
             }
         }
-        val initial = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
-        WebViewCompat.addDocumentStartJavaScript(web,initial + SCRIPT,setOf("*"))
+        val subtitles = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
+        var registration: ScriptHandler? = null
+        return { disabled ->
+            registration?.remove()
+            val origins = JSONArray(BrowserDetectionRules.clean(disabled)).toString()
+            val script = "(() => { if ($origins.includes(location.origin)) return; " + subtitles + SCRIPT + " })();"
+            registration = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
+        }
     }
     val SCRIPT="""
 (() => {

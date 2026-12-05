@@ -681,6 +681,15 @@ class DownloadBrowserActivity: ComponentActivity() {
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
         val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)
+        var disabledDetectionOrigins by remember(activeProfileId) {
+            mutableStateOf(BrowserDetectionRules.clean(profileSessionPreferences
+                .getStringSet(BrowserDetectionRules.PREF, emptySet()).orEmpty()))
+        }
+        val trackSmartRequests = remember(tab.id) { java.util.concurrent.atomic.AtomicBoolean(false) }
+        var applyDetectionScriptRules by remember(tab.id) { mutableStateOf<((Set<String>) -> Unit)?>(null) }
+        var showDetectionRules by remember(tab.id) { mutableStateOf(false) }
+        fun detectionAllowed(url: String?) = browserDownloadsEnabled && !privateOpen &&
+            BrowserDetectionRules.enabled(url, disabledDetectionOrigins)
         var candidateRefreshJob by remember { mutableStateOf<Job?>(null) }
         var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
@@ -694,7 +703,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var discoveryGeneration by remember {mutableIntStateOf(0)}
         var discoveringHls by remember {mutableIntStateOf(0)}
         fun rememberMediaRequest(request:WebResourceRequest) {
-            if(!browserDownloadsEnabled || request.method!="GET" || request.url.scheme !in setOf("http","https"))return
+            if(!browserDownloadsEnabled || !trackSmartRequests.get() || request.method!="GET" || request.url.scheme !in setOf("http","https"))return
             val forbidden=setOf("host","content-length","transfer-encoding","accept-encoding",
                 "range","if-range","connection","keep-alive","upgrade","proxy-authorization",
                 "proxy-connection","te","trailer","expect")
@@ -718,6 +727,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 android.os.SystemClock.elapsedRealtime() to headers
         }
         fun updateCandidates() {
+            if (!detectionAllowed(tab.url)) { candidates = emptyList(); return }
             val now=System.nanoTime()/1_000_000
             val confirmed=observed.values.filter {
                 now-it.receivedAt in 0..20000 && PlayerMediaCandidate.eligible(it)
@@ -742,7 +752,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun discoverHls() {
-            if(!browserDownloadsEnabled || !discoveryRequested)return
+            if(!detectionAllowed(tab.url) || !discoveryRequested)return
             val generation=discoveryGeneration
             sourceOptions.available().filter {it.masterUrl.isBlank() &&
                 BrowserHlsDiscovery.isProbeCandidate(it)}.sortedBy {it.url}.forEach { source ->
@@ -800,7 +810,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 try { BrowserAdBlock.install(applicationContext,this,scope) }
                 catch(e:Exception) { android.util.Log.w("ReiVexBrowser","Filtro visual indisponível",e) }
                 catch(e:LinkageError) { android.util.Log.w("ReiVexBrowser","Filtro visual não suportado",e) }
-                if (browserDownloadsEnabled) BrowserMediaCapture.install(
+                if (browserDownloadsEnabled) applyDetectionScriptRules = BrowserMediaCapture.install(
                     this,
                     onMedia = { frame,item ->
                         if(item==null)observed.remove(frame)
@@ -828,7 +838,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     },
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
-                )
+                    acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
+                )?.also { it(disabledDetectionOrigins) }
                 // Service Worker fetches do not pass through WebViewClient on
                 // every Android WebView. Observe their original request headers
                 // too, while returning null so WebView performs the request.
@@ -930,6 +941,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
                         pendingHttp = null
                         httpsConfirmation.onPageStarted(url, httpsScope(view), android.os.SystemClock.elapsedRealtime())
@@ -964,6 +976,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         if (view.url == url) {
+                            trackSmartRequests.set(detectionAllowed(url) && !tab.home)
                             committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
                             if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
                         }
@@ -1212,6 +1225,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             (browser.parent as? android.view.ViewGroup)?.removeView(browser)
             browser.destroy()
             if (web === browser) { web=null; webTabId="" }
+            trackSmartRequests.set(false)
             mediaRequests.clear();sourceOptions.clear();pendingOffer=null
         }}
         fun confirmSiteDownload(request: SiteDownloadRequest) {
@@ -1219,7 +1233,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 error = "Captura, consulta e encaminhamento de downloads ficam desativados em perfis nomeados."
                 return
             }
-            fun current(): Boolean = request.consent.stillOnPage(
+            fun current(): Boolean = detectionAllowed(browser.url) && request.consent.stillOnPage(
                 browser.url, discoveryGeneration, !tab.home && browser.isShown &&
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
             )
@@ -1495,6 +1509,49 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = { showHttpsSettings = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        if (showDetectionRules) {
+            val origin = BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())
+            if (origin != null && !tab.home && !pageLoading && currentBrowserWebView === browser &&
+                tab.id in committedNormalTabs && browserDownloadsEnabled) {
+                val enabled = origin !in disabledDetectionOrigins
+                AlertDialog(
+                    onDismissRequest = { showDetectionRules = false },
+                    title = { Text("Detecção de downloads neste site") },
+                    text = {
+                        Text("$origin\n\nDesative para esconder sugestões de mídia e imagens neste perfil. Downloads iniciados diretamente pelo site ainda podem aparecer. Se você reativar a detecção, recarregue a página para que ela volte a funcionar.")
+                    },
+                    confirmButton = { TextButton(onClick = {
+                        val update = BrowserDetectionRules.change(disabledDetectionOrigins, origin, !enabled)
+                        if (update == disabledDetectionOrigins) {
+                            error = "Limite de regras de detecção atingido."
+                        } else {
+                            disabledDetectionOrigins = update
+                            profileSessionPreferences.edit().putStringSet(BrowserDetectionRules.PREF, update).apply()
+                            trackSmartRequests.set(!enabled)
+                            if (runCatching { applyDetectionScriptRules?.invoke(update) }.isFailure) {
+                                error = "A regra foi salva. Reabra a guia para atualizar a detecção."
+                            }
+                            candidateRefreshJob?.cancel()
+                            candidateRefreshJob = null
+                            discoveryGeneration++
+                            discoveryRequested = false
+                            hlsJobs.forEach { it.cancel() }; hlsJobs.clear(); inspectedHls.clear(); discoveringHls = 0
+                            siteDownloadJob?.cancel()
+                            siteDownloadJob = null
+                            siteDownloadRequest = null
+                            preparingSiteDownload = false
+                            sitePromptSeen = false
+                            resetImageReview()
+                            showMedia = false
+                            candidates = emptyList()
+                            observed.clear(); sourceOptions.clear(); mediaRequests.clear()
+                        }
+                        showDetectionRules = false
+                    }, colors = browserActionColors) { Text(if (enabled) "Desativar neste site" else "Ativar neste site") } },
+                    dismissButton = { TextButton(onClick = { showDetectionRules = false }, colors = browserActionColors) { Text("Cancelar") } },
+                )
+            }
+        }
         if (popupSettings) {
             val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
             BrowserSitePopupSettings(
@@ -1558,6 +1615,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun imageReviewIsCurrent(): Boolean {
             val request = imageGalleryRequest ?: return false
+            if (!detectionAllowed(browser.url)) return false
             return BrowserImageCapture.canReview(
                 request, activeTabId, browser.url.orEmpty(), mainFrameEpoch,
                 currentBrowserWebView === browser && browser.isShown && !pageLoading,
@@ -1566,7 +1624,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun startImageGallery() {
             val page = browser.url.orEmpty()
-            if (!browserDownloadsEnabled || pendingOffer != null || submitting ||
+            if (!detectionAllowed(page) || pendingOffer != null || submitting ||
                 currentBrowserWebView !== browser || privateOpen || tab.home || pageLoading ||
                 tab.url != page || !BrowserReaderPolicy.isHttpDocument(page)) return
             val request = BrowserReaderRequest(tab.id, page, mainFrameEpoch)
@@ -1676,6 +1734,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 Toast.LENGTH_LONG).show()
                             return@IconButton
                         }
+                    if (!detectionAllowed(browser.url)) {
+                        menu = false
+                        showDetectionRules = true
+                        return@IconButton
+                    }
                     refreshCandidates(immediate = true)
                     discoveryGeneration++
                     hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
@@ -1692,6 +1755,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         })()
                     """.trimIndent()) { raw ->
                         val detected=runCatching {JSONArray("[$raw]").optString(0)}.getOrDefault("")
+                        if(generation!=discoveryGeneration || !detectionAllowed(browser.url)) return@evaluateJavascript
                         if(detected.isNotBlank())title=detected
                         browser.postDelayed({
                             if(generation==discoveryGeneration) {
@@ -1761,7 +1825,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
-                                if (browserDownloadsEnabled) DropdownMenuItem(
+                                if (browserDownloadsEnabled && BrowserPrivacyPolicy.secureOrigin(tab.url) != null) DropdownMenuItem(
+                                    text = { Text("Detecção de downloads neste site") },
+                                    enabled = !pageLoading && currentBrowserWebView === browser && tab.id in committedNormalTabs,
+                                    onClick = { menu = false; showDetectionRules = true },
+                                )
+                                if (detectionAllowed(tab.url)) DropdownMenuItem(
                                     text = { Text("Selecionar imagens") },
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),

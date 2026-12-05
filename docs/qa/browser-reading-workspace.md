@@ -157,3 +157,19 @@ privado mantém sua política HTTPS separada. A opção não é um firewall:
 o [contrato do WebViewClient](https://developer.android.com/reference/android/webkit/WebViewClient#shouldOverrideUrlLoading(android.webkit.WebView,%20android.webkit.WebResourceRequest))
 não entrega todos os fluxos ao aplicativo, incluindo POST. Histórico,
 restauração do WebView e sub-recursos não são migrados retroativamente.
+
+### Detecção de downloads por site
+
+Em uma página HTTPS carregada, abra o menu e escolha **Detecção de downloads
+neste site**. A regra vale para a origem exata (incluindo porta), no perfil
+normal atual, e não guarda caminhos nem parâmetros. Desativar limpa as sugestões
+pendentes e impede novas consultas do detector no documento atual. Na próxima
+carga, o [script de início de documento](https://developer.android.com/reference/androidx/webkit/ScriptHandler)
+não roda no documento daquela origem. Documentos de outros domínios incorporados
+podem receber a rotina, mas o app ignora seus resultados enquanto a página
+principal estiver desativada. Downloads explícitos entregues pelo WebView
+continuam pedindo confirmação. Recarregue o documento depois de reativar.
+
+No aparelho: teste desativar, alternar guia ou perfil, abrir subdomínio, reativar
+e recarregar. Em seguida confirme que um link de download iniciado pelo site
+ainda funciona e que o modo privado não ganhou regras ou persistência.
