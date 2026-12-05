@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
+import android.app.Application
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -9,7 +10,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
 class TransferHostPausePolicyTest {
     @Test fun usesExactNormalizedHostNotSubdomainsPortsOrPath() {
         val mixed = request("HTTPS://Example.Test.:8443/private/path?sign=hidden#fragment")
