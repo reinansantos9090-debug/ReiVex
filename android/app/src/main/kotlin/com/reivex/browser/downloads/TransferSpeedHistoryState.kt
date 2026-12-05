@@ -9,6 +9,27 @@ internal data class TransferSpeedPoint(
     val bytesPerSecond: Long?,
 )
 
+internal data class TransferSpeedSummary(
+    val samples: Int,
+    val averageBytesPerSecond: Long,
+    val peakBytesPerSecond: Long,
+)
+
+internal fun summarizeTransferSpeed(points: List<TransferSpeedPoint>): TransferSpeedSummary? {
+    var count = 0
+    var mean = 0.0
+    var peak = 0L
+    for (point in points) {
+        val rate = point.bytesPerSecond?.takeIf { it >= 0L } ?: continue
+        count++
+        // Incremental arithmetic mean avoids overflowing an integer sum.
+        mean += (rate.toDouble() - mean) / count
+        peak = maxOf(peak, rate)
+    }
+    if (count == 0) return null
+    return TransferSpeedSummary(count, mean.toLong().coerceIn(0L, peak), peak)
+}
+
 internal class TransferSpeedHistoryState(
     private val capacity: Int = DEFAULT_CAPACITY,
     private val windowMs: Long = DEFAULT_WINDOW_MS,
