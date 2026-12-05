@@ -846,6 +846,11 @@ class DownloadBrowserActivity: ComponentActivity() {
     )
 
     private data class BrowserQrCaptureContext(val profileId: String, val tabId: String, val epoch: Int, val viewToken: Any)
+    private data class BrowserTabHistorySheetState(
+        val profileId: String, val tabId: String, val webView: WebView, val epoch: Int,
+        val currentIndex: Int, val currentUrl: String, val direction: BrowserTabHistoryDirection,
+        val entries: List<BrowserTabHistoryEntry>,
+    )
 
     private class BrowserMediaPackageContextChanged : IllegalStateException()
     private class BrowserMediaPackageItemUnavailable : IllegalStateException()
@@ -1002,6 +1007,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var historySheet by remember(tab.id, activeProfileId) { mutableStateOf<BrowserTabHistorySheetState?>(null) }
         var connectionSheet by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf<BrowserConnectionSheet?>(null) }
         val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
         val activeBlockToken = remember(tab.id, activeProfileId) {
@@ -1147,6 +1153,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
             stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
+            historySheet = null
             connectionSheet = null
             pendingHttp = null
             if (!approvedHttp) httpsConfirmation.clear()
@@ -1520,6 +1527,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        historySheet = null
                         connectionSheet = null
                         applySiteImagePreference(view, url)
                         if (!privateOpen && committedOrigin != BrowserPrivacyPolicy.secureOrigin(url) &&
@@ -1593,6 +1601,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
                         if (request.isForMainFrame) {
+                            historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
@@ -1601,6 +1610,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (request.isForMainFrame) {
+                            historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
@@ -2594,6 +2604,64 @@ class DownloadBrowserActivity: ComponentActivity() {
             !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
                 currentBrowserWebView === browser && tab.id in committedNormalTabs
 
+        fun webHistorySnapshot(): Pair<Int, List<BrowserTabHistoryItem>> {
+            val history = browser.copyBackForwardList()
+            val current = history.currentIndex
+            if (current < 0 || history.size <= 0) return current to emptyList()
+            val first = (current - BrowserTabHistoryPolicy.MAX_ENTRIES_PER_DIRECTION).coerceAtLeast(0)
+            val last = (current + BrowserTabHistoryPolicy.MAX_ENTRIES_PER_DIRECTION).coerceAtMost(history.size - 1)
+            val items = (first..last).mapNotNull { index ->
+                val item = history.getItemAtIndex(index) ?: return@mapNotNull null
+                BrowserTabHistoryItem(index, item.url.orEmpty(), item.title.orEmpty())
+            }
+            return current to items
+        }
+
+        fun showTabHistory(direction: BrowserTabHistoryDirection) {
+            if (privateOpen || !profileAvailable || tab.home || pageLoading || mainFrameFailed ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || !browser.isShown ||
+                tab.id !in committedNormalTabs) return
+            val (currentIndex, items) = webHistorySnapshot()
+            val currentUrl = browser.url?.takeIf { url -> items.any { it.index == currentIndex && it.url == url } } ?: return
+            val entries = BrowserTabHistoryPolicy.entries(items, currentIndex, direction, httpsOnly = httpsFirstEnabled)
+            historySheet = BrowserTabHistorySheetState(
+                activeProfileId, tab.id, browser, mainFrameEpoch, currentIndex, currentUrl, direction, entries,
+            )
+        }
+
+        fun chooseTabHistoryEntry(sheet: BrowserTabHistorySheetState, entry: BrowserTabHistoryEntry) {
+            if (historySheet !== sheet || entry !in sheet.entries) return
+            val current = activeTabId == sheet.tabId && activeProfileId == sheet.profileId &&
+                currentBrowserWebView === sheet.webView && sheet.webView === browser &&
+                mainFrameEpoch == sheet.epoch && !privateOpen && profileAvailable && !pageLoading &&
+                !mainFrameFailed && !tab.home && tab.id in committedNormalTabs && browser.isShown && browser.url == sheet.currentUrl
+            if (!current) { historySheet = null; return }
+            val (currentIndex, items) = webHistorySnapshot()
+            if (currentIndex != sheet.currentIndex || items.none { it.index == currentIndex && it.url == sheet.currentUrl } ||
+                (httpsFirstEnabled && entry.origin.startsWith("http://"))) {
+                historySheet = null
+                return
+            }
+            val delta = BrowserTabHistoryPolicy.resolve(entry, items, currentIndex)
+            historySheet = null
+            if (delta != null && browser.canGoBackOrForward(delta)) navigate {
+                applySiteDisplayPreference(browser, entry.expectedUrl)
+                browser.goBackOrForward(delta)
+            }
+        }
+
+        val visibleHistorySheet = historySheet?.takeIf { sheet ->
+            activeProfileId == sheet.profileId && activeTabId == sheet.tabId && currentBrowserWebView === sheet.webView &&
+                sheet.webView === browser && mainFrameEpoch == sheet.epoch && !privateOpen && profileAvailable &&
+                !pageLoading && !mainFrameFailed && !tab.home && tab.id in committedNormalTabs && browser.isShown &&
+                browser.url == sheet.currentUrl
+        }
+        visibleHistorySheet?.let { sheet ->
+            BrowserTabHistoryDialog(sheet.direction, sheet.entries,
+                onChoose = { chooseTabHistoryEntry(sheet, it) },
+                onDismiss = { if (historySheet == sheet) historySheet = null })
+        }
+
         fun canRetainOfflineSource(url: String): Boolean =
             offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
 
@@ -2956,6 +3024,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 onClick = { menu = false; searchWorkspace = activeProfileId },
                             )
                             DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
+                                if (!privateOpen && profileAvailable) {
+                                    DropdownMenuItem(text = { Text("Voltar no histórico desta guia") },
+                                        enabled = !tab.home && backAvailable && !pageLoading && !mainFrameFailed,
+                                        onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.BACK) })
+                                    DropdownMenuItem(text = { Text("Avançar no histórico desta guia") },
+                                        enabled = !tab.home && forwardAvailable && !pageLoading && !mainFrameFailed,
+                                        onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.FORWARD) })
+                                }
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                             DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
                                 menu = false
@@ -3448,6 +3524,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     onTabs = ::toolbarTabs,
                     onAction = ::toolbarPrimary,
                     layout = toolbarLayout,
+                    onBackLongClick = if (!privateOpen && profileAvailable && !tab.home) ({ showTabHistory(BrowserTabHistoryDirection.BACK) }) else null,
+                    onForwardLongClick = if (!privateOpen && profileAvailable && forwardAvailable) ({ showTabHistory(BrowserTabHistoryDirection.FORWARD) }) else null,
                 )
             }
         }

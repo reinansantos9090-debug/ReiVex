@@ -78,6 +78,23 @@ No Galaxy A15, ler QR com HTTP, HTTPS e endereço com porta; conferir a origem,
 cancelar e confirmar separadamente; testar QR inválido, texto excessivo,
 pareamento ReiVex, câmera sem app e troca de guia/perfil durante a câmera.
 
+### Histórico da guia por toque longo
+
+Na barra inferior, toque e segure Voltar ou Avançar para ver até 30 entradas
+da direção escolhida na pilha da WebView daquela guia. Cada linha mostra só
+título e origem, sem caminho ou consulta. Toque numa entrada para saltar pela
+própria pilha da WebView; a lista não faz pedidos ao ser aberta e não grava
+histórico. O menu oferece as mesmas ações se os botões estiverem ocultos ou
+se o usuário precisar de uma alternativa acessível. Antes do salto, guia,
+perfil, WebView, época, índice atual e URL/título da entrada são revalidados.
+Uma navegação interna da WebView pode não passar pelo caminho de carregamento
+explícito que aplica HTTPS prioritário; escolher a entrada não força uma nova
+verificação nem reescreve sua URL.
+
+No Galaxy A15, pressionar e segurar Voltar/Avançar, selecionar entradas no
+início/meio/fim da pilha, usar os itens do menu, trocar de guia durante a
+lista e conferir que toque curto e sessão privada continuam iguais.
+
 ### Busca unificada neste navegador
 
 **Menu → Buscar neste navegador** reúne as guias normais abertas, os
@@ -716,3 +733,7 @@ desativa cookies próprios dos sites e não muda a sessão privada.
 A API do [CookieManager do Android](https://developer.android.com/reference/android/webkit/CookieManager)
 define a política por WebView. Validar no Galaxy A15 com dois perfis
 normais, login incorporado e sessão privada.
+
+O seletor não oferece entradas HTTP diretas quando HTTPS prioritário estiver ativo.
+O histórico continua sob controle do WebView; redirecionamentos da navegação
+histórica não equivalem a uma nova navegação pela barra de endereço.
