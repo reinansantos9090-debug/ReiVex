@@ -84,13 +84,14 @@ class TorrentActivity : ComponentActivity() {
         creating = false
         openedFromSettings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
         settings = openedFromSettings
-        if (intent.action != Intent.ACTION_VIEW) return
-        val uri=intent.data ?: return
-        incoming=uri.takeIf {
-            it.scheme.equals("magnet",true) && it.toString().length <= MAX_TORRENT_MAGNET_CHARS ||
-                it.scheme == "content" && intent.type == "application/x-bittorrent"
+        if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) return
+        incoming = torrentIncomingIntent(intent)
+        if (incoming != null) {
+            intent.data = null
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.clipData = null
         }
-        intent.data=null
     }
 }
 
@@ -198,15 +199,19 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item(key = "add-torrent") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                VexSectionLabel("Adicionar torrent", "Cole um magnet ou escolha um arquivo .torrent.")
+                VexSectionLabel("Adicionar torrent", "Cole um magnet ou InfoHash, ou escolha um arquivo .torrent.")
                 Text(if (!options.mayDownload) "O download de torrents está desativado nas configurações."
                     else "Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download." +
                         if (options.seeding) " A semeadura após concluir está ativada." else "",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
-                    label={Text("Link magnet")},singleLine=true,enabled=!busy && options.mayDownload)
+                    label={Text("Magnet ou InfoHash")},singleLine=true,enabled=!busy && options.mayDownload)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={pendingMagnet=magnet.trim()}) { Text("Revisar link") }
+                    TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={
+                        val reviewed = reviewableTorrentMagnet(magnet, allowBareInfoHash = true)
+                        if (reviewed == null) error = "Informe um magnet ou InfoHash válido."
+                        else pendingMagnet = reviewed
+                    }) { Text("Revisar link") }
                     TextButton(enabled=!busy && options.mayDownload,onClick={
                         runCatching { open.launch(arrayOf("application/x-bittorrent","application/octet-stream")) }
                             .onFailure { error="Não foi possível abrir o seletor de arquivos." }
