@@ -5,6 +5,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
+internal class RestrictedDownloadRedirect : IOException("O servidor WebDAV pediu redirecionamento. Nenhum dado da sessão foi encaminhado.")
+
 /** HTTP policy separated from Android so range/redirect behavior is independently reviewable. */
 object DownloadHttp {
     fun validateUrl(value: String): URI {
@@ -27,7 +29,7 @@ object DownloadHttp {
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -35,11 +37,12 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false, allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
-        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url, stillActive: () -> Boolean,
+        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
+        followRedirects: Boolean = true, stillActive: () -> Boolean,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
-            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -48,7 +51,7 @@ object DownloadHttp {
         probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
-        noinline onRedirectHost: ((String) -> Unit)?, acquire: (String) -> AutoCloseable?,
+        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
         require(method in setOf("GET","HEAD"))
@@ -103,6 +106,7 @@ object DownloadHttp {
                     connection.setRequestProperty("If-None-Match",conditionalEtag)
                 val code = connection.responseCode
                 if(code in setOf(301,302,303,307,308)) {
+                    if (!followRedirects) throw RestrictedDownloadRedirect()
                     val location=connection.getHeaderField("Location")
                     if(location.isNullOrBlank())throw IOException("Redirecionamento sem destino")
                     if(++redirects>8)throw IOException("Redirecionamentos demais")

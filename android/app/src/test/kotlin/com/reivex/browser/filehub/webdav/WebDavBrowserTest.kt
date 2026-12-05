@@ -101,6 +101,26 @@ class WebDavBrowserTest {
     }
 
     @Test
+    fun queueHandoffIsSingleUseWithinSelectedDirectoryAndScope() {
+        val rootUrl = "https://dav.example/dav/team/"
+        WebDavBrowserSession(rootUrl, WebDavCredentials("demo", "test")).use { session ->
+            WebDavBrowserSession(rootUrl).use { another ->
+                fun file(path: String) = WebDavEntry(session.root.sessionToken,
+                    (rootUrl + path).toHttpUrl(), path, false, 123, null)
+                val first = session.reviewForDownload(file("first.txt"))!!
+                assertNull(another.consumeForQueue(first))
+                val authorized = session.consumeForQueue(first)!!
+                assertEquals("Basic ZGVtbzp0ZXN0", authorized.headers["Authorization"])
+                assertFalse(authorized.toString().contains("ZGVtbzp0ZXN0"))
+                assertNull(session.consumeForQueue(first))
+                assertEquals(authorized.scope,
+                    session.consumeForQueue(session.reviewForDownload(file("second.txt"))!!)?.scope)
+                assertNull(session.reviewForDownload(file("../outside")))
+            }
+        }
+    }
+
+    @Test
     fun reviewedHandoffIsBoundToSessionAndCanBeConsumedOnlyOnce() {
         val owner = Any()
         val otherSession = Any()

@@ -22,13 +22,15 @@ import java.util.concurrent.TimeUnit
  *
  * The supplied URL is the authorization boundary. Only HTTPS is accepted;
  * the system TLS trust store is used unchanged. Credentials live in this
- * in-memory session and are never written by this package.
+ * in-memory session. An explicit queue handoff can place credentials in the
+ * protected download store only after the user selects that alternative.
  */
 class WebDavBrowserSession(
     authorizedDirectoryUrl: String,
     credentials: WebDavCredentials? = null
 ) : Closeable {
     private val sessionToken = Any()
+    private val queueScope = java.util.UUID.randomUUID().toString()
     private val rootUrl: HttpUrl
     @Volatile private var credentials: WebDavCredentials? = credentials
     @Volatile private var closed = false
@@ -141,6 +143,18 @@ class WebDavBrowserSession(
         )
     }
 
+    internal fun hasQueueCredentials(): Boolean = credentials != null
+
+    /** Converts the explicit one-use review into a bounded queue request. */
+    internal fun consumeForQueue(handoff: WebDavDownloadHandoff): ReviewedWebDavQueueDownload? =
+        synchronized(callsLock) {
+            if (closed || !WebDavAddress.isWithin(handoff.url, rootUrl) ||
+                !handoff.claim(sessionToken)) return@synchronized null
+            val headers = credentials?.let { mapOf("Authorization" to it.authorizationValue()) }.orEmpty()
+            ReviewedWebDavQueueDownload(handoff.url.toString(), handoff.displayName,
+                handoff.sizeBytes, headers, queueScope)
+        }
+
     /**
      * Streams only a reviewed item to the caller's already-selected local
      * destination. Credentials never leave this session or enter DownloadStore.
@@ -236,6 +250,16 @@ class WebDavBrowserSession(
     companion object {
         private const val MAX_XML_BYTES = 256 * 1024
     }
+}
+
+internal class ReviewedWebDavQueueDownload(
+    val url: String,
+    val displayName: String,
+    val size: Long?,
+    val headers: Map<String, String>,
+    val scope: String,
+) {
+    override fun toString(): String = "ReviewedWebDavQueueDownload(<redacted>)"
 }
 
 /** Passwords are held only by the active session; toString never reveals them. */

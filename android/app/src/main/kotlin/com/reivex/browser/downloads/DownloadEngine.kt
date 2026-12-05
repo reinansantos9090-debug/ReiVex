@@ -128,7 +128,6 @@ class DownloadEngine internal constructor(private val context: Context, private 
     }
     private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
         val advanced = DownloadAdvancedPreferences(context)
-        val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
         var httpResponse: DownloadHttpResponse? = null
         var progressiveSession: ProgressiveDownloadSession? = null
@@ -146,15 +145,19 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val sources = secret.optJSONArray("metalinkSources")
             val metalinkTransfer = sources != null
+            val webDavTransfer = secret.has(DOWNLOAD_WEBDAV_SCOPE)
+            // WebDAV does not use the system CookieHandler or the browser's cookie jars.
+            val useOkHttp = webDavTransfer || advanced.enabled(AdvancedDownloadFlag.OKHTTP)
+            val ordinaryOnly = metalinkTransfer || webDavTransfer
             val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
             val binding=downloadSessionBinding(secret)
             val workspaceId=binding.workspaceId
             val browserProfileBound=binding.browserProfileBound
-            val cookieProvider: DownloadCookieProvider = if (metalinkTransfer) ({ _ -> null })
+            val cookieProvider: DownloadCookieProvider = if (ordinaryOnly) ({ _ -> null })
                 else DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
-            target.prepare(adaptiveSource = sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true))
+            target.prepare(adaptiveSource = !webDavTransfer && (sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true)))
             progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
                 ?.let { ProgressiveTransferRegistry.forDownload(context, it) }
             progressiveSession?.bind(item.generation)
@@ -186,8 +189,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val connections = downloadConnectionCount(prefs.getPreference("downloads.connections", "4"), connectionOverride)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
-            val hls=!metalinkTransfer && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
-            val dash=!metalinkTransfer && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
+            val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
+            val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
             if(resume>0 && validator==null && !hls && !dash) {
                 restart(id,target,progressiveSession); resume=0
                 item=store.get(id) ?: return
@@ -226,8 +229,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
-                retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
-                allowMediaHttpDowngrade=!metalinkTransfer,
+                retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
+                allowMediaHttpDowngrade=!ordinaryOnly,
+                followRedirects=!webDavTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound=browserProfileBound,
                 onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
@@ -241,6 +245,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
             }
+            if(webDavTransfer && code in setOf(401, 403, 404, 410))
+                throw PermanentFailure("O servidor recusou o arquivo WebDAV (HTTP $code). Revise o arquivo novamente em Ferramentas → WebDAV.", code)
             if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
             if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
             if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
@@ -280,7 +286,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val htmlAttachment = DownloadPublicationPolicy.namedHtmlAttachment(disposition)
             if(contentType in setOf("text/html","application/xhtml+xml") && !htmlAttachment)
                 throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
-            if(!metalinkTransfer && contentType.contains("mpegurl",true)) {
+            if(!ordinaryOnly && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
@@ -289,7 +295,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         cookieProvider,browserProfileBound,streamOutput)) verifyAndSave(id,target)
                 return
             }
-            if(!metalinkTransfer && contentType.contains("dash+xml",true)) {
+            if(!ordinaryOnly && contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession)
@@ -407,7 +413,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         useOkHttp = useOkHttp,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
-                        allowMediaHttpDowngrade=!metalinkTransfer,
+                        allowMediaHttpDowngrade=!ordinaryOnly,
+                        followRedirects=!webDavTransfer,
                         inspectionGeneration = item.generation,
                         progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
@@ -417,8 +424,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
+                catch(refused: RestrictedDownloadRedirect) { throw refused }
                 catch(refused: DownloadRanges.Refused) {
-                    throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). Confira o link e a sessão.",refused.status)
+                    val hint = if (webDavTransfer) "Revise o arquivo em Ferramentas → WebDAV." else "Confira o link e a sessão."
+                    throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). $hint", refused.status)
                 }
                 catch(error: IOException) {
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
@@ -471,12 +480,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
-                            if(prefix.startsWith("#extm3u")) {
+                            if(!webDavTransfer && prefix.startsWith("#extm3u")) {
                                 store.mutate(id){it.put("hls",true)}
                                 throw IOException("Playlist detectada; preparando download HLS")
                             }
-                            if(prefix.startsWith("<mpd") ||
-                                (prefix.startsWith("<?xml") && prefix.contains("<mpd"))) {
+                            if(!webDavTransfer && (prefix.startsWith("<mpd") ||
+                                (prefix.startsWith("<?xml") && prefix.contains("<mpd")))) {
                                 store.mutate(id){it.put("adaptiveDash",true)}
                                 throw IOException("Manifesto DASH detectado; preparando MP4")
                             }
@@ -570,7 +579,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // invalid destinations and rejected captured media are terminal.
             val storageFailure=isDownloadStorageFailure(error,phase)
             val retryable=(error is IOException && error !is PermanentFailure &&
-                error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected) || storageFailure
+                error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected &&
+                error !is RestrictedDownloadRedirect) || storageFailure
             val preferences = ReiVexPreferences(context)
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
@@ -614,7 +624,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 }
             }
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
-                error is DownloadSessionUnavailableException ||
+                error is DownloadSessionUnavailableException || error is RestrictedDownloadRedirect ||
                 (error is SecurityException && !storageFailure) || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
             val minimumRetryMs = if(retryable && !permanent)
@@ -641,6 +651,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message
                         is DownloadSessionUnavailableException -> error.message
+                        is RestrictedDownloadRedirect -> error.message
                         is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                             else "Permissão de destino indisponível. Escolha novamente a pasta."
                         else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."

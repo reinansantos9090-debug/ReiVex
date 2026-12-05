@@ -46,8 +46,14 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.downloads.DOWNLOAD_DEFAULT_DESTINATION
+import com.reivex.browser.downloads.DownloadScheduling
+import com.reivex.browser.downloads.DownloadSnapshots
+import com.reivex.browser.downloads.DownloadStore
+import com.reivex.browser.downloads.selectedDownloadTree
+import com.reivex.browser.downloads.ReiVexPreferences
 
-/** The route has no saved account state and never interacts with DownloadStore. */
+/** The route never saves an account; queue credentials are scoped to explicitly confirmed files. */
 @Composable
 fun WebDavBrowserScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -109,6 +115,47 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                             error = transferFailureMessage(result.reason)
                     }
                 }
+            }
+        }
+    }
+
+    fun enqueueReviewed(entry: WebDavEntry) {
+        val active = session ?: return
+        if (busy) return
+        val request = active.reviewForDownload(entry)?.let(active::consumeForQueue)
+        if (request == null) {
+            error = "O arquivo não está mais disponível nesta sessão WebDAV. Atualize a pasta."
+            return
+        }
+        busy = true
+        error = null
+        status = null
+        scope.launch {
+            try {
+                val started = withContext(Dispatchers.IO) {
+                    val app = context.applicationContext
+                    val destination = ReiVexPreferences(app).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                    require(destination.isBlank() || selectedDownloadTree(app, destination) != null)
+                    DownloadStore(app).enqueue(request.url, safeSuggestedName(request.displayName),
+                        destination, "", "SHA-256", request.headers,
+                        detectedSize = request.size, preserveExisting = true, webDavScope = request.scope)
+                    try {
+                        DownloadScheduling.schedule(app, userInitiated = true, ensureSuccessor = true)
+                        DownloadSnapshots.refresh(app)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) { false }
+                }
+                status = if (started) "Adicionado a Downloads. A fila inicia conforme as regras definidas."
+                    else "Adicionado a Downloads. Abra a fila para conferir o início."
+                selected = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível adicionar à fila. Confira se a pasta padrão de Downloads está acessível."
+            } finally {
+                busy = false
             }
         }
     }
@@ -304,14 +351,19 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
             text = {
                 Text(
                     entry.displayName + "\n" + sizeLabel(entry.sizeBytes) +
-                        "\n\nO arquivo será salvo diretamente no local que você escolher. " +
-                        "Ele não entra na fila de Downloads e a senha não é armazenada."
+                        "\n\nEscolha um destino para salvar sem guardar a senha, ou use a fila do ReiVex e a pasta padrão de Downloads." +
+                        if (session?.hasQueueCredentials() == true)
+                            "\nNa fila, a credencial desta tarefa é protegida no aparelho para permitir novas tentativas."
+                        else ""
                 )
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    saveDocument.launch(safeSuggestedName(entry.displayName))
-                }) { Text("Escolher destino") }
+                Column {
+                    TextButton(enabled = !busy, onClick = { enqueueReviewed(entry) }) { Text("Usar fila de Downloads") }
+                    TextButton(enabled = !busy, onClick = {
+                        saveDocument.launch(safeSuggestedName(entry.displayName))
+                    }) { Text("Escolher destino") }
+                }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancelar") }

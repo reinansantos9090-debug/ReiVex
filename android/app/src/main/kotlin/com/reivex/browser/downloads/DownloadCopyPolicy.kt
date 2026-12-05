@@ -2,16 +2,18 @@ package com.reivex.browser.downloads
 
 import org.json.JSONObject
 
+internal const val DOWNLOAD_WEBDAV_SCOPE = "webDavScope"
+internal const val DOWNLOAD_WEBDAV_SOURCE = "webDavSource"
 internal const val DOWNLOAD_EXPLICIT_COPY = "explicitCopy"
 
 internal data class DownloadCopySettings(val queueGroupId: String, val connections: Int, val rateKiB: Int)
 
 internal fun downloadCopyEligibleState(row: JSONObject): Boolean =
     row.optString("state") in setOf("COMPLETE", "PAUSED", "ERROR", "CORRUPT", "QUEUED", "WAITING", "DOWNLOADING") &&
-        !row.optBoolean("hls") && !row.optBoolean("adaptiveDash") && !row.has("playerCapture")
+        !row.optBoolean(DOWNLOAD_WEBDAV_SOURCE) && !row.optBoolean("hls") && !row.optBoolean("adaptiveDash") && !row.has("playerCapture")
 
 internal fun downloadSourceMayBeCopied(row: JSONObject, source: JSONObject, profileBound: Boolean, url: String): Boolean {
-    if (!downloadCopyEligibleState(row) || profileBound || source.has("metalinkSources") ||
+    if (!downloadCopyEligibleState(row) || profileBound || source.has("metalinkSources") || source.has(DOWNLOAD_WEBDAV_SCOPE) ||
         source.optJSONObject("headers")?.length() != 0 || url.length > 16384) return false
     val parsed = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return false
     // A query string or URI credentials can carry a reusable access token. Do not

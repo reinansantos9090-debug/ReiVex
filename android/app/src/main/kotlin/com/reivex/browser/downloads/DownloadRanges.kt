@@ -63,6 +63,7 @@ internal object DownloadRanges {
         progressiveSession: ProgressiveDownloadSession? = null,
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
+        followRedirects: Boolean = true,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
@@ -80,6 +81,7 @@ internal object DownloadRanges {
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            followRedirects = followRedirects,
             pacerForHosts = pacerForHosts,
             hostConnections = hostConnections,
             beginInspection = inspectionGeneration?.let { generation ->
@@ -270,6 +272,7 @@ internal object DownloadRanges {
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
+        private val followRedirects: Boolean = true,
         private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         private val hostConnections: DownloadHostConnections? = null,
@@ -278,7 +281,7 @@ internal object DownloadRanges {
             private set
         private val expectedKey = expectedResource?.let { ResolvedDownloadResource.key(url, it) }
         private val reusableAsset = java.util.concurrent.atomic.AtomicReference(expectedResource?.takeIf {
-            RangeFallbackCheckpoint.strong(validator) && ResolvedDownloadResource.publicGitHubAsset(url, it) != null
+            followRedirects && RangeFallbackCheckpoint.strong(validator) && ResolvedDownloadResource.publicGitHubAsset(url, it) != null
         })
 
         fun isDownloadingNow(): Boolean = isDownloadingStrict()
@@ -296,7 +299,8 @@ internal object DownloadRanges {
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-                    hostConnections = hostConnections, credentialOrigin = url, stillActive = isDownloading,
+                    hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,
+                    stillActive = isDownloading,
                 )
             } catch (_: DownloadHostWaitStopped) { throw Paused() }
             val cachedAsset = reusableAsset.get()
@@ -328,7 +332,7 @@ internal object DownloadRanges {
                 if (connection.getHeaderField("Content-Encoding")?.let { it != "identity" } == true)
                     throw IOException("Representação comprimida")
 
-                if (expectedKey != null && RangeFallbackCheckpoint.strong(validator) &&
+                if (followRedirects && expectedKey != null && RangeFallbackCheckpoint.strong(validator) &&
                     ResolvedDownloadResource.publicGitHubAsset(url, connection.url.toString()) == expectedKey) {
                     reusableAsset.compareAndSet(null, connection.url.toString())
                 }

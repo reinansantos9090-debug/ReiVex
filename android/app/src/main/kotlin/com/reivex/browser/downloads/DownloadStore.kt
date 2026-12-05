@@ -228,12 +228,21 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         sessionWorkspaceId: String? = null,
         metalinkSources: List<String> = emptyList(),
         pausedCopy: DownloadCopySettings? = null,
+        webDavScope: String? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
         val browserProfileBound = sessionWorkspaceId != null
         validateDownloadWorkspace(context, workspaceId, browserProfileBound)
-        DownloadHttp.validateUrl(url)
+        val validatedUrl = DownloadHttp.validateUrl(url)
+        if (webDavScope != null) {
+            require(webDavScope.matches(Regex("[a-f0-9-]{36}")) &&
+                validatedUrl.scheme == "https" && validatedUrl.rawQuery == null && validatedUrl.rawFragment == null &&
+                sessionWorkspaceId == null && metalinkSources.isEmpty() && playerCapture == null &&
+                !hlsHint && pausedCopy == null && headers.all { (key, value) ->
+                    key == "Authorization" && value.startsWith("Basic ")
+                }) { "O arquivo não foi validado para a sessão WebDAV." }
+        }
         require(url.length<=16384) { "O link é longo demais" }
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
@@ -268,7 +277,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
-        val signature = downloadSourceSignature(url, workspaceId, browserProfileBound)
+        webDavScope?.let { payload.put(DOWNLOAD_WEBDAV_SCOPE, it) }
+        val signature = if (webDavScope == null) downloadSourceSignature(url, workspaceId, browserProfileBound)
+            else digest(("webdav" + '\u0000' + webDavScope + '\u0000' + url).toByteArray())
         val data = JSONObject().put("id", id).put("name", effectiveName).put("state", if (initialPaused) "PAUSED" else "QUEUED").put("bytes", 0)
             .put("total", -1).put("generation", 0).put("destination", destination).put("expectedHash", hash)
             .put("hashType", hashType).put("secret", secretCodec.encrypt(payload.toString())).put("signature", signature)
@@ -279,6 +290,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("sourceHost",DownloadHttp.validateUrl(url).host.orEmpty().take(255))
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(effectiveName)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+        if (webDavScope != null) data.put(DOWNLOAD_WEBDAV_SOURCE, true)
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
         val advancedPreferences = DownloadAdvancedPreferences(context)
@@ -605,6 +617,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         require(normalized.isBlank() || normalized.matches(Regex("[0-9a-f]{$length}"))) { "Hash inválido" }
         require(url.length<=16384 && headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Link ou cabeçalho inválido" }
         val previousPayload = secret(item)
+        require(!previousPayload.has(DOWNLOAD_WEBDAV_SCOPE)) {
+            "Para trocar a origem ou as credenciais deste download, revise o arquivo novamente no WebDAV."
+        }
         val previousUrl = previousPayload.optString("url").takeIf { it.isNotBlank() }
         val previousBinding = downloadSessionBinding(previousPayload)
         val previousWorkspaceId = previousBinding.workspaceId
