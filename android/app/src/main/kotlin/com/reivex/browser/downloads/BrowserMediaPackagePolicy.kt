@@ -62,18 +62,23 @@ internal object BrowserMediaPackagePolicy {
         ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), FILE("Arquivos"), SUBTITLE("Legendas");
         fun accepts(format: String) = when (this) {
             ALL -> true
-            VIDEO -> format in setOf("video", "hls", "dash")
+            VIDEO -> format == "video" || format == "hls" || format == "dash"
             AUDIO -> format == "audio"
             FILE -> format == "file"
             SUBTITLE -> format == "subtitle"
         }
     }
 
-    fun visible(candidates: List<Candidate>, filter: Filter, nameQuery: String): List<Candidate> {
+    fun visible(
+        candidates: List<Candidate>,
+        filter: Filter,
+        nameQuery: String,
+        displayName: (Candidate) -> String? = { DownloadResourceIdentity.bestName(null, it.url, null) },
+    ): List<Candidate> {
         val query = nameQuery.trim()
         return candidates.filter { item ->
             filter.accepts(item.format) && (query.isEmpty() ||
-                DownloadResourceIdentity.bestName(null, item.url, null)?.contains(query, ignoreCase = true) == true)
+                displayName(item)?.contains(query, ignoreCase = true) == true)
         }
     }
 

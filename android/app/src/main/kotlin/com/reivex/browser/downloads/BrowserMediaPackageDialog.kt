@@ -31,8 +31,13 @@ internal fun BrowserMediaPackageDialog(
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
+    // Cache names lazily for visible rows and searches. Typing must not parse
+    // all candidate URLs on every keystroke or issue a network request.
+    val names = remember(reviewId) { mutableMapOf<String, String?>() }
+    fun displayName(candidate: BrowserMediaPackagePolicy.Candidate): String? =
+        names.getOrPut(candidate.url) { DownloadResourceIdentity.bestName(null, candidate.url, null) }
     val visible = remember(review, filter, nameQuery) {
-        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery)
+        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, ::displayName)
     }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
@@ -103,7 +108,7 @@ internal fun BrowserMediaPackageDialog(
                             Checkbox(checked, onCheckedChange = null)
                             Column(Modifier.padding(start = 10.dp)) {
                                 Text(
-                                    DownloadResourceIdentity.bestName(null, candidate.url, null) ?: "Arquivo detectado",
+                                    displayName(candidate) ?: "Arquivo detectado",
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
