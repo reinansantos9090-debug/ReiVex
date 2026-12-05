@@ -144,7 +144,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 ## 8. Dispositivos
 
-- **C01** descoberta automática local
+- **C01** ✓ descobrir sessões ReiVex por mDNS na rede selecionada se o usuário ativar; anúncio opcional, sem segredos nem pareamento automático
 - **C02** favoritos e confiança
 - **C03** nome/ícone de dispositivo
 - **C04** envio para múltiplos dispositivos

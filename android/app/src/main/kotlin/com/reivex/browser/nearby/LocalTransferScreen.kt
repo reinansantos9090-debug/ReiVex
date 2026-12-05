@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +89,9 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     var preparingTlsIdentity by remember { mutableStateOf(false) }
     var wifiChoices by remember { mutableStateOf<List<NearbyWifiChoice>>(emptyList()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
+    var nearbyDiscoveryEnabled by remember { mutableStateOf(false) }
+    var discoveryGeneration by remember { mutableStateOf(0) }
+    var discoveredEndpoints by remember { mutableStateOf(emptyList<NearbyDiscoveredEndpoint>()) }
     var offers by remember { mutableStateOf(catalog.all()) }
     var sessions by remember { mutableStateOf(emptyList<NearbyDeviceSession>()) }
     var history by remember { mutableStateOf(store.history()) }
@@ -107,6 +111,10 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     var visibleHistory by remember { mutableStateOf(30) }
     val screenStarted = remember(lifecycleOwner) { AtomicBoolean(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
 
+    var screenResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
     val host = hostState.value
     val selectedNetwork = wifiChoices.firstOrNull { it.key == selectedKey }
     val pairingUrl = remember(host, pairingRefresh) { host?.pairingUrl.orEmpty() }
@@ -119,6 +127,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     }
 
     fun stopHost() {
+        nearbyDiscoveryEnabled = false
+        discoveredEndpoints = emptyList()
         hostState.value?.close()
         hostState.value = null
         sessions = emptyList()
@@ -134,6 +144,38 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
         if (selectedKey !in wifiChoices.map { it.key }) selectedKey = null
     }
 
+    DisposableEffect(host, nearbyDiscoveryEnabled, selectedNetwork?.key, screenResumed) {
+        val generation = discoveryGeneration + 1
+        discoveryGeneration = generation
+        val discovery = if (nearbyDiscoveryEnabled && screenResumed && selectedNetwork != null) runCatching {
+            NearbyNsdSession.start(
+                context = context,
+                network = selectedNetwork.network,
+                localAddress = selectedNetwork.address,
+                prefixLength = selectedNetwork.prefixLength,
+                localPort = host?.http?.port,
+                onEndpointsChanged = { endpoints ->
+                    mainHandler.post {
+                        if (discoveryGeneration == generation && screenResumed && nearbyDiscoveryEnabled &&
+                            hostState.value === host) discoveredEndpoints = endpoints
+                    }
+                },
+                onError = { reason ->
+                    mainHandler.post {
+                        if (discoveryGeneration == generation && screenResumed && nearbyDiscoveryEnabled &&
+                            hostState.value === host) message = reason
+                    }
+                },
+            )
+        }.onFailure {
+            message = "Não foi possível iniciar a descoberta local nesta rede."
+        }.getOrNull() else null
+        onDispose {
+            if (discoveryGeneration == generation) discoveryGeneration = generation + 1
+            discovery?.close()
+            discoveredEndpoints = emptyList()
+        }
+    }
     LaunchedEffect(selectedNetwork?.key, host != null) {
         if (host != null) {
             preparedTlsIdentity = null
@@ -222,6 +264,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) screenResumed = true
+            if (event == Lifecycle.Event.ON_PAUSE) screenResumed = false
             if (event == Lifecycle.Event.ON_START) {
                 screenStarted.set(true)
                 refreshNetworks()
@@ -492,6 +536,34 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                             }
                             TextButton(onClick = { catalog.remove(offer.id); preparedFolders.remove(offer.id)?.dispose(); offers = catalog.all() }) { Text("Remover") }
                         }
+                    }
+                }
+            }
+
+            SectionBlock(title = "Descoberta na rede Wi-Fi") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Encontrar dispositivos ReiVex", Modifier.weight(1f))
+                    Switch(checked = nearbyDiscoveryEnabled, enabled = selectedNetwork != null,
+                        onCheckedChange = { nearbyDiscoveryEnabled = it })
+                }
+                Text(
+                    if (host == null) "Procura sessões anunciadas sem abrir uma sessão neste aparelho."
+                    else "Procura sessões e anuncia este aparelho sem expor código, token ou impressão digital.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (nearbyDiscoveryEnabled && discoveredEndpoints.isEmpty()) {
+                    Text("Nenhuma sessão anunciada foi encontrada nesta rede.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (nearbyDiscoveryEnabled && discoveredEndpoints.isNotEmpty()) {
+                    Text("Descoberta não confirma identidade. Confira a impressão TLS e o código no outro aparelho.",
+                        style = MaterialTheme.typography.bodySmall)
+                    discoveredEndpoints.forEach { endpoint ->
+                        Text(endpoint.serviceName, style = MaterialTheme.typography.titleSmall)
+                        SelectionContainerText(endpoint.httpsAddress, monospace = true, size = 12)
+                        TextButton(onClick = {
+                            copyToClipboard(context, "Endereço local descoberto", endpoint.httpsAddress)
+                            onConnectToPeer()
+                        }) { Text("Copiar endereço e abrir pareamento") }
                     }
                 }
             }
