@@ -71,6 +71,7 @@ internal fun RemoteZipPreviewScreen(isActive: Boolean, onBack: () -> Unit) {
             status = "O arquivo não foi salvo."
             return@rememberLauncherForActivityResult
         }
+        status = "Salvando o arquivo verificado…"
         val operation = scope.launch(start = CoroutineStart.LAZY) {
             var writing = false
             var saved = false
@@ -96,6 +97,7 @@ internal fun RemoteZipPreviewScreen(isActive: Boolean, onBack: () -> Unit) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                status = null
                 error = "Não foi possível salvar o arquivo."
             } finally {
                 val partialLeft = withContext(NonCancellable + Dispatchers.IO) {
