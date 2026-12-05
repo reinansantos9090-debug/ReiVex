@@ -527,14 +527,17 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
-    internal fun claimPending(id: String, now: Long, planned: DownloadQueueAdmission? = null): DownloadItem? = queueGroups.withState { groups ->
+    internal fun claimPending(
+        id: String, now: Long, planned: DownloadQueueAdmission? = null, liveClock: (() -> Long)? = null,
+    ): DownloadItem? = queueGroups.withState { groups ->
         var claimed = false
         val item = mutate(id) {
             val groupId = it.downloadQueueGroupId()
             val group = groups.firstOrNull { group -> group.id == groupId }
             val planStillValid = planned == null || (planned.id == id && planned.groupId == groupId &&
                 ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
-            if (planStillValid && group.allowsQueueStart(now) && downloadQueueEligible(it, now)) {
+            val admittedAt = liveClock?.invoke() ?: now
+            if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }

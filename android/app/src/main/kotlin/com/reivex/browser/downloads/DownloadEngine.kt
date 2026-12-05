@@ -158,7 +158,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
-            var item=store.claimPending(id, System.currentTimeMillis(), planned) ?: return
+            var item=store.claimPending(id, System.currentTimeMillis(), planned, liveClock = System::currentTimeMillis) ?: return
             val prefs=ReiVexPreferences(context)
             val elapsed = { android.os.SystemClock.elapsedRealtime() }
             val pacerFactory=DownloadDomainRatePacerFactory(

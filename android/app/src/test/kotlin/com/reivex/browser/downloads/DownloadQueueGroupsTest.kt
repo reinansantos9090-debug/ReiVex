@@ -132,6 +132,7 @@ class DownloadQueueGroupsTest {
         assertEquals(window, refreshed.downloadQueues().single { it.id == group.id }.window)
         assertNull(refreshed.claimPending(first, before))
         assertEquals("DOWNLOADING", refreshed.claimPending(first, inside)?.state)
+        assertNull(refreshed.claimPending(second, inside, liveClock = { after }))
         assertNull(refreshed.claimPending(second, after))
         assertEquals("DOWNLOADING", refreshed.get(first)?.state)
         refreshed.setDownloadQueueWindow(group.id, null)
