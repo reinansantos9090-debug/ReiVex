@@ -14,6 +14,10 @@ internal data class ArchivePreviewRow(
     val size: Long,
     val directory: Boolean,
     val encrypted: Boolean,
+    val compressedSize: Long = -1L,
+    val crc: Long = -1L,
+    val method: Int = -1,
+    val unixLink: Boolean = false,
 )
 internal class ArchivePreviewLimit : IOException()
 
@@ -95,7 +99,10 @@ internal object ArchiveIndex {
                         val shownName = entry.name.take(MAX_NAME).map {
                             if (it.isISOControl() || it.category == CharCategory.FORMAT) '�' else it
                         }.joinToString("") + if (entry.name.length > MAX_NAME) "…" else ""
-                        add(ArchivePreviewRow(shownName, entry.name, entry.size, entry.isDirectory, entry.generalPurposeBit.usesEncryption()))
+                        add(ArchivePreviewRow(
+                            shownName, entry.name, entry.size, entry.isDirectory, entry.generalPurposeBit.usesEncryption(),
+                            entry.compressedSize, entry.crc, entry.method, entry.isUnixSymlink,
+                        ))
                     }
                     if (size != count) invalid()
                 }

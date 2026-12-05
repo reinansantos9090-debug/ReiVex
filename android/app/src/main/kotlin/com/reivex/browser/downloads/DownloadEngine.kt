@@ -1095,6 +1095,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // Commit the already-published URI before removing a remux source.
             store.complete(id,destination,finalBytes)
             committed=true
+            DownloadAutomaticZip.schedule(context, store, advanced, id, finalItem.name)
             // Only opaque .bin sources benefit from this optional *local*
             // platform metadata check. It never sends another HTTP request or
             // blocks the initial name/size dialog.

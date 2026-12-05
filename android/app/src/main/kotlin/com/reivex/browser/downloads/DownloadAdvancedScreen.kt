@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +85,26 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
             hostCount = withContext(Dispatchers.IO) { BrowserCustomHosts.replace(context, uri) }
         }
     }
+    var zipRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key?.startsWith("auto_zip_") == true) zipRevision++
+        }
+        prefs.store.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val automaticZipTree = remember(zipRevision) { prefs.automaticZipTree }
+    val zipTreeName by produceState<String?>(null, automaticZipTree) {
+        value = withContext(Dispatchers.IO) { downloadTreeName(context, automaticZipTree) }
+    }
+    val chooseAutomaticZipTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) task("O Android não autorizou a gravação nessa pasta. Escolha outra pasta.") {
+            withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
+            prefs.setAutomaticZipTree(uri)
+        }
+    }
+    val automaticZipEnabled = remember(zipRevision) { prefs.automaticZipEnabled }
+    val automaticZipResult = remember(zipRevision) { prefs.automaticZipLastResult }
     val names by produceState(emptyList<Pair<ComponentName, String>>(), menu) {
         if (menu == "opener") value = withContext(Dispatchers.IO) {
             val pm = context.packageManager
@@ -106,6 +127,34 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                         .getOrDefault("Aplicativo selecionado")
                 } ?: "Perguntar ao abrir") { menu = "opener" }
                 AdvancedRow("Gerenciar hosts e filtros", "$hostCount domínios importados") { menu = "hosts" }
+                ListItem(
+                    headlineContent = { Text("Descompactar ZIP automaticamente") },
+                    supportingContent = { Text("Extrai novos ZIPs concluídos em segundo plano. Mantém o original e pode usar mais espaço e bateria.") },
+                    trailingContent = { SettingsSwitch(automaticZipEnabled, onCheckedChange = null, enabled = !busy) },
+                    modifier = Modifier.toggleable(automaticZipEnabled, enabled = !busy, role = Role.Switch) { enabled ->
+                        if (enabled) {
+                            task("Escolha uma pasta com permissão de gravação antes de ativar.") {
+                                val writable = withContext(Dispatchers.IO) {
+                                    val tree = selectedDownloadTree(context, prefs.automaticZipTree)
+                                    tree?.let { androidx.documentfile.provider.DocumentFile.fromTreeUri(context, it) }
+                                        ?.let { it.isDirectory && it.canWrite() } == true
+                                }
+                                check(writable)
+                                prefs.setAutomaticZipEnabled(true)
+                            }
+                        } else {
+                            prefs.setAutomaticZipEnabled(false)
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                )
+                AdvancedRow("Pasta de extração de ZIP", zipTreeName ?: "Escolher ou autorizar uma pasta separada") {
+                    if (!busy) chooseAutomaticZipTree.launch(null)
+                }
+                if (automaticZipResult != null) {
+                    Text(automaticZipResult, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             advancedGroups.forEach { (group, controls) ->
                 item(key = group) { AdvancedHeading(group) }

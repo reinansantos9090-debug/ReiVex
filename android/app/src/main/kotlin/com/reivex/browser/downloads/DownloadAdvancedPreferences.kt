@@ -6,8 +6,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import java.util.UUID
 
 internal enum class AdvancedDownloadFlag(val key: String, val default: Boolean = false) {
     SCREEN("screen"), CPU("cpu"), WIFI("wifi"), CONVERT_TS("convert_ts", true),
@@ -44,6 +46,29 @@ internal class DownloadAdvancedPreferences(context: Context) {
     var streamOutputFormat: StreamOutputFormat
         get() = preferredStreamOutputFormat(store.getString(DOWNLOAD_STREAM_OUTPUT_FORMAT, null))
         set(value) { store.edit().putString(DOWNLOAD_STREAM_OUTPUT_FORMAT, value.name).apply() }
+
+    val automaticZipTree: String get() = store.getString(AUTO_ZIP_TREE, "").orEmpty()
+    val automaticZipEnabled: Boolean get() = store.getBoolean(AUTO_ZIP_ENABLED, false)
+    val automaticZipLastResult: String? get() = store.getString(AUTO_ZIP_LAST_RESULT, null)
+
+    fun setAutomaticZipTree(uri: Uri) {
+        val edit = store.edit().putString(AUTO_ZIP_TREE, uri.toString()).remove(AUTO_ZIP_LAST_RESULT)
+        if (automaticZipEnabled) edit.putString(AUTO_ZIP_APPROVAL, UUID.randomUUID().toString())
+        edit.apply()
+    }
+
+    fun setAutomaticZipEnabled(enabled: Boolean) {
+        val edit = store.edit().putBoolean(AUTO_ZIP_ENABLED, enabled)
+        if (enabled) edit.putString(AUTO_ZIP_APPROVAL, UUID.randomUUID().toString())
+        else edit.remove(AUTO_ZIP_APPROVAL)
+        edit.apply()
+    }
+
+    fun automaticZipApproval(): String? = store.getString(AUTO_ZIP_APPROVAL, null)
+
+    fun recordAutomaticZipResult(result: String) {
+        store.edit().putString(AUTO_ZIP_LAST_RESULT, result).apply()
+    }
 
     var defaultOpener: ComponentName?
         get() = store.getString("file_opener", null)?.let(ComponentName::unflattenFromString)
@@ -101,3 +126,8 @@ internal const val DOWNLOAD_STREAM_OUTPUT_FORMAT = "stream_output_format"
 
 internal fun preferredStreamOutputFormat(value:String?):StreamOutputFormat =
     StreamOutputFormat.entries.firstOrNull { it.name == value } ?: StreamOutputFormat.MP4
+
+private const val AUTO_ZIP_ENABLED = "auto_zip_enabled"
+private const val AUTO_ZIP_TREE = "auto_zip_tree"
+private const val AUTO_ZIP_APPROVAL = "auto_zip_approval"
+private const val AUTO_ZIP_LAST_RESULT = "auto_zip_last_result"
