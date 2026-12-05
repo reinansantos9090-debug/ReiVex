@@ -66,7 +66,7 @@ class DownloadBatchPolicyTest {
         val text = """
             nome,Endereço
             "um, dois","https://sample.example/file?signature=a,b#one"
-            "um ""apelido""",https://sample.example/file?signature=a,bad
+            "um ""apelido"" extra",https://sample.example/file?signature=a,bad
             outro,"https://sample.example/file?signature=a,b#two"
             sem endereço,
         """.trimIndent()
