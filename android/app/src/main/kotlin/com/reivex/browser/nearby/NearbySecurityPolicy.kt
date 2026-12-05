@@ -92,7 +92,7 @@ internal object NearbySecurityPolicy {
     }
 
     fun sanitizeDeviceName(input: String?): String {
-        val clean = input.orEmpty().filterNot(Char::isISOControl).trim().take(MAX_DEVICE_NAME_CHARS)
+        val clean = NearbyDeviceIdentityPolicy.sanitizeName(input)
         return clean.ifBlank { "Dispositivo" }
     }
 

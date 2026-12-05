@@ -21,6 +21,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.filehub.ExplicitNearbyClipboard
 import com.reivex.browser.nearby.NearbySecurityPolicy
+import com.reivex.browser.nearby.NearbyDeviceIdentityPolicy
+import com.reivex.browser.nearby.NearbyDeviceIdentityStore
 import com.reivex.browser.nearby.NearbyTransferStore
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
@@ -33,6 +35,7 @@ import javax.net.ssl.SSLException
 @Composable
 internal fun NearbyPeerScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
+    val localIdentity = remember(app) { NearbyDeviceIdentityStore(app).read() }
     val scope = rememberCoroutineScope()
     var link by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -246,18 +249,37 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
     }
 
     awaitingApproval?.let { address ->
+        var shareCustomName by remember(address) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { awaitingApproval = null },
             title = { Text("A impressão confere?") },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Compare com a impressão mostrada no aparelho que iniciou a sessão.")
                     SelectionContainer { Text(address.fingerprint.chunked(4).joinToString(" ").uppercase()) }
+                    if (localIdentity.name.isNotBlank()) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = shareCustomName, onCheckedChange = { shareCustomName = it })
+                            Text("Enviar “${localIdentity.name}” a este aparelho ao parear")
+                        }
+                    }
+                    Text(
+                        if (shareCustomName) "O nome será enviado somente depois desta confirmação, pela conexão TLS que confere com a impressão acima. O ícone permanece local."
+                        else "Sem marcar a opção, será enviado apenas o identificador genérico ReiVex Android. O ícone permanece local.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     awaitingApproval = null
                     val identity = code.trim().ifBlank { address.code.orEmpty() }
+                    val currentLocalIdentity = NearbyDeviceIdentityStore(app).read()
+                    if (shareCustomName && currentLocalIdentity.name != localIdentity.name) {
+                        feedback = "O nome deste aparelho mudou. Revise a identificação e pareie novamente."
+                        return@Button
+                    }
+                    val outgoingDeviceLabel = NearbyDeviceIdentityPolicy.pairingLabel(currentLocalIdentity, shareCustomName)
                     val instance = runCatching { NearbyPeer(address) }.getOrNull()
                     if (instance == null) {
                         feedback = "Não foi possível iniciar o transporte criptografado."
@@ -267,7 +289,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                     runJob {
                         try {
                             offers = withContext(Dispatchers.IO) {
-                                instance.pair(identity, "ReiVex Android")
+                                instance.pair(identity, outgoingDeviceLabel)
                                 instance.list()
                             }
                             paired = true
@@ -281,7 +303,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                             throw error
                         }
                     }
-                }) { Text("A impressão é a mesma") }
+                }) { Text(if (shareCustomName) "Confirmar e enviar nome" else "A impressão é a mesma") }
             },
             dismissButton = { TextButton(onClick = { awaitingApproval = null }) { Text("Cancelar") } },
         )

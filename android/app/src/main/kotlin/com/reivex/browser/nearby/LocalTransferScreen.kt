@@ -21,12 +21,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +89,11 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val catalog = remember { NearbyShareCatalog() }
     val store = remember(context) { NearbyTransferStore(context) }
+    val identityStore = remember(context) { NearbyDeviceIdentityStore(context) }
+    var localIdentity by remember(context) { mutableStateOf(identityStore.read()) }
+    var identityEditorOpen by remember { mutableStateOf(false) }
+    var editingIdentityName by remember { mutableStateOf("") }
+    var editingIdentityIcon by remember { mutableStateOf(NearbyDeviceIdentityPolicy.DEFAULT_ICON_ID) }
     val hostState = remember { mutableStateOf<NearbyNetworkHost?>(null) }
     var preparedTlsIdentity by remember { mutableStateOf<NearbyTlsIdentity?>(null) }
     var preparingTlsIdentity by remember { mutableStateOf(false) }
@@ -330,6 +340,52 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
         )
     }
 
+    if (identityEditorOpen) {
+        AlertDialog(
+            onDismissRequest = { identityEditorOpen = false },
+            title = { Text("Identificação local") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Nome opcional. Se ficar vazio, aparece “${NearbyDeviceIdentityPolicy.DEFAULT_DISPLAY_NAME}”.")
+                    OutlinedTextField(
+                        value = editingIdentityName,
+                        onValueChange = { editingIdentityName = it.take(128) },
+                        label = { Text("Nome deste aparelho") },
+                        supportingText = { Text("Até ${NearbyDeviceIdentityPolicy.MAX_NAME_CODE_POINTS} caracteres; controles invisíveis são removidos.") },
+                        singleLine = true,
+                    )
+                    Text("Ícone local", style = MaterialTheme.typography.titleSmall)
+                    NearbyDeviceIdentityPolicy.availableIcons.forEach { option ->
+                        Row(
+                            Modifier.fillMaxWidth().selectable(
+                                selected = editingIdentityIcon == option.id,
+                                onClick = { editingIdentityIcon = option.id },
+                            ).padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = editingIdentityIcon == option.id,
+                                onClick = { editingIdentityIcon = option.id },
+                            )
+                            Icon(nearbyIdentityIcon(option.id), contentDescription = null)
+                            Text(option.label, Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    localIdentity = identityStore.write(editingIdentityName, editingIdentityIcon)
+                    identityEditorOpen = false
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { identityEditorOpen = false }) { Text("Cancelar") } },
+        )
+    }
+
     if (showStartWarning) {
         AlertDialog(
             onDismissRequest = { showStartWarning = false },
@@ -431,6 +487,22 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            SectionBlock(title = "Identificação deste aparelho") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(nearbyIdentityIcon(localIdentity.iconId), contentDescription = null)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(localIdentity.displayName, style = MaterialTheme.typography.titleMedium)
+                        Text("O nome só é enviado se você autorizar no pareamento. O ícone nunca é compartilhado.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = {
+                        editingIdentityName = localIdentity.name
+                        editingIdentityIcon = localIdentity.iconId
+                        identityEditorOpen = true
+                    }) { Text("Personalizar") }
+                }
+            }
 
             OutlinedButton(onClick = onConnectToPeer, modifier = Modifier.fillMaxWidth()) {
                 Text("Conectar a outro ReiVex")
@@ -688,6 +760,13 @@ private fun SelectionContainerText(value: String, monospace: Boolean, size: Int 
     androidx.compose.foundation.text.selection.SelectionContainer {
         Text(value, fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default, fontSize = size.sp)
     }
+}
+
+private fun nearbyIdentityIcon(iconId: String): ImageVector = when (NearbyDeviceIdentityPolicy.normalizeIcon(iconId)) {
+    "phone" -> Icons.Filled.Smartphone
+    "computer" -> Icons.Filled.Computer
+    "tablet" -> Icons.Filled.TabletAndroid
+    else -> Icons.Filled.Devices
 }
 
 private fun copyToClipboard(context: Context, label: String, value: String?) {

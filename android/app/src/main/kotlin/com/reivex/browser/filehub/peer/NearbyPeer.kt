@@ -104,7 +104,7 @@ internal class NearbyPeer(private val address: NearbyPeerAddress) {
 
     fun pair(code: String, label: String) {
         if (!Regex("[A-Za-z0-9_-]{6,128}").matches(code)) throw IOException("Invalid pairing code")
-        val body = JSONObject().put("code", code).put("deviceName", label.take(48)).toString()
+        val body = JSONObject().put("code", code).put("deviceName", NearbySecurityPolicy.sanitizeDeviceName(label)).toString()
         val result = json("/api/pair", body.toRequestBody(JSON), auth = false)
         session = result.optString("token").takeIf { Regex("[A-Za-z0-9_-]{32,128}").matches(it) }
             ?: throw IOException("Missing session")

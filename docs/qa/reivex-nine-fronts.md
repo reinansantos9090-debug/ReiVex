@@ -146,7 +146,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 - **C01** ✓ descobrir sessões ReiVex por mDNS na rede selecionada se o usuário ativar; anúncio opcional, sem segredos nem pareamento automático
 - **C02** favoritos e confiança
-- **C03** nome/ícone de dispositivo
+- **C03** ✓ nome e ícone locais com padrões neutros. O nome só é enviado com escolha no pareamento e o ícone nunca sai do aparelho. Teste físico pendente.
 - **C04** envio para múltiplos dispositivos
 - **C05** retomada após falha
 - **C06** fila do celular pelo computador com escopo e autorização
