@@ -26,6 +26,9 @@ android {
     // default direct-load packaging (smaller installed storage footprint).
     // Android extracts these libraries at install time; codecs are unchanged.
     packaging {
+        // Desktop OSGi metadata from JSch and jspecify is not used by Android.
+        // Their license assets and versioned classes are preserved.
+        resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         jniLibs {
             useLegacyPackaging = providers.gradleProperty("reivexCompactNativeApk")
                 .orNull == "true"
