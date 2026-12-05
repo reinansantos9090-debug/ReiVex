@@ -129,6 +129,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var customSearchEnabled by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
     private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
+    private var addressBarPlacement by mutableStateOf(BrowserAddressBarPlacement.TOP)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
     private var profileSettingsRequested by mutableStateOf(false)
@@ -301,6 +302,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         customSearchEnabled = customSearchTemplate != null &&
             profileSessionPreferences.getBoolean("custom_search_enabled", false)
         loadPagePreferences()
+        addressBarPlacement = BrowserAddressBarPlacement.fromPreference(
+            runCatching { profileSessionPreferences.getString(BrowserAddressBarPlacement.PREF, null) }.getOrNull(),
+        )
         browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
         siteDisplayPreferences = BrowserSitePreferences.canonicalize(
@@ -604,6 +608,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
         var showAppearance by remember {mutableStateOf(false)}
+        var showAddressBarPlacement by remember(activeProfileId) { mutableStateOf(false) }
         var showPageFind by remember { mutableStateOf(false) }
         var findQuery by remember { mutableStateOf("") }
         var findActive by remember { mutableIntStateOf(0) }
@@ -1390,6 +1395,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             when {
                 fullscreen.active -> fullscreen.hide()
                 showPageFind -> closePageFind()
+                showAddressBarPlacement -> showAddressBarPlacement = false
                 showAppearance -> showAppearance=false
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
@@ -1845,8 +1851,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        if (showAddressBarPlacement && !privateOpen && profileAvailable) {
+            BrowserAddressBarPlacementDialog(
+                placement = addressBarPlacement,
+                onSelect = { placement ->
+                    if (!privateOpen && profileAvailable) {
+                        addressBarPlacement = placement
+                        profileSessionPreferences.edit()
+                            .putString(BrowserAddressBarPlacement.PREF, placement.preferenceValue).apply()
+                    }
+                    showAddressBarPlacement = false
+                },
+                onClose = { showAddressBarPlacement = false },
+            )
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+            // Move the existing chrome, not the WebView or a second address field.
+            val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
+            val addressChrome: @Composable () -> Unit = {
                 BrowserAddressBar(
                     address = address,
                     onAddressChange = { address = it },
@@ -1963,6 +1985,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             HorizontalDivider()
                             BrowserMenuLabel("Preferências")
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Posição da barra de endereço") },
+                                onClick = { menu = false; showAddressBarPlacement = true },
+                            )
                             DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
@@ -2176,6 +2202,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+                if (addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator()
@@ -2210,6 +2239,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
+                if (addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
                 if (!keyboardVisible) BrowserNavigationBar(
                     canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
                     canForward = forwardAvailable && !tab.home,

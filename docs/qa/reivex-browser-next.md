@@ -75,3 +75,14 @@ Ao selecionar um item salvo, o app abre a cópia local pelo identificador,
 sem reabrir o site. A busca não lê guias privadas nem arquivos de outros
 perfis. Testar no Galaxy A15 o toque em cada origem e voltar da cópia
 offline para a lista.
+
+### Posição da barra de endereço
+
+No menu do navegador normal, **Preferências → Posição da barra de
+endereço** permite escolher parte superior ou inferior. A escolha é
+salva por perfil; ausência de configuração mantém a barra no topo.
+O WebView permanece no mesmo ponto da composição. Os campos do navegador
+e o indicador de carregamento mudam de posição juntos; a barra de
+navegação continua na parte inferior. Conferir no Galaxy A15 o teclado,
+o campo de busca na página, o menu, a rotação e a manutenção da página
+e do foco ao alternar posições. A sessão privada não usa essa opção.
