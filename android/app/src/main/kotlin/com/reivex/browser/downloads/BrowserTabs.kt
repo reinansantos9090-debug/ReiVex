@@ -57,6 +57,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onPlacement: ((BrowserTab, BrowserTabPlacement) -> Unit)? = null,
     onSaveGroup: ((BrowserTabGroup) -> Unit)? = null,
     onDeleteGroup: ((BrowserTabGroup) -> Unit)? = null,
+    onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     var query by remember { mutableStateOf("") }
@@ -72,6 +73,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     val hasPins = organized && tabs.any { it.placement.pinned }
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
+    var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
+    val flatOrder = query.isBlank() && filter == null && tabs.none { it.placement.groupId != null }
+    fun requestBatch(plan: BrowserTabBatchPlan) {
+        if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
+    }
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     if (confirmCloseAll) AlertDialog(
         onDismissRequest = { confirmCloseAll = false },
@@ -80,6 +86,21 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         confirmButton = { TextButton(onClick = { confirmCloseAll = false; onCloseAll() }, colors = actionColors) { Text("Fechar") } },
         dismissButton = { TextButton(onClick = { confirmCloseAll = false }, colors = actionColors) { Text("Cancelar") } },
     )
+    pendingBatch?.takeUnless { privateMode }?.let { plan ->
+        val count = plan.closeTabIds.size
+        AlertDialog(
+            onDismissRequest = { pendingBatch = null },
+            title = { Text(if (count == 1) "Fechar a guia ativa?" else "Fechar $count guias?") },
+            text = { Text("Guias fixadas e a guia escolhida serão mantidas. Conteúdo não salvo pode ser perdido.") },
+            confirmButton = { TextButton(onClick = {
+                pendingBatch = null
+                val orderStillMatches = plan.operation != BrowserTabBatchOperation.CLOSE_TO_RIGHT ||
+                    flatOrder && plan.visualOrderIds == visibleTabs.map { it.id }
+                if (orderStillMatches) onCloseBatch?.invoke(plan)
+            }, colors = actionColors) { Text("Fechar") } },
+            dismissButton = { TextButton(onClick = { pendingBatch = null }, colors = actionColors) { Text("Cancelar") } },
+        )
+    }
     editGroup?.let { group ->
         BrowserTabGroupDialog(group, exists = organizationGroups.any { it.id == group.id },
             onDismiss = { editGroup = null },
@@ -228,6 +249,20 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                             if (organizationGroups.isNotEmpty()) DropdownMenuItem(
                                                 text = { Text("Mover para grupo") }, onClick = { actions = false; chooseGroup = true },
                                             )
+                                            if (actions && onCloseBatch != null && !privateMode) {
+                                                val items = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
+                                                BrowserTabBatchPolicy.closeOthers(items, tab.id, selected)?.let { plan ->
+                                                    DropdownMenuItem(text = { Text("Fechar outras guias") },
+                                                        onClick = { actions = false; requestBatch(plan) })
+                                                }
+                                                if (flatOrder) BrowserTabBatchPolicy.closeToRight(
+                                                    items, visibleTabs.map { it.id }, tab.id, selected,
+                                                    BrowserTabBatchDisplay.FLAT_UNFILTERED,
+                                                )?.let { plan ->
+                                                    DropdownMenuItem(text = { Text("Fechar guias à direita") },
+                                                        onClick = { actions = false; requestBatch(plan) })
+                                                }
+                                            }
                                             if (!tab.placement.pinned) DropdownMenuItem(text = { Text("Fechar guia") },
                                                 onClick = { actions = false; onClose(tab) })
                                         }

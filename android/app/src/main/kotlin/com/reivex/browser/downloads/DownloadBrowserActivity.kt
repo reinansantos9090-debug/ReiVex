@@ -454,6 +454,20 @@ class DownloadBrowserActivity: ComponentActivity() {
                 canReopenTab = recentlyClosed.hasEntries
             }
         }
+        fun closeBatch(plan: BrowserTabBatchPlan) {
+            if (privateOpen || !profileAvailable) return
+            val snapshot = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
+            val closingIds = BrowserTabBatchPolicy.resolve(plan, snapshot, activeTabId) ?: run {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "As guias mudaram. Abra o menu e tente novamente.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val closing = tabs.filter { it.id in closingIds && !it.placement.pinned }
+            closing.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+            closing.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+            tabs.removeAll(closing.toSet())
+            if (tabs.none { it.id == activeTabId }) activeTabId = plan.anchorId
+        }
         fun reopenLatest() {
             recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop, it.desktopOverride) }
             canReopenTab = recentlyClosed.hasEntries
@@ -503,6 +517,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (index >= 0) tabGroups[index] = group
                 else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
             },
+            onCloseBatch = ::closeBatch,
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
                 tabGroups.removeAll { it.id == group.id }

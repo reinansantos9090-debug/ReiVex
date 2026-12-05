@@ -96,3 +96,13 @@ cinco páginas elegíveis. A lista fica na memória do perfil atual; não
 quando a nova guia abre. O modo de visualização explícito desta guia
 é preservado. Testar no A15 a escolha fora de ordem, o limite de guias
 e a troca de perfil.
+
+### Fechamento de guias em lote
+
+No menu de uma guia normal, **Fechar outras guias** considera todas
+as outras guias, mesmo ocultas por um filtro. **Fechar guias à direita**
+só aparece quando a grade mostra a ordem completa, sem grupos
+ou busca ativa, e considera a ordem exibida com as fixadas primeiro.
+Guias fixadas e a guia de referência são preservadas. Fechar várias
+ou atingir a guia ativa pede confirmação; uma mudança na seleção
+invalida a confirmação. Não se aplica à sessão privada.
