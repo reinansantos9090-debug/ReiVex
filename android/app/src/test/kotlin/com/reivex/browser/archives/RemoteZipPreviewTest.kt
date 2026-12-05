@@ -7,6 +7,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,62 @@ class RemoteZipPreviewTest {
         assertEquals(names, preview(client).map { it.name })
         assertEquals(listOf("bytes=-$maxEnd", "bytes=$directory-${archive.size - maxEnd - 1}"), calls)
     }
+
+    @Test fun savesOnlyTheIndexedStoredMemberWithTheSameValidator() = runBlocking<Unit> {
+        val wanted = ByteArray(96 * 1024) { (it * 31).toByte() }
+        val archive = zipStored("owned.txt", wanted, "other.txt", ByteArray(128 * 1024) { 1 })
+        val seen = mutableListOf<Pair<String?, String?>>()
+        val client = respond { req ->
+            seen += req.header("Range") to req.header("If-Match")
+            fromArchive(req, archive)
+        }
+        val preview = indexRemoteZipForExport(url, client)
+        assertEquals("owned.txt", preview.saveName(0))
+        val output = ByteArrayOutputStream()
+        extractRemoteZipMember(preview, 0, output, client)
+        org.junit.Assert.assertArrayEquals(wanted, output.toByteArray())
+        assertEquals(listOf("bytes=-65557" to null, "bytes=0-29" to tag, "bytes=30-38" to tag,
+            "bytes=39-${38 + wanted.size}" to tag), seen)
+    }
+
+    @Test fun refusesAnEntryWhenTheArchiveChangesBeforeLocalHeader() = runBlocking<Unit> {
+        val archive = zipStored("mine.txt", byteArrayOf(1, 2, 3), "other.txt", byteArrayOf(5))
+        val preview = indexRemoteZipForExport(url, respond { fromArchive(it, archive) })
+        var calls = 0
+        val source = respond { req ->
+            calls++
+            response(req, 412, Headers.Builder().build(), ByteArray(0).toResponseBody())
+        }
+        val output = ByteArrayOutputStream()
+        val failure = runCatching { extractRemoteZipMember(preview, 0, output, source) }.exceptionOrNull()
+        assertEquals(RemoteZipFailure.CHANGED, (failure as? RemoteZipException)?.failure)
+        assertEquals(0, output.size())
+        assertEquals(1, calls)
+    }
+
+    @Test fun streamedDescriptorRemainsPreviewOnly() = runBlocking<Unit> {
+        val archive = zip(listOf("member.txt"))
+        val preview = indexRemoteZipForExport(url, respond { fromArchive(it, archive) })
+        assertEquals(listOf("member.txt"), preview.rows.map { it.name })
+        assertNull(preview.saveName(0))
+    }
+
+    private fun zipStored(name: String, value: ByteArray, other: String, otherValue: ByteArray): ByteArray =
+        ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip ->
+                listOf(name to value, other to otherValue).forEach { (label, bytes) ->
+                    val originalCrc = CRC32().apply { update(bytes) }.value
+                    zip.putNextEntry(ZipEntry(label).apply {
+                        method = ZipEntry.STORED
+                        size = bytes.size.toLong()
+                        compressedSize = size
+                        crc = originalCrc
+                    })
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
 
     @Test fun rejectsFullResponsesErrorsAndRedirectsWithoutReadingTheBody() {
         val codes = mapOf(
