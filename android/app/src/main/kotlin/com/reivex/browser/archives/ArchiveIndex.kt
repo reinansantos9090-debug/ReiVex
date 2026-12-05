@@ -32,7 +32,8 @@ internal object ArchiveIndex {
     private const val EOCD = 0x06054b50
     private const val CENTRAL = 0x02014b50
     private const val END_SIZE = 22
-    private const val MAX_DIRECTORY_BYTES = 2 * 1024 * 1024
+    internal const val MAX_END_BYTES = END_SIZE + 65_535
+    internal const val MAX_DIRECTORY_BYTES = 2 * 1024 * 1024
     private const val MAX_RECORDS = 1500
     private const val MAX_NAME = 512
 
@@ -41,7 +42,7 @@ internal object ArchiveIndex {
         if (total < END_SIZE) invalid()
         val tail = readAt(channel, total - END_SIZE, END_SIZE, checkActive)
         val end = if (tail.getInt(0) == EOCD && tail.u16(20) == 0) tail else {
-            val scanSize = minOf(total, END_SIZE + 65535L).toInt()
+            val scanSize = minOf(total, MAX_END_BYTES.toLong()).toInt()
             val scan = readAt(channel, total - scanSize, scanSize, checkActive)
             var offset = scanSize - END_SIZE
             while (offset >= 0) {
