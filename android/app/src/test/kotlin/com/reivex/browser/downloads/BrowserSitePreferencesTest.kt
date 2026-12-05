@@ -6,6 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserSitePreferencesTest {
+    @Test fun imagePreferenceUsesExactSecureOriginAndDefaultsOnRedirectOrigins() {
+        val disabled = BrowserSitePreferences.setImagesDisabled(emptySet(), "https://example.org/a", true)
+        assertTrue(BrowserSitePreferences.imagesDisabled(disabled, "https://example.org/b"))
+        assertFalse(BrowserSitePreferences.imagesDisabled(disabled, "https://www.example.org/"))
+        assertFalse(BrowserSitePreferences.imagesDisabled(disabled, "https://example.org:8443/"))
+        assertFalse(BrowserSitePreferences.imagesDisabled(disabled, "http://example.org/"))
+        assertFalse(BrowserSitePreferences.imagesDisabled(disabled, "https://redirected.example/"))
+        assertTrue(BrowserSitePreferences.setImagesDisabled(disabled, "https://example.org", false).isEmpty())
+    }
+
+    @Test fun imagePreferenceRejectsInvalidOriginsAndBoundsCanonicalEntries() {
+        for (url in listOf("http://example.org", "file:///tmp/x", "https://user@example.org")) {
+            assertEquals(emptySet<String>(), BrowserSitePreferences.setImagesDisabled(emptySet(), url, true))
+        }
+        val full = (1..BrowserSitePreferences.MAX_SITES).map { "https://img$it.example" }.toSet()
+        assertEquals(BrowserSitePreferences.MAX_SITES,
+            BrowserSitePreferences.setImagesDisabled(full, "https://extra.example", true).size)
+        assertEquals(full, BrowserSitePreferences.canonicalizeImageOrigins(full + "bad"))
+    }
     @Test fun siteModesMatchOnlyAnExactHttpsOrigin() {
         val stored = BrowserSitePreferences.set(
             emptySet(), "https://Example.org:443/watch?id=1", BrowserSiteDisplayMode.DESKTOP,

@@ -150,6 +150,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var defaultDesktop by mutableStateOf(false)
     private var pageDarkening by mutableStateOf(BrowserPageDarkening.Mode.RESPECT_SITE_AND_SYSTEM)
     private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
+    private var siteImagePreferences by mutableStateOf<Set<String>>(emptySet())
     private var addressBarPlacement by mutableStateOf(BrowserAddressBarPlacement.TOP)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
@@ -344,6 +345,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
         siteDisplayPreferences = BrowserSitePreferences.canonicalize(
             profileSessionPreferences.getStringSet(BrowserSitePreferences.PREF, emptySet()).orEmpty(),
+        )
+        siteImagePreferences = BrowserSitePreferences.canonicalizeImageOrigins(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.IMAGE_PREF, emptySet()).orEmpty(),
         )
         val savedProfileId = savedInstanceState?.getString("browser.profile_id")
         val savedProfileMatches = savedProfileId == activeProfileId ||
@@ -1122,9 +1126,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             if (view.settings.loadWithOverviewMode != desktop) view.settings.loadWithOverviewMode = desktop
         }
+        fun applySiteImagePreference(view: WebView, url: String) {
+            if (privateOpen) return
+            val shouldLoad = !BrowserSitePreferences.imagesDisabled(siteImagePreferences, url)
+            val settings = view.settings
+            if (settings.loadsImagesAutomatically != shouldLoad) settings.loadsImagesAutomatically = shouldLoad
+        }
+        fun saveSiteImagesDisabled(origin: String, disabled: Boolean): Boolean {
+            if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+            val updated = BrowserSitePreferences.setImagesDisabled(siteImagePreferences, origin, disabled)
+            if (updated == siteImagePreferences && BrowserSitePreferences.imagesDisabled(siteImagePreferences, origin) != disabled) return false
+            siteImagePreferences = updated
+            profileSessionPreferences.edit().putStringSet(BrowserSitePreferences.IMAGE_PREF, updated).apply()
+            return true
+        }
         fun loadNormalPage(view: WebView, url: String, headers: Map<String, String> = emptyMap()) {
             val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
             applySiteDisplayPreference(view, target)
+            applySiteImagePreference(view, target)
             if (headers.isEmpty()) view.loadUrl(target) else view.loadUrl(target, headers)
         }
         var showMedia by remember { mutableStateOf(false) }
@@ -1444,6 +1463,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        applySiteImagePreference(view, url)
                         adFilterMainPage.set(url)
                         offlineBatchCredentialTabs.remove(tab.id)
                         offlineBatchReadyTabs.remove(tab.id)
@@ -1491,6 +1511,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         if (view.url == url) {
+                            applySiteImagePreference(view, url)
                             trackSmartRequests.set(detectionAllowed(url) && !tab.home)
                             committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
                             if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
@@ -2231,6 +2252,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 selectedMode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, currentSiteOrigin),
                 tabOverride = tab.desktopModeOverride,
                 desktopAvailable = desktopUA != null,
+                imagesDisabled = BrowserSitePreferences.imagesDisabled(siteImagePreferences, currentSiteOrigin),
                 onModeChange = change@{ mode ->
                     if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
                         currentBrowserWebView !== browser ||
@@ -2244,6 +2266,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 navigate { loadNormalPage(browser, currentUrl) }
                             }
                         }
+                    }
+                },
+                onImagesDisabledChange = change@{ disabled ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (!saveSiteImagesDisabled(currentSiteOrigin, disabled)) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Não foi possível salvar a preferência de imagens deste site.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRefresh = refresh@{
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@refresh
+                    siteDisplaySelection = null
+                    navigate {
+                        applySiteImagePreference(browser, currentSiteOrigin)
+                        browser.reload()
                     }
                 },
                 onClearTabOverride = clear@{

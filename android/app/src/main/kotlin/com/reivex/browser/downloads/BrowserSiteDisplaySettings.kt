@@ -21,7 +21,10 @@ internal fun BrowserSiteDisplaySettings(
     selectedMode: BrowserSiteDisplayMode,
     tabOverride: Boolean?,
     desktopAvailable: Boolean,
+    imagesDisabled: Boolean,
     onModeChange: (BrowserSiteDisplayMode) -> Unit,
+    onImagesDisabledChange: (Boolean) -> Unit,
+    onRefresh: () -> Unit,
     onClearTabOverride: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -48,6 +51,18 @@ internal fun BrowserSiteDisplaySettings(
                         TextButton(enabled = enabled, onClick = { onModeChange(mode) }) { Text(label) }
                     }
                 }
+                Text("Imagens da página", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    RadioButton(selected = !imagesDisabled, onClick = { onImagesDisabledChange(false) })
+                    TextButton(onClick = { onImagesDisabledChange(false) }) { Text("Usar padrão") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    RadioButton(selected = imagesDisabled, onClick = { onImagesDisabledChange(true) })
+                    TextButton(onClick = { onImagesDisabledChange(true) }) { Text("Desativar carregamento automático") }
+                }
+                Text("Aplica-se ao carregamento automático de imagens nesta origem HTTPS e perfil. Não é bloqueador de segurança ou rastreadores; imagens já carregadas ou em cache podem continuar visíveis. Navegações dinâmicas e alguns caminhos do WebView podem não ser interceptados.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onRefresh) { Text("Atualizar esta página") }
                 if (tabOverride != null) {
                     Text(
                         "Esta guia está fixada na versão ${if (tabOverride) "para computador" else "móvel"} e tem prioridade sobre a regra do site.",
