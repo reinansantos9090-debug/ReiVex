@@ -541,3 +541,19 @@ interrompem o lote. A cota offline existente vale para cada cópia; o resultado
 separa páginas salvas, ignoradas, com falha e limitadas pela cota. Uma cópia
 confirmada antes do cancelamento é preservada. Páginas dinâmicas podem ficar
 incompletas; validar seleção, captura e cancelamento no Galaxy A15.
+
+### Pacotes no Download Inteligente
+
+Em **downloads detectados → Adicionar pacote**, revise até cinco itens da
+página do perfil normal. A revisão limita a soma dos tamanhos conhecidos a
+8 GiB; tamanhos desconhecidos continuam desconhecidos. O grupo é criado
+retido: não há consultas de rede nem início automático. Use **Fila →
+Liberar novos inícios** para iniciar as transferências.
+
+A confirmação revalida página, guia, perfil e contexto; links indisponíveis e
+com credenciais observadas são ignorados. O pacote não copia cabeçalhos de
+autenticação ou Referer; as transferências usam o isolamento de cookies por
+perfil e endereço já aplicado pelo motor. Duplicados são preservados e
+contados à parte. Se a operação for interrompida, os itens já gravados
+continuam retidos; só a fila vazia criada pela própria operação é removida.
+Validar o diálogo e a liberação da fila no Galaxy A15.

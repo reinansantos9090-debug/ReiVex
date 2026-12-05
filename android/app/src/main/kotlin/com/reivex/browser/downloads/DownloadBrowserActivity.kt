@@ -26,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -772,6 +773,24 @@ class DownloadBrowserActivity: ComponentActivity() {
         val format: DetectedExportFormat,
     )
 
+    private data class BrowserMediaPackageRequest(
+        val review: BrowserMediaPackagePolicy.Review,
+        val choices: Map<String, BrowserDownloadChoice>,
+        val profile: String,
+        val pageEpoch: Int,
+        val tabId: String,
+        val webView: WebView,
+    )
+
+    private data class BrowserMediaPackageInput(
+        val candidate: BrowserMediaPackagePolicy.Candidate,
+        val filename: String,
+        val evidence: String?,
+    )
+
+    private class BrowserMediaPackageContextChanged : IllegalStateException()
+    private class BrowserMediaPackageItemUnavailable : IllegalStateException()
+
     private data class SiteDownloadRequest(
         val consent: BrowserSiteDownloadConsent,
         val source: BrowserMediaOption,
@@ -1106,6 +1125,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
+        var mediaPackageRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserMediaPackageRequest?>(null) }
+        var mediaPackageMessage by remember { mutableStateOf<String?>(null) }
         val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)
         var disabledDetectionOrigins by remember(activeProfileId) {
             mutableStateOf(BrowserDetectionRules.clean(profileSessionPreferences
@@ -3247,9 +3268,167 @@ class DownloadBrowserActivity: ComponentActivity() {
                         },
                     ) { Text("Exportar links") }
                 },
-                confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+                confirmButton={
+                    Row {
+                        TextButton(onClick = packageClick@{
+                            val page = browser.url.orEmpty()
+                            if (privateOpen || !browserDownloadsEnabled || tab.home || pageLoading || mainFrameFailed ||
+                                tab.id !in committedNormalTabs || !browser.isShown ||
+                                currentBrowserWebView !== browser || activeTabId != tab.id || tab.url != page ||
+                                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                            ) return@packageClick
+                            val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
+                                item.url, item.page, item.format,
+                                item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
+                                observedCredential = hasObservedExportCredential(item.url),
+                                targetAllowed = BrowserDownloadTargetPolicy.allows(
+                                    item.url, item.mimeHint, item.disposition, item.confirmedResponse,
+                                    item.capture != null, item.declaredAudio,
+                                ),
+                            ) }
+                            BrowserMediaPackagePolicy.review(inputs, page, eligible = true)?.let { review ->
+                                mediaPackageRequest = BrowserMediaPackageRequest(
+                                    review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
+                                )
+                                showMedia = false
+                            }
+                        }, enabled = visible.isNotEmpty() && !privateOpen && browserDownloadsEnabled && !submitting) {
+                            Text("Adicionar pacote")
+                        }
+                        TextButton(onClick={showMedia=false}){Text("Fechar")}
+                    }
+                },
             )
         }
+        mediaPackageRequest?.let { request ->
+            fun requestStillCurrent(): Boolean =
+                profileAvailable && activeTabId == request.tabId && currentBrowserWebView === request.webView &&
+                    !tab.home && !pageLoading && !mainFrameFailed && request.tabId in committedNormalTabs &&
+                    request.webView.isShown && tab.url == request.review.page &&
+                    BrowserMediaPackagePolicy.isCurrent(
+                        request.review, request.webView.url.orEmpty(), activeProfileId, request.profile,
+                        mainFrameEpoch, request.pageEpoch,
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED), privateOpen,
+                    )
+
+            BrowserMediaPackageDialog(
+                request.review,
+                onDismiss = { mediaPackageRequest = null },
+                onConfirm = confirm@{ selection ->
+                    if (submitting) return@confirm
+                    mediaPackageRequest = null
+                    if (!requestStillCurrent()) {
+                        mediaPackageMessage = "A página mudou. Abra os downloads detectados novamente."
+                        return@confirm
+                    }
+                    val selected = BrowserMediaPackagePolicy.selected(request.review, selection.map { it.url }.toSet())
+                        ?: return@confirm
+                    // Snapshot reviewed metadata and the WebView user agent on Main.
+                    val inputs = selected.mapNotNull { item ->
+                        val choice = request.choices[item.url] ?: return@mapNotNull null
+                        val mime = when (item.format) {
+                            "hls" -> "application/vnd.apple.mpegurl"
+                            "dash" -> "application/dash+xml"
+                            else -> choice.mimeHint.takeIf(String::isNotBlank)
+                        }
+                        val disposition = choice.disposition.takeIf(String::isNotBlank)
+                        val filename = DownloadResourceIdentity.bestName(disposition, item.url, mime)
+                            ?: URLUtil.guessFileName(item.url, disposition, mime)
+                        val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
+                        BrowserMediaPackageInput(item, filename, evidence)
+                    }
+                    val headers = request.webView.settings.userAgentString.orEmpty()
+                        .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
+                        ?.let { mapOf("User-Agent" to it) }.orEmpty()
+                    submitting = true
+                    scope.launch(Dispatchers.Main.immediate) {
+                        var group: DownloadQueueGroup? = null
+                        var added = 0
+                        var duplicates = 0
+                        var skipped = selected.size - inputs.size
+                        var failed = 0
+                        var packageError = false
+                        var cleanupFailed = false
+                        try {
+                            val destination = withContext(Dispatchers.IO) {
+                                ReiVexPreferences(applicationContext)
+                                    .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                            }
+                            for ((item, filename, evidence) in inputs) {
+                                if (!requestStillCurrent()) break
+                                if (hasObservedExportCredential(item.url)) {
+                                    skipped++
+                                    continue
+                                }
+                                if (group == null) {
+                                    withContext(Dispatchers.IO) {
+                                        val suffix = java.util.UUID.randomUUID().toString().take(8)
+                                        // Keep the ID even if cancellation occurs on return to Main.
+                                        group = downloadStore.createDownloadQueue("Mídia $suffix", held = true)
+                                    }
+                                }
+                                try {
+                                    downloadStore.enqueue(
+                                        url = item.url, name = filename, destination = destination,
+                                        expectedHash = "", hashType = "SHA-256", headers = headers,
+                                        automaticName = true,
+                                        playerCapture = evidence?.let { org.json.JSONObject(it) },
+                                        hlsHint = item.format == "hls", detectedSize = item.knownBytes,
+                                        initialQueueGroupId = checkNotNull(group).id,
+                                        sessionWorkspaceId = request.profile,
+                                        beforePackageInsert = {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
+                                                if (hasObservedExportCredential(item.url)) throw BrowserMediaPackageItemUnavailable()
+                                            }
+                                        },
+                                    )
+                                    added++
+                                } catch (_: BrowserMediaPackageContextChanged) {
+                                    break
+                                } catch (_: BrowserMediaPackageItemUnavailable) {
+                                    skipped++
+                                } catch (_: DownloadPackageDuplicateException) {
+                                    duplicates++
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    failed++
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            packageError = true
+                        } finally {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                group?.let { queue ->
+                                    if (added == 0) {
+                                        cleanupFailed = runCatching {
+                                            downloadStore.removeEmptyHeldDownloadQueue(queue.id)
+                                        }.isFailure
+                                    }
+                                    DownloadSnapshots.refresh(applicationContext)
+                                }
+                            }
+                            submitting = false
+                        }
+                        val unprocessed = selected.size - added - duplicates - skipped - failed
+                        if (packageError) failed += unprocessed else skipped += unprocessed
+                        mediaPackageMessage = buildString {
+                            append("Adicionados: $added · Duplicados: $duplicates · Ignorados: $skipped · Falhas: $failed.")
+                            if (added > 0) append(" Em Fila, selecione \"Liberar novos inícios\" no pacote.")
+                            if (packageError) append(" Não foi possível criar a fila do pacote.")
+                            if (cleanupFailed) append(" Não foi possível remover a fila vazia.")
+                        }
+                    }
+                },
+            )
+        }
+        mediaPackageMessage?.let { message -> AlertDialog(
+            onDismissRequest = { mediaPackageMessage = null }, title = { Text("Pacote de downloads") },
+            text = { Text(message) }, confirmButton = { TextButton(onClick = { mediaPackageMessage = null }) { Text("Fechar") } },
+        ) }
         detectedExportSelection?.takeIf {
             !privateOpen && profileAvailable && activeProfileId == it.profile && currentBrowserWebView === browser &&
                 activeTabId == it.request.tabId && mainFrameEpoch == it.request.pageEpoch && browser.url == it.request.pageUrl

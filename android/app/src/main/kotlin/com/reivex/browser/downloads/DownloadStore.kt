@@ -13,6 +13,8 @@ import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import com.reivex.browser.profiles.isProfileId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -101,6 +103,8 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
 )
 
 /** Queue records live in ReiVex's private download database. */
+internal class DownloadPackageDuplicateException : IllegalStateException()
+
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
     constructor(context: Context) : this(context, DownloadSecrets)
 
@@ -158,6 +162,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         detectedSize: Long? = null, detectedExact: Boolean = false,
         initialQueueStart: Long = 0L, initialHighPriority: Boolean = false,
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
+        initialQueueGroupId: String? = null,
+        beforePackageInsert: (suspend () -> Unit)? = null,
         sessionWorkspaceId: String? = null,
         metalinkSources: List<String> = emptyList(),
         pausedCopy: DownloadCopySettings? = null,
@@ -187,7 +193,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
         }
         require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
-            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty()))
+            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty() &&
+            initialQueueGroupId == null))
+        require(beforePackageInsert == null || initialQueueGroupId != null)
         val id = UUID.randomUUID().toString()
         val effectiveName = if (pausedCopy != null) downloadCopyFilename(name, id)
         else if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
@@ -239,11 +247,20 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             duplicate
         }
-        val existingId = if (pausedCopy == null) insertOrFind() else queueGroups.withState { groups ->
-            if (groups.any { it.id == pausedCopy.queueGroupId }) data.put(DOWNLOAD_QUEUE_GROUP_ID, pausedCopy.queueGroupId)
+        beforePackageInsert?.invoke()
+        val enqueueContext = currentCoroutineContext()
+        val existingId = if (pausedCopy == null && initialQueueGroupId == null) insertOrFind() else queueGroups.withState { groups ->
+            if (initialQueueGroupId != null) {
+                enqueueContext.ensureActive()
+                require(groups.any { it.id == initialQueueGroupId && it.held }) { "Pacote de downloads indisponível." }
+                data.put(DOWNLOAD_QUEUE_GROUP_ID, initialQueueGroupId)
+            }
+            pausedCopy?.queueGroupId?.takeIf { groupId -> groups.any { it.id == groupId } }
+                ?.let { data.put(DOWNLOAD_QUEUE_GROUP_ID, it) }
             insertOrFind()
         }
         if(existingId!=null) {
+            if (initialQueueGroupId != null) throw DownloadPackageDuplicateException()
             // A fresh share can include refreshed headers for the same URL.
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
@@ -348,11 +365,22 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun heldDownloadQueueIds(): Set<String> =
         downloadQueues().filter { it.held }.mapTo(mutableSetOf()) { it.id }
 
-    internal fun createDownloadQueue(name: String): DownloadQueueGroup = queueGroups.create(name)
+    internal fun createDownloadQueue(name: String, held: Boolean = false): DownloadQueueGroup = queueGroups.create(name, held)
 
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+
+    internal fun removeEmptyHeldDownloadQueue(id: String) = queueGroups.removeEmptyHeld(id) {
+        db.read { connection ->
+            connection.rawQuery("SELECT data FROM native_downloads", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (JSONObject(cursor.getString(0)).downloadQueueGroupId() == id) return@read true
+                }
+                false
+            }
+        }
+    }
 
     internal fun assignDownloadQueue(id: String, groupId: String) = queueGroups.withState { groups ->
         require(groups.any { it.id == groupId }) { "Fila não encontrada." }

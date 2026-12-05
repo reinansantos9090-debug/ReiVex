@@ -27,9 +27,9 @@ internal class DownloadQueueGroups(context: Context) {
         block(read())
     }
 
-    fun create(name: String): DownloadQueueGroup = withState { groups ->
+    fun create(name: String, held: Boolean = false): DownloadQueueGroup = withState { groups ->
         require(groups.size < MAX_GROUPS) { "Limite de filas atingido." }
-        val group = DownloadQueueGroup(UUID.randomUUID().toString(), validatedName(name, groups))
+        val group = DownloadQueueGroup(UUID.randomUUID().toString(), validatedName(name, groups), held)
         save(groups + group)
         group
     }
@@ -52,6 +52,12 @@ internal class DownloadQueueGroups(context: Context) {
         val group = groups.firstOrNull { it.id == id } ?: error("Fila não encontrada.")
         moveMembers(group)
         save(groups.filterNot { it.id == id })
+    }
+
+    fun removeEmptyHeld(id: String, hasMembers: () -> Boolean): Unit = withState { groups ->
+        if (id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID && groups.any { it.id == id && it.held } && !hasMembers()) {
+            save(groups.filterNot { it.id == id })
+        }
     }
 
     private fun read(): List<DownloadQueueGroup> {
