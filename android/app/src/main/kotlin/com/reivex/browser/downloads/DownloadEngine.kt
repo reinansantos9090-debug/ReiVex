@@ -749,17 +749,18 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 buffer.copyOf(count)
             }
         }.getOrDefault(byteArrayOf())
-        val actualContainer=DownloadContainerDetector.sniff(header).takeIf { managedVideo }
+        val actualContainer=if (managedVideo) DownloadContainerDetector.sniff(header) else null
         val inferDirectName = !managedVideo && DownloadPublicationPolicy.canInferNewName(
             beforePublication.json.optBoolean("automaticName"), originalName,
         )
-        val directContainer = if (inferDirectName)
+        val directContainer = if (!managedVideo)
             DirectDownloadContainerEvidence.specificType(header) else null
         val correctedOrdinaryName=if(inferDirectName && directContainer==null) DownloadFileKind.recoveredName(
             originalName,beforePublication.json.optString("responseFileName"),
             beforePublication.json.optString("responseMime"),header)
             else null
-        val verifiedOriginalName=directContainer?.let { DownloadContainerDetector.outputName(originalName,it.extension) }
+        val verifiedOriginalName=directContainer?.takeIf { inferDirectName }
+            ?.let { DownloadContainerDetector.outputName(originalName,it.extension) }
             ?: correctedOrdinaryName ?: originalName
         val originalExtension=verifiedOriginalName.substringAfterLast('.', "").lowercase()
         // A .bin response may contain valid MP4/TS/MKV data, but an arbitrary
@@ -790,7 +791,26 @@ class DownloadEngine internal constructor(private val context: Context, private 
         }
         val trustedManagedContainer = actualContainer.takeIf { managedVideo }
         val sourceExtension=trustedManagedContainer?.extension ?: originalExtension
-        val sourceMime=trustedManagedContainer?.mime ?: directContainer?.mime ?: correctedOrdinaryName?.let {
+        val signatureMime = if (!managedVideo && directContainer == null) {
+            val proof = DownloadFileKind.signatureExtension(header)
+            val packagedZip = proof == "zip" && DownloadFileKind.extension(verifiedOriginalName) in setOf(
+                "apk", "apks", "apkm", "xapk", "aab", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "war",
+            )
+            proof?.takeUnless { packagedZip }?.let { ext ->
+                when(ext) {
+                    "rar" -> "application/vnd.rar"
+                    "7z" -> "application/x-7z-compressed"
+                    "gz" -> "application/gzip"
+                    "xz" -> "application/x-xz"
+                    "zst" -> "application/zstd"
+                    "flac" -> "audio/flac"
+                    "wav" -> "audio/wav"
+                    "webp" -> "image/webp"
+                    else -> android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                }
+            }
+        } else null
+        val sourceMime=trustedManagedContainer?.mime ?: directContainer?.mime ?: signatureMime ?: correctedOrdinaryName?.let {
             val ext=DownloadFileKind.extension(it)
             android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: when(ext) {
@@ -920,7 +940,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 savedOriginal.isNotBlank()) {
                 store.mutate(id) {
                     it.put("name",outputName).put("mime",outputMime)
-                    if(correctedOrdinaryName!=null || directContainer!=null) it.put("serverNameResolved",true)
+                    if(correctedOrdinaryName!=null || inferDirectName && directContainer!=null) it.put("serverNameResolved",true)
                     if(didRemux) it.put("remuxSourceName",originalName)
                     else it.remove("remuxSourceName")
                 }
