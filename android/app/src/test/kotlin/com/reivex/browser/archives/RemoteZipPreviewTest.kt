@@ -8,6 +8,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,41 @@ class RemoteZipPreviewTest {
         org.junit.Assert.assertArrayEquals(wanted, output.toByteArray())
         assertEquals(listOf("bytes=-65557" to null, "bytes=0-29" to tag, "bytes=30-38" to tag,
             "bytes=39-${38 + wanted.size}" to tag), seen)
+    }
+
+    @Test fun verifiesDeflateAndRejectsMutatedPayload() = runBlocking<Unit> {
+        val content = ByteArray(5500) { (it % 71).toByte() }
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        val compressedBytes = ByteArrayOutputStream()
+        try {
+            DeflaterOutputStream(compressedBytes, deflater).use { it.write(content) }
+        } finally {
+            deflater.end()
+        }
+        val archive = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(ZipEntry("owned.bin").apply {
+                    method = ZipEntry.DEFLATED
+                    size = content.size.toLong()
+                    compressedSize = compressedBytes.size().toLong()
+                    crc = CRC32().apply { update(content) }.value
+                })
+                zip.write(content)
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        val client = respond { fromArchive(it, archive) }
+        val preview = indexRemoteZipForExport(url, client)
+        assertEquals("owned.bin", preview.saveName(0))
+        val verified = ByteArrayOutputStream()
+        extractRemoteZipMember(preview, 0, verified, client)
+        org.junit.Assert.assertArrayEquals(content, verified.toByteArray())
+        val altered = archive.clone()
+        altered[39] = (altered[39].toInt() xor 0xff).toByte()
+        val failure = runCatching {
+            extractRemoteZipMember(preview, 0, ByteArrayOutputStream(), respond { fromArchive(it, altered) })
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
     }
 
     @Test fun refusesAnEntryWhenTheArchiveChangesBeforeLocalHeader() = runBlocking<Unit> {
