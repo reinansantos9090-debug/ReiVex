@@ -14,6 +14,8 @@ class TorrentOptionsTest {
         assertFalse(old.seeding)
         assertFalse(old.mayWatch)
         assertFalse(old.removeImported)
+        assertFalse(old.sequentialDownload)
+        assertFalse(old.usesSequentialTransfer(isSeed = false))
     }
 
     @Test fun optionsRoundTripWithIndependentNetworkAndStorageControls() {
@@ -25,11 +27,13 @@ class TorrentOptionsTest {
             globalConnections = 210, perTorrentConnections = 70, uploadSlots = 4,
             lsd = true, utp = false, upnp = true, natPmp = true, incoming = false, anonymous = true,
             encryption = TorrentEncryption.REQUIRE, encryptIncoming = false, encryptOutgoing = true,
-            randomPort = false, portStart = 37000, portEnd = 37010)
+            randomPort = false, portStart = 37000, portEnd = 37010, sequentialDownload = true)
         assertEquals(options, TorrentOptions.decode(options.encode()))
         assertFalse(options.mayDownload)
         assertFalse(options.mayWatch)
         assertTrue(options.allowsSeeding(0, 1, 10))
+        assertTrue(options.usesSequentialTransfer(isSeed = false))
+        assertFalse(options.usesSequentialTransfer(isSeed = true))
         assertEquals(37000, options.listenPort)
         assertEquals(10, options.portRetries)
     }
@@ -39,6 +43,7 @@ class TorrentOptionsTest {
         assertEquals(65530, options.listenPort)
         assertEquals(0, options.portRetries)
         assertEquals(10, options.effectivePerTorrentConnections)
+        assertFalse(TorrentOptions.decode("""{"download":1}""").sequentialDownload)
     }
 
     @Test fun seedStopsAtEitherLimitAndWatchNeedsTheOptInAndATree() {

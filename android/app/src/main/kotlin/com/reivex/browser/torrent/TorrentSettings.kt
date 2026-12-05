@@ -100,6 +100,8 @@ internal fun TorrentSettings(queue: TorrentQueue) {
             TorrentSwitch("Baixar torrents", "Controla novos downloads e itens na fila.", options.downloading, options.enabled) {
                 save { old -> old.copy(downloading = it) }
             }
+            TorrentSwitch("Baixar em sequência", "Usada em novos downloads e ao retomar. A reprodução progressiva ainda pode antecipar trechos necessários.",
+                options.sequentialDownload, options.enabled) { on -> save { it.copy(sequentialDownload = on) } }
             TorrentSettingRow("Rastreadores padrão", if (options.defaultTrackers.isEmpty()) "Desativado" else
                 "${options.defaultTrackers.size} rastreador(es). Nunca são adicionados a torrents privados.", options.enabled) {
                 dialog = TorrentEdit("Rastreadores padrão", options.defaultTrackers.joinToString("\n"),

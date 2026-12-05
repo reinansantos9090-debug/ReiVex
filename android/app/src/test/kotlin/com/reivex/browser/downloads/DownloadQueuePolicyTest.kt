@@ -56,4 +56,16 @@ class DownloadQueuePolicyTest {
         assertEquals(0, readDownloadRetryLimit("64"))
         assertEquals(3, readDownloadRetryLimit("3"))
     }
+
+    @Test fun backgroundCapIsOptInAndNeverReplacesTheConfiguredGlobalLimit() {
+        val cap = readBackgroundDownloadLimit("512")
+        assertEquals(512L * 1024, cap)
+        assertEquals(0L, readBackgroundDownloadLimit("0"))
+        assertEquals(0L, readBackgroundDownloadLimit("99999999999999999999"))
+        assertEquals(0L, effectiveDownloadLimit(0, cap, false, false))
+        assertEquals(0L, effectiveDownloadLimit(0, cap, true, true))
+        assertEquals(cap, effectiveDownloadLimit(0, cap, true, false))
+        assertEquals(256L * 1024, effectiveDownloadLimit(256L * 1024, cap, true, false))
+        assertEquals(256L * 1024, effectiveDownloadLimit(256L * 1024, cap, true, true))
+    }
 }

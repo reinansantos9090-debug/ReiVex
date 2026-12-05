@@ -3,6 +3,8 @@ package com.reivex.browser.downloads
 import kotlinx.coroutines.delay
 
 internal const val DOWNLOAD_GLOBAL_RATE = "downloads.global_rate_kib"
+internal const val DOWNLOAD_BACKGROUND_RATE = "downloads.background_rate_kib"
+internal const val DOWNLOAD_BACKGROUND_RATE_ENABLED = "downloads.background_rate_enabled"
 internal const val DOWNLOAD_ITEM_RATE = "itemRateKiB"
 internal val downloadableItemRates = listOf(0, 256, 512, 1024, 2048, 4096)
 internal val editableItemRateStates = setOf("QUEUED", "WAITING", "PAUSED", "ERROR")
@@ -10,6 +12,14 @@ internal const val DOWNLOAD_RETRY_LIMIT = "downloads.retry_limit"
 
 internal fun readDownloadLimit(value: String?): Long =
     (value?.toLongOrNull() ?: 0L).takeIf { it in 256..4096 }?.times(1024) ?: 0L
+
+internal fun readBackgroundDownloadLimit(value: String?): Long =
+    (value?.toLongOrNull() ?: 0L).takeIf { it in setOf(256L, 512L, 1024L, 2048L, 4096L) }?.times(1024) ?: 0L
+
+internal fun effectiveDownloadLimit(globalLimit: Long, backgroundLimit: Long, capEnabled: Boolean, foreground: Boolean): Long =
+    if (capEnabled && !foreground && backgroundLimit > 0L) {
+        if (globalLimit > 0L) minOf(globalLimit, backgroundLimit) else backgroundLimit
+    } else globalLimit
 
 internal fun readDownloadRetryLimit(value: String?): Int =
     (value?.toIntOrNull() ?: 0).takeIf { it in 1..10 } ?: 0

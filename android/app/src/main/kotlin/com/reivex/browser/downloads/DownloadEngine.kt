@@ -37,7 +37,12 @@ class DownloadEngine(private val context: Context) {
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
                     val jobs=store.all()
-                    limiter.setLimit(readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0")))
+                    val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
+                    val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
+                    val backgroundCapEnabled = preferences.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED,"false") == "true"
+                    limiter.setLimit(effectiveDownloadLimit(
+                        configuredLimit, backgroundCap, backgroundCapEnabled, DownloadForegroundTracker.isForeground,
+                    ))
                     val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
                     val wifiOnly=preferences.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY,"false")=="true"

@@ -53,8 +53,8 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 ## 3. Downloads
 
 - **D01** = limite individual já aparece em DownloadsScreen e é aplicado em DownloadEngine/DownloadGlobalLimiter
-- **D02** → limite com ReiVex em segundo plano, sem monitorar apps externos
-- **D03** → perfis de velocidade, preservando configurações atuais
+- **D02** ✓ limite com ReiVex em segundo plano, sem monitorar apps externos
+- **D03** ✓ perfis de velocidade, preservando configurações atuais
 - **D04** espelhos autenticados por hash/conteúdo
 - **D05** ~ Metalink reconhece tamanho em DownloadLinkMetadata; falta fila por arquivo e espelhos
 - **D06** FTP/FTPS
@@ -95,14 +95,14 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 ## 5. Torrents
 
-- **T01** → download sequencial usando o motor real
+- **T01** ✓ download sequencial usando o motor real
 - **T02** ~ reprodução progressiva já mapeia peças verificadas; validar cobertura
 - **T03** criar .torrent a partir de arquivos do usuário
 - **T04** magnet para torrents criados
 - **T05** ~ seleção de arquivos já existe; distinguir níveis de prioridade
 - **T06** detalhes dos pares
 - **T07** ~ rastreadores padrão já existem; editar por torrent
-- **T08** → rechecagem de peças usando motor e estado real
+- **T08** ~ rechecagem avulsa: motor oferece forceRecheck, mas o ReiVex não mantém handle após conclusão; falta fluxo próprio
 - **T09** mover arquivos sem perder progresso
 - **T10** listas de bloqueio de IP
 - **T11** gráfico de peças
@@ -113,7 +113,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **A01** = extrair ZIP em SafeZipOperations
 - **A02** = compactar arquivos em SafeZipOperations; ampliar pastas se não cobertas
 - **A03** 7Z, TAR, GZIP e RAR conforme biblioteca segura/licença
-- **A04** → extração seletiva
+- **A04** ✓ extração seletiva
 - **A05** descompactação opcional automática
 - **A06** cofre com criptografia e biometria
 - **A07** duplicação de arquivos por conteúdo
