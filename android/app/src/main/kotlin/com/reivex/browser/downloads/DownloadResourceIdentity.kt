@@ -112,7 +112,9 @@ internal object DownloadResourceIdentity {
 
     private fun isUrlFileName(name:String):Boolean =
         name.isNotBlank() && (!opaque(name) ||
-            technical.matches(name.substringBeforeLast('.')) && hasConcreteExtension(name))
+            technical.matches(name.substringBeforeLast('.')) && hasConcreteExtension(name) &&
+            (DownloadFileKind.isOrdinaryFileName(name) ||
+                DownloadFileKind.extension(name) in DownloadContainerDetector.knownExtensions))
 
     private fun queryDispositionName(url:String):String? {
         val query=params(url)
@@ -172,7 +174,7 @@ internal object DownloadResourceIdentity {
 
     private fun hasConcreteExtension(name:String):Boolean {
         val ext=DownloadFileKind.extension(name)
-        return hasExplicitSuffix(name) && ext!="bin" && ext !in setOf("m3u8","mpd","html","htm")
+        return hasExplicitSuffix(name) && ext!="bin" && ext !in setOf("m3u8","mpd","html","htm","php","aspx","asp","jsp","cgi","do")
     }
 
     fun contextualEpisodeName(url:String):String? {
