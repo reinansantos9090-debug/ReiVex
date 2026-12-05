@@ -22,6 +22,11 @@ dependencyResolutionManagement {
                 includeVersion("com.google.auto.value", "auto-value-annotations", "1.11.0")
                 includeVersion("com.almworks.sqlite4java", "sqlite4java", "1.0.392")
                 includeVersion("com.ibm.icu", "icu4j", "75.1")
+                // Parent POMs must use the same mirror, otherwise Gradle still contacts
+                // Maven Central and fails with HTTP 429 while parsing these modules.
+                includeVersion("com.google.auto.value", "auto-value-parent", "1.11.0")
+                includeVersion("org.sonatype.oss", "oss-parent", "4")
+                includeVersion("com.ibm.icu", "icu4j-root", "75.1")
             }
         }
         exclusiveContent {
