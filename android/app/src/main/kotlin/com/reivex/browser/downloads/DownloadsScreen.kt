@@ -113,7 +113,10 @@ private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbi
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
-    fun refresh(context: Context) { runCatching { items.value=DownloadStore(context).all() } }
+    fun refresh(context: Context) { tryRefresh(context) }
+    internal fun tryRefresh(context: Context): Boolean = runCatching {
+        items.value = DownloadStore(context).all()
+    }.isSuccess
 }
 
 class DownloadsActivity: ComponentActivity() {

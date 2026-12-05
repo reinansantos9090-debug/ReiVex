@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.filehub.ExplicitNearbyClipboard
 import com.reivex.browser.nearby.NearbySecurityPolicy
+import com.reivex.browser.nearby.NearbyQueueStatus
 import com.reivex.browser.nearby.NearbyDeviceIdentityPolicy
 import com.reivex.browser.nearby.NearbyDeviceIdentityStore
 import com.reivex.browser.nearby.NearbyTransferStore
@@ -46,6 +47,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
     var awaitingApproval by remember { mutableStateOf<NearbyPeerAddress?>(null) }
     var reading by remember { mutableStateOf<String?>(null) }
     var offers by remember { mutableStateOf(emptyList<NearbyPeerOffer>()) }
+    var queueStatus by remember { mutableStateOf<NearbyQueueStatus?>(null) }
     var chosenFile by remember { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
@@ -68,6 +70,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
         active = null
         paired = false
         offers = emptyList()
+        queueStatus = null
         ownText = ""
         link = ""
         pin = ""
@@ -88,6 +91,11 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
             } catch (_: NearbyPeerSessionEnded) {
                 resetPeer()
                 feedback = "A conexão expirou ou foi encerrada. Solicite um novo QR ou código no outro aparelho."
+            } catch (_: NearbyPeerQueueStatusNotAllowed) {
+                queueStatus = null
+                feedback = "O aparelho anfitrião não autorizou a consulta de status da fila, ou revogou a permissão."
+            } catch (_: NearbyPeerQueueStatusThrottled) {
+                feedback = "Aguarde alguns segundos antes de consultar o status novamente."
             } catch (_: SSLException) {
                 if (paired) resetPeer()
                 feedback = "Certificado ou identidade do aparelho não conferem. Confira a impressão no telefone que iniciou a sessão."
@@ -175,6 +183,22 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                             }
                         }, enabled = !busy) { Text("Desconectar") }
                     }
+                    VexSectionLabel("Status da fila", "Consulta manual; só mostra totais agregados e velocidade medida, se o anfitrião autorizar.")
+                    TextButton(onClick = {
+                        val instance = active ?: return@TextButton
+                        runJob {
+                            val status = withContext(Dispatchers.IO) { instance.queueStatus() }
+                            queueStatus = status
+                            "Status atualizado nesta sessão."
+                        }
+                    }, enabled = !busy) { Text("Consultar status da fila") }
+                    queueStatus?.let { status ->
+                        Text("Resultado da última consulta manual", style = MaterialTheme.typography.bodySmall)
+                        Text("Ativos ${status.active} · aguardando ${status.queued} · finalizando ${status.finishing}")
+                        Text("Pausados ${status.paused} · concluídos ${status.completed} · falhas ${status.failed} · cancelados ${status.cancelled}")
+                        Text(status.bytesPerSecond?.let { "Velocidade medida $it bytes/s" } ?: "Velocidade medida indisponível",
+                            style = MaterialTheme.typography.bodySmall)
+                    } ?: Text("Ainda não consultado.", style = MaterialTheme.typography.bodySmall)
                     VexSectionLabel("Enviar arquivo", "O arquivo é enviado somente após sua confirmação.")
                     TextButton(onClick = { selectFile.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Escolher arquivo") }
                     if (chosenFile != null) Button(onClick = {

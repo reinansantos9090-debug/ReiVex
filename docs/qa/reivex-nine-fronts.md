@@ -150,7 +150,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **C04** envio para múltiplos dispositivos
 - **C05** retomada após falha
 - **C06** fila do celular pelo computador com escopo e autorização
-- **C07** progresso e velocidade remotos
+- **C07** ~ consulta manual de totais e velocidade disponível para um ReiVex pareado e autorizado. Não mostra progresso individual nem oferece controle remoto. Teste físico pendente.
 - **C08** envio de pastas sem ZIP temporário
 - **C09** aceitação opcional só de dispositivos confiáveis
 - **C10** prévia antes de aceitar

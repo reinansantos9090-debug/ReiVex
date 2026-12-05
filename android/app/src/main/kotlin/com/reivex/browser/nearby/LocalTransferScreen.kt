@@ -67,6 +67,7 @@ import com.reivex.browser.filehub.ExplicitNearbyClipboard
 import com.reivex.browser.filehub.NearbyFolderArchiveLimit
 import com.reivex.browser.filehub.PreparedNearbyFolder
 import com.reivex.browser.filehub.prepareNearbyFolder
+import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.ui.components.LocalPairingQr
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
@@ -92,6 +93,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     val identityStore = remember(context) { NearbyDeviceIdentityStore(context) }
     var localIdentity by remember(context) { mutableStateOf(identityStore.read()) }
     var identityEditorOpen by remember { mutableStateOf(false) }
+    var pendingQueueStatusGrant by remember { mutableStateOf<String?>(null) }
     var editingIdentityName by remember { mutableStateOf("") }
     var editingIdentityIcon by remember { mutableStateOf(NearbyDeviceIdentityPolicy.DEFAULT_ICON_ID) }
     val hostState = remember { mutableStateOf<NearbyNetworkHost?>(null) }
@@ -432,6 +434,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                                                 }
                                             }
                                         },
+                                        queueStatusSnapshot = { NearbyQueueStatusPolicy.snapshot(DownloadSnapshots.items.value) },
                                     ).also(createdRef::set)
                                 }
                             }
@@ -689,7 +692,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 SectionBlock(title = "Dispositivos desta sessão") {
                     if (sessions.isEmpty()) Text("Nenhum dispositivo pareado.")
                     sessions.forEach { session ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(session.deviceName)
                                 Text("Pareado ${formatTime(session.connectedAt)}", style = MaterialTheme.typography.bodySmall)
@@ -697,6 +701,38 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                             TextButton(onClick = { host.revoke(session.id); sessions = host.sessions(); message = "Sessão do dispositivo revogada." }) {
                                 Text("Revogar")
                             }
+                          }
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Permitir totais e velocidade da fila", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = session.queueStatusAllowed,
+                                enabled = pendingQueueStatusGrant == null || session.queueStatusAllowed,
+                                onCheckedChange = { allowed ->
+                                    if (!allowed) {
+                                        val changed = host.setQueueStatusAllowed(session.id, false)
+                                        sessions = host.sessions()
+                                        message = if (changed) "Novas consultas de status revogadas."
+                                            else "A sessão já terminou."
+                                    } else if (pendingQueueStatusGrant == null) {
+                                        pendingQueueStatusGrant = session.id
+                                        coroutineScope.launch {
+                                            try {
+                                                val ready = withContext(Dispatchers.IO) { DownloadSnapshots.tryRefresh(context) }
+                                                if (hostState.value !== host) return@launch
+                                                val enabled = ready && host.setQueueStatusAllowed(session.id, true)
+                                                sessions = host.sessions()
+                                                message = if (enabled) "Consulta autorizada nesta sessão."
+                                                    else "Não foi possível disponibilizar o status da fila."
+                                            } finally {
+                                                pendingQueueStatusGrant = null
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                          }
+                          Text("Compartilha totais atuais e do histórico, além da velocidade disponível. Não inclui nomes nem arquivos. O acesso começa desativado em cada sessão.",
+                              style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

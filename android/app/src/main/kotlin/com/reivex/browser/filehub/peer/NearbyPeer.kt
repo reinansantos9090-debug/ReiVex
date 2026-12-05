@@ -1,6 +1,7 @@
 package com.reivex.browser.filehub.peer
 
 import com.reivex.browser.nearby.NearbySecurityPolicy
+import com.reivex.browser.nearby.NearbyQueueStatus
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -82,6 +83,8 @@ internal class NearbyPinnedTrust(private val pin: ByteArray) : X509TrustManager 
 }
 
 internal class NearbyPeerSessionEnded : IOException("Local pairing expired")
+internal class NearbyPeerQueueStatusNotAllowed : IOException("Queue status was not authorized")
+internal class NearbyPeerQueueStatusThrottled : IOException("Queue status refresh was throttled")
 
 internal data class NearbyPeerOffer(
     val id: String, val name: String, val kind: String, val bytes: Long?, val text: String?,
@@ -128,6 +131,11 @@ internal class NearbyPeer(private val address: NearbyPeerAddress) {
                 if (kind != "file" || bytes != null) add(NearbyPeerOffer(id, name, kind, bytes, content))
             }
         }
+    }
+
+    fun queueStatus(): NearbyQueueStatus {
+        val result = json("/api/v1/queue-status")
+        return NearbyQueueStatus.fromJson(result) ?: throw IOException("Invalid queue status")
     }
 
     fun sendText(text: String) {
@@ -221,6 +229,8 @@ internal class NearbyPeer(private val address: NearbyPeerAddress) {
                 session = null
                 throw NearbyPeerSessionEnded()
             }
+            if (status == 403 && path == "/api/v1/queue-status") throw NearbyPeerQueueStatusNotAllowed()
+            if (status == 429 && path == "/api/v1/queue-status") throw NearbyPeerQueueStatusThrottled()
             throw IOException("HTTP $status")
         }
         return response

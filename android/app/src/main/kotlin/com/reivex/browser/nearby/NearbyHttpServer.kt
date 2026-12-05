@@ -28,6 +28,7 @@ internal data class NearbyDeviceSession(
     val deviceName: String,
     val connectedAt: Long,
     val lastSeen: Long,
+    val queueStatusAllowed: Boolean = false,
 )
 
 /** A small, TLS-wrapped, single-request HTTP/1.1 server for the explicit transfer API. */
@@ -43,6 +44,7 @@ internal class NearbyHttpServer(
     private val clock: () -> Long = System::currentTimeMillis,
     private val onSessionsChanged: (List<NearbyDeviceSession>) -> Unit = {},
     private val onTransferChanged: () -> Unit = {},
+    private val queueStatusSnapshot: () -> NearbyQueueStatus = { NearbyQueueStatusPolicy.snapshot(emptyList()) },
 ) : Closeable {
     private val random = SecureRandom()
     @Volatile private var activePairingCode = (pairingCode ?: NearbySecurityPolicy.newPairingCode(random))
@@ -68,6 +70,8 @@ internal class NearbyHttpServer(
         val connectedAt: Long,
         var expiresAt: Long,
         var lastSeen: Long,
+        var queueStatusAllowed: Boolean = false,
+        var lastQueueStatusAt: Long = Long.MIN_VALUE,
     )
 
     private data class DownloadTicket(val sessionId: String, val offerId: String, val expiresAt: Long)
@@ -100,7 +104,21 @@ internal class NearbyHttpServer(
 
     fun currentSessions(): List<NearbyDeviceSession> = synchronized(sessionLock) {
         pruneExpiredLocked()
-        sessions.values.map { NearbyDeviceSession(it.id, it.device, it.connectedAt, it.lastSeen) }
+        sessions.values.map { NearbyDeviceSession(it.id, it.device, it.connectedAt, it.lastSeen, it.queueStatusAllowed) }
+    }
+
+    /** Consent is volatile and belongs only to this live paired session. */
+    fun setQueueStatusAllowed(sessionId: String, allowed: Boolean): Boolean {
+        val changed = synchronized(sessionLock) {
+            pruneExpiredLocked()
+            val session = sessions[sessionId] ?: return@synchronized false
+            if (session.queueStatusAllowed == allowed) return@synchronized true
+            session.queueStatusAllowed = allowed
+            session.lastQueueStatusAt = Long.MIN_VALUE
+            true
+        }
+        if (changed) notifySessions()
+        return changed
     }
 
     fun rotatePairingCredentials(): Boolean = synchronized(sessionLock) {
@@ -223,6 +241,15 @@ internal class NearbyHttpServer(
         when {
             request.method == "GET" && request.path == "/" -> sendPage(output)
             request.method == "POST" && request.path == "/api/pair" -> pair(request, output, contentLength!!)
+            request.path == "/api/v1/queue-status" -> {
+                if (request.method != "GET") return writeSimple(output, 405, "Method Not Allowed", "Método não permitido.", mapOf("Allow" to "GET"))
+                when (authorizeQueueStatus(request.headers["authorization"], socket)) {
+                    QueueStatusResult.Unauthorized -> writeJson(output, 401, JSONObject().put("error", "Sessão inválida ou expirada."))
+                    QueueStatusResult.NotAllowed -> writeJson(output, 403, JSONObject().put("error", "Consulta não autorizada pelo aparelho anfitrião."))
+                    QueueStatusResult.Throttled -> writeJson(output, 429, JSONObject().put("error", "Aguarde antes de consultar novamente."))
+                    QueueStatusResult.Allowed -> writeJson(output, 200, queueStatusSnapshot().toJson())
+                }
+            }
             request.method == "GET" && request.path.startsWith("/transfer/") -> transferTicket(request.path.removePrefix("/transfer/"), output, socket)
             request.path.startsWith("/api/") -> {
                 val session = authorize(request.headers["authorization"])
@@ -321,6 +348,33 @@ internal class NearbyHttpServer(
             session.lastSeen = clock()
             session.expiresAt = session.lastSeen + NearbySecurityPolicy.SESSION_LIFETIME_MS
             session
+        }
+    }
+
+    private sealed class QueueStatusResult {
+        data object Unauthorized : QueueStatusResult()
+        data object NotAllowed : QueueStatusResult()
+        data object Throttled : QueueStatusResult()
+        data object Allowed : QueueStatusResult()
+    }
+
+    /** Authenticate, check session consent and throttle under the same lock. */
+    private fun authorizeQueueStatus(header: String?, socket: Socket): QueueStatusResult {
+        val token = header?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+            ?.substringAfter(' ')?.takeIf { it.length <= 128 } ?: return QueueStatusResult.Unauthorized
+        return synchronized(sessionLock) {
+            pruneExpiredLocked()
+            val session = sessions.values.firstOrNull { NearbySecurityPolicy.matchesBearer(token, it.token) }
+                ?: return@synchronized QueueStatusResult.Unauthorized
+            if (!session.queueStatusAllowed) return@synchronized QueueStatusResult.NotAllowed
+            val now = clock()
+            if (session.lastQueueStatusAt != Long.MIN_VALUE && now - session.lastQueueStatusAt < QUEUE_STATUS_INTERVAL_MS) {
+                return@synchronized QueueStatusResult.Throttled
+            }
+            // Read-only status does not extend the lifetime of a pairing.
+            session.lastQueueStatusAt = now
+            activeSessionBySocket[socket] = session.id
+            QueueStatusResult.Allowed
         }
     }
 
@@ -584,6 +638,7 @@ internal class NearbyHttpServer(
         private const val SOCKET_TIMEOUT_MS = 20_000
         private const val SESSION_REAPER_INTERVAL_MS = 15_000L
         private const val DOWNLOAD_TICKET_LIFETIME_MS = 45_000L
+        private const val QUEUE_STATUS_INTERVAL_MS = 5_000L
         private const val CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     }
 }

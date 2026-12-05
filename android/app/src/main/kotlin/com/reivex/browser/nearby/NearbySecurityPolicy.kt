@@ -98,6 +98,7 @@ internal object NearbySecurityPolicy {
 
     fun validTransferPath(path: String): Boolean =
         path == "/" || path == "/api/pair" || path == "/api/offers" ||
+            path == "/api/v1/queue-status" ||
             path == "/api/upload" || path == "/api/text" || path == "/api/disconnect" ||
             path.startsWith("/api/offers/") || path.startsWith("/transfer/")
 
