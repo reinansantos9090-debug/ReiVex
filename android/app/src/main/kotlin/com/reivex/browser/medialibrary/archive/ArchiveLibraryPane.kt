@@ -31,6 +31,7 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var loading by remember(selected) { mutableStateOf(false) }
     var name by remember(selected) { mutableStateOf("Arquivo") }
     var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingFolderSource by remember { mutableStateOf<Uri?>(null) }
     var pendingGzipSource by remember { mutableStateOf<Uri?>(null) }
     var pendingTarSource by remember { mutableStateOf<Uri?>(null) }
     var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
@@ -52,6 +53,8 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 result = e.message ?: "A pasta incompleta não pôde ser removida. Confira o destino escolhido."
             } catch (e: TarExtractionFailure) {
                 result = e.message ?: "Não foi possível concluir a extração TAR."
+            } catch (e: FolderZipFailure) {
+                result = e.message ?: "Não foi possível criar o ZIP da pasta."
             } catch (e: IllegalArgumentException) {
                 result = e.message ?: "Não foi possível processar o arquivo."
             } catch (e: Exception) {
@@ -81,6 +84,18 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
             val picked = compressFiles
             perform { "Arquivo criado: ${SafeZipOperations.compress(context, picked, tree)}" }
         }
+    }
+    val folderDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingFolderSource
+        pendingFolderSource = null
+        if (tree != null && source != null) perform {
+            val output = SafeZipFolderOperations.compress(context, source, tree)
+            "ZIP criado: $output. A estrutura e as pastas vazias foram mantidas; arquivos ocultos listados pelo provedor também foram incluídos."
+        }
+    }
+    val folderSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        pendingFolderSource = tree
+        if (tree != null) folderDestination.launch(null)
     }
     val gzipDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         val source = pendingGzipSource
@@ -135,6 +150,12 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 Text("Selecione os arquivos e a pasta de destino. O ReiVex cria um ZIP novo e mantém os originais.")
                 OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
                     Text("Selecionar arquivos")
+                }
+                HorizontalDivider()
+                Text("Compactar uma pasta mantendo sua estrutura", style = MaterialTheme.typography.titleLarge)
+                Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
+                OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
+                    Text("Selecionar pasta")
                 }
             } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
                 item {
