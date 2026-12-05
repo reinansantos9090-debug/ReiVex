@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -38,6 +40,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -556,7 +562,7 @@ onBack: (() -> Unit)? = null) {
     }
     if (showScheduleCenter || showQueueCenter) {
         val sections: (@Composable (Boolean) -> Unit)? = if (showScheduleCenter) null else { enabled ->
-            DownloadsWorkspaceSelector(inQueue = true, enabled = enabled, onSelect = { showQueueCenter = it })
+            DownloadsWorkspaceSelector(inQueue = true, enabled = enabled, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
         }
         workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
             TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
@@ -565,11 +571,18 @@ onBack: (() -> Unit)? = null) {
         return
     }
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader(
-            title = "Downloads",
-            subtitle = "Acompanhe a fila e encontre seus arquivos.",
-            onBack = onBack,
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBack != null) IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+            }
+            Text("Downloads",
+                modifier = Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
+                    .semantics { heading() },
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+            )
             IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
@@ -601,83 +614,92 @@ onBack: (() -> Unit)? = null) {
                         text = { Text(if (includeCancelled) "Ocultar cancelados" else "Mostrar cancelados") },
                         onClick = { queueMenu = false; includeCancelled = !includeCancelled; if (includeCancelled) selectedTab = 0 },
                     )
-                    DropdownMenuItem(
-                        text = { Text(if (newestFirst) "Mais antigos primeiro" else "Mais recentes primeiro") },
-                        leadingIcon = { Icon(Icons.Filled.SwapVert, null) },
-                        onClick = { newestFirst = !newestFirst; queueMenu = false },
+                    if (showCategoryFilter) DropdownMenuItem(
+                        text = { Text(if (category == null) "Categorias" else "Categorias: ${category.label}") },
+                        leadingIcon = { Icon(Icons.Filled.Folder, null) },
+                        trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
+                        onClick = { queueMenu = false; showCategoryMenu = true },
                     )
-                }
-            }
-        }
-        DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, onSelect = { showQueueCenter = it })
-        if (initialized) FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val summaryText = buildList {
-                add("${summary.active} ativos")
-                add("${summary.queued} na fila")
-                add("${summary.completed} concluídos")
-                if (summary.needsReview > 0) add("${summary.needsReview} para revisar")
-            }
-            summaryText.forEach {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (summary.bytesPerSecond > 0) Text(
-                if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            Box {
-                TextButton(onClick = { showStatusMenu = true }) {
-                    Text(label(selectedFilter))
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
-                    availableFilters.forEach { filter ->
-                        DropdownMenuItem(text = { Text(label(filter)) }, onClick = {
-                            selectedTab = filter.ordinal; showStatusMenu = false
-                        })
+                    if (initialized) {
+                        HorizontalDivider()
+                        Text(
+                            "${summary.active} ativos · ${summary.queued} na fila · ${summary.completed} concluídos" +
+                                if (summary.needsReview > 0) "\n${summary.needsReview} para revisar" else "",
+                            modifier = Modifier.widthIn(max = 280.dp).padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-            }
-            if (showAgeFilter) Box {
-                TextButton(onClick = { showAgeMenu = true }) {
-                    Text(selectedAgeFilter.label)
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(expanded = showAgeMenu, onDismissRequest = { showAgeMenu = false }) {
-                    DownloadAgeFilter.entries.forEach { filter ->
-                        DropdownMenuItem(text = { Text(filter.label) }, onClick = {
-                            selectedAgeName = filter.name
-                            showAgeMenu = false
-                        })
-                    }
-                }
-            }
-            if (showCategoryFilter) Box {
-                TextButton(onClick = { showCategoryMenu = true }) {
-                    Text(category?.label ?: "Categorias")
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todas as categorias") }, onClick = {
-                        categoryName = ""; showCategoryMenu = false
-                    })
+                DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
+                    DropdownMenuItem(text = { Text("Todas as categorias") },
+                        trailingIcon = { if (category == null) Icon(Icons.Filled.Check, "Selecionada") },
+                        onClick = { categoryName = ""; showCategoryMenu = false })
                     DownloadCategory.entries.forEach { entry ->
-                        DropdownMenuItem(text = { Text(entry.label) }, onClick = {
-                            categoryName = entry.name; showCategoryMenu = false
-                        })
+                        DropdownMenuItem(text = { Text(entry.label) },
+                            trailingIcon = { if (category == entry) Icon(Icons.Filled.Check, "Selecionada") },
+                            onClick = { categoryName = entry.name; showCategoryMenu = false })
                     }
                 }
             }
         }
+        DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FlowRow(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box {
+                    FilledTonalButton(
+                        onClick = { showStatusMenu = true },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(label(selectedFilter))
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
+                        availableFilters.forEach { filter ->
+                            DropdownMenuItem(text = { Text(label(filter)) }, onClick = {
+                                selectedTab = filter.ordinal; showStatusMenu = false
+                            })
+                        }
+                    }
+                }
+                if (showAgeFilter) Box {
+                    TextButton(onClick = { showAgeMenu = true }) {
+                        Text(selectedAgeFilter.label)
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = showAgeMenu, onDismissRequest = { showAgeMenu = false }) {
+                        DownloadAgeFilter.entries.forEach { filter ->
+                            DropdownMenuItem(text = { Text(filter.label) }, onClick = {
+                                selectedAgeName = filter.name
+                                showAgeMenu = false
+                            })
+                        }
+                    }
+                }
+            }
+            IconButton(onClick = { newestFirst = !newestFirst }, enabled = !busy) {
+                Icon(Icons.Filled.SwapVert, if (newestFirst) "Ordenar: mais antigos primeiro" else "Ordenar: mais recentes primeiro")
+            }
+        }
+        if (initialized && summary.bytesPerSecond > 0) Text(
+            if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
         if (includeCancelled) Text(
             "Cancelados aparecem em Todos.",
             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -726,11 +748,22 @@ onBack: (() -> Unit)? = null) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                 if (initialized && visible.isEmpty()) item {
-                    VexEmptyState(
-                        title = if (category != null || nameQuery.isNotBlank()) "Nada encontrado" else "Nenhum download",
-                        message = if (category != null || nameQuery.isNotBlank()) "Ajuste a busca ou a categoria."
-                            else "Os arquivos desta lista aparecerão aqui.",
-                    )
+                    val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
+                        (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
+                        selectedFilter != AdvancedDownloadFilter.ALL
+                    Column(
+                        Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(48.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (filtered) "Nada encontrado" else "Nenhum download",
+                            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                        Text(if (filtered) "Ajuste os filtros ou a busca." else "Seus downloads aparecerão aqui.",
+                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 items(visible, key = { it.id }) { item ->
                     var menu by remember(item.id) { mutableStateOf(false) }
@@ -916,13 +949,15 @@ onBack: (() -> Unit)? = null) {
             }
             @Composable
             fun addDownloadButton() {
-                ExtendedFloatingActionButton(
+                FloatingActionButton(
                     onClick = ::newDownload,
-                    icon = { Icon(Icons.Filled.Add, null) },
-                    text = { Text("Adicionar") },
+                    modifier = Modifier.size(56.dp),
+                    shape = RoundedCornerShape(16.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
-                )
+                ) {
+                    Icon(Icons.Filled.Add, "Adicionar download")
+                }
             }
             @Composable
             fun browserButton() {
@@ -1124,16 +1159,29 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 }
 
 @Composable
-private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
+private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queueCount: Int?, onSelect: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            .selectableGroup(),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChip(selected = !inQueue, onClick = { onSelect(false) },
-            label = { Text("Downloads") }, enabled = enabled)
-        FilterChip(selected = inQueue, onClick = { onSelect(true) },
-            label = { Text("Fila") }, enabled = enabled)
+        listOf(false to "Downloads", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
+            val selected = inQueue == queue
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) colors.primary else colors.surfaceContainerHigh,
+                contentColor = if (selected) colors.onPrimary else colors.onSurface,
+            ) {
+                Box(
+                    Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(queue) })
+                        .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                }
+            }
+        }
     }
 }
 
