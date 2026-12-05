@@ -69,7 +69,7 @@ internal object TorrentNativeRunner {
         onMembers: suspend (List<TorrentMember>, Long) -> Unit = { _, _ -> },
         onVerifiedFileRanges: suspend (List<TorrentFileAvailability>) -> Unit = {},
         urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
-        onPeerTick: (TorrentHandle) -> Unit = {},
+        onPeerTick: (TorrentHandle, Int, TorrentStatus) -> Unit = { _, _, _ -> },
         pieceInspection: TorrentPieceInspection.Target? = null,
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
@@ -166,7 +166,7 @@ internal object TorrentNativeRunner {
                             verifiedPieces.swig().delete()
                         }
                     }
-                    if (seed == null) onPeerTick(job)
+                    if (seed == null) onPeerTick(job, pieceCount, status)
                     onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
                     status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()
                 }
@@ -203,7 +203,7 @@ internal object TorrentNativeRunner {
                     val rate = withTickStatus(job, false, sample) { status ->
                         if (status.errorCode().isError || !status.isSeeding) null
                         else {
-                            onPeerTick(job)
+                            onPeerTick(job, pieceCount, status)
                             seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
                                 (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate()))
                         }

@@ -115,6 +115,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
     var peerDialogJob by remember { mutableStateOf<String?>(null) }
     var piecesDialogJob by remember { mutableStateOf<String?>(null) }
+    var availabilityDialogJob by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -199,6 +200,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
                     TextButton(onClick = { peerDialogJob = job.id }) { Text("Pares conectados") }
                     TextButton(onClick = { piecesDialogJob = job.id }) { Text("Peças verificadas") }
+                    TextButton(onClick = { availabilityDialogJob = job.id }) { Text("Disponibilidade das peças") }
                 }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -233,6 +235,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
         if (current != null) TorrentPiecesDialog(queue.pieceInspection, current, onDismiss = { piecesDialogJob = null })
         else LaunchedEffect(id) { piecesDialogJob = null }
+    }
+    availabilityDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPieceAvailabilityDialog(
+            queue.peerInspection, current, onDismiss = { availabilityDialogJob = null },
+        ) else LaunchedEffect(id) { availabilityDialogJob = null }
     }
     removing?.let { job ->
         AlertDialog(

@@ -106,7 +106,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **T09** mover arquivos sem perder progresso
 - **T10** listas de bloqueio de IP
 - **T11** gráfico de peças
-- **T12** disponibilidade/distribuição das peças
+- **T12** ✓ gráfico passivo da disponibilidade das peças entre pares já conectados, sem confundir com peças verificadas no aparelho. Sem contagens durante semeadura; teste físico pendente.
 
 ## 6. Arquivos
 

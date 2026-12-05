@@ -1,8 +1,10 @@
 package com.reivex.browser.torrent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TorrentPeerInspectionTest {
@@ -15,6 +17,17 @@ class TorrentPeerInspectionTest {
         assertNull(inspection.reviews.value?.result)
         inspection.close(second)
         assertNull(inspection.reviews.value)
+    }
+
+    @Test fun availabilityRequiresItsOwnVisibleLeaseAndCannotOutliveAReplacement() {
+        val inspection = TorrentPeerInspection()
+        val availability = inspection.open("selected", includePieceAvailability = true)
+        assertTrue(inspection.reviews.value?.lease?.includePieceAvailability == true)
+
+        val peerList = inspection.open("selected")
+        assertFalse(inspection.reviews.value?.lease?.includePieceAvailability == true)
+        inspection.close(availability)
+        assertSame(peerList, inspection.reviews.value?.lease)
     }
 
     @Test fun aClientLabelDoesNotExposeAddressLikeText() {

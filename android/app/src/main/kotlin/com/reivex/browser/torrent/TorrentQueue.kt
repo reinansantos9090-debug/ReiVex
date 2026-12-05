@@ -412,7 +412,7 @@ internal class TorrentQueue(
                         ProgressiveTorrentRegistry.publishVerified(id, availability)
                     },
                     urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
-                    onPeerTick = { handle -> peerInspection.tick(id, handle) },
+                    onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
                     pieceInspection = pieceInspection.target(id),
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
@@ -513,7 +513,7 @@ internal class TorrentQueue(
                             highPriorityFiles = initial.highPriorityFiles,
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
-                            onPeerTick = { handle -> peerInspection.tick(id, handle) },
+                            onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
                             pieceInspection = pieceInspection.target(id),
                             seed = { progress ->
                                 val bytes = initial.seedBytes + progress.bytes
