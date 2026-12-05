@@ -10,10 +10,11 @@ import java.util.Locale
  * A working media URL is not interchangeable with a page/gateway URL.
  */
 object DownloadSourceSelection {
-    enum class Kind { DIRECT_FILE, STREAM_MANIFEST, POSSIBLE_MEDIA, PAGE_OR_GATEWAY }
+    enum class Kind { DIRECT_FILE, ORDINARY_FILE, STREAM_MANIFEST, POSSIBLE_MEDIA, PAGE_OR_GATEWAY }
     data class Candidate(val url:String,val kind:Kind,val score:Int,val origin:String) {
         val label:String get()=when(kind) {
             Kind.DIRECT_FILE -> "Arquivo de vídeo"
+            Kind.ORDINARY_FILE -> "Arquivo direto"
             Kind.STREAM_MANIFEST -> "Playlist de vídeo"
             Kind.POSSIBLE_MEDIA -> "Possível arquivo"
             Kind.PAGE_OR_GATEWAY -> "Página ou link intermediário"
@@ -22,7 +23,7 @@ object DownloadSourceSelection {
     }
 
     private val extensions=setOf("mp4","m4v","mkv","webm","mov","avi",
-        "wmv","3gp","ts","m2ts","flv")
+        "wmv","3gp","ts","m2ts","flv","mpeg","mpg")
     private val manifests=setOf("m3u8","mpd")
     private val urlPattern=Regex("""(?i)https?://[^\s<>"']+""")
     private val namedUrlKeys=setOf("url","downloadurl","download_url","mediaurl",
@@ -42,6 +43,7 @@ object DownloadSourceSelection {
         val ext=path.substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
         if(ext in extensions)return Kind.DIRECT_FILE
         if(ext in manifests)return Kind.STREAM_MANIFEST
+        if(isOrdinaryDownloadPath(path))return Kind.ORDINARY_FILE
         if(pagePaths.containsMatchIn(path) ||
             path.endsWith(".html") || path.endsWith(".htm") ||
             path.endsWith(".php") || path.endsWith(".aspx"))
@@ -58,12 +60,17 @@ object DownloadSourceSelection {
         return Kind.PAGE_OR_GATEWAY
     }
 
+    private fun isOrdinaryDownloadPath(path:String):Boolean =
+        DownloadFileKind.isOrdinaryFileName(path) &&
+            DownloadFileKind.extension(path) !in setOf("html","htm")
+
     /** A definite page path; extensionless CDN endpoints are not assumed pages. */
     fun clearlyPage(url:String):Boolean {
         val path=runCatching{URI(url).path.orEmpty().lowercase(Locale.ROOT)}
             .getOrDefault("")
-        return path.endsWith(".html") || path.endsWith(".htm") ||
-            pagePaths.containsMatchIn(path)
+        val ext=DownloadFileKind.extension(path)
+        if(ext in extensions || ext in manifests || isOrdinaryDownloadPath(path)) return false
+        return ext in setOf("html","htm") || pagePaths.containsMatchIn(path)
     }
 
     private fun normalize(raw:String,sharedText:Boolean):String? {
@@ -88,7 +95,7 @@ object DownloadSourceSelection {
             val url=normalize(value,origin=="shared")?:return
             val classification=kind(url)
             val base=when(classification){
-                Kind.DIRECT_FILE -> 400
+                Kind.DIRECT_FILE, Kind.ORDINARY_FILE -> 400
                 Kind.STREAM_MANIFEST -> 300
                 Kind.POSSIBLE_MEDIA -> 180
                 Kind.PAGE_OR_GATEWAY -> 30

@@ -55,6 +55,19 @@ class DownloadSourceSelectionTest {
             results.first().url)
     }
 
+    @Test fun ordinaryFilesRankBeforeGatewayAndNeverUseTheVideoLabel() {
+        val samples = listOf("program.apk", "program.apkm", "program.apks", "program.xapk", "book.epub",
+            "report.docx", "picture.webp", "image.gif", "audio.flac", "sound.ogg", "bundle.7z", "data.json")
+        for (file in samples) {
+            val url = "https://cdn.example/watch/files/$file?sign=A%2BB"
+            val result = DownloadSourceSelection.choose(listOf("https://example.test/episode/1 $url")).first()
+            assertEquals(url, result.url)
+            assertEquals(DownloadSourceSelection.Kind.ORDINARY_FILE, result.kind)
+            assertEquals("Arquivo direto", result.label)
+            assertFalse(DownloadSourceSelection.clearlyPage(url))
+        }
+    }
+
     @Test fun neverInventsDirectLinkWhenOnlyIntermediateExists() {
         val only=DownloadSourceSelection.choose(listOf(
             "Veja o player: https://frost.example/player/episode-1"))

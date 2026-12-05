@@ -15,15 +15,17 @@ internal object BrowserDownloadTargetPolicy {
         val type = mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
         val attachment = responseObserved &&
             disposition.orEmpty().substringBefore(';').trim().equals("attachment", true)
+        if (type in setOf("text/html", "application/xhtml+xml"))
+            return attachment && DownloadPublicationPolicy.namedHtmlAttachment(disposition)
         if (attachment) return true
-        if (type in setOf("text/html", "application/xhtml+xml")) return false
 
         val observedFile = responseObserved && (type.startsWith("video/") || type.startsWith("audio/") ||
             type.contains("mpegurl") || type in setOf("application/dash+xml", "application/octet-stream",
-                "application/pdf", "application/epub+zip", "application/zip"))
+                "application/pdf", "application/epub+zip", "application/zip") ||
+            DownloadFileKind.ordinaryExtensionFromMime(type) != null)
         if (playerConfirmed || observedFile) return true
         if (DownloadSourceSelection.kind(url) in setOf(DownloadSourceSelection.Kind.DIRECT_FILE,
-                DownloadSourceSelection.Kind.STREAM_MANIFEST)) return true
+                DownloadSourceSelection.Kind.ORDINARY_FILE, DownloadSourceSelection.Kind.STREAM_MANIFEST)) return true
         val path = uri.path.orEmpty().lowercase(Locale.ROOT)
         if (pageScript.containsMatchIn(path) || path.endsWith(".html") || path.endsWith(".htm")) return false
         // A typed <audio><source> is stronger evidence than a path like /player/track.

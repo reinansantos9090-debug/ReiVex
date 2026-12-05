@@ -99,7 +99,7 @@ internal object DownloadFileKind {
     fun isVideoDownload(
         url:String, disposition:String?, mime:String?, capturedVideo:Boolean
     ):Boolean {
-        val suppliedName=DownloadResourceIdentity.disposition(disposition)
+        val suppliedName=DownloadResourceIdentity.authoritativeName(disposition)
             ?: DownloadResourceIdentity.fromUrl(url)
         // Explicit APK/PDF/ZIP names or a non-video content-type always win
         // over a generic GitHub/site page title.

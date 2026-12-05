@@ -143,7 +143,7 @@ internal object BrowserMediaResults {
                 // gateway/player page. Keep all qualities selectable.
                 val kind=DownloadSourceSelection.kind(it.url)
                 when(kind) {
-                    DownloadSourceSelection.Kind.DIRECT_FILE -> 0
+                    DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE -> 0
                     DownloadSourceSelection.Kind.STREAM_MANIFEST -> 1
                     DownloadSourceSelection.Kind.POSSIBLE_MEDIA -> 2
                     DownloadSourceSelection.Kind.PAGE_OR_GATEWAY -> 3

@@ -3719,7 +3719,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             item.format=="audio" -> "Fonte de áudio"
                                             item.format=="subtitle" -> "Legenda"
                                             item.format=="file" -> "Link de arquivo"
-                                            mediaKind==DownloadSourceSelection.Kind.DIRECT_FILE -> "Arquivo direto"
+                                            mediaKind in setOf(DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE) -> "Arquivo direto"
                                             else -> "Fonte encontrada"
                                         }
                                         val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
