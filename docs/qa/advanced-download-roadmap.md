@@ -221,3 +221,9 @@ da próxima tentativa quando o motor a programou. Cancelamento, espera por
 outra conexão e pausa não contam como tentativas. O histórico é local,
 não acumula endereços, credenciais ou texto de exceções e não estima os
 bytes por tentativa com o contador global.
+
+Ferramentas → Integridade → Verificar arquivo com Metalink compara um documento
+local com a entrada escolhida de um manifesto explícito. Não acessa nenhuma
+URL nele, nem altera os arquivos. O resultado diferencia tamanho incorreto,
+hash integral diferente e divergência na tabela de peças. Conferir significa
+corresponder à referência escolhida, não comprovar sua origem.

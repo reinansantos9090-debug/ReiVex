@@ -111,7 +111,7 @@ internal fun MetalinkImportControl(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "Confira o tamanho, o SHA-256 e as fontes. Se uma fonte falhar antes de enviar dados, a próxima confirmada poderá ser tentada. " +
+                        "Confira o tamanho, o SHA-256 ou SHA-512 e as fontes. Se uma fonte falhar antes de enviar dados, a próxima confirmada poderá ser tentada. " +
                             "Não são reutilizados cookies ou credenciais do navegador. Confirme apenas um manifesto de confiança.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -249,7 +249,7 @@ internal fun MetalinkImportControl(
     }
 }
 
-private suspend fun readMetalinkDocument(context: Context, uri: Uri): Pair<String, ByteArray> =
+internal suspend fun readMetalinkDocument(context: Context, uri: Uri): Pair<String, ByteArray> =
     withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

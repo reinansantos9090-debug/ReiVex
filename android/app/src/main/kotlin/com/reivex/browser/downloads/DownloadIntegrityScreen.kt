@@ -56,6 +56,11 @@ private class IntegritySelection(val uri: Uri)
 @Composable
 internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
     var sfvScreen by remember { mutableStateOf(false) }
+    var metalinkScreen by remember { mutableStateOf(false) }
+    if (metalinkScreen) {
+        MetalinkLocalVerificationScreen(onBack = { metalinkScreen = false })
+        return
+    }
     if (sfvScreen) {
         DownloadIntegritySfvScreen(onBack = { sfvScreen = false })
         return
@@ -162,6 +167,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedButton(onClick = { sfvScreen = true }, enabled = !reading && !reportExport.busy) { Text("Verificar lista SFV") }
+            OutlinedButton(onClick = { metalinkScreen = true }, enabled = !reading && !reportExport.busy) { Text("Verificar arquivo com Metalink") }
             VexSectionLabel("Arquivo", if (selection == null) "Nenhum arquivo selecionado." else fileName ?: "Arquivo selecionado")
             OutlinedButton(
                 onClick = {
