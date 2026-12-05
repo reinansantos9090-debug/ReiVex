@@ -59,13 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
 import com.reivex.browser.dashboard.Destination
-import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
+import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -523,20 +523,28 @@ private fun StorageLine(label: String, value: String) {
     HorizontalDivider()
 }
 
+private data class BrowserPrivacyConfirmation(
+    val control: BrowserDataControl,
+    val profileId: String?,
+    val profileLabel: String?,
+)
+
 @Composable
 private fun BrowserPrivacySettings(onBack: () -> Unit) {
     val context = LocalContext.current
-    val profileRepository = remember(context) { BrowserProfileRepository(context.applicationContext) }
+    val profileRepository = remember(context) { BrowserProfileRepository(context) }
     val scope = rememberCoroutineScope()
-    var control by rememberSaveable { mutableStateOf<BrowserDataControl?>(null) }
+    var confirmation by remember { mutableStateOf<BrowserPrivacyConfirmation?>(null) }
     var siteInput by remember { mutableStateOf("") }
-    var siteProfile by remember { mutableStateOf<com.reivex.browser.profiles.BrowserProfile?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    var feedback by rememberSaveable { mutableStateOf<String?>(null) }
-    var failed by rememberSaveable { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
 
     SettingsPageLayout("Privacidade do navegador", onBack) {
-        SettingsSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
+        SettingsSectionLabel(
+            "Limpeza seletiva",
+            "Cookies e dados de sites são limpos no perfil selecionado; o cache vale para todos os perfis.",
+        )
         BrowserDataControl.entries.forEach { item ->
             ListItem(
                 headlineContent = { Text(item.label) },
@@ -544,13 +552,13 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                 trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) {
                     feedback = null
-                    if (item == BrowserDataControl.SITE_DOMAIN) {
-                        siteInput = ""
-                        siteProfile = profileRepository.selectedProfileOrNull()
+                    siteInput = ""
+                    if (item == BrowserDataControl.CACHE) {
+                        confirmation = BrowserPrivacyConfirmation(item, profileId = null, profileLabel = null)
                     } else {
-                        siteProfile = null
+                        val profile = profileRepository.selectedProfileOrNull()
+                        confirmation = BrowserPrivacyConfirmation(item, profile?.id, profile?.label)
                     }
-                    control = item
                 },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -559,74 +567,71 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
         feedback?.let { SettingsMessage(it, error = failed) }
     }
 
-    control?.let { selected ->
-        val normalizedSite = if (selected == BrowserDataControl.SITE_DOMAIN) normalizeSiteForDeletion(siteInput) else null
-        val canConfirm = !clearing &&
-            (selected != BrowserDataControl.SITE_DOMAIN || (siteProfile != null && normalizedSite != null))
+    confirmation?.let { selected ->
+        val isDomain = selected.control == BrowserDataControl.SITE_DOMAIN
+        val site = if (isDomain) normalizeSiteForDeletion(siteInput) else null
+        val canConfirm = !clearing && (selected.control == BrowserDataControl.CACHE ||
+            (selected.profileId != null && (!isDomain || site != null)))
+        val profileSuffix = selected.profileLabel?.let { " — " + it }.orEmpty()
+        val confirmationText = buildString {
+            append(selected.control.effect)
+            selected.profileLabel?.let {
+                append(" Perfil selecionado: ")
+                append(it)
+                append(".")
+            }
+            append(" Arquivos baixados e favoritos não serão apagados.")
+        }
         AlertDialog(
-            onDismissRequest = { if (!clearing) control = null },
-            title = { Text("Limpar: ${selected.label}?") },
+            onDismissRequest = { if (!clearing) confirmation = null },
+            title = { Text("Limpar: " + selected.control.label + profileSuffix + "?") },
             text = {
-                if (selected == BrowserDataControl.SITE_DOMAIN) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (isDomain) {
                         OutlinedTextField(
-                            value = siteInput,
-                            onValueChange = { siteInput = it.take(2048) },
+                            value = siteInput, onValueChange = { siteInput = it.take(2048) },
                             label = { Text("Domínio ou endereço do site") },
                             placeholder = { Text("exemplo.com") },
-                            singleLine = true,
-                            enabled = !clearing,
-                            supportingText = {
-                                Text("Informe o site exato. Subdomínios podem ser ampliados ao domínio registrável.")
-                            },
+                            singleLine = true, enabled = !clearing,
                         )
-                        val profile = siteProfile
-                        Text(
-                            profile?.let { siteDeletionConfirmation(normalizedSite ?: "Informe um domínio válido", it.label) }
-                                ?: "Não foi possível identificar o perfil selecionado. Nenhum dado será apagado.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text("Downloads e favoritos não serão apagados.", style = MaterialTheme.typography.bodySmall)
                     }
-                } else {
-                    Text(selected.effect + " Arquivos baixados e favoritos não serão apagados.")
+                    val label = selected.profileLabel
+                    Text(when {
+                        selected.control != BrowserDataControl.CACHE && label == null ->
+                            "Não foi possível identificar o perfil selecionado. Nenhum dado será apagado."
+                        isDomain && label != null && site != null -> siteDeletionConfirmation(site, label)
+                        else -> confirmationText
+                    })
                 }
             },
-            confirmButton = {
-                TextButton(enabled = canConfirm, onClick = {
-                    clearing = true
-                    feedback = null
-                    failed = false
-                    val confirmedProfileId = siteProfile?.id
-                    scope.launch {
-                        try {
-                            feedback = if (selected == BrowserDataControl.SITE_DOMAIN) {
-                                clearSelectedSiteData(context, siteInput, requireNotNull(confirmedProfileId))
-                            } else {
-                                clearBrowserData(context, selected)
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: BrowserDataUnsupportedException) {
-                            failed = true
-                            feedback = e.message
-                        } catch (e: IllegalArgumentException) {
-                            failed = true
-                            feedback = e.message ?: "Informe um domínio válido."
-                        } catch (e: Exception) {
-                            failed = true
-                            feedback = "Não foi possível limpar esses dados neste aparelho. Confira o perfil e tente novamente."
-                        } finally {
-                            clearing = false
-                            control = null
-                        }
+            confirmButton = { TextButton(enabled = canConfirm, onClick = {
+                clearing = true
+                feedback = null
+                failed = false
+                scope.launch {
+                    try {
+                        feedback = if (isDomain) {
+                            clearSelectedSiteData(context, requireNotNull(site), requireNotNull(selected.profileId))
+                        } else clearBrowserData(context, selected.control, selected.profileId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (unsupported: BrowserDataUnsupportedException) {
+                        failed = true
+                        feedback = unsupported.message
+                    } catch (_: Exception) {
+                        failed = true
+                        feedback = "Não foi possível limpar esses dados neste aparelho."
+                    } finally {
+                        clearing = false
+                        confirmation = null
                     }
-                }) { Text(if (clearing) "Limpando…" else "Confirmar limpeza") }
-            },
-            dismissButton = { TextButton(enabled = !clearing, onClick = { control = null }) { Text("Cancelar") } },
+                }
+            }) { Text("Confirmar limpeza") } },
+            dismissButton = { TextButton(enabled = !clearing, onClick = { confirmation = null }) { Text("Cancelar") } },
         )
     }
 }
+
 @Composable
 private fun AboutSettings(onBack: () -> Unit) {
     val uri = LocalUriHandler.current

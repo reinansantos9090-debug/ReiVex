@@ -46,98 +46,136 @@ internal object AndroidBrowserProfileApi : BrowserProfileProviderApi {
     }.getOrDefault(false)
 }
 
+private val browserProfileMetadataLock = Any()
+
 /** App-owned profile metadata. WebView profiles are only opened when a tab is created. */
 internal class BrowserProfileRepository(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    @Synchronized
-    fun profiles(): List<BrowserProfile> = listOf(BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")) +
-        readProfiles().filterNot { it.id in pendingDeletes() }
+    fun profiles(): List<BrowserProfile> = synchronized(browserProfileMetadataLock) {
+        listOf(BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")) +
+            readProfiles().filterNot { it.id in pendingDeletes() }
+    }
 
-    @Synchronized
-    fun profile(id: String): BrowserProfile? = profiles().firstOrNull { it.id == id }
+    fun profile(id: String): BrowserProfile? = synchronized(browserProfileMetadataLock) {
+        profiles().firstOrNull { it.id == id }
+    }
 
-    @Synchronized
-    fun selectedId(): String = prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
-        ?.takeIf { id -> id == DEFAULT_BROWSER_PROFILE_ID || profiles().any { it.id == id } }
-        ?: DEFAULT_BROWSER_PROFILE_ID
+    fun selectedId(): String = synchronized(browserProfileMetadataLock) {
+        prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
+            ?.takeIf { id -> id == DEFAULT_BROWSER_PROFILE_ID || profiles().any { it.id == id } }
+            ?: DEFAULT_BROWSER_PROFILE_ID
+    }
 
-    /** Resolves the saved selection without silently substituting the default on invalid metadata. */
-    @Synchronized
-    fun selectedProfileOrNull(): BrowserProfile? {
+    /** Resolves the stored selection without defaulting when a named profile is invalid. */
+    fun selectedProfileOrNull(): BrowserProfile? = synchronized(browserProfileMetadataLock) {
         val selected = prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
-            ?: return BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")
-        return if (selected == DEFAULT_BROWSER_PROFILE_ID) {
-            BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")
-        } else {
-            profiles().firstOrNull { it.id == selected }
-        }
+            ?: return@synchronized null
+        profiles().firstOrNull { it.id == selected }
     }
 
-    @Synchronized
-    fun create(labelInput: String): BrowserProfile? {
-        val label = cleanProfileLabel(labelInput) ?: return null
+    fun create(labelInput: String): BrowserProfile? = synchronized(browserProfileMetadataLock) {
+        val label = cleanProfileLabel(labelInput) ?: return@synchronized null
         val current = readProfiles()
-        if (current.size >= MAX_NAMED_PROFILES || current.any { it.label.equals(label, ignoreCase = true) }) return null
+        if (current.size >= MAX_NAMED_PROFILES || current.any { it.label.equals(label, ignoreCase = true) }) {
+            return@synchronized null
+        }
         val created = BrowserProfile(UUID.randomUUID().toString(), label)
-        if (!prefs.edit().putString(PROFILES_KEY, encodeProfiles(current + created)).commit()) return null
-        return created
+        if (!prefs.edit().putString(PROFILES_KEY, encodeProfiles(current + created)).commit()) {
+            return@synchronized null
+        }
+        created
     }
 
-    @Synchronized
-    fun select(id: String): Boolean {
-        if (id != DEFAULT_BROWSER_PROFILE_ID && profiles().none { it.id == id }) return false
-        return prefs.edit().putString(SELECTED_ID, id).commit()
+    fun select(id: String): Boolean = synchronized(browserProfileMetadataLock) {
+        if (id != DEFAULT_BROWSER_PROFILE_ID && profiles().none { it.id == id }) return@synchronized false
+        prefs.edit().putString(SELECTED_ID, id).commit()
     }
 
     /** Never substitutes the default profile when a named profile cannot be opened. */
-    @Synchronized
-    fun ensureProfileOpen(id: String, api: BrowserProfileProviderApi = AndroidBrowserProfileApi): Boolean {
-        if (id == DEFAULT_BROWSER_PROFILE_ID) return true
-        val name = profile(id)?.webViewName ?: return false
-        if (!api.supportsMultiProfile()) return false
-        return runCatching { api.openProfile(name) }.getOrDefault(false)
-    }
+    fun ensureProfileOpen(id: String, api: BrowserProfileProviderApi = AndroidBrowserProfileApi): Boolean =
+        synchronized(browserProfileMetadataLock) {
+            if (id == DEFAULT_BROWSER_PROFILE_ID) return@synchronized true
+            val name = profile(id)?.webViewName ?: return@synchronized false
+            if (!api.supportsMultiProfile()) return@synchronized false
+            runCatching { api.openProfile(name) }.getOrDefault(false)
+        }
+
+
 
     /** Records the intent first; a loaded WebView Profile cannot be deleted in this process. */
-    @Synchronized
-    fun requestDeletion(id: String): Boolean {
-        if (id == DEFAULT_BROWSER_PROFILE_ID || readProfiles().none { it.id == id }) return false
+    fun requestDeletion(id: String): Boolean = synchronized(browserProfileMetadataLock) {
+        if (id == DEFAULT_BROWSER_PROFILE_ID || readProfiles().none { it.id == id }) return@synchronized false
         val pending = pendingDeletes() + id
         val edit = prefs.edit().putString(PENDING_KEY, JSONArray(pending).toString())
         if (selectedId() == id) edit.putString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
-        return edit.commit()
+        edit.commit()
     }
 
-    /** Run from Application.onCreate, before any named profile is opened in this process. */
-    @Synchronized
-    fun recoverPendingDeletions(
-        api: BrowserProfileRemovalApi = AndroidBrowserProfileApi,
-        cleaner: BrowserProfileLocalDataCleaner = BrowserProfileLocalDataCleaner { id -> deleteLocalProfileData(app, id) },
-    ): Int {
-        val queued = pendingDeletes()
-        if (queued.isEmpty() || !api.supportsMultiProfile()) return 0
-        var completed = 0
-        queued.forEach { id ->
-            val name = BrowserProfile(id, "").webViewName ?: return@forEach
-            val completedCall = runCatching { api.deleteProfile(name) }.isSuccess
-            if (!completedCall) return@forEach
-            // true means deletion was scheduled; false means this WebView profile
-            // is already absent. Some physical cleanup may remain asynchronous.
-            if (runCatching { cleaner.clear(id) }.isFailure) return@forEach
-            val remainingProfiles = readProfiles().filterNot { it.id == id }
-            val remainingDeletes = pendingDeletes().filterNot { it == id }
-            val metadataCommitted = prefs.edit()
-                    .putString(PROFILES_KEY, encodeProfiles(remainingProfiles))
-                    .putString(PENDING_KEY, JSONArray(remainingDeletes).toString())
-                    .commit()
-            if (metadataCommitted) {
-                completed++
+    /**
+     * Must run on the UI thread before any Activity opens a named WebView Profile.
+     * This phase only asks WebView to delete provider data; local disk cleanup is separate.
+     */
+    fun schedulePendingDeletions(api: BrowserProfileRemovalApi = AndroidBrowserProfileApi): List<String> {
+        val queued = synchronized(browserProfileMetadataLock) { pendingDeletes() }
+        if (queued.isEmpty() || !api.supportsMultiProfile()) return emptyList()
+        return buildList {
+            queued.forEach { id ->
+                val name = BrowserProfile(id, "").webViewName ?: return@forEach
+                val deleted = synchronized(browserProfileMetadataLock) {
+                    if (id !in pendingDeletes()) false
+                    else runCatching { api.deleteProfile(name) }.isSuccess
+                }
+                if (deleted) add(id)
             }
+        }
+    }
+
+    /**
+     * Run on Dispatchers.IO. The tombstone remains until the disk cleanup and metadata commit finish.
+     * The metadata lock is held only for the final read/modify/commit, never while deleting files.
+     */
+    fun finishPendingDeletions(
+        workspaceIds: Collection<String>,
+        cleaner: BrowserProfileLocalDataCleaner = BrowserProfileLocalDataCleaner { id ->
+            deleteLocalProfileData(app, id)
+        },
+    ): Int {
+        var completed = 0
+        workspaceIds.distinct().forEach { id ->
+            if (!isProfileId(id)) return@forEach
+            val stillPending = synchronized(browserProfileMetadataLock) { id in pendingDeletes() }
+            if (!stillPending) return@forEach
+            if (runCatching { cleaner.clear(id) }.isFailure) return@forEach
+
+            val metadataCommitted = synchronized(browserProfileMetadataLock) {
+                val pending = pendingDeletes()
+                if (id !in pending) {
+                    false
+                } else {
+                    val remainingProfiles = readProfiles().filterNot { it.id == id }
+                    val remainingDeletes = pending.filterNot { it == id }
+                    prefs.edit()
+                        .putString(PROFILES_KEY, encodeProfiles(remainingProfiles))
+                        .putString(PENDING_KEY, JSONArray(remainingDeletes).toString())
+                        .commit()
+                }
+            }
+            if (metadataCommitted) completed++
         }
         return completed
     }
+
+    /** Synchronous compatibility path; production startup uses the two phases above. */
+    fun recoverPendingDeletions(
+        api: BrowserProfileRemovalApi = AndroidBrowserProfileApi,
+        cleaner: BrowserProfileLocalDataCleaner = BrowserProfileLocalDataCleaner { id ->
+            deleteLocalProfileData(app, id)
+        },
+    ): Int = finishPendingDeletions(schedulePendingDeletions(api), cleaner)
+
+
 
     private fun readProfiles(): List<BrowserProfile> = runCatching {
         val rows = JSONArray(prefs.getString(PROFILES_KEY, "[]"))
@@ -186,6 +224,8 @@ private fun deleteLocalProfileData(context: Context, id: String) {
     context.deleteSharedPreferences("reivex.start_page.$id")
     val iconHash = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
-    File(context.filesDir, "browser-favicons/$iconHash").deleteRecursively()
+    check(File(context.filesDir, "browser-favicons/$iconHash").deleteRecursively()) {
+        "Local favicon cleanup deferred"
+    }
     check(browserOfflineStore(context, id).clear()) { "Offline workspace deletion deferred" }
 }

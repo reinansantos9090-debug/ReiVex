@@ -53,6 +53,24 @@ internal fun videoProgressUpdate(
     return VideoProgressUpdate.Save(positionMs)
 }
 
+internal fun videoProgressTargetUri(activeUri: Uri?, fallbackUri: Uri): Uri =
+    activeUri?.takeIf(LocalVideoCatalog::isLocalReadableUri) ?: fallbackUri
+
+internal enum class ProgressiveReadRecovery { WAIT, RETRY, STOP }
+
+internal fun progressiveReadRecovery(
+    itemExists: Boolean,
+    state: String,
+    bytes: Long,
+    baselineBytes: Long,
+    readyStates: Set<String>,
+    terminalStates: Set<String>,
+): ProgressiveReadRecovery = when {
+    !itemExists || state in terminalStates -> ProgressiveReadRecovery.STOP
+    state in readyStates || bytes > baselineBytes -> ProgressiveReadRecovery.RETRY
+    else -> ProgressiveReadRecovery.WAIT
+}
+
 internal val allowedSpeeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 internal val allowedResolutions = listOf(0, 480, 720, 1080, 1440, 2160)
 internal val allowedFps = listOf(0, 24, 30, 60)

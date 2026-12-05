@@ -45,6 +45,42 @@ class SafFileManagerTest {
         assertEquals(null, normalizeSafDocumentWithinTree(tree, outsideProvider, descendant))
     }
 
+
+    @Test fun openingRequiresValidatedMembershipAndReturnsCurrentDocumentMetadata() {
+        val gateway = FakeGateway().apply {
+            openEntry = SafFileEntry(file, "video.mp4", "video/mp4", 12, false)
+        }
+        val repo = repository(gateway)
+        val opened = repo.resolveFileForOpen(file, tree)
+        assertEquals(file, opened.uri)
+        assertEquals("video.mp4", opened.name)
+        assertEquals("video/mp4", opened.mimeType)
+        assertEquals(listOf(file), gateway.readFileCalls)
+    }
+
+    @Test fun openingRejectsWrongParentAndNeverQueriesAnOutsideDocument() {
+        val gateway = FakeGateway()
+        val repo = repository(gateway)
+        assertThrows(IllegalStateException::class.java) { repo.resolveFileForOpen(file, folder) }
+        assertTrue(gateway.readFileCalls.isEmpty())
+    }
+
+    @Test fun openingRejectsAUriFromOutsideTheGrantedProvider() {
+        val gateway = FakeGateway()
+        val repo = repository(gateway)
+        val outside = Uri.parse("content://other.provider/document/private")
+        assertThrows(IllegalArgumentException::class.java) { repo.resolveFileForOpen(outside, tree) }
+        assertTrue(gateway.readFileCalls.isEmpty())
+    }
+
+    @Test fun openingRechecksThePersistedGrant() {
+        val gateway = FakeGateway()
+        val repo = repository(gateway)
+        gateway.hasGrant = false
+        assertThrows(IllegalStateException::class.java) { repo.resolveFileForOpen(file, tree) }
+        assertTrue(gateway.readFileCalls.isEmpty())
+    }
+
     @Test fun missingPersistedWriteGrantIsDenied() {
         val gateway = FakeGateway().apply { hasGrant = false }
         val error = assertThrows(IllegalStateException::class.java) { repository(gateway) }
@@ -170,6 +206,8 @@ class SafFileManagerTest {
         var renameCalled = false
         var deleteCalled = false
         var lastListedDirectory: Uri? = null
+        var openEntry: SafFileEntry? = null
+        val readFileCalls = mutableListOf<Uri>()
         override fun hasPersistedReadWriteGrant(treeUri: Uri) = hasGrant
         override fun normalizeWithinTree(treeUri: Uri, documentUri: Uri): Uri? = documentUri.takeIf {
             it == tree || it == folder || it == file || it == nestedFile || it == renamed || it.toString().contains("VIDEO.MP4")
@@ -179,6 +217,10 @@ class SafFileManagerTest {
                 (parentDirectory == folder && documentUri == nestedFile)
         override fun isDirectory(documentUri: Uri) = documentUri == tree || documentUri == folder
         override fun isFileDocument(documentUri: Uri) = documentUri == file || documentUri == nestedFile || documentUri == renamed || documentUri.toString().contains("VIDEO.MP4")
+        override fun readFile(documentUri: Uri): SafFileEntry? {
+            readFileCalls += documentUri
+            return openEntry?.takeIf { it.uri == documentUri }
+        }
         override fun list(treeUri: Uri, directoryUri: Uri): List<SafFileEntry> {
             lastListedDirectory = directoryUri
             return entries

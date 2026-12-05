@@ -25,6 +25,42 @@ class DownloadTransferCleanupPolicyTest {
         assertEquals(TransferUriCleanupResult.FAILED, classifyTransferUriCleanup(0, null))
     }
 
+    @Test fun safCleanupUsesDocumentsContractDeletion() {
+        var documentDeletes = 0
+        var resolverDeletes = 0
+        val result = deleteTransferUri(
+            usesSafTree = true,
+            deleteDocument = { documentDeletes++; true },
+            deleteContent = { resolverDeletes++; 0 },
+        )
+        assertEquals(1, result)
+        assertEquals(1, documentDeletes)
+        assertEquals(0, resolverDeletes)
+    }
+
+    @Test fun mediaStoreCleanupKeepsResolverDeletionPath() {
+        var documentDeletes = 0
+        var resolverDeletes = 0
+        val result = deleteTransferUri(
+            usesSafTree = false,
+            deleteDocument = { documentDeletes++; true },
+            deleteContent = { resolverDeletes++; 2 },
+        )
+        assertEquals(2, result)
+        assertEquals(0, documentDeletes)
+        assertEquals(1, resolverDeletes)
+    }
+
+    @Test fun unsupportedSafDeletionRemainsUnresolvedForRetry() {
+        val result = deleteTransferUri(
+            usesSafTree = true,
+            deleteDocument = { false },
+            deleteContent = { error("SAF must not use ContentResolver.delete") },
+        )
+        assertEquals(0, result)
+        assertEquals(TransferUriCleanupResult.FAILED, classifyTransferUriCleanup(result, true))
+    }
+
     @Test fun cancelledTransferMayNotAttachLateUriInSameGeneration() {
         assertFalse(mayAttachTransferUri("CANCELLED", 4L, 4L, true))
         assertFalse(mayAttachTransferUri("DOWNLOADING", 5L, 4L, false))

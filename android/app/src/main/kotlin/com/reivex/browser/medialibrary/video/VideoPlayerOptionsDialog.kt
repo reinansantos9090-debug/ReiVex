@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.video
 
+import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -55,10 +56,14 @@ internal fun VideoPlayerOptionsDialog(
     onSleepMinutes: (Int) -> Unit,
     onChange: (VideoPlaybackOptions) -> Unit,
     onDismiss: () -> Unit,
+    startWithTracks: Boolean = false,
+    onRestarted: (Uri?) -> Unit = {},
     extraPlaybackOptions: @Composable () -> Unit = {},
     extraDisplayOptions: @Composable () -> Unit = {},
 ) {
-    var page by rememberSaveable { mutableStateOf(PlayerOptionsPage.PLAYBACK) }
+    var page by rememberSaveable(startWithTracks) {
+        mutableStateOf(if (startWithTracks) PlayerOptionsPage.SOUND else PlayerOptionsPage.PLAYBACK)
+    }
     var trackView by remember { mutableIntStateOf(C.TRACK_TYPE_UNKNOWN) }
     var customTimer by rememberSaveable { mutableStateOf(false) }
     var customMinutes by rememberSaveable { mutableStateOf("") }
@@ -95,7 +100,12 @@ internal fun VideoPlayerOptionsDialog(
                             if (player != null) {
                                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                                 TextButton(
-                                    onClick = { player.seekTo(0L); onDismiss() },
+                                    onClick = {
+                                        val activeUri = player.currentMediaItem?.localConfiguration?.uri
+                                        player.seekTo(0L)
+                                        onRestarted(activeUri)
+                                        onDismiss()
+                                    },
                                     enabled = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
                                 ) { Text("Reiniciar vídeo") }
                                 OptionChoices(

@@ -371,9 +371,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                                             mainHandler.post {
                                                 val expected = createdRef.get()
                                                 if (expected != null && hostState.value === expected) {
-                                                    hostState.value?.close()
-                                                    hostState.value = null
-                                                    sessions = emptyList()
+                                                    stopHost()
                                                     message = reason
                                                 }
                                             }
