@@ -53,6 +53,28 @@ class DownloadQueueGroupsTest {
         assertFalse(first.all().single { it.id == existing.id }.held)
     }
 
+    @Test fun batchMovePreservesManualPauseAndRetryAndCannotPartiallyMoveWhenOneStarts() {
+        val store = DownloadStore(app)
+        val paused = seed("PAUSED", retryAt = 700L)
+        val waiting = seed("WAITING", retryAt = 900L)
+        val started = seed()
+        val destination = store.createDownloadQueue("Destinos", held = true)
+        store.claimPending(started, 100L)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.assignDownloadQueues(linkedSetOf(paused, waiting, started), destination.id)
+        }
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.get(paused)?.queueGroupId)
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.get(waiting)?.queueGroupId)
+        assertEquals(2, store.assignDownloadQueues(setOf(paused, waiting), destination.id))
+        assertEquals(0, store.assignDownloadQueues(setOf(paused, waiting), destination.id))
+        assertEquals("PAUSED", store.get(paused)?.state)
+        assertEquals("WAITING", store.get(waiting)?.state)
+        assertEquals(700L, store.get(paused)?.json?.optLong("nextAttempt"))
+        assertEquals(900L, store.get(waiting)?.json?.optLong("nextAttempt"))
+        assertEquals(211L, store.get(paused)?.bytes)
+        assertNull(store.claimPending(waiting, Long.MAX_VALUE))
+    }
+
     @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
         val store = DownloadStore(app)
         val oldId = seed()

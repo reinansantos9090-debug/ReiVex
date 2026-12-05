@@ -101,3 +101,12 @@ a publicação. O verificador calcula as referências aplicáveis em
 uma leitura. Os espelhos ainda não são combinados por partes: cada
 origem alternativa começa no byte zero quando a política de espelhos
 permite, e a verificação se aplica ao arquivo completo.
+
+## Mover downloads em lote
+
+No Centro de fila, **Mover vários downloads** mostra os itens elegíveis
+do filtro atual. Busque pelo nome, marque até 200 registros e selecione
+o destino. Não move arquivos físicos. Mantém progresso, pausas,
+agendamentos e esperas do servidor. A alteração é atômica: se um item
+começar a baixar antes da confirmação ou uma fila deixar de existir,
+nada é movido e a seleção precisa ser atualizada.

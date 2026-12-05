@@ -437,7 +437,9 @@ internal fun TransferCenterScreen(
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
-                        if (queueGroups.size > 1 && view.entries.any { canMoveDownloadInBatch(it.item.state) }) {
+                        if (queueGroups.size > 1 && view.entries.any {
+                            (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state)
+                        }) {
                             TextButton(onClick = { batchMoveOpen = true }, enabled = queueControlsEnabled) {
                                 Text("Mover vários downloads")
                             }
