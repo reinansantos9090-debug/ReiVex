@@ -212,3 +212,12 @@ peça menor. Tabelas ambíguas ou inválidas são ignoradas sem eliminar a
 verificação do arquivo inteiro. O importador mantém as tabelas somente
 durante o plano de revisão; nenhuma delas muda as requisições ou autoriza
 trocar de espelho durante um download.
+
+### Histórico de tentativas de download
+
+O menu do download exibe até 16 falhas registradas na geração atual.
+São registrados horário, etapa, categoria, código HTTP confirmado e horário
+da próxima tentativa quando o motor a programou. Cancelamento, espera por
+outra conexão e pausa não contam como tentativas. O histórico é local,
+não acumula endereços, credenciais ou texto de exceções e não estima os
+bytes por tentativa com o contador global.
