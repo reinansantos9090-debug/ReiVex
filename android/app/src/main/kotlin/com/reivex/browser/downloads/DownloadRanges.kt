@@ -70,6 +70,7 @@ internal object DownloadRanges {
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
         onBodyBytesRead: ((Int) -> Unit)? = null,
+        timeouts: DownloadHttpTimeoutOverrides = DownloadHttpTimeoutOverrides.Default,
     ): Boolean = target.open().use { out ->
         val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
             inspectionGeneration != null && SparseHttpCheckpoint.eligibleTag(validator) }
@@ -120,6 +121,7 @@ internal object DownloadRanges {
             pacerForHosts = pacerForHosts,
             hostConnections = hostConnections,
             onBodyBytesRead = onBodyBytesRead,
+            timeouts = timeouts,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
@@ -327,6 +329,7 @@ internal object DownloadRanges {
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         private val hostConnections: DownloadHostConnections? = null,
         private val onBodyBytesRead: ((Int) -> Unit)? = null,
+        private val timeouts: DownloadHttpTimeoutOverrides = DownloadHttpTimeoutOverrides.Default,
     ) {
         var position = start
             private set
@@ -351,7 +354,7 @@ internal object DownloadRanges {
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
                     hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,
-                    stillActive = isDownloading,
+                    timeouts = timeouts, stillActive = isDownloading,
                 )
             } catch (_: DownloadHostWaitStopped) { throw Paused() }
             val cachedAsset = reusableAsset.get()

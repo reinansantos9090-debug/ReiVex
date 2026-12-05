@@ -339,6 +339,7 @@ onBack: (() -> Unit)? = null) {
     var retryHistoryTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var httpTimeoutTarget by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     var exportSelection by remember(isActive) { mutableStateOf<List<DownloadRecordExportCandidate>?>(null) }
     var exportPending by remember(isActive) { mutableStateOf<DownloadRecordExportPreview?>(null) }
@@ -608,6 +609,23 @@ onBack: (() -> Unit)? = null) {
             },
             dismissButton = { TextButton(onClick = { connectionTarget = null }) { Text("Cancelar") } },
         )
+    }
+    httpTimeoutTarget?.takeIf { isActive }?.let { selected ->
+        DownloadHttpTimeoutDialog(selected, onDismiss = { httpTimeoutTarget = null }, onSave = { timeouts ->
+            httpTimeoutTarget = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        store.setIndividualHttpTimeouts(selected, timeouts)
+                        DownloadSnapshots.refresh(context)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    error = "Não foi possível alterar os tempos limite. Abra as opções do download novamente."
+                }
+            }
+        })
     }
     fun updateEarliest(item: DownloadItem, at: Long) {
         scope.launch {
@@ -1072,6 +1090,22 @@ onBack: (() -> Unit)? = null) {
                                         !item.json.optBoolean("hls")) {
                                         DropdownMenuItem(text = { Text("Conexões deste download") },
                                             onClick = { menu = false; connectionTarget = item })
+                                    }
+                                    if (item.json.canEditOrdinaryHttpTimeouts()) {
+                                        DropdownMenuItem(text = { Text("Tempos limite deste download") }, onClick = {
+                                            menu = false
+                                            scope.launch {
+                                                try {
+                                                    httpTimeoutTarget = withContext(Dispatchers.IO) {
+                                                        store.reviewIndividualHttpTimeouts(item)
+                                                    }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    error = "Tempos limite individuais exigem um arquivo HTTP/HTTPS direto na fila ou pausado."
+                                                }
+                                            }
+                                        })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
                                         DropdownMenuItem(text = { Text("Limite de velocidade deste download") },

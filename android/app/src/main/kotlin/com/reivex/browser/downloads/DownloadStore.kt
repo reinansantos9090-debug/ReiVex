@@ -291,6 +291,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(effectiveName)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         if (webDavScope != null) data.put(DOWNLOAD_WEBDAV_SOURCE, true)
+        if (confirmedSources.isNotEmpty() || isUnrelatedHttpTimeoutSource(validatedUrl)) {
+            data.put(DOWNLOAD_TIMEOUTS_OTHER_SOURCE, true)
+        }
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
         val advancedPreferences = DownloadAdvancedPreferences(context)
@@ -304,6 +307,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             data.put(DOWNLOAD_EXPLICIT_COPY, true)
             if (pausedCopy.connections in downloadConnectionChoices) data.put(DOWNLOAD_ITEM_CONNECTIONS, pausedCopy.connections)
             if (pausedCopy.rateKiB > 0 && pausedCopy.rateKiB in downloadableItemRates) data.put(DOWNLOAD_ITEM_RATE, pausedCopy.rateKiB)
+            if (data.hasOrdinaryHttpTimeoutRow()) pausedCopy.httpTimeouts.writeTo(data)
         }
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.
@@ -391,7 +395,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             initialHighPriority = original.json.optInt("priority") > 0,
             initialPaused = true,
             pausedCopy = DownloadCopySettings(original.queueGroupId,
-                original.json.optInt(DOWNLOAD_ITEM_CONNECTIONS), original.json.optInt(DOWNLOAD_ITEM_RATE)))
+                original.json.optInt(DOWNLOAD_ITEM_CONNECTIONS), original.json.optInt(DOWNLOAD_ITEM_RATE),
+                DownloadHttpTimeoutOverrides.readFrom(original.json)))
     }
 
     internal fun existingForUrl(
@@ -577,6 +582,33 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
+    private fun isSameHttpTimeoutSelection(row: JSONObject, selected: DownloadItem): Boolean =
+        row.optLong("generation") == selected.generation &&
+            row.optString("signature") == selected.json.optString("signature")
+
+    internal fun reviewIndividualHttpTimeouts(selected: DownloadItem): DownloadItem {
+        val current = get(selected.id) ?: error("Download não encontrado.")
+        require(isSameHttpTimeoutSelection(current.json, selected) && current.json.canEditOrdinaryHttpTimeouts()) {
+            "O download mudou. Abra suas opções novamente ou pause-o antes de editar."
+        }
+        require(current.json.supportsOrdinaryHttpTimeouts(secret(current))) {
+            "O tempo limite individual só vale para arquivos HTTP/HTTPS diretos."
+        }
+        return current
+    }
+
+    internal fun setIndividualHttpTimeouts(selected: DownloadItem, overrides: DownloadHttpTimeoutOverrides) {
+        val reviewed = reviewIndividualHttpTimeouts(selected)
+        mutate(selected.id) {
+            require(isSameHttpTimeoutSelection(it, selected) && it.canEditOrdinaryHttpTimeouts() &&
+                it.optString("secret") == reviewed.json.optString("secret") &&
+                DownloadHttpTimeoutOverrides.readFrom(it) == DownloadHttpTimeoutOverrides.readFrom(selected.json)) {
+                "O download mudou. Abra suas opções novamente."
+            }
+            overrides.writeTo(it)
+        }
+    }
+
     private fun checkServerRetryDeadline(row: JSONObject) {
         if (serverRetryDeadline(row) > System.currentTimeMillis()) throw DownloadRetryWait()
     }
@@ -664,7 +696,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         newHlsHint: Boolean = false, selectedTask: DownloadItem? = null,
         sessionWorkspaceId: String? = null,
     ) {
-        DownloadHttp.validateUrl(url)
+        val validatedUrl = DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
         require(hashType in downloadReferenceHashChoices)
@@ -720,6 +752,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             it.remove("metalinkMirrorIndex")
             it.remove("metalinkFallbackAttempts")
+            if (isUnrelatedHttpTimeoutSource(validatedUrl)) it.put(DOWNLOAD_TIMEOUTS_OTHER_SOURCE, true)
+            else it.remove(DOWNLOAD_TIMEOUTS_OTHER_SOURCE)
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)

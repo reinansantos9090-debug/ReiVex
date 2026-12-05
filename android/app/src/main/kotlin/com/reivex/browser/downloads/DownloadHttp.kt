@@ -18,7 +18,8 @@ object DownloadHttp {
     fun sameOrigin(a: URL,b: URL): Boolean = a.protocol.equals(b.protocol,true) && a.host.equals(b.host,true) &&
         (if(a.port<0) a.defaultPort else a.port)==(if(b.port<0)b.defaultPort else b.port)
     fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
-        method: String = "GET", connectTimeoutMs: Int = 20_000, readTimeoutMs: Int = 25_000,
+        method: String = "GET", connectTimeoutMs: Int = DEFAULT_DOWNLOAD_HTTP_CONNECT_MS,
+        readTimeoutMs: Int = DEFAULT_DOWNLOAD_HTTP_READ_MS,
         probeRange: String? = null, conditionalEtag: String? = null,
         preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
         retryHtmlWithSelfReferer: Boolean = false,
@@ -38,9 +39,11 @@ object DownloadHttp {
         redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
         hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
-        followRedirects: Boolean = true, stillActive: () -> Boolean,
+        followRedirects: Boolean = true, timeouts: DownloadHttpTimeoutOverrides = DownloadHttpTimeoutOverrides.Default,
+        stillActive: () -> Boolean,
     ): DownloadHttpResponse =
-        connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
+        connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET",
+            timeouts.connectMillis, timeouts.readMillis, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
             redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)

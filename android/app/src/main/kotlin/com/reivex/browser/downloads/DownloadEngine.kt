@@ -304,6 +304,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 verifyAndSave(id,target); return
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
+            val requestedHttpTimeouts = DownloadHttpTimeoutOverrides.readFrom(item.json)
+            val httpTimeouts = if (requestedHttpTimeouts != DownloadHttpTimeoutOverrides.Default &&
+                item.json.supportsOrdinaryHttpTimeouts(secret)
+            ) requestedHttpTimeouts else DownloadHttpTimeoutOverrides.Default
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
@@ -313,7 +317,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound=browserProfileBound,
                 onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-                hostConnections = hostConnections, stillActive = { isDownloading(id) })
+                hostConnections = hostConnections, timeouts = httpTimeouts, stillActive = { isDownloading(id) })
             connection=httpResponse.connection
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
@@ -502,7 +506,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
                         pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
                         hostConnections = hostConnections,
-                        onBodyBytesRead = bodyHistory::record)
+                        onBodyBytesRead = bodyHistory::record,
+                        timeouts = httpTimeouts)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }

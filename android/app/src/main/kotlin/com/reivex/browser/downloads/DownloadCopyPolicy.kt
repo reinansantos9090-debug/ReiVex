@@ -6,7 +6,12 @@ internal const val DOWNLOAD_WEBDAV_SCOPE = "webDavScope"
 internal const val DOWNLOAD_WEBDAV_SOURCE = "webDavSource"
 internal const val DOWNLOAD_EXPLICIT_COPY = "explicitCopy"
 
-internal data class DownloadCopySettings(val queueGroupId: String, val connections: Int, val rateKiB: Int)
+internal data class DownloadCopySettings(
+    val queueGroupId: String,
+    val connections: Int,
+    val rateKiB: Int,
+    val httpTimeouts: DownloadHttpTimeoutOverrides = DownloadHttpTimeoutOverrides.Default,
+)
 
 internal fun downloadCopyEligibleState(row: JSONObject): Boolean =
     row.optString("state") in setOf("COMPLETE", "PAUSED", "ERROR", "CORRUPT", "QUEUED", "WAITING", "DOWNLOADING") &&
