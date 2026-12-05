@@ -58,6 +58,31 @@ internal object BrowserMediaPackagePolicy {
         return result.takeIf { it.size == selectedUrls.size }
     }
 
+    internal enum class Filter(val label: String) {
+        ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), FILE("Arquivos"), SUBTITLE("Legendas");
+        fun accepts(format: String) = when (this) {
+            ALL -> true
+            VIDEO -> format in setOf("video", "hls", "dash")
+            AUDIO -> format == "audio"
+            FILE -> format == "file"
+            SUBTITLE -> format == "subtitle"
+        }
+    }
+
+    fun visible(candidates: List<Candidate>, filter: Filter, nameQuery: String): List<Candidate> {
+        val query = nameQuery.trim()
+        return candidates.filter { item ->
+            filter.accepts(item.format) && (query.isEmpty() ||
+                DownloadResourceIdentity.bestName(null, item.url, null)?.contains(query, ignoreCase = true) == true)
+        }
+    }
+
+    /** Invert only visible rows; retain selections hidden by search or a format filter. */
+    fun invertVisible(selected: Set<String>, visible: List<Candidate>): Set<String> =
+        selected.toMutableSet().apply {
+            visible.forEach { if (!remove(it.url)) add(it.url) }
+        }
+
     data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int)
 
     fun summary(selection: List<Candidate>): SelectionSummary = SelectionSummary(

@@ -28,6 +28,12 @@ internal fun BrowserMediaPackageDialog(
     var selected by remember(reviewId) {
         mutableStateOf<Set<String>>(review.candidates.mapTo(linkedSetOf()) { it.url })
     }
+    var nameQuery by remember(reviewId) { mutableStateOf("") }
+    var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
+    var filterMenu by remember(reviewId) { mutableStateOf(false) }
+    val visible = remember(review, filter, nameQuery) {
+        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery)
+    }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
     }
@@ -57,9 +63,34 @@ internal fun BrowserMediaPackageDialog(
                     }
                     TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
                 }
+                if (review.candidates.size > 1) {
+                    OutlinedTextField(value = nameQuery,
+                        onValueChange = { nameQuery = it.take(120) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Buscar pelo nome") })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            TextButton(onClick = { filterMenu = true }) { Text(filter.label) }
+                            DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                                BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
+                                    DropdownMenuItem(text = { Text(type.label) }, onClick = {
+                                        filter = type
+                                        filterMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        TextButton(
+                            enabled = visible.isNotEmpty(),
+                            onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, visible) },
+                        ) { Text("Inverter visíveis") }
+                    }
+                }
                 if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    items(review.candidates, key = { it.url }) { candidate ->
+                else if (visible.isEmpty()) Text("Nenhum arquivo corresponde aos filtros.")
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    items(visible, key = { it.url }) { candidate ->
                         val checked = candidate.url in selected
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
