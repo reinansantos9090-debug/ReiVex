@@ -113,6 +113,8 @@ private class PrivateWebSession(
 internal fun supportsPrivateBrowser(): Boolean = Build.VERSION.SDK_INT >= 28 &&
     runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
+private data class PrivateHttpPrompt(val url: String, val allowHttpsChoice: Boolean)
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun BrowserPrivateScreen(
@@ -145,6 +147,8 @@ internal fun BrowserPrivateScreen(
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var loading by remember { mutableStateOf(false) }
     var navigation by remember(attempt) { mutableStateOf(PrivateBrowserNavigationState()) }
+    var allowedHttpOrigin by remember(attempt) { mutableStateOf<String?>(null) }
+    var httpPrompt by remember(attempt) { mutableStateOf<PrivateHttpPrompt?>(null) }
     val pageVisible = navigation.hasVisibleDocument
     var submission by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
@@ -191,6 +195,7 @@ internal fun BrowserPrivateScreen(
                     allowFileAccess = false
                     allowContentAccess = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    mediaPlaybackRequiresUserGesture = true
                     cacheMode = WebSettings.LOAD_NO_CACHE
                     userAgentString = BrowserNavigationUxPolicy.mobileUserAgent(
                         WebSettings.getDefaultUserAgent(context),
@@ -216,31 +221,44 @@ internal fun BrowserPrivateScreen(
                 }
                 browser.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        val blocked = BrowserPrivacyPolicy.secureOrigin(request.url.toString()) == null
-                        if (blocked && request.isForMainFrame) {
+                        val url = request.url.toString()
+                        if (PrivateBrowserHttpPolicy.page(url) == null) {
+                            if (request.isForMainFrame) {
+                                httpPrompt = null
+                                navigation = navigation.mainFrameFailed()
+                                loading = false
+                                message = "A sessão privada só abre páginas HTTP e HTTPS."
+                            }
+                            return true
+                        }
+                        if (request.isForMainFrame && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                            allowedHttpOrigin = null
+                            httpPrompt = null
+                        }
+                        if (PrivateBrowserHttpPolicy.needsConfirmation(
+                                url, allowedHttpOrigin, request.isForMainFrame, request.method,
+                            )) {
                             navigation = navigation.mainFrameFailed()
                             loading = false
-                            message = "A sessão privada só abre páginas HTTPS."
+                            httpPrompt = PrivateHttpPrompt(url, allowHttpsChoice = !request.isRedirect)
+                            return true
                         }
-                        return blocked
+                        return false
                     }
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                        if (request.url.scheme.equals("http", true))
-                            WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
-                                java.io.ByteArrayInputStream(byteArrayOf()))
-                        else null
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                         canBack = view.canGoBack()
                         canForward = view.canGoForward()
                     }
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                        if (BrowserPrivacyPolicy.secureOrigin(url) == null) {
+                        if (PrivateBrowserHttpPolicy.page(url) == null) {
                             view.stopLoading()
                             navigation = navigation.mainFrameFailed()
                             loading = false
-                            message = "A sessão privada só abre páginas HTTPS."
+                            message = "A sessão privada só abre páginas HTTP e HTTPS."
                             return
                         }
+                        if (PrivateBrowserHttpPolicy.cleartextOrigin(url) != allowedHttpOrigin) allowedHttpOrigin = null
+                        httpPrompt = null
                         navigation = navigation.mainFrameStarted()
                         submission++
                         message = ""
@@ -249,7 +267,7 @@ internal fun BrowserPrivateScreen(
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        if (loading && view.url == url && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                        if (loading && view.url == url && PrivateBrowserHttpPolicy.page(url) != null) {
                             navigation = navigation.pageCommitted(url)
                             if (!home) address = url.take(4096)
                             if (progress == 100) loading = false
@@ -281,6 +299,8 @@ internal fun BrowserPrivateScreen(
                         handler.cancel()
                         // Invalid subresources stay blocked but cannot hide a valid main document.
                         if (error.url == address || error.url == view.url) {
+                            httpPrompt = null
+                            allowedHttpOrigin = null
                             navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "Conexão recusada: certificado inválido."
@@ -332,21 +352,34 @@ internal fun BrowserPrivateScreen(
             }
         }
     }
+    fun openPage(url: String) {
+        val view = browser ?: return
+        focusManager.clearFocus()
+        home = false
+        address = url
+        homeSearch = ""
+        message = ""
+        addressError = false
+        navigation = navigation.mainFrameStarted()
+        loading = true
+        progress = 0
+        submission++
+        view.loadUrl(url)
+    }
     fun submit(input: String) {
         val url = BrowserPrivacyPolicy.privateAddress(input, engine)
-        if (url != null && browser != null) {
+        if (url == null || browser == null) {
+            addressError = true
+            return
+        }
+        if (PrivateBrowserHttpPolicy.needsConfirmation(url, allowedHttpOrigin, true, "GET")) {
             focusManager.clearFocus()
-            home = false
-            address = url
-            homeSearch = ""
-            message = ""
-            addressError = false
-            navigation = navigation.mainFrameStarted()
-            loading = true
-            progress = 0
-            submission++
-            browser.loadUrl(url)
-        } else addressError = true
+            httpPrompt = PrivateHttpPrompt(url, allowHttpsChoice = true)
+        } else {
+            httpPrompt = null
+            if (PrivateBrowserHttpPolicy.cleartextOrigin(url) != allowedHttpOrigin) allowedHttpOrigin = null
+            openPage(url)
+        }
     }
     fun goBack() {
         if (fullscreen.active) { fullscreen.hide(); return }
@@ -388,6 +421,32 @@ internal fun BrowserPrivateScreen(
             onCloseAll = onClose, onReopen = {}, canReopen = false, privateMode = true,
         )
         return
+    }
+    httpPrompt?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { httpPrompt = null },
+            title = { Text("Conexão HTTP não criptografada") },
+            text = {
+                Column {
+                    Text("O site ${PrivateBrowserHttpPolicy.cleartextOrigin(pending.url).orEmpty()} usa HTTP. Pessoas na rede podem ver ou alterar os dados enviados. Evite digitar senhas.")
+                    if (pending.allowHttpsChoice) TextButton(onClick = {
+                        if (httpPrompt == pending) {
+                            httpPrompt = null
+                            allowedHttpOrigin = null
+                            PrivateBrowserHttpPolicy.preferredHttps(pending.url)?.let(::openPage)
+                        }
+                    }) { Text("Tentar HTTPS") }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                if (httpPrompt == pending && browser != null) {
+                    httpPrompt = null
+                    allowedHttpOrigin = PrivateBrowserHttpPolicy.cleartextOrigin(pending.url)
+                    openPage(pending.url)
+                }
+            }) { Text("Continuar em HTTP") } },
+            dismissButton = { TextButton(onClick = { httpPrompt = null }) { Text("Cancelar") } },
+        )
     }
     if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
     if (privacyNote) AlertDialog(
@@ -441,7 +500,12 @@ internal fun BrowserPrivateScreen(
                 }
             }
             BrowserPageProgress(progress, loading = loading && !home)
-            val banner = if (addressError) "Digite um endereço HTTPS válido ou um termo de pesquisa."
+            if (navigation.showsHttpFor(home)) Text(
+                "Conexão não criptografada (HTTP)",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+            )
+            val banner = if (addressError) "Digite um endereço HTTP ou HTTPS válido, ou um termo de pesquisa."
                 else if (!home && pageVisible) message else ""
             if (banner.isNotBlank()) Text(
                 banner, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

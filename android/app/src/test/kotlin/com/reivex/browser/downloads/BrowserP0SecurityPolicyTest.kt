@@ -10,10 +10,12 @@ class BrowserP0SecurityPolicyTest {
         assertNull(BrowserPrivacyPolicy.privateAddress("about:blank", BrowserSearchEngine.GOOGLE))
     }
 
-    @Test fun privateOnlyNavigatesHttpsAndNeverFallsBackForExplicitHttp() {
+    @Test fun privatePrefersHttpsAndLetsExplicitHttpReachTheWarningPolicy() {
         assertEquals("https://example.com/path", BrowserPrivacyPolicy.privateAddress("example.com/path", BrowserSearchEngine.BING))
         assertEquals("https://www.bing.com/search?q=a+pesquisa", BrowserPrivacyPolicy.privateAddress("a pesquisa", BrowserSearchEngine.BING))
-        assertNull(BrowserPrivacyPolicy.privateAddress("http://example.com", BrowserSearchEngine.BING))
+        assertEquals("http://example.com", BrowserPrivacyPolicy.privateAddress("http://example.com", BrowserSearchEngine.BING))
+        assertNull(BrowserPrivacyPolicy.privateAddress("http://user:password@example.com", BrowserSearchEngine.BING))
+        assertNull(BrowserPrivacyPolicy.privateAddress("http://example.com:0", BrowserSearchEngine.BING))
         assertNull(BrowserPrivacyPolicy.privateAddress("https://bad user@example.com", BrowserSearchEngine.BING))
         assertNull(BrowserPrivacyPolicy.privateAddress("https://user:password@example.com", BrowserSearchEngine.BING))
     }

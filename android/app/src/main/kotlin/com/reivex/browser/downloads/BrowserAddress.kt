@@ -118,7 +118,7 @@ internal object BrowserPrivacyPolicy {
     fun privateAddress(input: String, engine: BrowserSearchEngine): String? {
         val raw = input.trim()
         val page = if (raw.contains("://")) validatedBrowserPage(raw) else BrowserAddress.resolve(raw, engine)
-        return page?.takeIf { secureOrigin(it) != null }
+        return page?.takeIf { PrivateBrowserHttpPolicy.page(it) != null }
     }
 
     fun secureOrigin(url: String): String? {
