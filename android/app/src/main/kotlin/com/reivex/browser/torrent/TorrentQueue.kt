@@ -51,6 +51,7 @@ internal class TorrentQueue(
     private val records = MutableStateFlow(loadJobs())
     val jobs = records.asStateFlow()
     val peerInspection = TorrentPeerInspection()
+    val pieceInspection = TorrentPieceInspection()
     private val lock = Mutex()
     private val lockTransfers = Mutex()
     private val engine = TorrentSessionPool()
@@ -412,6 +413,7 @@ internal class TorrentQueue(
                     },
                     urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
                     onPeerTick = { handle -> peerInspection.tick(id, handle) },
+                    pieceInspection = pieceInspection.target(id),
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->
@@ -512,6 +514,7 @@ internal class TorrentQueue(
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
                             onPeerTick = { handle -> peerInspection.tick(id, handle) },
+                            pieceInspection = pieceInspection.target(id),
                             seed = { progress ->
                                 val bytes = initial.seedBytes + progress.bytes
                                 val time = initial.seedMillis + progress.millis

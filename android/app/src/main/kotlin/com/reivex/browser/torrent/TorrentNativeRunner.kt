@@ -9,6 +9,7 @@ import com.frostwire.jlibtorrent.TorrentFlags
 import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.Priority
 import com.frostwire.jlibtorrent.TorrentInfo
+import com.frostwire.jlibtorrent.TorrentStatus
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ internal object TorrentNativeRunner {
         onVerifiedFileRanges: suspend (List<TorrentFileAvailability>) -> Unit = {},
         urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
         onPeerTick: (TorrentHandle) -> Unit = {},
+        pieceInspection: TorrentPieceInspection.Target? = null,
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -131,38 +133,44 @@ internal object TorrentNativeRunner {
             val checkStarted = System.nanoTime()
             val deadlinePieces = hashSetOf<Int>()
             val trackProgressiveMedia = seed == null && exported.any { isProgressiveMediaName(it.path) }
+            val pieceCount = info.numPieces()
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val status = if (trackProgressiveMedia) job.status(TorrentHandle.QUERY_PIECES) else job.status()
-                if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
-                if (trackProgressiveMedia && pieceLength > 0L) {
-                    val verifiedPieces = status.pieces()
-                    val availability = exported.asSequence().filter {
-                        it.length > 0L && !it.symbolicLink && isProgressiveMediaName(it.path)
-                    }
-                        .map { member ->
-                            TorrentFileAvailability(member, ProgressiveTorrentMapping.verifiedRanges(
-                                member, pieceLength, info.numPieces(), verifiedPieces::getBit,
-                            ))
-                        }.toList()
-                    onVerifiedFileRanges(availability)
-                    for (request in urgentRanges()) {
-                        val member = exported.firstOrNull { it.index == request.fileIndex } ?: continue
-                        val pieces = ProgressiveTorrentMapping.piecesFor(member, request.range, pieceLength, info.numPieces())
-                        for (piece in pieces) {
-                            if (piece >= 0 && piece < info.numPieces() && !verifiedPieces.getBit(piece) && deadlinePieces.add(piece)) {
-                                // A zero deadline asks libtorrent for the missing piece promptly;
-                                // bytes still become readable only after libtorrent verifies it.
-                                job.setPieceDeadline(piece, 0)
+                val sample = if (seed == null) pieceInspection?.claim(pieceCount) else null
+                val finished = withTickStatus(job, trackProgressiveMedia, sample) { status ->
+                    if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
+                    if (trackProgressiveMedia && pieceLength > 0L) {
+                        val verifiedPieces = status.pieces()
+                        try {
+                            val availability = exported.asSequence().filter {
+                                it.length > 0L && !it.symbolicLink && isProgressiveMediaName(it.path)
                             }
+                                .map { member ->
+                                    TorrentFileAvailability(member, ProgressiveTorrentMapping.verifiedRanges(
+                                        member, pieceLength, pieceCount, verifiedPieces::getBit,
+                                    ))
+                                }.toList()
+                            onVerifiedFileRanges(availability)
+                            for (request in urgentRanges()) {
+                                val member = exported.firstOrNull { it.index == request.fileIndex } ?: continue
+                                val pieces = ProgressiveTorrentMapping.piecesFor(member, request.range, pieceLength, pieceCount)
+                                for (piece in pieces) {
+                                    if (piece >= 0 && piece < pieceCount && !verifiedPieces.getBit(piece) && deadlinePieces.add(piece)) {
+                                        // A zero deadline asks libtorrent for the missing piece promptly;
+                                        // bytes still become readable only after libtorrent verifies it.
+                                        job.setPieceDeadline(piece, 0)
+                                    }
+                                }
+                            }
+                        } finally {
+                            verifiedPieces.swig().delete()
                         }
                     }
+                    if (seed == null) onPeerTick(job)
+                    onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
+                    status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()
                 }
-                if (seed == null) onPeerTick(job)
-                onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
-                if (status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()) {
-                    break
-                }
+                if (finished) break
                 if (seed != null && System.nanoTime() - checkStarted >= 120_000_000_000L)
                     throw IOException("Não foi possível confirmar os dados completos para semear.")
                 delay(1_000)
@@ -191,20 +199,53 @@ internal object TorrentNativeRunner {
                 val before = job.status().totalPayloadUpload()
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val status = job.status()
-                    if (status.errorCode().isError || !status.isSeeding) break
-                    onPeerTick(job)
-                    val rate = seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
-                        (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate())) ?: break
+                    val sample = pieceInspection?.claim(pieceCount)
+                    val rate = withTickStatus(job, false, sample) { status ->
+                        if (status.errorCode().isError || !status.isSeeding) null
+                        else {
+                            onPeerTick(job)
+                            seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
+                                (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate()))
+                        }
+                    } ?: break
                     job.setUploadLimit(rate)
                     delay(1_000)
                 }
             }
             payload
         } finally {
+            pieceInspection?.finish()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try { added?.let { session.remove(it) } } finally { pool.release(session) }
             }
+        }
+    }
+
+    private inline fun <T> withTickStatus(
+        handle: TorrentHandle,
+        progressive: Boolean,
+        sample: TorrentPieceInspection.Sample?,
+        read: (TorrentStatus) -> T,
+    ): T {
+        if (!progressive && sample == null) return read(handle.status())
+        // Upgrade this existing status read when the foreground panel requests a sample.
+        val status = try {
+            handle.status(TorrentHandle.QUERY_PIECES)
+        } catch (failure: Exception) {
+            if (progressive || failure is kotlinx.coroutines.CancellationException) throw failure
+            sample?.unavailable()
+            return read(handle.status())
+        } catch (failure: LinkageError) {
+            if (progressive) throw failure
+            sample?.unavailable()
+            return read(handle.status())
+        }
+        return try {
+            sample?.capture(status)
+            read(status)
+        } finally {
+            // status(flags) returns a fresh owned snapshot; status() may return a cached one.
+            status.swig().delete()
         }
     }
 

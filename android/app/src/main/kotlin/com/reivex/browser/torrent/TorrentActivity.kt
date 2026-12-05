@@ -114,6 +114,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var exportId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
     var peerDialogJob by remember { mutableStateOf<String?>(null) }
+    var piecesDialogJob by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -197,6 +198,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
                 if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
                     TextButton(onClick = { peerDialogJob = job.id }) { Text("Pares conectados") }
+                    TextButton(onClick = { piecesDialogJob = job.id }) { Text("Peças verificadas") }
                 }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -226,6 +228,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
         if (current != null) TorrentPeersDialog(queue.peerInspection, current, onDismiss = { peerDialogJob = null })
         else LaunchedEffect(id) { peerDialogJob = null }
+    }
+    piecesDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPiecesDialog(queue.pieceInspection, current, onDismiss = { piecesDialogJob = null })
+        else LaunchedEffect(id) { piecesDialogJob = null }
     }
     removing?.let { job ->
         AlertDialog(

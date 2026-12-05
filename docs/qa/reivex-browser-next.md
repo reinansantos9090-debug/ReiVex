@@ -557,3 +557,17 @@ perfil e endereço já aplicado pelo motor. Duplicados são preservados e
 contados à parte. Se a operação for interrompida, os itens já gravados
 continuam retidos; só a fila vazia criada pela própria operação é removida.
 Validar o diálogo e a liberação da fila no Galaxy A15.
+
+### Peças verificadas de um torrent
+
+Em um torrent ativo, **Peças verificadas** apresenta a contagem local do
+motor e até 48 barras por faixa. O painel não mede disponibilidade nos pares
+nem estima peças a partir dos bytes. Zero medido é diferente de indisponível.
+O gráfico não lê acima de 65.536 peças: nesse caso mostra um aviso.
+
+A amostra usa o status do handle existente, no máximo a cada três segundos
+com o diálogo em primeiro plano. A contagem de uma cópia da bitfield ocorre
+fora da rotina de transferência; objetos nativos temporários são liberados.
+Não abre conexões novas nem inicia verificação de arquivos. O estado nativo
+em modo seed que pode marcar peças antes da verificação é excluído. A
+legibilidade e o ciclo do painel no Galaxy A15 ainda precisam ser verificados.
