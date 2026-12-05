@@ -1,10 +1,10 @@
 package com.reivex.browser.downloads
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -40,11 +40,17 @@ private const val DAY_MS = 86_400_000L
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StorageDownloadReviewScreen(records: List<DownloadItem>, onBack: () -> Unit) {
+    var duplicatesOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
     var category by remember { mutableStateOf(Category.LARGE) }
     var threshold by remember { mutableStateOf(100) }
     var days by remember { mutableStateOf(30) }
     var revision by remember { mutableIntStateOf(0) }
+    if (duplicatesOpen) {
+        BackHandler { duplicatesOpen = false }
+        StorageDuplicateReviewScreen(records, onBack = { duplicatesOpen = false })
+        return
+    }
     val checkedRecords = remember(revision) { records.toList() }
     val result by produceState<List<DownloadItem>?>(null, revision, category, threshold, days) {
         value = null
@@ -76,10 +82,11 @@ internal fun StorageDownloadReviewScreen(records: List<DownloadItem>, onBack: ()
         VexScreenHeader("Revisar downloads", "Arquivos concluídos e acessíveis", onBack) {
             TextButton(enabled = result != null, onClick = { revision++ }) { Text("Atualizar") }
         }
-        Row(Modifier.padding(horizontal = 16.dp)) {
+        FlowRow(Modifier.padding(horizontal = 16.dp)) {
             FilterChip(selected = category == Category.LARGE, onClick = { category = Category.LARGE }, label = { Text("Grandes") })
             FilterChip(selected = category == Category.OLDER, onClick = { category = Category.OLDER },
                 label = { Text("Antigos") }, modifier = Modifier.padding(start = 8.dp))
+            TextButton(onClick = { duplicatesOpen = true }, modifier = Modifier.padding(start = 8.dp)) { Text("Duplicados") }
         }
         FlowRow(Modifier.padding(horizontal = 16.dp)) {
             if (category == Category.LARGE) listOf(50, 100, 500).forEach { limit ->

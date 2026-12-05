@@ -571,3 +571,19 @@ fora da rotina de transferência; objetos nativos temporários são liberados.
 Não abre conexões novas nem inicia verificação de arquivos. O estado nativo
 em modo seed que pode marcar peças antes da verificação é excluído. A
 legibilidade e o ciclo do painel no Galaxy A15 ainda precisam ser verificados.
+
+### Encontrar cópias nos downloads registrados
+
+Em **Arquivos → Revisar downloads → Duplicados → Buscar duplicados**, o
+ReiVex compara downloads concluídos já registrados. Não percorre pastas,
+não abre provedores remotos e não remove ou altera arquivos. Por tentativa,
+examina até 120 registros e 512 MiB; verifica tempo e cancelamento entre
+leituras e solicita ao Android o cancelamento de acessos após 15 segundos.
+
+Arquivos de tamanho igual são comparados por SHA-256, com verificação dos
+metadados do arquivo aberto antes e depois e nova checagem dos resultados.
+A leitura depende das permissões do Android e da disponibilidade dos
+arquivos; registros do mesmo arquivo não contam como cópias. O resultado
+distingue alterações/indisponibilidade, registros do mesmo arquivo e
+limites atingidos. Não é uma afirmação sobre arquivos fora da amostra.
+Validar com arquivos locais e cancelamento no Galaxy A15.
