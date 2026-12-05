@@ -145,6 +145,18 @@
     </receiver>
 
     <receiver
+        android:name=".widgets.DownloadProgressWidget"
+        android:exported="false"
+        android:label="@string/download_widget_title">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+          android:name="android.appwidget.provider"
+          android:resource="@xml/download_progress_widget_info" />
+    </receiver>
+
+    <receiver
         android:name="com.reivex.browser.downloads.DownloadPauseReceiver"
         android:exported="false" />
 
