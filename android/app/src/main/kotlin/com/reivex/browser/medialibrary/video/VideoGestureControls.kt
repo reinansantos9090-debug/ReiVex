@@ -60,7 +60,7 @@ internal data class VideoGestureCallbacks(
     val onSeekCommit: (Long) -> Unit = {},
     /** Applies a temporary speed while long-pressing. */
     val onApplySpeed: (Float) -> Unit = {},
-    /** Restores the exact speed that was active before long-press. */
+    /** Notifies the host after the player restores its pre-gesture speed. */
     val onRestoreSpeed: (Float) -> Unit = {},
     val onFeedback: (String) -> Unit = {},
     /** Optional host behavior for a tap while gestures are locked. */
@@ -82,6 +82,9 @@ internal class VideoGesturePlayerView @JvmOverloads constructor(
     private val detector = GestureDetector(context, GestureListener())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var playerProvider: () -> Player? = player
+    private var boundPlayer: Player? = null
+    private var captureTouchStream = false
+    private var temporarySpeedPlayer: Player? = null
     private var settingsProvider: () -> PlayerGestureSettings = settings
     private var effects: VideoGestureCallbacks = callbacks
     private var startX = 0f
@@ -149,7 +152,11 @@ internal class VideoGesturePlayerView @JvmOverloads constructor(
         settings: () -> PlayerGestureSettings,
         callbacks: VideoGestureCallbacks,
     ) {
-        restoreTemporarySpeed()
+        val nextPlayer = runCatching(player).getOrNull()
+        if (isPlayerBindingChanged(boundPlayer, nextPlayer)) {
+            restoreTemporarySpeed()
+            boundPlayer = nextPlayer
+        }
         playerProvider = player
         settingsProvider = settings
         effects = callbacks
@@ -160,9 +167,21 @@ internal class VideoGesturePlayerView @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val options = runCatching(settingsProvider).getOrDefault(PlayerGestureSettings())
+            captureTouchStream = VideoGesturePolicy.shouldCaptureTouchStream(
+                inPictureInPicture = options.inPictureInPicture,
+                touchesControl = touchesControllerControl(event.x, event.y),
+                systemGestureEdge = isSystemGestureEdge(event.x, event.y),
+            )
+        }
         observeGesture(event)
-        // Gesture interpretation must never eat events: PlayerView and its native controls still own them.
-        return super.dispatchTouchEvent(event)
+        val handledByPlayerView = super.dispatchTouchEvent(event)
+        val capturedByGestureLayer = captureTouchStream
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            captureTouchStream = false
+        }
+        return handledByPlayerView || capturedByGestureLayer
     }
 
     override fun onDetachedFromWindow() {
@@ -414,7 +433,12 @@ internal class VideoGesturePlayerView @JvmOverloads constructor(
     }
 
     private fun restoreTemporarySpeed() {
-        temporarySpeed.finish()?.let(effects.onRestoreSpeed)
+        val original = temporarySpeed.finish() ?: return
+        temporarySpeedPlayer?.let { originalPlayer ->
+            runCatching { originalPlayer.setPlaybackSpeed(original) }
+        }
+        temporarySpeedPlayer = null
+        effects.onRestoreSpeed(original)
     }
 
     private fun resetGesture() {
@@ -518,6 +542,7 @@ internal class VideoGesturePlayerView @JvmOverloads constructor(
             val p = currentPlayer() ?: return
             val next = VideoGesturePolicy.normalizeSpeed(options.longPressSpeed)
             val original = temporarySpeed.begin(p.playbackParameters.speed, next) ?: return
+            temporarySpeedPlayer = p
             if (next != original) effects.onApplySpeed(next)
             effects.onFeedback(String.format(Locale.US, "%.2fx", next))
         }
@@ -618,6 +643,12 @@ private val VIDEO_GESTURE_SEEK_SECONDS = allowedSeek
 private val VIDEO_GESTURE_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 internal object VideoGesturePolicy {
+    fun shouldCaptureTouchStream(
+        inPictureInPicture: Boolean,
+        touchesControl: Boolean,
+        systemGestureEdge: Boolean,
+    ): Boolean = !inPictureInPicture && !touchesControl && !systemGestureEdge
+
     enum class Direction { NONE, HORIZONTAL, VERTICAL }
     enum class Side { LEFT, CENTER, RIGHT }
     enum class Mode { IDLE, VERTICAL, HORIZONTAL_SEEK, HORIZONTAL_IGNORED, PINCH, PAN, CANCELLED }
@@ -711,6 +742,8 @@ internal object VideoGesturePolicy {
 }
 
 /** Keeps the pre-gesture rate until the temporary hold is finished, including cancellation paths. */
+internal fun isPlayerBindingChanged(previous: Any?, next: Any?): Boolean = previous !== next
+
 internal class TemporaryPlaybackSpeed {
     private var originalSpeed: Float? = null
 

@@ -31,6 +31,7 @@ import org.json.JSONObject
 class FeedRepository private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val mutex = Mutex()
+    private val periodicScheduleMutex = Mutex()
     private var loaded = false
     private val mutableSources = MutableStateFlow<List<FeedSource>>(emptyList())
     private val mutableEntries = MutableStateFlow<List<FeedEntry>>(emptyList())
@@ -89,17 +90,37 @@ class FeedRepository private constructor(private val context: Context) {
     }
 
     suspend fun setPeriodicSync(enabled: Boolean) = withContext(Dispatchers.IO) {
-        prefs.edit().putBoolean(KEY_PERIODIC, enabled).apply()
-        val manager = WorkManager.getInstance(context)
-        if (!enabled) manager.cancelUniqueWork(PERIODIC_WORK)
-        else {
-            val request = PeriodicWorkRequestBuilder<FeedSyncWorker>(6, TimeUnit.HOURS)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
-                .build()
-            manager.enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
+        periodicScheduleMutex.withLock {
+            check(prefs.edit().putBoolean(KEY_PERIODIC, enabled).commit()) {
+                "Não foi possível salvar a preferência de sincronização."
+            }
+            reconcilePeriodicSyncLocked()
         }
     }
+
+    /** Restore or cancel the durable periodic work to match the persisted user choice. */
+    suspend fun reconcilePeriodicSync() = withContext(Dispatchers.IO) {
+        periodicScheduleMutex.withLock { reconcilePeriodicSyncLocked() }
+    }
+
+    private fun reconcilePeriodicSyncLocked() {
+        if (!prefs.contains(KEY_PERIODIC)) return
+        val manager = WorkManager.getInstance(context)
+        val states = manager.getWorkInfosForUniqueWork(PERIODIC_WORK).get().map { it.state }
+        val enabled = periodicSyncEnabled()
+        if (!enabled && states.any { !it.isFinished }) {
+            manager.cancelUniqueWork(PERIODIC_WORK).result.get()
+        } else if (shouldSchedulePeriodicFeedWork(enabled, states)) {
+            manager.enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, periodicRequest())
+                .result.get()
+        }
+    }
+
+    private fun periodicRequest() =
+        PeriodicWorkRequestBuilder<FeedSyncWorker>(6, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
+            .build()
 
     fun periodicSyncEnabled(): Boolean = prefs.getBoolean(KEY_PERIODIC, false)
 
@@ -212,6 +233,10 @@ data class FeedRules(val includeTerms: List<String> = emptyList(), val excludeTe
             (includeTerms.isEmpty() || includeTerms.any { it.isNotBlank() && haystack.contains(it.lowercase(Locale.ROOT)) })
     }
 }
+
+internal fun shouldSchedulePeriodicFeedWork(enabled: Boolean, workStates: List<androidx.work.WorkInfo.State>): Boolean =
+    enabled && workStates.none { it == androidx.work.WorkInfo.State.ENQUEUED ||
+        it == androidx.work.WorkInfo.State.BLOCKED || it == androidx.work.WorkInfo.State.RUNNING }
 
 internal fun validateFeedUrl(raw: String): String {
     val value = raw.trim()

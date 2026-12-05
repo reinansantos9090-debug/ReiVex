@@ -37,6 +37,14 @@ internal fun mayAttachTransferUri(state: String, generation: Long, expectedGener
 internal fun shouldRetryCancelledTransferCleanup(state: String, cleanupPending: Boolean, active: Boolean): Boolean =
     state == "CANCELLED" && cleanupPending && !active
 
+internal inline fun deleteTransferUri(
+    usesSafTree: Boolean,
+    deleteDocument: () -> Boolean,
+    deleteContent: () -> Int,
+): Int = if (usesSafTree) {
+    if (deleteDocument()) 1 else 0
+} else deleteContent()
+
 /**
  * Newly queued downloads use their final public storage volume from the first byte.
  * Previously started private .part files remain readable and resume without a forced
@@ -222,7 +230,11 @@ internal class DownloadTransferFile(private val context: Context, private val st
         if (destination.isNotBlank() && selectedDownloadTree(context, destination) == null)
             return TransferUriCleanupResult.FAILED
         return try {
-            val deleted = context.contentResolver.delete(uri, null, null)
+            val deleted = deleteTransferUri(
+                usesSafTree = destination.isNotBlank(),
+                deleteDocument = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+                deleteContent = { context.contentResolver.delete(uri, null, null) },
+            )
             if (deleted > 0) return TransferUriCleanupResult.DELETED
             val cursor = context.contentResolver.query(uri, null, null, null, null)
                 ?: return TransferUriCleanupResult.FAILED

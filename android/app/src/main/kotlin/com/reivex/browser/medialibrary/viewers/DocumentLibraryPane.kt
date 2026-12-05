@@ -38,6 +38,35 @@ import java.util.zip.ZipInputStream
 private data class Reading(val bitmap: Bitmap? = null, val pages: Int = 0, val text: String? = null,
                            val truncated: Boolean = false, val error: String? = null)
 
+internal enum class DocumentPreviewKind { PDF, EPUB, TEXT }
+
+/** The supported formats shared by document rendering and file-manager routing. */
+internal fun documentPreviewKind(name: String, mime: String?): DocumentPreviewKind? {
+    val extension = normalizedLibraryExtension(name)
+    val type = mime.orEmpty().substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+    if (extension in setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf") ||
+        type in setOf("application/msword", "application/rtf", "application/vnd.ms-excel",
+            "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
+            "application/vnd.oasis.opendocument.presentation")) return null
+    val byExtension = when {
+        extension == "pdf" -> DocumentPreviewKind.PDF
+        extension == "epub" -> DocumentPreviewKind.EPUB
+        extension in setOf("txt", "md", "csv", "srt", "ass", "vtt", "log", "json", "xml", "html", "htm") ->
+            DocumentPreviewKind.TEXT
+        else -> null
+    }
+    val byMime = when (type) {
+        "application/pdf" -> DocumentPreviewKind.PDF
+        "application/epub+zip" -> DocumentPreviewKind.EPUB
+        else -> if (type.startsWith("text/")) DocumentPreviewKind.TEXT else null
+    }
+    if (byExtension != null && byMime != null && byExtension != byMime) return null
+    return byMime ?: byExtension
+}
+
 @Composable
 internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -54,18 +83,17 @@ internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () ->
             libraryFileName(context, present) to runCatching { context.contentResolver.getType(present) }.getOrNull()
         }
         title = info.first
-        val format = normalizedLibraryExtension(title)
+        val format = documentPreviewKind(title, info.second)
         value = withContext(Dispatchers.IO) {
             try {
-                when {
-                    format == "pdf" || info.second == "application/pdf" -> readPdf(context, present, page)
-                    format == "epub" || info.second == "application/epub+zip" -> {
+                when (format) {
+                    DocumentPreviewKind.PDF -> readPdf(context, present, page)
+                    DocumentPreviewKind.EPUB -> {
                         val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
                         val active = coroutineContext
                         stream.use { readEpubText(it) { active.ensureActive() } }
                     }
-                    format in setOf("txt", "md", "csv", "srt", "ass", "vtt", "log", "json", "xml", "html", "htm") ||
-                        info.second?.startsWith("text/") == true -> {
+                    DocumentPreviewKind.TEXT -> {
                         val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
                         stream.use { input ->
                             val bytes = readBounded(input, MAX_DISPLAY + 1, truncate = true)
@@ -73,7 +101,7 @@ internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () ->
                                 truncated = bytes.size > MAX_DISPLAY)
                         }
                     }
-                    else -> Reading(error = "Formato sem leitor interno. Use “Abrir em outro app” na lista.")
+                    null -> Reading(error = "Formato sem leitor interno. Use “Abrir em outro app” na lista.")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

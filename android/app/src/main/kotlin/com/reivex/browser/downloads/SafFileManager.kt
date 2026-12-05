@@ -31,6 +31,7 @@ interface FileManagerDownloadCatalog {
 
 interface SafFileManagerRepository {
     fun list(directory: Uri): List<SafFileEntry>
+    fun resolveFileForOpen(uri: Uri, parentDirectory: Uri): SafFileEntry
     fun rename(uri: Uri, parentDirectory: Uri, newName: String): Uri
     fun delete(uri: Uri, parentDirectory: Uri)
 }
@@ -57,6 +58,14 @@ class AndroidSafFileManagerRepository internal constructor(
         return gateway.list(treeUri, directory)
             .distinctBy { it.uri }
             .sortedWith(compareBy<SafFileEntry>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) }))
+    }
+
+    override fun resolveFileForOpen(uri: Uri, parentDirectory: Uri): SafFileEntry {
+        ensureGrant()
+        val (normalizedFile, _) = requireFileMember(uri, parentDirectory)
+        return gateway.readFile(normalizedFile)
+            ?.takeIf { it.uri == normalizedFile && !it.isDirectory }
+            ?: throw IllegalStateException("O arquivo não está mais disponível nesta pasta.")
     }
 
     override fun rename(uri: Uri, parentDirectory: Uri, newName: String): Uri {
@@ -139,6 +148,7 @@ internal interface SafFileManagerGateway {
     fun isMember(treeUri: Uri, parentDirectory: Uri, documentUri: Uri): Boolean
     fun isDirectory(documentUri: Uri): Boolean
     fun isFileDocument(documentUri: Uri): Boolean
+    fun readFile(documentUri: Uri): SafFileEntry?
     fun list(treeUri: Uri, directoryUri: Uri): List<SafFileEntry>
     fun rename(uri: Uri, newName: String): Uri?
     fun delete(uri: Uri): Boolean
@@ -191,6 +201,23 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
 
     override fun isFileDocument(documentUri: Uri): Boolean =
         resolver.getType(documentUri)?.let { it != DocumentsContract.Document.MIME_TYPE_DIR } == true
+
+    override fun readFile(documentUri: Uri): SafFileEntry? =
+        resolver.queryRows(documentUri, arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )) { cursor ->
+            if (!cursor.moveToFirst()) return@queryRows null
+            val name = cursor.getString(cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME))
+                ?.takeIf(String::isNotBlank) ?: return@queryRows null
+            val mime = cursor.getString(cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE))
+                ?.takeIf(String::isNotBlank) ?: "application/octet-stream"
+            val sizeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn))
+                cursor.getLong(sizeColumn).takeIf { it >= 0L } else null
+            SafFileEntry(documentUri, name, mime, size, mime == DocumentsContract.Document.MIME_TYPE_DIR)
+        }
 
     private inline fun <T> ContentResolver.queryRows(uri: Uri, projection: Array<String>, block: (Cursor) -> T): T {
         val cursor = query(uri, projection, null, null, null) ?: throw FileNotFoundException("Pasta não disponível")

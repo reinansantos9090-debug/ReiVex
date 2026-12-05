@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -102,8 +103,8 @@ import com.reivex.browser.downloads.ProgressiveReadUnsupportedException
 import com.reivex.browser.downloads.ProgressiveUnavailableReason
 import com.reivex.browser.downloads.localProgressiveUnavailableMessage
 import com.reivex.browser.torrent.TorrentQueue
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
@@ -114,6 +115,9 @@ import kotlinx.coroutines.isActive
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+
+internal fun shouldCloseVideoOptionsPanelOnBack(panelVisible: Boolean, inPictureInPicture: Boolean): Boolean =
+    panelVisible && !inPictureInPicture
 
 /**
  * Local-only video library. The host should pass completed, authorized content URIs.
@@ -229,6 +233,10 @@ internal fun LocalVideoPlayer(
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (stalledMediaUri != null && mediaItem?.localConfiguration?.uri != stalledMediaUri) {
+                        stalledMediaUri = null
+                        errorCallback.value(null)
+                    }
                     playingItemCallback.value(mediaItem)
                 }
 
@@ -248,23 +256,51 @@ internal fun LocalVideoPlayer(
         val stalled = stalledMediaUri ?: return@LaunchedEffect
         if (stalled.authority != "${context.packageName}.downloads") return@LaunchedEffect
         val id = stalled.pathSegments.firstOrNull() ?: return@LaunchedEffect
-        if (id == "torrent") {
+        val recovery = if (id == "torrent") {
             val torrent = stalled.pathSegments.getOrNull(1) ?: return@LaunchedEffect
             val jobs = TorrentQueue.get(context).jobs
             val baseline = jobs.value.firstOrNull { it.id == torrent }?.downloaded ?: 0L
-            jobs.drop(1).first { list -> list.any {
-                it.id == torrent && (it.downloaded > baseline || it.phase.name in setOf("READY", "SAVED"))
-            } }
+            val ready = setOf("READY", "SAVED")
+            val terminal = setOf("ERROR")
+            jobs.map { list ->
+                val job = list.firstOrNull { it.id == torrent }
+                progressiveReadRecovery(
+                    itemExists = job != null,
+                    state = job?.phase?.name.orEmpty(),
+                    bytes = job?.downloaded ?: 0L,
+                    baselineBytes = baseline,
+                    readyStates = ready,
+                    terminalStates = terminal,
+                )
+            }.first { it != ProgressiveReadRecovery.WAIT }
         } else {
             val baseline = DownloadSnapshots.items.value.firstOrNull { it.id == id }?.bytes ?: 0L
-            DownloadSnapshots.items.drop(1).first { list -> list.any {
-                it.id == id && (it.bytes > baseline || it.state == "COMPLETE")
-            } }
+            val ready = setOf("COMPLETE")
+            val terminal = setOf("ERROR", "CORRUPT", "CANCELLED")
+            DownloadSnapshots.items.map { list ->
+                val item = list.firstOrNull { it.id == id }
+                progressiveReadRecovery(
+                    itemExists = item != null,
+                    state = item?.state.orEmpty(),
+                    bytes = item?.bytes ?: 0L,
+                    baselineBytes = baseline,
+                    readyStates = ready,
+                    terminalStates = terminal,
+                )
+            }.first { it != ProgressiveReadRecovery.WAIT }
         }
-        if (player.currentMediaItem?.localConfiguration?.uri == stalled && player.playerError != null) {
+        if (stalledMediaUri != stalled) return@LaunchedEffect
+        val canResume = player.currentMediaItem?.localConfiguration?.uri == stalled && player.playerError != null
+        if (canResume) {
             stalledMediaUri = null
-            errorCallback.value(null)
-            player.prepare()
+            if (recovery == ProgressiveReadRecovery.RETRY) {
+                errorCallback.value(null)
+                player.prepare()
+            } else {
+                errorCallback.value(localProgressiveUnavailableMessage(ProgressiveUnavailableReason.FAILED))
+            }
+        } else {
+            stalledMediaUri = null
         }
     }
     val playlistAllowlist = remember(playlist, subtitleConfigurations) {
@@ -472,7 +508,7 @@ internal fun LocalVideoPlayer(
         }
     }
     fun savePosition() {
-        val videoUri = player.currentMediaItem?.localConfiguration?.uri ?: currentState.value.uri
+        val videoUri = videoProgressTargetUri(player.currentMediaItem?.localConfiguration?.uri, currentState.value.uri)
         if (!LocalVideoCatalog.isLocalReadableUri(videoUri)) return
         val total = player.duration
         when (val update = videoProgressUpdate(total, player.currentPosition, player.playbackState == Player.STATE_ENDED)) {
@@ -513,6 +549,10 @@ internal fun LocalVideoPlayer(
     fun touchControls() {
         showControls = true
         controlInteractionVersion++
+    }
+    BackHandler(enabled = shouldCloseVideoOptionsPanelOnBack(moreVisible, inPip)) {
+        moreVisible = false
+        touchControls()
     }
     LaunchedEffect(controlInteractionVersion, showControls, gestures.locked, inPip, options.controlsSeconds) {
         if (!showControls || gestures.locked || inPip || options.controlsSeconds <= 0) return@LaunchedEffect
@@ -568,7 +608,7 @@ internal fun LocalVideoPlayer(
             }
         },
         onApplySpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = "${value}×" },
-        onRestoreSpeed = { value -> currentPlayer.value.setPlaybackSpeed(value); feedback = null },
+        onRestoreSpeed = { feedback = null },
         onFeedback = { value -> feedback = value },
         onTap = {
             if (gestures.locked) {
@@ -657,6 +697,7 @@ internal fun LocalVideoPlayer(
         if (!inPip) {
             ReiVexNativePlayerControls(
                 state = selectedTrackState,
+                seekSeconds = options.seekSeconds.toLong(),
                 onBack = { onExitPlayer(); touchControls() },
                 onPlayPause = {
                     if (player.isPlaying) player.pause() else player.play()
@@ -693,7 +734,12 @@ internal fun LocalVideoPlayer(
                     val panelHeight = minOf(380.dp, (maxHeight - 72.dp).coerceAtLeast(220.dp))
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(top = 56.dp, end = 8.dp)
-                            .width(panelWidth).heightIn(max = panelHeight),
+                            .width(panelWidth).heightIn(max = panelHeight)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
                     ) {
                         ReiVexNativePlayerOptionsPanel(
                             state = selectedTrackState,
@@ -729,7 +775,7 @@ internal fun LocalVideoPlayer(
                             },
                             onRestart = {
                                 player.seekTo(0L)
-                                progress.clearPosition(current.uri)
+                                progress.clearPosition(videoProgressTargetUri(player.currentMediaItem?.localConfiguration?.uri, current.uri))
                                 feedback = "00:00"
                                 touchControls()
                             },
@@ -767,6 +813,7 @@ internal fun LocalVideoPlayer(
                                 if (pip?.enter() != true) onPipError()
                             },
                             onInformation = { informationDialogSignal++; moreVisible = false; touchControls() },
+                            onSettings = { moreVisible = false; onSettings(); touchControls() },
                         )
                     }
                 }

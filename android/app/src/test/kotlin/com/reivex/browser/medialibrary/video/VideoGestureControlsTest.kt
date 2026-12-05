@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.unit.dp
+import com.reivex.browser.medialibrary.video.player.VideoPlayerOverlayHeights
+import com.reivex.browser.medialibrary.video.player.videoPlayerOverlayHeights
 
 class VideoGestureControlsTest {
     @Test
@@ -100,6 +103,61 @@ class VideoGestureControlsTest {
         assertEquals(1f, session.begin(currentSpeed = Float.NaN, requestedSpeed = 2f)!!, 0.0001f)
         // `finish` is the same restoration operation on ACTION_UP and ACTION_CANCEL.
         assertEquals(1f, session.finish()!!, 0.0001f)
+    }
+
+    @Test
+    fun overlayTouchRegionsMatchTheHistoricalPortraitAndLandscapeBounds() {
+        assertEquals(
+            VideoPlayerOverlayHeights(132.dp, 110.dp, 172.dp),
+            videoPlayerOverlayHeights(landscape = false),
+        )
+        assertEquals(
+            VideoPlayerOverlayHeights(108.dp, 100.dp, 136.dp),
+            videoPlayerOverlayHeights(landscape = true),
+        )
+    }
+
+    @Test
+    fun gestureStreamCaptureExcludesPipControlsAndSystemEdges() {
+        assertTrue(VideoGesturePolicy.shouldCaptureTouchStream(
+            inPictureInPicture = false,
+            touchesControl = false,
+            systemGestureEdge = false,
+        ))
+        assertFalse(VideoGesturePolicy.shouldCaptureTouchStream(
+            inPictureInPicture = true,
+            touchesControl = false,
+            systemGestureEdge = false,
+        ))
+        assertFalse(VideoGesturePolicy.shouldCaptureTouchStream(
+            inPictureInPicture = false,
+            touchesControl = true,
+            systemGestureEdge = false,
+        ))
+        assertFalse(VideoGesturePolicy.shouldCaptureTouchStream(
+            inPictureInPicture = false,
+            touchesControl = false,
+            systemGestureEdge = true,
+        ))
+    }
+
+    @Test
+    fun ordinaryPlayerBindingUpdatesKeepTheTemporarySpeedSessionActive() {
+        val player = Any()
+        val replacementPlayer = Any()
+        assertFalse(isPlayerBindingChanged(player, player))
+        assertTrue(isPlayerBindingChanged(player, replacementPlayer))
+        val session = TemporaryPlaybackSpeed()
+        assertEquals(1.25f, session.begin(currentSpeed = 1.25f, requestedSpeed = 2f)!!, 0.0001f)
+        assertEquals(1.25f, session.begin(currentSpeed = 2f, requestedSpeed = 1.75f)!!, 0.0001f)
+        assertEquals(1.25f, session.finish()!!, 0.0001f)
+    }
+
+    @Test
+    fun optionsBackClosesThePanelBeforeExitingAndDoesNotConsumePipBack() {
+        assertTrue(shouldCloseVideoOptionsPanelOnBack(panelVisible = true, inPictureInPicture = false))
+        assertFalse(shouldCloseVideoOptionsPanelOnBack(panelVisible = false, inPictureInPicture = false))
+        assertFalse(shouldCloseVideoOptionsPanelOnBack(panelVisible = true, inPictureInPicture = true))
     }
 
     @Test

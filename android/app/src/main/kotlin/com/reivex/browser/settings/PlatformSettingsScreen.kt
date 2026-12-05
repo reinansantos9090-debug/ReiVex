@@ -65,6 +65,8 @@ import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
+import com.reivex.browser.profiles.BrowserProfileRepository
+import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -521,23 +523,42 @@ private fun StorageLine(label: String, value: String) {
     HorizontalDivider()
 }
 
+private data class BrowserPrivacyConfirmation(
+    val control: BrowserDataControl,
+    val profileId: String?,
+    val profileLabel: String?,
+)
+
 @Composable
 private fun BrowserPrivacySettings(onBack: () -> Unit) {
     val context = LocalContext.current
+    val profileRepository = remember(context) { BrowserProfileRepository(context) }
     val scope = rememberCoroutineScope()
-    var control by rememberSaveable { mutableStateOf<BrowserDataControl?>(null) }
+    var confirmation by remember { mutableStateOf<BrowserPrivacyConfirmation?>(null) }
     var clearing by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
 
     SettingsPageLayout("Privacidade do navegador", onBack) {
-        SettingsSectionLabel("Limpeza seletiva", "Escolha quais dados do navegador normal deseja remover.")
+        SettingsSectionLabel(
+            "Limpeza seletiva",
+            "Cookies e dados de sites são limpos no perfil selecionado; o cache vale para todos os perfis.",
+        )
         BrowserDataControl.entries.forEach { item ->
             ListItem(
                 headlineContent = { Text(item.label) },
                 supportingContent = { Text(item.effect) },
                 trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
-                modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) { control = item },
+                modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) {
+                    if (item == BrowserDataControl.CACHE) {
+                        confirmation = BrowserPrivacyConfirmation(item, profileId = null, profileLabel = null)
+                    } else {
+                        val selectedProfileId = profileRepository.selectedId()
+                        val selectedProfileLabel = profileRepository.profile(selectedProfileId)?.label
+                            ?: if (selectedProfileId == DEFAULT_BROWSER_PROFILE_ID) "Padrão" else "Perfil indisponível"
+                        confirmation = BrowserPrivacyConfirmation(item, selectedProfileId, selectedProfileLabel)
+                    }
+                },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
             )
             HorizontalDivider()
@@ -545,18 +566,28 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
         feedback?.let { SettingsMessage(it, error = failed) }
     }
 
-    control?.let { selected ->
+    confirmation?.let { selected ->
+        val profileSuffix = selected.profileLabel?.let { " — " + it }.orEmpty()
+        val confirmationText = buildString {
+            append(selected.control.effect)
+            selected.profileLabel?.let {
+                append(" Perfil selecionado: ")
+                append(it)
+                append(".")
+            }
+            append(" Arquivos baixados e favoritos não serão apagados.")
+        }
         AlertDialog(
-            onDismissRequest = { if (!clearing) control = null },
-            title = { Text("Limpar: ${selected.label}?") },
-            text = { Text(selected.effect + " Arquivos baixados e favoritos não serão apagados.") },
+            onDismissRequest = { if (!clearing) confirmation = null },
+            title = { Text("Limpar: " + selected.control.label + profileSuffix + "?") },
+            text = { Text(confirmationText) },
             confirmButton = { TextButton(enabled = !clearing, onClick = {
                 clearing = true
                 feedback = null
                 failed = false
                 scope.launch {
                     try {
-                        feedback = clearBrowserData(context, selected)
+                        feedback = clearBrowserData(context, selected.control, selected.profileId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -564,11 +595,11 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                         feedback = "Não foi possível limpar esses dados neste aparelho."
                     } finally {
                         clearing = false
-                        control = null
+                        confirmation = null
                     }
                 }
             }) { Text("Confirmar limpeza") } },
-            dismissButton = { TextButton(enabled = !clearing, onClick = { control = null }) { Text("Cancelar") } },
+            dismissButton = { TextButton(enabled = !clearing, onClick = { confirmation = null }) { Text("Cancelar") } },
         )
     }
 }

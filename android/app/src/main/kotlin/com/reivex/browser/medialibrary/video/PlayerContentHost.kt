@@ -138,6 +138,10 @@ fun ReiVexPlayerContent(
             },
             onChange = { next -> options = next; playerPrefs.write(next) },
             onDismiss = { settingsOpen = false },
+            startWithTracks = true,
+            onRestarted = { activeUri ->
+                activeUri?.takeIf(LocalVideoCatalog::isLocalReadableUri)?.let(playerPrefs::clearPosition)
+            },
             extraPlaybackOptions = {
                 val current = activePlayer
                 if (current != null) {

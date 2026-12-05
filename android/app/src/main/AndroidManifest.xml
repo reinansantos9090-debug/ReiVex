@@ -55,6 +55,11 @@
         <data android:scheme="content" android:mimeType="application/x-matroska" />
       </intent-filter>
     </activity>
+    <activity
+        android:name=".downloads.FileManagerPreviewActivity"
+        android:exported="false"
+        android:supportsPictureInPicture="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     <activity android:name=".offline.OfflinePagesActivity" android:exported="false" />
     <provider
         android:name=".offline.OfflinePageProvider"

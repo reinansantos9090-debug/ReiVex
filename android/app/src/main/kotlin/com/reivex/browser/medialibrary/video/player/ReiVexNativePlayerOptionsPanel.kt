@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Brightness6
@@ -58,6 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reivex.browser.medialibrary.video.player.ReiVexTokens
 import java.util.Locale
+
+internal fun hasSelectablePlayerTracks(state: ReiVexNativePlayerUiState): Boolean =
+    state.audioTrackSelectionEnabled || state.subtitleTrackSelectionEnabled
 
 private enum class PlayerOptionsPage {
     MAIN,
@@ -90,6 +94,7 @@ fun ReiVexNativePlayerOptionsPanel(
     onLongPressChanged: (Boolean) -> Unit,
     onPictureInPicture: () -> Unit,
     onInformation: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     var page by remember { mutableStateOf(PlayerOptionsPage.MAIN) }
     LaunchedEffect(resetSignal) {
@@ -133,6 +138,13 @@ fun ReiVexNativePlayerOptionsPanel(
                     enabled = !state.episodeTransitionInProgress,
                     onClick = onSleepTimer,
                 )
+                if (hasSelectablePlayerTracks(state)) {
+                    PlayerOptionActionRow(
+                        icon = Icons.Filled.Settings,
+                        label = "Áudio e legendas",
+                        onClick = onSettings,
+                    )
+                }
                 PlayerOptionActionRow(
                     icon = Icons.Filled.Gesture,
                     label = "Gestos",

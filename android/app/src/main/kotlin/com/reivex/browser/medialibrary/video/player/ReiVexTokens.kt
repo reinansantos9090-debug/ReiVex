@@ -3,6 +3,7 @@ package com.reivex.browser.medialibrary.video.player
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -22,6 +23,12 @@ internal object ReiVexTokens {
     object PlayerDimensions {
         val topHorizontalPadding = 8.dp
         val topBottomPadding = 20.dp
+        val topOverlayPortraitHeight = 132.dp
+        val topOverlayLandscapeHeight = 108.dp
+        val centerOverlayPortraitHeight = 110.dp
+        val centerOverlayLandscapeHeight = 100.dp
+        val bottomOverlayPortraitHeight = 172.dp
+        val bottomOverlayLandscapeHeight = 136.dp
         val topTitleWidthFraction = 0.84f
         val seekButtonSize = 60.dp
         val seekIconSize = 40.dp
@@ -76,3 +83,24 @@ internal object ReiVexTokens {
         )
     }
 }
+
+internal data class VideoPlayerOverlayHeights(
+    val top: Dp,
+    val center: Dp,
+    val bottom: Dp,
+)
+
+internal fun videoPlayerOverlayHeights(landscape: Boolean) =
+    if (landscape) {
+        VideoPlayerOverlayHeights(
+            top = ReiVexTokens.PlayerDimensions.topOverlayLandscapeHeight,
+            center = ReiVexTokens.PlayerDimensions.centerOverlayLandscapeHeight,
+            bottom = ReiVexTokens.PlayerDimensions.bottomOverlayLandscapeHeight,
+        )
+    } else {
+        VideoPlayerOverlayHeights(
+            top = ReiVexTokens.PlayerDimensions.topOverlayPortraitHeight,
+            center = ReiVexTokens.PlayerDimensions.centerOverlayPortraitHeight,
+            bottom = ReiVexTokens.PlayerDimensions.bottomOverlayPortraitHeight,
+        )
+    }
