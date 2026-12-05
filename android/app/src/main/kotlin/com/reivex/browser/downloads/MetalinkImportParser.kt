@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import org.w3c.dom.Element
+import org.w3c.dom.Node
 import java.net.URI
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -28,6 +29,7 @@ internal object MetalinkImportParser {
         val size: Long,
         val digest: Digest?,
         val sources: List<Source>,
+        val pieceTable: MetalinkPieceTable? = null,
     )
     data class Plan(
         val files: List<File>,
@@ -118,7 +120,15 @@ internal object MetalinkImportParser {
                 if (ordered.size > 1) warnings +=
                     "File '$name': extra mirrors were skipped because no trusted SHA-256/SHA-512 digest can prove identity."
             }
-            parsed += File(name, size, digest, safeSources)
+            // The queue still uses only the whole-file digest.
+            val pieceElements = if (legacy) children(element, "verification").flatMap { children(it, "pieces") }
+                else children(element, "pieces")
+            val pieceTable = if (legacy || digest == null) null else
+                pieceElements.singleOrNull()?.let { parsePieceTable(it, size) }
+            if (pieceTable == null && pieceElements.isNotEmpty()) {
+                warnings += "Arquivo '$name': hashes por peça ignorados. A verificação por peça não está disponível."
+            }
+            parsed += File(name, size, digest, safeSources, pieceTable)
         }
         return Outcome.Accepted(Plan(parsed, warnings.distinct()))
     }
@@ -152,6 +162,41 @@ internal object MetalinkImportParser {
         }
         return DigestResult.Value(accepted.firstOrNull { it.algorithm == "SHA-256" } ?: accepted.firstOrNull())
     }
+
+    private fun parsePieceTable(element: Element, size: Long): MetalinkPieceTable? {
+        if (element.namespaceURI != NS || !element.hasOnlyAttributes("type", "length")) return null
+        val lengthText = element.getAttribute("length")
+        if (lengthText.length !in 1..8 || lengthText.any { it !in '0'..'9' }) return null
+        val length = lengthText.toLongOrNull()?.takeIf { it in 1L..MetalinkPieceTable.MAX_PIECE_BYTES } ?: return null
+        if (size <= 0L || (size - 1) / length >= MetalinkPieceTable.MAX_PIECES) return null
+        val hashes = ArrayList<String>()
+        var node = element.firstChild
+        while (node != null) {
+            when {
+                node is Element && node.localName == "hash" && node.namespaceURI == NS -> {
+                    if (!node.hasOnlyAttributes() || hashes.size >= MetalinkPieceTable.MAX_PIECES) return null
+                    var part = node.firstChild
+                    while (part != null) {
+                        if (part.nodeType != Node.TEXT_NODE && part.nodeType != Node.CDATA_SECTION_NODE) return null
+                        part = part.nextSibling
+                    }
+                    hashes += node.textContent
+                }
+                node.nodeType == Node.COMMENT_NODE -> Unit
+                node.nodeType == Node.TEXT_NODE && node.nodeValue.all { it in " \t\r\n" } -> Unit
+                else -> return null
+            }
+            node = node.nextSibling
+        }
+        return MetalinkPieceTable.create(size, length, element.getAttribute("type"), hashes)
+    }
+
+    private fun Element.hasOnlyAttributes(vararg names: String): Boolean =
+        (0 until attributes.length).all { i ->
+            val attribute = attributes.item(i)
+            attribute.namespaceURI == XMLConstants.XMLNS_ATTRIBUTE_NS_URI ||
+                (attribute.namespaceURI == null && attribute.nodeName in names)
+        }
 
     private fun parseSource(raw: String, priorityText: String, order: Int): Source? {
         if (raw.isEmpty() || raw.any { it.isWhitespace() || it.isISOControl() }) return null
