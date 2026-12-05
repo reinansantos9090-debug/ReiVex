@@ -252,6 +252,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
+        sweepAbandonedPrivateProfiles()
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) || routeSharedDownload(intent)) {
             finish(); return
         }
@@ -428,6 +429,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (privateOpen) {
             BrowserPrivateScreen(
                 searchEngine, window,
+                activity = this@DownloadBrowserActivity,
                 onOpenDownloads = {
                     startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
                 },

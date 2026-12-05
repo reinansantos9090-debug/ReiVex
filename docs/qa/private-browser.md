@@ -2,7 +2,7 @@
 
 Na abertura, o modo privado anexava um WebView sem URL inicial e sem conteúdo de boas-vindas na área principal. A página de entrada agora é nativa e não faz uma solicitação de rede. Ao navegar, a tela aguarda o primeiro `onPageCommitVisible`, não apenas `onPageFinished`. Falhas de carregamento, perda do renderizador e falta de suporte têm mensagens distintas. Se o primeiro conteúdo não ficar disponível em 20 segundos, é possível tentar novamente.
 
-A criação e liberação do perfil são vinculadas à vida da tela. A janela privada continua protegida por `FLAG_SECURE`; captura de tela, gravação ou miniatura preta nessa janela é uma proteção esperada e não representa o que o usuário vê no aparelho. A alteração não permite fallback para o perfil normal, HTTP nem cookies.
+A criação e liberação do perfil são vinculadas à vida da tela. A janela privada continua protegida por `FLAG_SECURE`; captura de tela, gravação ou miniatura preta nessa janela é uma proteção esperada e não representa o que o usuário vê no aparelho. A sessão não volta para o perfil normal e não abre HTTP.
 
 ## Interface compartilhada
 
@@ -16,16 +16,48 @@ A guia privada reaproveita a barra de endereço, a página inicial e a barra inf
 4. Encerre pelo menu, abra outra sessão e verifique que a sessão anterior não voltou. Confira que a guia normal permanece intacta.
 5. Verifique que a captura continua bloqueada somente enquanto a sessão privada estiver aberta. Se o WebView local não suportar perfis separados, confira o aviso sem fallback para o modo normal.
 
-## Compatibilidade de páginas
+## Diferenças verificadas com o navegador normal
 
-- A sessão privada envia o mesmo identificador mobile usado nas guias
-  normais. O perfil descartável, o bloqueio de cookies, a validação de
-  certificados, o bloqueio de conteúdo misto e o HTTPS continuam iguais.
-- O tempo de espera também vale nas navegações seguintes. Um endereço não
-  recebe o indicador seguro enquanto o WebView não confirmar o documento.
-  Se a resposta HTTPS for 4xx/5xx, mantenha o aviso e mostre o documento
-  quando houver confirmação de que ele foi renderizado.
-- No aparelho: compare os mesmos sites nos dois modos; uma página que
-  depende de cookies ou autenticação indisponível nesse modo pode continuar
-  incompatível. Teste um erro HTTPS com corpo, uma falha de certificado,
-  voltar, atualizar e uma segunda página lenta depois de uma normal.
+| Área | Perfil normal | Sessão privada |
+| --- | --- | --- |
+| JavaScript, DOM Storage e User-Agent | JS e DOM Storage ligados; UA móvel padrão com opção desktop | Mesmo UA móvel e mesmos JS/DOM Storage. Viewport amplo e zoom alinhados ao normal |
+| Cookies e login | Cookies do próprio site e de terceiros; pode manter a sessão | Cookies do próprio site no perfil exclusivo somente se o WebView oferecer limpeza completa. Cookies de terceiros e autenticação HTTP nativa continuam bloqueados |
+| Navegação e certificados | Pode abrir HTTP conforme a configuração; conteúdo misto bloqueado | HTTPS obrigatório, conteúdo misto bloqueado e certificados inválidos recusados. Sem abrir aplicativos por redirecionamento |
+| Vídeo | Controle de tela cheia do WebView | Mesmo controlador de tela cheia; continua sem encaminhar downloads |
+| Pop-ups e proteção | Exceções de pop-up configuráveis e filtro de anúncios | Janelas múltiplas e pop-ups automáticos desativados. Sem compartilhar regras, cookies ou histórico com a guia normal |
+
+Bloquear todos os cookies impedia páginas que precisam reconhecer o mesmo
+visitante no próximo pedido, mesmo sem login. A política nova corrige essa
+classe de falha onde a limpeza está disponível. Nenhum URL reportado foi
+reproduzido neste ponto; login federado, pop-ups, HTTP e cookies de terceiros
+podem continuar diferentes.
+
+Os cookies da sessão privada não são acessados pelo perfil normal. Ao sair,
+o app destrói o WebView, limpa dados no perfil separado e solicita a exclusão
+do perfil. [A limpeza completa do WebView](https://developer.android.com/reference/androidx/webkit/WebStorageCompat)
+inclui cookies, cache de rede e armazenamento de JavaScript. A
+[exclusão do perfil](https://developer.android.com/reference/androidx/webkit/ProfileStore)
+pode terminar de forma assíncrona. Isso não é um perfil exclusivamente em
+RAM: se o Android encerrar o processo abruptamente, o ReiVex tenta descartar
+qualquer perfil órfão na próxima abertura do navegador, sem reabri-lo.
+Permissões, autofill, captura de tela e filtragem TLS ficam preservados.
+
+Comparação pública: a [página oficial do 1DM](https://play.google.com/store/apps/details?id=idm.internet.download.manager)
+confirma o modo anônimo, mas não explica tecnicamente como isola cookies.
+O [Chrome para Android](https://support.google.com/chrome/answer/95464?co=GENIE.Platform%3DAndroid)
+descarta os dados ao fechar a sessão e bloqueia cookies de terceiros por
+padrão no modo anônimo. O [Firefox para Android](https://support.mozilla.org/en-US/kb/private-browsing-firefox-android)
+documenta o encerramento das guias privadas e a ausência de histórico.
+
+### Validação adicional no aparelho
+
+- Use os mesmos endereços HTTPS nos dois modos. Teste um site de teste que
+  precise de um cookie no redirecionamento, reprodução em tela cheia com
+  retorno e recarregamento de uma página dinâmica.
+- Confirme que um login do modo normal não pré-autentica o privado. Em
+  seguida, encerre o privado e abra uma nova guia privada: ela não deve
+  restaurar o login nem a página anterior; a guia normal deve ficar intacta.
+- Repetir com processo encerrado e restaurar o app, além de testar um WebView
+  sem suporte de limpeza completa (nesse caso, os cookies ficam desligados).
+- Testar certificado inválido, HTTP e fluxo com cookies de terceiros para
+  confirmar que as restrições não foram removidas.
