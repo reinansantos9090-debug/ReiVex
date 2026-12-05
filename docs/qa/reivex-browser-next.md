@@ -1,0 +1,44 @@
+# ReiVex: continuidade do navegador
+
+A base desta rodada inclui as PRs #43 (nove frentes) e #44 (layout de
+downloads). A lista nova detalha e amplia itens de
+[acompanhamento das nove frentes](reivex-nine-fronts.md). O que está abaixo
+é triagem por evidência, não uma declaração de conclusão.
+
+| Frente | Código que já existe | O que falta distinguir ou implementar |
+| --- | --- | --- |
+| Aparência | `BrowserChrome`, `BrowserAppearanceSettings`, visualização móvel/desktop e escala | Posição e botões configuráveis e preferências por site, sem trocar o estilo do app |
+| Guias | `BrowserTabs`, `BrowserTabOrganization`, grupos, guias fixadas, pesquisa, recuperação da última guia fechada elegível | Árvores, reordenação, sessões nomeadas, fechamento em lote e UI para recuperar outras; não duplicar histórico interno. Hoje a guia ativa recebe o WebView; suspensão precisa separar salvar estado de manter mídia/transferências |
+| Gestos | Barras e controles de navegação do navegador | Priorizar ações reversíveis e alternativas acessíveis; não capturar gestos do Android ou do site indiscriminadamente |
+| Configurações por site | `BrowserSitePopupSettings`, `BrowserDetectionRules`, exceções de pop-ups, controle de descoberta por origem | Aplicar só ao perfil certo e à origem observada; não prometer configuração por subframe ou POST com APIs que não cobrem esses caminhos |
+| Filtros | `BrowserAdBlock`, `BrowserFallbackBlocker`, `BrowserFilterLists` | Contadores e diagnóstico sem log de URLs com dados privados; distinguir bloqueio de rede de ocultação de elementos |
+| Privacidade e segurança | `BrowserPrivateScreen`, `BrowserHttpsFirstPolicy`, perfil privado com limpeza, opção HTTPS normal, link limpo, cofre manual | Confirmar os sites reportados em WebView real; pop-up/OAuth, biometria, Autofill e suporte do provedor são casos distintos. Não desativar certificado, isolamento ou limpeza para obter compatibilidade |
+| Vídeo e áudio | `BrowserFullscreen`, captura de candidatos, integrações com o player e fila | Separar mídia exibida, detectada e reproduzível: não prometer codec, tamanho, duração ou qualidade sem evidência |
+| Download Inteligente | `BrowserImageCapture`, galeria, política de detecção por origem, renovação e deduplicação existentes | Prévia de vídeo, filtros qualificados e agrupamento. Não expor URLs com autorização nem fazer sondagem invasiva por padrão |
+| Leitura e biblioteca | `BrowserReader`, voz local, impressão/PDF por Android, tradução local quando disponível, biblioteca offline, importação de favoritos | EPUB, busca unificada e diagnóstico de tradução por idioma/provedor. Sem transmissão silenciosa de texto ou leitura de guias privadas |
+| Ferramentas | ZXing já é dependência do app e o pareamento existente tem geração/leitura QR | Não confundir QR de página com QR de pareamento. Gerar no aparelho somente por ação explícita, sem renderizar por serviço externo |
+
+## Restrições verificáveis
+
+- O [WebViewClient do Android](https://developer.android.com/reference/android/webkit/WebViewClient)
+  não chama `shouldOverrideUrlLoading` para todas as navegações (por exemplo,
+  POST e iniciação pelo app). Uma proteção por origem deve documentar
+  precisamente quais caminhos realmente cobre.
+- `CookieManager.setAcceptCookie` vale para o contexto do gerenciador;
+  [o ajuste de terceiros](https://developer.android.com/reference/android/webkit/CookieManager)
+  recebe o WebView. Não simular cookie por domínio alternando a política de
+  todo o perfil. Não compartilhar sessões normais, nomeadas e privadas.
+- Extensões completas não entram por trocar o motor nesta rodada. Não
+  confundir scripts locais isolados com suporte a WebExtensions. DNS,
+  proxy e WebRTC só devem ganhar controles se houver API que os aplique
+  efetivamente no escopo anunciado.
+- A tradução local já existe, mas a disponibilidade depende dos idiomas e
+  do serviço instalado. A correção dos cookies privados já passou no build
+  #258 da PR #43; não equivale a teste no Galaxy A15.
+
+## Validação inicial
+
+Na base verificada, os 34 testes JS do navegador passaram. Cada recurso
+novo precisa também de testes de política e integração para o ponto em
+que é usado. Fluxos de WebView, tradução e permissões sem teste no aparelho
+precisam ser identificados separadamente.
