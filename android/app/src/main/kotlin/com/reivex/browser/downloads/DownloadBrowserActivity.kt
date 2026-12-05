@@ -68,7 +68,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.offline.OfflineLimitException
-import com.reivex.browser.offline.OfflinePagesActivity
+import com.reivex.browser.offline.OfflinePageRefreshContract
+import com.reivex.browser.offline.OfflinePageVersionPolicy
+import com.reivex.browser.offline.OfflineRefreshNavigation
 import com.reivex.browser.offline.browserOfflineStore
 import com.reivex.browser.offline.offlineSite
 import com.reivex.browser.offline.saveBrowserOfflinePage
@@ -232,6 +234,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     private var browserHomeUrl by mutableStateOf<String?>(null)
+    private var offlineRefresh by mutableStateOf<OfflineRefreshNavigation?>(null)
 
     private fun updateBrowserHome(address: String?) {
         browserHomeUrl = address
@@ -425,6 +428,28 @@ class DownloadBrowserActivity: ComponentActivity() {
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
         var savedSessionsOpen by remember { mutableStateOf(false) }
+        val offlineScope = rememberCoroutineScope()
+        val offlineLibrary = rememberLauncherForActivityResult(remember { OfflinePageRefreshContract() }) { selection ->
+            if (selection != null && selection.workspace == activeProfileId && !privateOpen && profileAvailable) {
+                offlineScope.launch {
+                    val page = withContext(Dispatchers.IO) {
+                        runCatching { browserOfflineStore(applicationContext, selection.workspace).list()
+                            .firstOrNull { it.id == selection.pageId } }.getOrNull()
+                    }
+                    val source = OfflinePageVersionPolicy.validatedSourceUrl(page?.sourceUrl)
+                    if (activeProfileId != selection.workspace || privateOpen || !profileAvailable) return@launch
+                    if (page == null || source == null) {
+                        Toast.makeText(this@DownloadBrowserActivity, "Esta cópia não pode mais ser atualizada.", Toast.LENGTH_SHORT).show()
+                    } else if (addNormalTab(source)) {
+                        offlineRefresh = OfflineRefreshNavigation(selection.workspace, page.id, source, activeTabId, page.isArticle)
+                        overview = false
+                        val message = if (page.isArticle) "Use Modo de leitura e salve o artigo para guardar uma nova versão."
+                            else "Depois que a página carregar, use Salvar para ler offline para guardar uma nova versão."
+                        Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
         // Persist normal tabs as they change, not only when Android saves the Activity.
         // Private tabs live in BrowserPrivateScreen and are never part of this snapshot.
         LaunchedEffect(profileAvailable) {
@@ -561,7 +586,12 @@ class DownloadBrowserActivity: ComponentActivity() {
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
             key(tab.id, tab.permissionRevision) {
                 Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
-                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest)
+                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest,
+                    onOpenOffline = { pageId ->
+                        if (profileAvailable && !privateOpen) {
+                            offlineLibrary.launch(OfflinePageRefreshContract.Open(activeProfileId, pageId))
+                        }
+                    })
             }
         }
     }
@@ -590,7 +620,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     )
 
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
-        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit) {
+        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
@@ -708,6 +738,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var pageLoading by remember { mutableStateOf(false) }
         var mainFrameFailed by remember { mutableStateOf(false) }
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
+        var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
         val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
         val activeBlockToken = remember(tab.id, activeProfileId) {
@@ -1967,6 +1998,21 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
 
+        fun offlineCaptureReady(): Boolean =
+            !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
+                currentBrowserWebView === browser && tab.id in committedNormalTabs
+
+        fun canRetainOfflineSource(url: String): Boolean =
+            offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
+
+        fun offlineRevision(url: String, articleOnly: Boolean): OfflineRefreshNavigation? {
+            val normalized = OfflinePageVersionPolicy.validatedSourceUrl(url)
+            return offlineRefresh?.takeIf { pending ->
+                pending.canCapture(activeProfileId, activeTabId, normalized,
+                    !privateOpen && profileAvailable, canRetainOfflineSource(url), articleOnly)
+            }
+        }
+
         fun startReader() {
             val pageUrl = browser.url.orEmpty()
             val eligible = !privateOpen && !tab.home && !pageLoading &&
@@ -1995,6 +2041,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         "Esta página não tem texto suficiente para o modo de leitura.",
                         Toast.LENGTH_SHORT).show()
                 } else {
+                    offlineArticleRequest = request
                     readerDocument = extracted
                 }
             }
@@ -2133,8 +2180,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                             DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
                                 menu = false
-                                startReiVexPane(this@DownloadBrowserActivity,
-                                    OfflinePagesActivity.intent(this@DownloadBrowserActivity, browserWorkspaceKey))
+                                onOpenOffline(null)
                             })
                             HorizontalDivider()
                             BrowserMenuLabel("Preferências")
@@ -2228,16 +2274,31 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = { menu = false; printCurrentPage() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(if (savingOfflinePage) "Salvando para ler offline…" else "Salvar para ler offline") },
+                                    text = { Text(when {
+                                        savingOfflinePage -> "Salvando para ler offline…"
+                                        offlineRevision(browser.url.orEmpty(), false) != null -> "Salvar nova versão offline"
+                                        else -> "Salvar para ler offline"
+                                    }) },
                                     enabled = !pageLoading && !savingOfflinePage && offlineSite(tab.url) != null,
                                     onClick = {
                                         menu = false
                                         if (!savingOfflinePage) {
+                                            val sourceUrl = browser.url.orEmpty()
+                                            val workspace = browserWorkspaceKey
+                                            val version = offlineRevision(sourceUrl, false)
+                                            val retainSource = canRetainOfflineSource(sourceUrl)
+                                            val epoch = mainFrameEpoch
                                             savingOfflinePage = true
                                             scope.launch {
                                                 try {
-                                                    saveBrowserOfflinePage(browser, browserWorkspaceKey)
-                                                    Toast.makeText(this@DownloadBrowserActivity, "Página salva na biblioteca offline",
+                                                    saveBrowserOfflinePage(browser, workspace, retainSource, version?.parentPageId) {
+                                                        currentBrowserWebView === browser && browser.url == sourceUrl &&
+                                                            mainFrameEpoch == epoch && activeProfileId == workspace &&
+                                                            (version == null || (offlineRefresh == version && offlineCaptureReady()))
+                                                    }
+                                                    if (version != null && offlineRefresh == version) offlineRefresh = null
+                                                    Toast.makeText(this@DownloadBrowserActivity,
+                                                        if (version == null) "Página salva na biblioteca offline" else "Nova versão salva. A cópia anterior foi mantida.",
                                                         Toast.LENGTH_SHORT).show()
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
@@ -2788,8 +2849,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ?.let { activeTabId = it.id }
                         is BrowserWorkspaceSearchTarget.Favorite -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
                         is BrowserWorkspaceSearchTarget.Recent -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
-                        is BrowserWorkspaceSearchTarget.OfflinePage -> startReiVexPane(this@DownloadBrowserActivity,
-                            OfflinePagesActivity.intent(this@DownloadBrowserActivity, workspace, result.pageId))
+                        is BrowserWorkspaceSearchTarget.OfflinePage -> onOpenOffline(result.pageId)
                     }
                 },
                 onDismiss = { searchWorkspace = null },
@@ -2809,6 +2869,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         readerDocument?.let { document ->
             BrowserReaderDialog(
                 document, saving = savingOfflinePage, onClose = { readerDocument = null },
+                saveEnabled = offlineArticleRequest?.let { request ->
+                    request.pageUrl == browser.url && request.pageEpoch == mainFrameEpoch &&
+                        request.tabId == activeTabId && !privateOpen && currentBrowserWebView === browser
+                } == true,
+                savingRevision = offlineRevision(browser.url.orEmpty(), true) != null,
                 exporting = exportingReaderEpub || pendingEpubArticle != null,
                 onExport = export@{
                     if (privateOpen || !profileAvailable || activeTabId != tab.id ||
@@ -2827,11 +2892,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                     if (privateOpen || !profileAvailable || savingOfflinePage ||
                         activeTabId != tab.id || currentBrowserWebView !== browser) return@saveArticle
                     val workspace = browserWorkspaceKey
+                    val loaded = browser.url.orEmpty()
+                    val origin = offlineArticleRequest
+                    val currentOrigin = origin?.pageUrl == loaded && origin?.pageEpoch == mainFrameEpoch
+                    if (!currentOrigin || readerDocument !== document) return@saveArticle
+                    val version = offlineRevision(loaded, true)
                     savingOfflinePage = true
                     scope.launch {
                         val notice = try {
-                            saveBrowserOfflineArticle(applicationContext, workspace, site, document)
-                            "Artigo salvo na biblioteca offline."
+                            saveBrowserOfflineArticle(applicationContext, workspace, site, document,
+                                loaded.takeIf { canRetainOfflineSource(loaded) }, version?.parentPageId)
+                            if (version != null && offlineRefresh == version) offlineRefresh = null
+                            if (version == null) "Artigo salvo na biblioteca offline."
+                            else "Nova versão do artigo salva. A cópia anterior foi mantida."
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (_: OfflineLimitException) {

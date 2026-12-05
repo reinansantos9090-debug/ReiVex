@@ -171,3 +171,26 @@ plano sem recarregar as guias atuais. Se o conjunto completo ultrapassar o
 limite de guias, a operação não adiciona nada. Restam no aparelho:
 verificar menu, reinicialização, perfil alternativo e guias sem pedidos
 de rede antes de serem selecionadas.
+
+### Atualização manual e versões offline
+
+Nas novas cópias locais compatíveis, abra a Biblioteca offline pelo
+navegador normal, selecione **Atualizar página salva** e confirme a
+abertura do endereço. O ReiVex abre uma guia normal no mesmo perfil.
+Quando a página original carregar, use **Salvar nova versão offline**.
+Se a cópia anterior for um artigo, entre em **Modo de leitura** e use
+**Salvar nova versão do artigo**.
+
+A ação de abrir não salva nem substitui nada. Uma atualização só é
+associada à cópia original após carregar o mesmo endereço no perfil
+esperado e salvar no mesmo formato. Se houver redirecionamento para
+outro endereço ou erro de captura, não há substituição. **Ver versões
+salvas** reabre as cópias sem internet. Todas contam no limite de espaço,
+e as anteriores e suas anotações são mantidas.
+
+Cópias antigas, importadas ou de URLs que não podem ser armazenadas
+continuam disponíveis, mas não ganham uma origem de atualização a
+partir do conteúdo do arquivo. Não há atualização automática em
+segundo plano. No aparelho, validar atualização com e sem rede,
+armazenamento cheio, perfil alternativo, versão de artigo e retorno
+pelo menu de versões.

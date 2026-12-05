@@ -1,5 +1,6 @@
 package com.reivex.browser.offline
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -42,11 +43,24 @@ class OfflinePagesActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val workspace = intent.getStringExtra(WORKSPACE)?.takeIf { it.length in 1..128 } ?: run { finish(); return }
         val pageId = intent.getStringExtra(PAGE_ID)?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+        val onRefreshSelection: ((String) -> Unit)? =
+            if (OfflinePageRefreshContract.isRefreshResultEnabled(intent)) {
+                { selectedId ->
+                    setResult(Activity.RESULT_OK, OfflinePageRefreshContract.selectionResult(workspace, selectedId))
+                    finish()
+                }
+            } else null
         setContent {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     val store = remember(workspace) { browserOfflineStore(this, workspace) }
-                    OfflinePages(store, workspace, pageId, onBack = ::finish)
+                    OfflinePages(store, workspace, pageId, onBack = ::finish,
+                        onRefreshSelection = onRefreshSelection,
+                        refreshSource = OfflinePage::sourceUrl,
+                        versionGroup = { page, copies ->
+                            val root = page.lineageId ?: page.id
+                            copies.filter { (it.lineageId ?: it.id) == root }
+                        })
                 }
             }
         }
@@ -62,12 +76,22 @@ class OfflinePagesActivity : ComponentActivity() {
 }
 
 @Composable
-private fun OfflinePages(store: BrowserOfflineStore, workspace: String, startPageId: String?, onBack: () -> Unit) {
+private fun OfflinePages(
+    store: BrowserOfflineStore,
+    workspace: String,
+    startPageId: String?,
+    onBack: () -> Unit,
+    onRefreshSelection: ((String) -> Unit)?,
+    refreshSource: (OfflinePage) -> String?,
+    versionGroup: (OfflinePage, List<OfflinePage>) -> List<OfflinePage>,
+) {
     var updates by remember(workspace) { mutableIntStateOf(0) }
     var remove by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var confirmed by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var preview by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var editing by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
+    var refresh by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
+    var showVersions by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var message by remember(workspace) { mutableStateOf<String?>(null) }
     var query by remember(workspace) { mutableStateOf("") }
     var collectionFilter by remember(workspace) { mutableStateOf<String?>(null) }
@@ -89,6 +113,26 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, startPag
         initialPageHandled = true
         preview = current.firstOrNull { it.id == startPageId }
         if (preview == null) message = "Esta página não está disponível na biblioteca deste perfil."
+    }
+    refresh?.let { page ->
+        if (onRefreshSelection != null) refreshSource(page)?.let { source ->
+            OfflineRefreshDialog(
+                source = source,
+                onConfirm = {
+                    refresh = null
+                    val selected = pages?.firstOrNull { it.id == page.id }
+                    if (selected != null && refreshSource(selected) == source) onRefreshSelection(selected.id)
+                    else message = "A cópia não está mais disponível neste perfil."
+                },
+                onDismiss = { refresh = null },
+            )
+        }
+    }
+    showVersions?.let { page ->
+        OfflineVersionsDialog(page, versionGroup(page, pages.orEmpty()), onSelect = {
+            showVersions = null
+            preview = it
+        }, onDismiss = { showVersions = null })
     }
     val usage by produceState<OfflineStorageUsage?>(null, workspace, updates) {
         value = withContext(Dispatchers.IO) { runCatching { store.usage() }.getOrNull() }
@@ -279,6 +323,18 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, startPag
                                                     text = { Text("Ler sem internet") },
                                                     onClick = { actionsOpen = false; preview = page },
                                                 )
+                                                if (onRefreshSelection != null && refreshSource(page) != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Atualizar página salva") },
+                                                        onClick = { actionsOpen = false; refresh = page },
+                                                    )
+                                                }
+                                                if (versionGroup(page, current).size > 1) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Ver versões salvas") },
+                                                        onClick = { actionsOpen = false; showVersions = page },
+                                                    )
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text("Excluir") },
                                                     leadingIcon = { Icon(Icons.Outlined.Delete, null) },

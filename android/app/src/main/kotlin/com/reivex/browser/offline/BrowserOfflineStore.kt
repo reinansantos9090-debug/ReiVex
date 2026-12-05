@@ -19,6 +19,12 @@ internal data class OfflinePage(
     val notes: String = "",
     val isRead: Boolean = false,
     val isArticle: Boolean = false,
+    /** Trusted only when supplied by finishLocalNormalPage; absent on legacy/imported snapshots. */
+    val sourceUrl: String? = null,
+    /** Stable root snapshot ID shared by immutable recapture revisions. */
+    val lineageId: String? = null,
+    /** Immediate same-profile parent for a revision. */
+    val parentId: String? = null,
 )
 
 internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
@@ -134,6 +140,69 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
     }
 
     fun finish(temp: File, title: String, site: String, isArticle: Boolean = false): OfflinePage = synchronized(lock) {
+        finishUnlocked(temp, title, site, isArticle)
+    }
+
+    /**
+     * Commit a newly captured normal-profile page. The caller must already have enforced normal
+     * profile mode and completed a local top-level WebView capture. Imported packages and legacy
+     * finish() calls never gain a trusted refresh URL from MHTML metadata.
+     */
+    fun finishLocalNormalPage(
+        temp: File,
+        title: String,
+        site: String,
+        sourceUrl: String? = null,
+        isArticle: Boolean = false,
+    ): OfflinePage = synchronized(lock) {
+        val safeUrl = sourceUrl?.let { OfflinePageVersionPolicy.validatedSourceUrl(it)
+            ?: throw IllegalArgumentException("Unsupported source URL") }
+        finishUnlocked(temp, title, site, isArticle, sourceUrl = safeUrl)
+    }
+
+    /**
+     * Commits a caller-confirmed, successful top-level recapture as a new immutable revision.
+     * This method performs no navigation or network access. The parent must still exist in this
+     * exact store/profile and have the same trusted URL and page type.
+     */
+    fun finishTopLevelVersion(
+        temp: File,
+        parentId: String,
+        title: String,
+        sourceUrl: String,
+        isArticle: Boolean,
+        userConfirmed: Boolean,
+        topLevelCaptureSucceeded: Boolean,
+    ): OfflinePage = synchronized(lock) {
+        if (!userConfirmed) throw IllegalStateException("Refresh was not confirmed")
+        if (!topLevelCaptureSucceeded) throw IOException("Top-level recapture failed")
+        val safeUrl = OfflinePageVersionPolicy.validatedSourceUrl(sourceUrl)
+            ?: throw IllegalArgumentException("Unsupported source URL")
+        val existingPages = listUnlocked()
+        val parent = existingPages.firstOrNull { it.id == parentId }
+            ?: throw IllegalArgumentException("Refresh parent is unavailable in this profile")
+        if (!OfflinePageVersionPolicy.matchesParent(parent, safeUrl, isArticle)) {
+            throw IllegalArgumentException("Refresh source does not match its parent")
+        }
+        finishUnlocked(
+            temp, title, parent.site, isArticle,
+            sourceUrl = safeUrl,
+            parentId = parent.id,
+            lineageId = parent.lineageId?.takeIf { candidate -> existingPages.any { it.id == candidate } } ?: parent.id,
+            copyAnnotationsFrom = parent,
+        )
+    }
+
+    private fun finishUnlocked(
+        temp: File,
+        title: String,
+        site: String,
+        isArticle: Boolean = false,
+        sourceUrl: String? = null,
+        parentId: String? = null,
+        lineageId: String? = null,
+        copyAnnotationsFrom: OfflinePage? = null,
+    ): OfflinePage {
         val id = temp.name.removeSuffix(".part.mhtml")
         require(validId(id) && File(dir, "$id.part.mhtml").canonicalFile == temp.canonicalFile)
         val size = temp.length()
@@ -146,13 +215,28 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         if (size > MAX_PAGE || global.size >= MAX_GLOBAL_FILES || global.sum() + size > MAX_GLOBAL_BYTES ||
             currentPages.size >= MAX_PER_WORKSPACE || currentPages.sumOf(OfflinePage::bytes) + size > ceilingUnlocked())
             throw OfflineLimitException()
-        val page = OfflinePage(id, label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
-            label(site, 120), System.currentTimeMillis(), size, isArticle = isArticle)
+        val page = OfflinePage(
+            id = id,
+            title = label(title, 160).ifBlank { label(site, 120).ifBlank { "Página" } },
+            site = label(site, 120),
+            savedAt = System.currentTimeMillis(),
+            bytes = size,
+            collection = copyAnnotationsFrom?.collection ?: "Salvos",
+            tags = copyAnnotationsFrom?.tags.orEmpty(),
+            notes = copyAnnotationsFrom?.notes.orEmpty(),
+            isRead = copyAnnotationsFrom?.isRead ?: false,
+            isArticle = isArticle,
+            sourceUrl = sourceUrl,
+            lineageId = lineageId,
+            parentId = parentId,
+        )
         val dest = File(dir, "$id.mhtml")
-        try {
+        val index = File(dir, "$id.json")
+        if (dest.exists() || index.exists()) throw IOException("Offline snapshot already exists")
+        return try {
             if (!temp.renameTo(dest)) throw IOException("Cannot save snapshot")
             val json = metadata(page)
-            if (!writeJsonAtomically(File(dir, "$id.json"), json)) {
+            if (!writeJsonAtomically(index, json)) {
                 dest.delete()
                 throw IOException("Cannot save snapshot index")
             }
@@ -234,7 +318,10 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
                 OfflinePage(id, label(json.optString("title"), 160), label(json.optString("site"), 120),
                     json.optLong("savedAt"), length, label(json.optString("collection", "Salvos"), 80)
                         .ifBlank { "Salvos" }, tags, note(json.optString("notes")),
-                    json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive))
+                    json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive),
+                    if (json.has("sourceUrl")) OfflinePageVersionPolicy.validatedSourceUrl(json.optString("sourceUrl")) else null,
+                    json.optString("lineageId").takeIf(::validId),
+                    json.optString("parentId").takeIf(::validId))
             }.getOrNull()
         }.sortedByDescending(OfflinePage::savedAt).take(MAX_PER_WORKSPACE).toList()
 
@@ -242,6 +329,11 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         .put("title", page.title).put("site", page.site).put("savedAt", page.savedAt)
         .put("collection", page.collection).put("tags", JSONArray(page.tags))
         .put("notes", page.notes).put("isRead", page.isRead).put("isArticle", page.isArticle)
+        .apply {
+            page.sourceUrl?.let { put("sourceUrl", it) }
+            page.lineageId?.let { put("lineageId", it) }
+            page.parentId?.let { put("parentId", it) }
+        }
 
     private fun readMetadata(file: File): JSONObject? =
         if (!file.isFile || file.length() !in 1..MAX_METADATA_BYTES) null

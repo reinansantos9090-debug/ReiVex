@@ -13,20 +13,34 @@ internal fun browserOfflineStore(context: Context, workspace: String) =
     BrowserOfflineStore(File(context.noBackupFilesDir, "offline-pages"), workspace)
 
 /** Caller checks the active profile and disallows capture from private sessions. */
-internal suspend fun saveBrowserOfflinePage(web: WebView, workspace: String): OfflinePage {
+internal suspend fun saveBrowserOfflinePage(
+    web: WebView,
+    workspace: String,
+    allowRefreshSource: Boolean,
+    revisionParentId: String? = null,
+    captureStillCurrent: (() -> Boolean)? = null,
+): OfflinePage {
     val url = web.url ?: throw IOException("No loaded page")
     val site = offlineSite(url) ?: throw IOException("Unsupported page")
     val title = web.title.orEmpty()
     val store = browserOfflineStore(web.context.applicationContext, workspace)
     val temp = withContext(Dispatchers.IO) { store.reserve() }
     try {
+        if (web.url != url || captureStillCurrent?.invoke() == false) {
+            throw IOException("Page changed before capture")
+        }
         val result = suspendCancellableCoroutine<String?> { continuation ->
             web.saveWebArchive(temp.absolutePath, false) { saved ->
                 if (continuation.isActive) continuation.resume(saved) else temp.delete()
             }
         }
-        if (result != temp.absolutePath || web.url != url) throw IOException("Page changed or was not saved")
-        return withContext(Dispatchers.IO) { store.finish(temp, title, site) }
+        if (result != temp.absolutePath || web.url != url || captureStillCurrent?.invoke() == false) {
+            throw IOException("Page changed or was not saved")
+        }
+        return withContext(Dispatchers.IO) {
+            store.commitBrowserCapture(temp, title, site,
+                url.takeIf { allowRefreshSource }, false, revisionParentId)
+        }
     } finally {
         temp.delete()
     }
@@ -38,15 +52,32 @@ internal suspend fun saveBrowserOfflineArticle(
     workspace: String,
     site: String,
     document: com.reivex.browser.downloads.BrowserReaderDocument,
+    sourceUrl: String? = null,
+    revisionParentId: String? = null,
 ): OfflinePage = withContext(Dispatchers.IO) {
     val store = browserOfflineStore(context.applicationContext, workspace)
     val temp = store.reserve()
     try {
         temp.writeText(offlineArticleArchive(document), Charsets.US_ASCII)
-        store.finish(temp, document.title, site, isArticle = true)
+        store.commitBrowserCapture(temp, document.title, site, sourceUrl, true, revisionParentId)
     } finally {
         temp.delete()
     }
+}
+
+private fun BrowserOfflineStore.commitBrowserCapture(
+    temp: File,
+    title: String,
+    site: String,
+    documentUrl: String?,
+    isArticle: Boolean,
+    revisionParentId: String?,
+): OfflinePage {
+    val source = OfflinePageVersionPolicy.validatedSourceUrl(documentUrl)
+    return if (revisionParentId == null) finishLocalNormalPage(temp, title, site, source, isArticle)
+    else finishTopLevelVersion(temp, revisionParentId, title,
+        source ?: throw IOException("The source is no longer suitable for refreshing."),
+        isArticle, userConfirmed = true, topLevelCaptureSucceeded = true)
 }
 
 internal fun offlineArticleArchive(document: com.reivex.browser.downloads.BrowserReaderDocument): String {
