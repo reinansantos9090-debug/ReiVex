@@ -281,8 +281,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
+        val advancedPreferences = DownloadAdvancedPreferences(context)
+        // Snapshot once: a preference change must not retarget an already queued stream.
+        data.put(DOWNLOAD_STREAM_OUTPUT_FORMAT, advancedPreferences.streamOutputFormat.name)
         val startsAt = initialQueueStart.takeIf { it > 0L }
-            ?: DownloadAdvancedPreferences(context).queueStart(System.currentTimeMillis())
+            ?: advancedPreferences.queueStart(System.currentTimeMillis())
         if (startsAt > 0L) data.put("earliestStart", startsAt)
         if (initialHighPriority) data.put("priority", 1)
         if (pausedCopy != null) {

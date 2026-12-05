@@ -41,6 +41,10 @@ internal class DownloadAdvancedPreferences(context: Context) {
             else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
             android.content.pm.PackageManager.DONT_KILL_APP)
     }
+    var streamOutputFormat: StreamOutputFormat
+        get() = preferredStreamOutputFormat(store.getString(DOWNLOAD_STREAM_OUTPUT_FORMAT, null))
+        set(value) { store.edit().putString(DOWNLOAD_STREAM_OUTPUT_FORMAT, value.name).apply() }
+
     var defaultOpener: ComponentName?
         get() = store.getString("file_opener", null)?.let(ComponentName::unflattenFromString)
         set(value) { store.edit().putString("file_opener", value?.flattenToString()).apply() }
@@ -90,3 +94,10 @@ internal fun advancedQueueStart(now: Long, minutes: Int): Long =
 
 internal fun advancedDownloadFilters(raw: Set<String>): Set<AdvancedDownloadFilter> =
     AdvancedDownloadFilter.entries.filter { it.name in raw }.toSet().ifEmpty { setOf(AdvancedDownloadFilter.ALL) }
+
+
+/** Stable queue and preference key. Older items use their existing MP4 behavior. */
+internal const val DOWNLOAD_STREAM_OUTPUT_FORMAT = "stream_output_format"
+
+internal fun preferredStreamOutputFormat(value:String?):StreamOutputFormat =
+    StreamOutputFormat.entries.firstOrNull { it.name == value } ?: StreamOutputFormat.MP4
