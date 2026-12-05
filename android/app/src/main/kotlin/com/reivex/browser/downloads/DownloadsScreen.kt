@@ -1134,6 +1134,12 @@ onBack: (() -> Unit)? = null) {
                             Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
                         if (eta != null && showEta) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state == "COMPLETE") {
+                            val fallback=item.json.optString("streamOutputFallback")
+                            if (fallback.isNotBlank())
+                                Text(fallback, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         val reason = item.json.optString("message")
                             .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
                             .orEmpty()

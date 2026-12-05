@@ -5,9 +5,15 @@ internal object DownloadPublicationPolicy {
     fun managedVideo(playerCapture: Boolean, hls: Boolean, dash: Boolean): Boolean =
         playerCapture || hls || dash
 
-    fun shouldRemux(managedVideo: Boolean, sourceExtension: String, convertTs: Boolean): Boolean =
-        managedVideo && sourceExtension in DownloadContainerDetector.convertibleExtensions &&
-            (sourceExtension !in setOf("ts", "m2ts") || convertTs)
+    fun shouldRemux(
+        managedVideo: Boolean, sourceExtension: String, convertTs: Boolean,
+        adaptiveStream: Boolean = false, outputExtension: String = "mp4",
+    ): Boolean {
+        if (!managedVideo || sourceExtension == outputExtension) return false
+        if (sourceExtension in setOf("ts", "m2ts") && !convertTs) return false
+        return sourceExtension in DownloadContainerDetector.convertibleExtensions ||
+            adaptiveStream && sourceExtension in setOf("mp4", "m4v")
+    }
 
     fun canInferNewName(automaticName: Boolean, name: String): Boolean =
         automaticName && DownloadFileKind.extension(name) in setOf("", "bin", "download", "dat")

@@ -183,6 +183,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
+            val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!metalinkTransfer && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
             val dash=!metalinkTransfer && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
             if(resume>0 && validator==null && !hls && !dash) {
@@ -194,7 +195,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound)) {
+                        cookieProvider,browserProfileBound,streamOutput)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -204,7 +205,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound)) {
+                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -277,17 +278,17 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound)) verifyAndSave(id,target)
+                        cookieProvider,browserProfileBound,streamOutput)) verifyAndSave(id,target)
                 return
             }
-            if(contentType.contains("dash+xml",true)) {
+            if(!metalinkTransfer && contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
                 if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound))
+                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput))
                     verifyAndSave(id,target)
                 return
             }
@@ -655,9 +656,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun receiveHls(
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
+        outputFormat:StreamOutputFormat,
     ): Boolean = try {
         DownloadHls(context,store).receive(
-            id,url,headers,target,pacer,cookieProvider,browserProfileBound,
+            id,url,headers,target,pacer,cookieProvider,browserProfileBound,outputFormat,
         )
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
@@ -826,8 +828,17 @@ class DownloadEngine internal constructor(private val context: Context, private 
             DownloadContainerDetector.outputName(verifiedOriginalName,sourceExtension)
             else verifiedOriginalName
         val advanced = DownloadAdvancedPreferences(context)
-        val needsRemux=DownloadPublicationPolicy.shouldRemux(managedVideo, sourceExtension,
-            advanced.enabled(AdvancedDownloadFlag.CONVERT_TS))
+        val adaptiveStream=beforePublication.json.optBoolean("hls") || beforePublication.json.optBoolean("adaptiveDash")
+        val outputFormat=if (adaptiveStream)
+            preferredStreamOutputFormat(beforePublication.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
+            else StreamOutputFormat.MP4
+        val isTransport=sourceExtension in setOf("ts","m2ts")
+        val needsRemux=DownloadPublicationPolicy.shouldRemux(
+            managedVideo,sourceExtension,advanced.enabled(AdvancedDownloadFlag.CONVERT_TS),
+            adaptiveStream,outputFormat.extension,
+        )
+        // A fallback encoder can remove alternate streams; do not use it on adaptive downloads.
+        val allowLegacyFallback=!adaptiveStream && outputFormat==StreamOutputFormat.MP4
         // These expectations apply to EVERY conversion path, including the
         // Media3 fallback. Keep audio present and reject truncated timelines.
         val sourceTracks=if (needsRemux || managedVideo && sourceExtension=="mp4")
@@ -850,23 +861,25 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     // Fast first path: FFmpeg's native muxer parses the entire
                     // original and writes directly to the pending MediaStore/
                     // SAF candidate, without private full-episode staging.
-                    val fastCandidate=target.sibling("native.mp4")
+                    val fastCandidate=target.sibling("native.${outputFormat.extension}",outputFormat.mime)
                     store.mutate(id){it.put("remuxCandidateUri",fastCandidate.toString())}
-                    if(DownloadFfmpegRemux.tryRemux(context,target.readUri(),fastCandidate) &&
+                    if(DownloadFfmpegRemux.tryRemux(context,target.readUri(),fastCandidate,outputFormat) &&
                         DownloadMp4Integrity.verifyFast(context,fastCandidate,expectedAudio,expectedDurationUs)) {
                         publicRemux=fastCandidate
                     } else {
                         target.discard(fastCandidate)
-                        // Android media muxer remains the conservative fallback
-                        // if FFmpeg/SAF/codec combinations are unsupported.
-                        val androidCandidate=target.sibling("remux.mp4")
-                        store.mutate(id){it.put("remuxCandidateUri",androidCandidate.toString())}
-                        if(DownloadTsRemux.tryRemux(context,target.readUri(),androidCandidate) &&
-                            DownloadMp4Integrity.verify(context,androidCandidate,expectedAudio,expectedDurationUs)) {
-                            publicRemux=androidCandidate
-                        } else {
-                            target.discard(androidCandidate)
-                            store.mutate(id){it.remove("remuxCandidateUri")}
+                        store.mutate(id){it.remove("remuxCandidateUri")}
+                        if(allowLegacyFallback) {
+                            // Preserve the fallback for the existing direct player capture.
+                            val androidCandidate=target.sibling("remux.mp4")
+                            store.mutate(id){it.put("remuxCandidateUri",androidCandidate.toString())}
+                            if(DownloadTsRemux.tryRemux(context,target.readUri(),androidCandidate) &&
+                                DownloadMp4Integrity.verify(context,androidCandidate,expectedAudio,expectedDurationUs)) {
+                                publicRemux=androidCandidate
+                            } else {
+                                target.discard(androidCandidate)
+                                store.mutate(id){it.remove("remuxCandidateUri")}
+                            }
                         }
                     }
                 } else {
@@ -877,14 +890,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     if(file.isFile && file.length()>0L &&
                         file.length()<=(Long.MAX_VALUE-reserve)/2 &&
                         free>=file.length()*2+reserve) {
-                        val fastFile=File(file.parentFile,file.name+".native.mp4")
+                        val fastFile=File(file.parentFile,file.name+".native.${outputFormat.extension}")
                         fastFile.delete()
-                        if(DownloadFfmpegRemux.tryRemux(context,Uri.fromFile(file),Uri.fromFile(fastFile)) &&
-                            DownloadMp4Integrity.verifyFast(context,Uri.fromFile(fastFile),expectedAudio,expectedDurationUs)) {
-                            privateRemux=fastFile
-                        } else fastFile.delete()
+                        try {
+                            if(DownloadFfmpegRemux.tryRemux(context,Uri.fromFile(file),Uri.fromFile(fastFile),outputFormat) &&
+                                DownloadMp4Integrity.verifyFast(context,Uri.fromFile(fastFile),expectedAudio,expectedDurationUs)) {
+                                privateRemux=fastFile
+                            }
+                        } finally { if(privateRemux!=fastFile) fastFile.delete() }
                     }
-                    if(privateRemux==null) {
+                    if(privateRemux==null && allowLegacyFallback) {
                         val remux=DownloadTsRemux.tryRemux(context,file)
                         if(remux!=null) {
                             if(DownloadMp4Integrity.verify(context,Uri.fromFile(remux),expectedAudio,expectedDurationUs))
@@ -897,7 +912,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // A source with unsupported MP4 sample types may still be converted
             // by the Android device's codecs. Media3 transcodes H.264/AAC only
             // when lossless remux cannot work; it may not decode every legacy format.
-            if(needsRemux && publicRemux==null && privateRemux==null) {
+            if(needsRemux && allowLegacyFallback && publicRemux==null && privateRemux==null) {
                 stagedTranscode=DownloadMediaTranscoder.tryTranscode(context,target.readUri(),beforePublication.bytes)
                 stagedTranscode?.let { converted ->
                     // Media3 reporting success is not enough: check every
@@ -925,9 +940,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 }
             }
             val didRemux=publicRemux!=null || privateRemux!=null
-            if (needsRemux && !didRemux && sourceExtension in setOf("ts", "m2ts") &&
-                !advanced.enabled(AdvancedDownloadFlag.KEEP_TS))
-                throw PermanentFailure("Não foi possível converter para MP4. Ative a opção de salvar o TS ou desative a conversão.")
+            val retainedTransport=needsRemux && !didRemux && isTransport &&
+                advanced.enabled(AdvancedDownloadFlag.KEEP_TS)
+            if (needsRemux && !didRemux && (adaptiveStream || isTransport) && !retainedTransport)
+                throw PermanentFailure("Não foi possível montar ${outputFormat.name} com todas as faixas. Tente outro formato de saída.")
+            if(adaptiveStream) store.mutate(id) {
+                if(retainedTransport) it.put("streamOutputFallback","Mantido como TS: não foi possível copiar todas as faixas para ${outputFormat.name}.")
+                else it.remove("streamOutputFallback")
+            }
             // HLS fMP4 and Media3 HLS/DASH exports are MP4 before they
             // reach this method. They still need the same final verification.
             if(sourceExtension=="mp4" &&
@@ -935,9 +955,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 !DownloadMp4Integrity.verify(context,target.readUri(),expectedAudio,expectedDurationUs,
                     normalizedStart=true))
                 throw PermanentFailure("O MP4 baixado falhou na verificação de vídeo, áudio ou duração. Não foi publicado como concluído.")
-            val outputName=if(didRemux || managedVideo && sourceExtension=="mp4")
-                DownloadContainerDetector.outputName(realSourceName,"mp4") else realSourceName
-            val outputMime=if(didRemux || managedVideo && sourceExtension=="mp4") "video/mp4" else sourceMime
+            val outputName=if(didRemux) DownloadContainerDetector.outputName(realSourceName,outputFormat.extension)
+                else realSourceName
+            val outputMime=if(didRemux) outputFormat.mime else sourceMime
             if(didRemux || outputName!=beforePublication.name || outputMime!=beforePublication.mime ||
                 savedOriginal.isNotBlank()) {
                 store.mutate(id) {
@@ -1001,9 +1021,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     DownloadAdvancedCleanup.defer(context, staging)
                 else staging.delete()
             }
-            if(!committed && publicRemux!=null) {
-                publicRemux?.let(target::discard)
-                runCatching {store.mutate(id){it.remove("remuxCandidateUri")}}
+            if(!committed) {
+                val staged=publicRemux ?: runCatching {
+                    store.get(id)?.json?.optString("remuxCandidateUri")?.takeIf(String::isNotBlank)?.let(Uri::parse)
+                }.getOrNull()
+                if(staged!=null) {
+                    target.discard(staged)
+                    runCatching {store.mutate(id){it.remove("remuxCandidateUri")}}
+                }
             }
         }
     }

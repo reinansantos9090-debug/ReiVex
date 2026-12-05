@@ -186,23 +186,23 @@ internal class DownloadTransferFile(private val context: Context, private val st
         uri?.let {runCatching {context.contentResolver.delete(it,null,null)}} ?: legacyFile.delete()
     }
 
-    fun sibling(suffix: String): Uri = withDownloadStorageAccess {
+    fun sibling(suffix: String, mime: String = "video/mp4"): Uri = withDownloadStorageAccess {
         val current=store.get(id) ?: throw IOException("Download não encontrado")
         val destination=current.json.optString("destination")
         val siblingName="ReiVex-$id.$suffix"
         if(destination.isNotBlank()) {
             val parent=DocumentFile.fromTreeUri(context,Uri.parse(destination))
                 ?: throw IOException("Pasta de download indisponível")
-            parent.createFile("video/mp4",siblingName)?.uri
-                ?: throw IOException("Não foi possível criar MP4 temporário")
+            parent.createFile(mime,siblingName)?.uri
+                ?: throw IOException("Não foi possível criar a mídia temporária")
         } else {
             if(Build.VERSION.SDK_INT<29) throw IOException("Destino público indisponível")
             context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME,".$siblingName")
-                put(MediaStore.Downloads.MIME_TYPE,"video/mp4")
+                put(MediaStore.Downloads.MIME_TYPE,mime)
                 put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ReiVex/")
                 put(MediaStore.Downloads.IS_PENDING,1)
-            }) ?: throw IOException("Não foi possível criar MP4 temporário")
+            }) ?: throw IOException("Não foi possível criar a mídia temporária")
         }
     }
 
