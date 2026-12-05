@@ -438,3 +438,17 @@ identificadores de pares nem dados dessa tela, e não procura novos pares.
 
 No Galaxy A15, conferir abertura sem pares, atualização durante um
 download/semeadura e descarte ao fechar ou sair do aplicativo.
+
+### Subpastas da biblioteca offline
+
+Em uma página salva, escolha **Editar coleção, pasta, tags e nota**.
+Use `Estudos / Android` no campo Pasta para organizar a página nesses
+níveis, ou deixe vazio para usar a raiz da coleção. Selecione uma
+coleção para navegar por suas pastas; a busca inclui os nomes delas.
+Nomes antigos de coleções, mesmo quando contêm barras, continuam
+sendo um único nome. Uma pasta aparece quando tem páginas nela.
+
+A exportação preserva subpastas em ZIP versão 2. A exportação sem
+subpastas mantém versão 1. O ReiVex aceita as duas; versões antigas
+do app não abrem um ZIP versão 2. Testar navegação, mover à raiz e
+exportar/importar no Galaxy A15.

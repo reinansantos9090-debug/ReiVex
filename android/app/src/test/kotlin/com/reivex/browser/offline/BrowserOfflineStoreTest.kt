@@ -403,6 +403,26 @@ Content-Type: text/html; charset=UTF-8
         assertNull(store.articleMarking(page.id))
     }
 
+    @Test fun collectionExportWithSubfolderRoundTripsWithoutChangingLegacyCollectionName() {
+        val source = BrowserOfflineStore(temp.root, "nested-source")
+        val target = BrowserOfflineStore(temp.root, "nested-target")
+        val page = source.finish(source.reserve().apply { writeText(article("Content")) }, "Page", "example.test", true)
+        assertTrue(source.updateDetails(page.id, "Estudo/Trabalho", listOf("tag"), "nota", listOf("Android", "Rede")))
+        assertEquals(listOf("Android", "Rede"), source.list().single().folderComponents)
+        assertFalse(source.updateDetails(page.id, "Estudo/Trabalho", emptyList(), "", listOf("..")))
+        val staging = temp.newFolder("nested-zip")
+        val zip = File(staging, "pages.zip")
+        source.exportCollection("Estudo/Trabalho", zip, staging)
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("nested-decoded"))
+        assertEquals(1, target.importPages(decoded))
+        val imported = target.list().single()
+        assertEquals("Estudo/Trabalho", imported.collection)
+        assertEquals(listOf("Android", "Rede"), imported.folderComponents)
+        assertEquals(listOf("tag"), imported.tags)
+        assertTrue(source.updateDetails(page.id, "Estudo/Trabalho", listOf("tag"), "nota", emptyList()))
+        assertTrue(source.list().single().folderComponents.isEmpty())
+    }
+
     private fun profileDir(workspace: String): String =
         MessageDigest.getInstance("SHA-256").digest(workspace.toByteArray(Charsets.UTF_8))
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }

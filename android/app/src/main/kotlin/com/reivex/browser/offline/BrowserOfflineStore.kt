@@ -25,6 +25,7 @@ internal data class OfflinePage(
     val lineageId: String? = null,
     /** Immediate same-profile parent for a revision. */
     val parentId: String? = null,
+    val folderComponents: List<String> = emptyList(),
 )
 
 internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
@@ -87,7 +88,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                 }
                 created.add(archive)
                 val page = OfflinePage(id, item.title, item.site, item.savedAt, item.bytes, item.collection,
-                    item.tags, item.notes, item.isRead, item.isArticle)
+                    item.tags, item.notes, item.isRead, item.isArticle, folderComponents = item.folderComponents)
                 page to index
             }
             for ((page, index) in imports) {
@@ -226,6 +227,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
             notes = copyAnnotationsFrom?.notes.orEmpty(),
             isRead = copyAnnotationsFrom?.isRead ?: false,
             isArticle = isArticle,
+            folderComponents = copyAnnotationsFrom?.folderComponents.orEmpty(),
             sourceUrl = sourceUrl,
             lineageId = lineageId,
             parentId = parentId,
@@ -350,12 +352,21 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
         }
     }
 
-    fun updateDetails(id: String, collection: String, tags: List<String>, notes: String): Boolean =
+    fun updateDetails(
+        id: String, collection: String, tags: List<String>, notes: String,
+        folderComponents: List<String>? = null,
+    ): Boolean =
         synchronized(lock) {
             if (!validId(id) || !File(dir, "$id.mhtml").isFile) return@synchronized false
             val metaFile = File(dir, "$id.json")
             val json = readMetadata(metaFile) ?: return@synchronized false
-            json.put("collection", label(collection, 80).ifBlank { "Salvos" })
+            val selectedCollection = label(collection, 80).ifBlank { "Salvos" }
+            if (folderComponents != null) {
+                val path = OfflineFolderPathPolicy.create(selectedCollection, folderComponents) ?: return@synchronized false
+                if (path.components.isEmpty()) json.remove("folderComponents")
+                else json.put("folderComponents", JSONArray(path.components))
+            }
+            json.put("collection", selectedCollection)
             json.put("tags", JSONArray(tags.asSequence().map { label(it, 40) }.filter { it.isNotBlank() }
                 .map { it.take(40) }.distinct().take(16).toList()))
             json.put("notes", note(notes))
@@ -398,13 +409,14 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                 val tagsJson = json.optJSONArray("tags")
                 val tags = (0 until (tagsJson?.length() ?: 0)).mapNotNull { tagsJson?.optString(it) }
                     .map { label(it, 40) }.filter(String::isNotBlank).take(16)
+                val collection = label(json.optString("collection", "Salvos"), 80).ifBlank { "Salvos" }
                 OfflinePage(id, label(json.optString("title"), 160), label(json.optString("site"), 120),
-                    json.optLong("savedAt"), length, label(json.optString("collection", "Salvos"), 80)
-                        .ifBlank { "Salvos" }, tags, note(json.optString("notes")),
+                    json.optLong("savedAt"), length, collection, tags, note(json.optString("notes")),
                     json.optBoolean("isRead", false), if (json.has("isArticle")) json.optBoolean("isArticle") else legacyArticle(archive),
                     if (json.has("sourceUrl")) OfflinePageVersionPolicy.validatedSourceUrl(json.optString("sourceUrl")) else null,
                     json.optString("lineageId").takeIf(::validId),
-                    json.optString("parentId").takeIf(::validId))
+                    json.optString("parentId").takeIf(::validId),
+                    decodeOfflineFolderComponents(collection, json.optJSONArray("folderComponents")).orEmpty())
             }.getOrNull()
         }.sortedByDescending(OfflinePage::savedAt).take(MAX_PER_WORKSPACE).toList()
 
@@ -416,6 +428,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
             page.sourceUrl?.let { put("sourceUrl", it) }
             page.lineageId?.let { put("lineageId", it) }
             page.parentId?.let { put("parentId", it) }
+            if (page.folderComponents.isNotEmpty()) put("folderComponents", JSONArray(page.folderComponents))
         }
 
     private fun readMetadata(file: File): JSONObject? =

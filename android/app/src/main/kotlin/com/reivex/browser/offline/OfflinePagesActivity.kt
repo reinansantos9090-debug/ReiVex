@@ -95,6 +95,7 @@ private fun OfflinePages(
     var message by remember(workspace) { mutableStateOf<String?>(null) }
     var query by remember(workspace) { mutableStateOf("") }
     var collectionFilter by remember(workspace) { mutableStateOf<String?>(null) }
+    var folderSelection by remember(workspace) { mutableStateOf<List<String>>(emptyList()) }
     var unreadOnly by remember(workspace) { mutableStateOf(false) }
     var collectionMenu by remember(workspace) { mutableStateOf(false) }
     var quotaMenu by remember(workspace) { mutableStateOf(false) }
@@ -146,11 +147,25 @@ private fun OfflinePages(
     }
     val collections = remember(pages) { pages.orEmpty().map { it.collection }.distinct().sorted() }
     val appliedCollection = collectionFilter?.takeIf(collections::contains)
-    val visiblePages by produceState<List<OfflinePage>?>(null, pages, query, appliedCollection, unreadOnly) {
+    val currentFolder = remember(appliedCollection, folderSelection) {
+        appliedCollection?.let { OfflineFolderPathPolicy.create(it, folderSelection) }
+    }
+    val childFolders = remember(pages, currentFolder) {
+        if (currentFolder == null) emptyList() else pages.orEmpty().asSequence()
+            .mapNotNull { OfflineFolderPathPolicy.create(it.collection, it.folderComponents) }
+            .filter { OfflineFolderPathPolicy.isDescendant(currentFolder, it) }
+            .map { it.components[currentFolder.components.size] }.distinct().sorted().toList()
+    }
+    val visiblePages by produceState<List<OfflinePage>?>(null, pages, query, currentFolder, unreadOnly) {
         val current = pages ?: run { value = null; return@produceState }
         val needle = OfflineSearchText.normalize(query)
-        val selectedPages = current.filter { (appliedCollection == null || it.collection == appliedCollection) &&
-            (!unreadOnly || !it.isRead) }
+        val selectedPages = current.filter { page ->
+            (!unreadOnly || !page.isRead) && (currentFolder == null ||
+                OfflineFolderPathPolicy.create(page.collection, page.folderComponents)?.let { candidate ->
+                    OfflineFolderPathPolicy.contains(currentFolder, candidate) &&
+                        (needle.isNotBlank() || currentFolder.components == candidate.components)
+                } == true)
+        }
         if (needle.isBlank()) { value = selectedPages; return@produceState }
         value = null
         delay(180)
@@ -158,7 +173,8 @@ private fun OfflinePages(
             selectedPages.filter { page ->
                 ensureActive()
                 OfflineSearchText.normalize(
-                    listOf(page.title, page.site, page.collection, page.tags.joinToString(" "), page.notes)
+                    listOf(page.title, page.site, page.collection, page.tags.joinToString(" "), page.notes,
+                        page.folderComponents.joinToString(" "))
                         .joinToString(" "),
                 ).contains(needle) || store.searchText(page.id).contains(needle)
             }
@@ -251,26 +267,42 @@ private fun OfflinePages(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f)) {
-                                TextButton(onClick = { collectionMenu = true }, enabled = collections.size > 1) {
+                                TextButton(onClick = { collectionMenu = true }, enabled = collections.isNotEmpty()) {
                                     Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
                                     DropdownMenuItem(text = { Text("Todas as coleções") },
-                                        onClick = { collectionMenu = false; collectionFilter = null })
+                                        onClick = { collectionMenu = false; collectionFilter = null; folderSelection = emptyList() })
                                     collections.forEach { name ->
                                         DropdownMenuItem(text = { Text(name, maxLines = 1) },
-                                            onClick = { collectionMenu = false; collectionFilter = name })
+                                            onClick = { collectionMenu = false; collectionFilter = name; folderSelection = emptyList() })
                                     }
                                 }
                             }
                             FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Não lidas") })
                         }
                     }
+                    if (currentFolder != null) {
+                        if (currentFolder.components.isNotEmpty()) item(key = "offline-folder-parent") {
+                            Column(Modifier.padding(horizontal = 16.dp)) {
+                                Text(OfflineFolderPathPolicy.breadcrumb(currentFolder), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = {
+                                    folderSelection = OfflineFolderPathPolicy.navigateUp(currentFolder)?.components.orEmpty()
+                                }) { Text("Voltar uma pasta") }
+                            }
+                        }
+                        if (query.isBlank()) items(childFolders, key = { "folder:$it" }) { name ->
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                onClick = { folderSelection = currentFolder.components + name },
+                            ) { Text("Pasta: $name") }
+                        }
+                    }
                     when (val results = visiblePages) {
                         null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
                         else -> {
-                            if (current.isNotEmpty() && results.isEmpty()) item {
+                            if (current.isNotEmpty() && results.isEmpty() && (childFolders.isEmpty() || query.isNotBlank())) item {
                                 VexEmptyState("Nenhum resultado", "Tente outro termo ou altere os filtros.", Modifier.padding(horizontal = 16.dp))
                             }
                             if (current.isEmpty()) item {
@@ -289,6 +321,8 @@ private fun OfflinePages(
                                         Column {
                                             Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida")
                                                 .filter(String::isNotBlank).joinToString(" · "))
+                                            if (page.folderComponents.isNotEmpty()) Text(page.folderComponents.joinToString(" › "),
+                                                style = MaterialTheme.typography.bodySmall)
                                             if (page.tags.isNotEmpty()) Text(page.tags.joinToString(" · "),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -316,7 +350,7 @@ private fun OfflinePages(
                                                     },
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text("Editar coleção, tags e nota") },
+                                                    text = { Text("Editar coleção, pasta, tags e nota") },
                                                     onClick = { actionsOpen = false; editing = page },
                                                 )
                                                 DropdownMenuItem(
@@ -355,6 +389,11 @@ private fun OfflinePages(
     }
     editing?.let { page ->
         var collection by remember(page.id) { mutableStateOf(page.collection) }
+        var folderText by remember(page.id) { mutableStateOf(page.folderComponents.joinToString(" / ")) }
+        val folderPath = OfflineFolderPathPolicy.create(
+            collection.trim().ifBlank { "Salvos" },
+            if (folderText.isBlank()) emptyList() else folderText.split('/').map(String::trim),
+        )
         var tags by remember(page.id) { mutableStateOf(page.tags.joinToString(", ")) }
         var notes by remember(page.id) { mutableStateOf(page.notes) }
         AlertDialog(
@@ -363,16 +402,20 @@ private fun OfflinePages(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(collection, { collection = it.take(80) }, label = { Text("Coleção") }, singleLine = true)
+                    OutlinedTextField(folderText, { folderText = it.take(1024) },
+                        label = { Text("Pasta (opcional)") }, supportingText = { Text("Ex.: Estudos / Android. Deixe vazio para usar a raiz.") },
+                        isError = folderPath == null, singleLine = true)
                     OutlinedTextField(tags, { tags = it.take(400) }, label = { Text("Tags, separadas por vírgula") }, singleLine = true)
                     OutlinedTextField(notes, { notes = it.take(1000) }, label = { Text("Nota") }, minLines = 2, maxLines = 4)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = folderPath != null, onClick = {
+                    val folders = folderPath?.components ?: return@TextButton
                     editing = null
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
-                            store.updateDetails(page.id, collection, tags.split(',').map(String::trim), notes)
+                            store.updateDetails(page.id, collection, tags.split(',').map(String::trim), notes, folders)
                         }
                         if (ok) updates++ else message = "Não foi possível salvar os detalhes."
                     }

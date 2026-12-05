@@ -20,6 +20,7 @@ import org.json.JSONObject
  */
 internal object OfflinePackageCodec {
     const val VERSION = 1
+    private const val FOLDER_VERSION = 2
     const val MAX_PAGES = 50
     const val MAX_PAGE_BYTES = BrowserOfflineStore.MAX_PAGE
     const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
@@ -43,6 +44,7 @@ internal object OfflinePackageCodec {
         val archive: File,
         val bytes: Long,
         val sha256: String,
+        val folderComponents: List<String> = emptyList(),
     )
 
     internal data class DecodedPackage(val pages: List<ImportedPage>, val totalBytes: Long)
@@ -68,6 +70,7 @@ internal object OfflinePackageCodec {
 
         val allowedRoot = allowedArchiveRoot.canonicalFile
         var total = 0L
+        val severalLevels = items.any { it.page.folderComponents.isNotEmpty() }
         val entries = items.mapIndexed { index, item ->
             val source = item.archive.canonicalFile
             require(source.parentFile == allowedRoot && source.isFile) { "Archive outside profile store" }
@@ -91,11 +94,18 @@ internal object OfflinePackageCodec {
                 .put("notes", page.notes)
                 .put("isRead", page.isRead)
                 .put("isArticle", page.isArticle)
+                .apply {
+                    if (severalLevels) {
+                        val folder = OfflineFolderPathPolicy.create(page.collection, page.folderComponents)
+                            ?: throw IOException("Invalid folder metadata")
+                        put("folderComponents", JSONArray(folder.components))
+                    }
+                }
         }
 
         val manifest = JSONObject()
             .put("format", "reivex-offline")
-            .put("version", VERSION)
+            .put("version", if (severalLevels) FOLDER_VERSION else VERSION)
             .put("pages", JSONArray(entries))
             .toString()
             .toByteArray(Charsets.UTF_8)
@@ -187,8 +197,9 @@ internal object OfflinePackageCodec {
                     throw IOException("Invalid manifest", failure)
                 }
                 requireKeys(root, setOf("format", "version", "pages"))
+                val version = root.optInt("version", -1)
                 if (root.optString("format") != "reivex-offline" ||
-                    root.optInt("version", -1) != VERSION
+                    version !in setOf(VERSION, FOLDER_VERSION)
                 ) throw IOException("Unsupported package version")
 
                 val pagesJson = root.optJSONArray("pages") ?: throw IOException("Missing page list")
@@ -205,7 +216,7 @@ internal object OfflinePackageCodec {
                     requireKeys(item, setOf(
                         "entry", "bytes", "sha256", "title", "site", "savedAt", "collection",
                         "tags", "notes", "isRead", "isArticle",
-                    ))
+                    ) + if (version == FOLDER_VERSION) setOf("folderComponents") else emptySet())
 
                     val expectedName = payloadName(index)
                     if (item.optString("entry") != expectedName) throw IOException("Unexpected payload name")
@@ -272,6 +283,10 @@ internal object OfflinePackageCodec {
                         archive = output,
                         bytes = count,
                         sha256 = hash,
+                        folderComponents = if (version == FOLDER_VERSION) {
+                            decodeOfflineFolderComponents(collection, item.optJSONArray("folderComponents"))
+                                ?: throw IOException("Invalid folder metadata")
+                        } else emptyList(),
                     )
                 }
 
