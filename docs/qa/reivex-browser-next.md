@@ -601,3 +601,13 @@ navegação no próprio navegador ou cópia offline pelo ID. Nenhuma consulta
 é enviada à internet; abrir um link normal ainda pode carregar o site.
 A sessão privada continua fora da busca. Conferir teclado, troca de perfil
 e abertura das quatro categorias no Galaxy A15.
+
+### Foco na página
+
+No menu do navegador normal, **Foco na página** oculta a barra do endereço
+e a navegação do ReiVex em páginas HTTPS já carregadas, sem remontar a WebView.
+Em HTTP, a barra permanece visível para não esconder o aviso de conexão. As barras do Android
+permanecem visíveis. **Sair do foco** ou Voltar restaura os controles;
+uma navegação, erro, troca de guia/perfil ou vídeo em tela cheia também
+encerra o foco. Não grava preferência nem muda permissões, segurança
+ou navegação privada. Validar rolagem, teclado e acessibilidade no A15.

@@ -1146,6 +1146,17 @@ class DownloadBrowserActivity: ComponentActivity() {
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
         val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
+        var pageFocus by remember(activeTabId, activeProfileId) { mutableStateOf(false) }
+        var pageFocusEpoch by remember(activeTabId, activeProfileId) { mutableIntStateOf(mainFrameEpoch) }
+        LaunchedEffect(privateOpen, mainFrameEpoch, error, mainFrameFailed, fullscreen.active) {
+            if (BrowserPageFocusPolicy.shouldExit(
+                    privateMode = privateOpen,
+                    profileChanged = false,
+                    navigationStarted = pageFocus && pageFocusEpoch != mainFrameEpoch,
+                    pageFailed = error.isNotBlank() || mainFrameFailed,
+                    videoFullscreen = fullscreen.active,
+                )) pageFocus = false
+        }
         var discoveryRequested by remember {mutableStateOf(false)}
         var discoveryGeneration by remember {mutableIntStateOf(0)}
         var discoveringHls by remember {mutableIntStateOf(0)}
@@ -1783,6 +1794,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         BackHandler {
             when {
                 fullscreen.active -> fullscreen.hide()
+                pageFocus -> pageFocus = false
                 showPageFind -> closePageFind()
                 showAddressBarPlacement -> showAddressBarPlacement = false
                 showAppearance -> showAppearance=false
@@ -2879,6 +2891,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                 )
                                 validatedBrowserPage(tab.url)?.let { url ->
+                                    if (!pageFocus) DropdownMenuItem(
+                                        text = { Text("Foco na página") },
+                                        enabled = BrowserPageFocusPolicy.canEnter(
+                                            privateMode = privateOpen,
+                                            profileAvailable = profileAvailable,
+                                            tabIsActive = activeTabId == tab.id && currentBrowserWebView === browser,
+                                            pageCommitted = tab.id in committedNormalTabs,
+                                            pageUrl = browser.url?.takeIf { it == url },
+                                            loading = pageLoading,
+                                            failed = mainFrameFailed || error.isNotBlank(),
+                                            videoFullscreen = fullscreen.active,
+                                        ),
+                                        onClick = {
+                                            menu = false
+                                            if (BrowserPageFocusPolicy.canEnter(
+                                                    privateMode = privateOpen,
+                                                    profileAvailable = profileAvailable,
+                                                    tabIsActive = activeTabId == tab.id && currentBrowserWebView === browser,
+                                                    pageCommitted = tab.id in committedNormalTabs,
+                                                    pageUrl = browser.url?.takeIf { it == url },
+                                                    loading = pageLoading,
+                                                    failed = mainFrameFailed || error.isNotBlank(),
+                                                    videoFullscreen = fullscreen.active,
+                                                )
+                                            ) {
+                                                stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+                                                pageFocusEpoch = mainFrameEpoch
+                                                pageFocus = true
+                                            }
+                                        },
+                                    )
                                     DropdownMenuItem(text={Text("Copiar endereço")},onClick={
                                         menu=false
                                         copyWebAddress(url)
@@ -2969,7 +3012,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 )
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-                if (addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
+                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
                 // Startup diagnostics are shown in Settings, never over the visited page.
                 if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator()
@@ -3003,15 +3046,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                         recents = emptyList()
                     },
                     modifier = Modifier.weight(1f),
-                ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
-                if (autoScrollRunning) {
+                ) else Box(Modifier.weight(1f).fillMaxWidth()) {
+                    AndroidView(factory={browser},modifier=Modifier.fillMaxSize())
+                    if (pageFocus) Button(
+                        onClick = { pageFocus = false },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    ) { Text("Sair do foco") }
+                }
+                if (autoScrollRunning && !pageFocus) {
                     TextButton(
                         onClick = { stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP) },
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                     ) { Text("Parar rolagem") }
                 }
-                if (addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
-                if (toolbarSwipeEnabled && !privateOpen && profileAvailable && !keyboardVisible &&
+                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
+                if (!pageFocus && toolbarSwipeEnabled && !privateOpen && profileAvailable && !keyboardVisible &&
                     !addressFocused && tabs.size > 1 && !menu && !editToolbar && !showPageFind &&
                     !fullscreen.active && pendingOffer == null) {
                     BrowserToolbarSwipeStrip(tabs.map(BrowserTab::id), tab.id, onSwitch = { target ->
@@ -3022,7 +3071,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     })
                 }
-                if (!keyboardVisible) BrowserNavigationBar(
+                if (!pageFocus && !keyboardVisible) BrowserNavigationBar(
                     canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
                     canForward = forwardAvailable && !tab.home,
                     tabCount = tabs.size,
