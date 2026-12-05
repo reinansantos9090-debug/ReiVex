@@ -156,7 +156,7 @@ internal object DownloadFileKind {
                 return sig("mp3",SignatureKind.AUDIO)
             // These container signatures do not prove a video or a subtype.
             starts(0x1a,0x45,0xdf,0xa3) || ascii(0,4)=="OggS" ||
-                (data.size>=12 && ascii(4,4)=="ftyp") -> return sig(null,SignatureKind.AMBIGUOUS_CONTAINER)
+                (data.size>=12 && ascii(4,4)=="ftyp") -> return Signature(null,SignatureKind.AMBIGUOUS_CONTAINER)
         }
         return null
     }
