@@ -150,7 +150,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         return item
     }
-    suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
+    internal suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
         detectedSize: Long? = null, detectedExact: Boolean = false,
@@ -158,6 +158,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
         sessionWorkspaceId: String? = null,
         metalinkSources: List<String> = emptyList(),
+        pausedCopy: DownloadCopySettings? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -183,12 +184,15 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             require(sessionWorkspaceId == null && headers.isEmpty() && playerCapture == null && !hlsHint &&
                 hashType == "SHA-256" && hash.isNotEmpty()) { "O manifesto exige SHA-256 e não aceita credenciais da sessão." }
         }
-        val effectiveName = if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
+        require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
+            playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty()))
+        val id = UUID.randomUUID().toString()
+        val effectiveName = if (pausedCopy != null) downloadCopyFilename(name, id)
+        else if (detectedExact && SmartDownloadClipboard(context).renamesDistinctFiles()) {
             val names = all().filter { it.state != "CANCELLED" && it.json.optString("destination") == destination }
                 .map { item -> item.name to item.bytes.takeIf { item.state == "COMPLETE" && it > 0 } }
             smartDistinctFilename(name, detectedSize, names)
         } else name
-        val id = UUID.randomUUID().toString()
         val storedHeaders = downloadHeadersForStorage(headers, browserProfileBound)
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
@@ -210,6 +214,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             ?: DownloadAdvancedPreferences(context).queueStart(System.currentTimeMillis())
         if (startsAt > 0L) data.put("earliestStart", startsAt)
         if (initialHighPriority) data.put("priority", 1)
+        if (pausedCopy != null) {
+            data.put(DOWNLOAD_EXPLICIT_COPY, true)
+            if (pausedCopy.connections in downloadConnectionChoices) data.put(DOWNLOAD_ITEM_CONNECTIONS, pausedCopy.connections)
+            if (pausedCopy.rateKiB > 0 && pausedCopy.rateKiB in downloadableItemRates) data.put(DOWNLOAD_ITEM_RATE, pausedCopy.rateKiB)
+        }
         // Discovered size is display metadata only. Never use an HLS estimate
         // as the transfer's authoritative total or expected byte count.
         detectedSize?.takeIf { it>0L }?.let { size ->
@@ -219,14 +228,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         // Sharing the same URL twice must reopen its existing job instead of
         // creating a duplicate file, restarting bytes, or throwing an error.
         // The decision and insertion are atomic in the same SQLite transaction.
-        val existingId=db.transaction { connection ->
-            val duplicate = findExistingDownloadId(connection, signature)
+        fun insertOrFind(): String? = db.transaction { connection ->
+            val duplicate = if (pausedCopy == null) findExistingDownloadId(connection, signature) else null
             if(duplicate==null) {
                 connection.insertOrThrow("native_downloads", null, ContentValues().apply {
-                    put("id", id); put("data", data.toString()); put("signature", signature)
+                    put("id", id); put("data", data.toString()); put("signature", queueSignature(data))
                 })
             }
             duplicate
+        }
+        val existingId = if (pausedCopy == null) insertOrFind() else queueGroups.withState { groups ->
+            if (groups.any { it.id == pausedCopy.queueGroupId }) data.put(DOWNLOAD_QUEUE_GROUP_ID, pausedCopy.queueGroupId)
+            insertOrFind()
         }
         if(existingId!=null) {
             // A fresh share can include refreshed headers for the same URL.
@@ -261,6 +274,31 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
+    internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
+        val original = get(selection.id) ?: throw IllegalArgumentException("A tarefa não está mais na fila.")
+        require(original.generation == selection.generation &&
+            original.json.optString("signature") == selection.json.optString("signature") &&
+            original.json.optString("destination") == selection.json.optString("destination")) {
+            "A tarefa mudou. Feche e confira os dados novamente."
+        }
+        require(serverRetryDeadline(original.json) <= System.currentTimeMillis()) {
+            "Aguarde o prazo de nova tentativa informado pelo servidor."
+        }
+        val source = secret(original)
+        val binding = downloadSessionBinding(source)
+        val url = source.optString("url")
+        require(downloadSourceMayBeCopied(original.json, source, binding.browserProfileBound, url)) {
+            "Só é possível duplicar downloads HTTP diretos sem sessão, cabeçalhos ou parâmetros de acesso."
+        }
+        // Enqueue a clean record, without old URI, bytes, attempts, auth or media state.
+        enqueue(url, original.name, original.json.optString("destination"), original.json.optString("expectedHash"),
+            original.json.optString("hashType", "SHA-256"), emptyMap(),
+            initialHighPriority = original.json.optInt("priority") > 0,
+            initialPaused = true,
+            pausedCopy = DownloadCopySettings(original.queueGroupId,
+                original.json.optInt(DOWNLOAD_ITEM_CONNECTIONS), original.json.optInt(DOWNLOAD_ITEM_RATE)))
+    }
+
     internal fun existingForUrl(
         url: String,
         sessionWorkspaceId: String = DEFAULT_BROWSER_PROFILE_ID,

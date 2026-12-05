@@ -299,6 +299,8 @@ onBack: (() -> Unit)? = null) {
         mutableStateOf(initialCandidates.size>1)
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
+    var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
+    var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
@@ -373,6 +375,35 @@ onBack: (() -> Unit)? = null) {
         }) { Text("Remover") } },
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
+    duplicateRecord?.let { item ->
+        AlertDialog(
+            onDismissRequest = { if (!duplicating) duplicateRecord = null },
+            title = { Text("Duplicar download?") },
+            text = { Text("A cópia de ${item.name} será criada pausada, com outro nome. Senhas, cookies, arquivos parciais e agendamentos não serão copiados.") },
+            confirmButton = {
+                TextButton(enabled = !duplicating, onClick = {
+                    duplicating = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            store.duplicatePaused(item)
+                            withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }
+                            android.widget.Toast.makeText(context, "Cópia criada e pausada.", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (invalid: IllegalArgumentException) { error = invalid.message ?: "Não foi possível duplicar a tarefa." }
+                        catch (_: Exception) { error = "Não foi possível duplicar a tarefa." }
+                        finally {
+                            duplicating = false
+                            duplicateRecord = null
+                        }
+                    }
+                }) { Text(if (duplicating) "Criando…" else "Criar cópia pausada") }
+            },
+            dismissButton = {
+                TextButton(enabled = !duplicating, onClick = { duplicateRecord = null }) { Text("Cancelar") }
+            },
+        )
+    }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
         AlertDialog(
@@ -798,6 +829,10 @@ onBack: (() -> Unit)? = null) {
                             Box {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                    if (downloadCopyEligibleState(item.json)) DropdownMenuItem(
+                                        text = { Text("Duplicar tarefa") },
+                                        onClick = { menu = false; duplicateRecord = item },
+                                    )
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") },
                                             onClick = { menu = false; speedChartTarget = item.id })
