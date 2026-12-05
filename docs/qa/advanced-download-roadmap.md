@@ -172,3 +172,13 @@ como falhas de armazenamento. Um problema de armazenamento não é
 tratado como incompatibilidade de conexões HTTP, nem invalida faixas
 já sincronizadas. Testar no aparelho destino removível e outro app
 ocupando espaço durante uma transferência.
+
+### Arquivos concluídos que mudaram fora do app
+
+Em **Revisar downloads → Verificação**, consulte até 200 registros
+recentes. A inspeção lê metadados do arquivo autorizado, sem ler o
+conteúdo. A diferença de tamanho é um indício de alteração; o tamanho
+igual não confirma integridade. A tela diferencia ausência local
+confirmada, permissão negada e ausência de informação confiável
+(e.g. provedor SAF indisponível). Nenhum registro é removido.
+Teste edição externa, arquivo local removido e permissão SAF revogada.
