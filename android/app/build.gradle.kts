@@ -26,6 +26,7 @@ android {
     // default direct-load packaging (smaller installed storage footprint).
     // Android extracts these libraries at install time; codecs are unchanged.
     packaging {
+        resources.merges += "META-INF/LICENSE.txt"
         jniLibs {
             useLegacyPackaging = providers.gradleProperty("reivexCompactNativeApk")
                 .orNull == "true"
@@ -83,7 +84,8 @@ android {
                 isShrinkResources = true
                 proguardFiles(
                     getDefaultProguardFile("proguard-android-optimize.txt"),
-                    "proguard-rules.pro"
+                    "proguard-rules.pro",
+                    "sftp-proguard-rules.pro"
                 )
             }
         }
@@ -95,7 +97,8 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
+                "sftp-proguard-rules.pro"
             )
             // Release APKs must never silently inherit a changing debug key.
             // Only PR preview artifacts opt in to debug signing explicitly.
@@ -140,6 +143,8 @@ dependencies {
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    // Maintained SSH client for explicitly pinned, read-only SFTP.
+    implementation("com.github.mwiede:jsch:2.28.9")
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("com.google.zxing:core:3.5.4")
 
