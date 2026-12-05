@@ -31,6 +31,9 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val store = remember(app) { DownloadStore(app) }
     var days by remember { mutableIntStateOf(7) }
+    var bodyDays by remember { mutableIntStateOf(7) }
+    var bodyTotals by remember { mutableStateOf<DownloadBodyByteTotals?>(null) }
+    var bodyFailed by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var rows by remember { mutableStateOf<List<TransferCatalogEntry>?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -50,10 +53,41 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
             throw cancelled
         } catch (_: Exception) { failed = true }
     }
+    LaunchedEffect(app, revision) {
+        bodyFailed = false
+        try {
+            bodyTotals = withContext(Dispatchers.IO) { DownloadBodyStats.local(app).totals() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            bodyTotals = null
+            bodyFailed = true
+        }
+    }
     val totals = remember(rows, days, now) {
         rows?.let { transferCatalogTotals(it, if (days == 0) null else now - days * 86_400_000L, now) }
     }
     PortableBackupPage("Estatísticas dos downloads", onBack) {
+        VexSectionLabel("Dados recebidos por HTTP")
+        Text("Dados lidos pelo ReiVex durante downloads HTTP e HTTPS, incluindo WebDAV. Leituras repetidas contam novamente. Não inclui transmissões HLS/DASH, torrents, sondagens, cabeçalhos nem o tráfego de outros apps.")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1 to "Hoje", 7 to "7 dias", 30 to "30 dias").forEach { (option, label) ->
+                FilterChip(selected = bodyDays == option, onClick = { bodyDays = option }, label = { Text(label) })
+            }
+        }
+        if (bodyFailed) Text("Não foi possível consultar os dados recebidos.", color = MaterialTheme.colorScheme.error)
+        else if (bodyTotals == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        bodyTotals?.let { totals ->
+            val bytes = when (bodyDays) {
+                1 -> totals.today
+                7 -> totals.sevenDays
+                else -> totals.thirtyDays
+            }
+            if (bytes == 0L) Text("Nenhuma leitura registrada no período.")
+            else Text("${Formatter.formatFileSize(app, bytes)} lidos", style = MaterialTheme.typography.titleLarge)
+        }
+        Text("Os dias viram à meia-noite UTC. O histórico começa com esta versão e guarda até 30 dias.",
+            style = MaterialTheme.typography.bodySmall)
         VexSectionLabel("Dados do catálogo")
         Text("Dados locais do catálogo de downloads por link, agrupados pela data da inclusão. Não mede o tráfego de rede nem conta torrents ou registros removidos.")
         VexSectionLabel("Período")

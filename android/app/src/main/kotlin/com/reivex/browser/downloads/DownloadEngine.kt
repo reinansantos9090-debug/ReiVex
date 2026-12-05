@@ -24,12 +24,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
     suspend fun run(onProgress: (String)->Unit, budgetMs: Long = Long.MAX_VALUE): Boolean = withContext(Dispatchers.IO) {
         runner.lock()
         val guards = DownloadPowerGuards(context)
+        val bodyHistory = DownloadBodyStats.local(context)
         try {
             store.ready()
             store.all().filter { it.state in setOf("DOWNLOADING","VERIFYING","SAVING") }.forEach { item ->
                 store.mutate(item.id) { it.put("state","QUEUED") }
             }
             val started=android.os.SystemClock.elapsedRealtime()
+            var bodyCheckpoint = started
             var waitingForRequirement=false
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
@@ -39,6 +41,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 var domainRateBatch = DownloadDomainRateBatch(null)
                 var hostConnections: DownloadHostConnections? = null
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
+                    val elapsed = android.os.SystemClock.elapsedRealtime()
+                    if (elapsed - bodyCheckpoint >= DownloadBodyStats.CHECKPOINT_MILLIS) {
+                        bodyCheckpoint = elapsed
+                        DownloadBodyStats.checkpoint(bodyHistory)
+                    }
                     active.entries.removeAll { it.value.isCompleted }
                     activeQueueIds.keys.retainAll(active.keys)
                     if (active.isEmpty()) {
@@ -114,7 +121,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             }
                         }
                         activeQueueIds[planned.id] = planned.groupId
-                        active[planned.id]=launch { transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter) }
+                        active[planned.id]=launch {
+                            transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory)
+                        }
                     }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
@@ -139,6 +148,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
         } finally {
             try {
+                DownloadBodyStats.checkpoint(bodyHistory)
                 DownloadSnapshots.refresh(context)
                 runCatching {DownloadScheduling.publish(context)}
                 runCatching {DownloadScheduling.scheduleWakes(context)}
@@ -148,6 +158,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun transfer(
         planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch,
         hostConnections: DownloadHostConnections?, queueLimiter: DownloadGlobalLimiter,
+        bodyHistory: DownloadBodyByteHistory,
     ) {
         val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
@@ -459,7 +470,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
                         pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
-                        hostConnections = hostConnections)
+                        hostConnections = hostConnections,
+                        onBodyBytesRead = bodyHistory::record)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -532,6 +544,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                         val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))
                         if(read<0) break
+                        bodyHistory.record(read)
                         hostPacer.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
