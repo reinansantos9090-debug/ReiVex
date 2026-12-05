@@ -84,6 +84,23 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun productionParallelStrategiesCommitVerifiedPrefixBeforeReportingRetry() = runBlocking {
+        for (strategy in listOf(Strategy.WAVES, Strategy.ADVANCED)) {
+            Sink().use { sink ->
+                val data = payload(7 * TEST_PART + 13)
+                Loopback(data, TEST_PART, sink.checkpoint) { index ->
+                    if (index == 1) Response.RETRY else Response.PARTIAL
+                }.use { server ->
+                    val failure = runCatching { sink.receive(server, strategy, CONNECTIONS) }.exceptionOrNull()
+                    assertTrue(failure.toString(), failure is DownloadRetryableHttpFailure)
+                    assertEquals("17", (failure as DownloadRetryableHttpFailure).retryAfter)
+                }
+                sink.assertPrefix(data, TEST_PART)
+                resumeWithProductionWaves(sink, data)
+            }
+        }
+    }
+
     @Test fun cancellingWithAHoleLeavesOnlyTheSyncedPrefix() = runBlocking {
         Sink().use { sink ->
             val data = payload(8 * TEST_PART)

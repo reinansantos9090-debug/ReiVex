@@ -3,8 +3,8 @@ package com.reivex.browser.downloads
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
@@ -117,15 +117,19 @@ internal object DownloadRanges {
         transfer: Transfer,
         elapsedMillis: () -> Long,
         wave: (Long) -> List<LongRange>,
-    ): Boolean = coroutineScope {
+    ): Boolean = supervisorScope {
         while (transfer.position < transfer.total) {
             ensureActive()
-            if (!transfer.isDownloadingNow()) return@coroutineScope false
+            if (!transfer.isDownloadingNow()) return@supervisorScope false
             val time = elapsedMillis()
-            val values = wave(transfer.position).map { range ->
+            val parts = wave(transfer.position).map { range ->
                 async(Dispatchers.IO) { transfer.read(range) }
-            }.awaitAll()
-            if (!transfer.commit(values, time)) return@coroutineScope false
+            }
+            try {
+                if (!commitAvailablePrefix(transfer, parts.iterator(), time)) return@supervisorScope false
+            } finally {
+                parts.forEach { it.cancel() }
+            }
         }
         true
     }
@@ -133,7 +137,7 @@ internal object DownloadRanges {
     /** Starts a queued range as soon as a committed slot is free, without exceeding the wave budget. */
     internal suspend fun receiveRolling(
         transfer: Transfer, elapsedMillis: () -> Long, connections: Int, wave: (Long) -> List<LongRange>,
-    ): Boolean = coroutineScope {
+    ): Boolean = supervisorScope {
         val pending = ArrayDeque<Deferred<Part>>()
         val max = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
         var next = transfer.position
@@ -147,18 +151,37 @@ internal object DownloadRanges {
             return true
         }
         try {
-            if (!fill()) return@coroutineScope false
+            if (!fill()) return@supervisorScope false
             while (pending.isNotEmpty()) {
                 ensureActive()
-                if (!transfer.isDownloading()) return@coroutineScope false
+                if (!transfer.isDownloading()) return@supervisorScope false
                 val began = elapsedMillis()
-                val parts = mutableListOf(pending.removeFirst().await())
-                while (pending.firstOrNull()?.isCompleted == true) parts += pending.removeFirst().await()
-                if (!transfer.commit(parts, began)) return@coroutineScope false
-                if (transfer.position < transfer.total && !fill()) return@coroutineScope false
+                val first = pending.removeFirst()
+                val completedPrefix = sequence {
+                    yield(first)
+                    while (pending.firstOrNull()?.isCompleted == true) yield(pending.removeFirst())
+                }
+                if (!commitAvailablePrefix(transfer, completedPrefix.iterator(), began)) return@supervisorScope false
+                if (transfer.position < transfer.total && !fill()) return@supervisorScope false
             }
             transfer.position == transfer.total
         } finally { pending.forEach { it.cancel() } }
+    }
+
+    /** Persist only successful contiguous parts, then propagate the original server/transport error. */
+    private suspend fun commitAvailablePrefix(
+        transfer: Transfer, requests: Iterator<Deferred<Part>>, startedAt: Long,
+    ): Boolean {
+        val prefix = mutableListOf<Part>()
+        while (requests.hasNext()) {
+            try {
+                prefix += requests.next().await()
+            } catch (failure: IOException) {
+                if (prefix.isNotEmpty() && !transfer.commit(prefix, startedAt)) return false
+                throw failure
+            }
+        }
+        return prefix.isNotEmpty() && transfer.commit(prefix, startedAt)
     }
 
     /**
