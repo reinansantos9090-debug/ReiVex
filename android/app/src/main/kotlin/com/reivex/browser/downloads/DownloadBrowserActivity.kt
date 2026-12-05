@@ -1559,6 +1559,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
             return
         }
+        fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
         val activeLink = linkActions
         if (activeLink != null) AlertDialog(
             onDismissRequest = { linkActions = null },
@@ -1567,6 +1568,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }, colors = browserActionColors) { Text("Abrir em nova guia") }
+                    val deferred = BrowserTabOpenPolicy.backgroundLink(
+                        activeLink, linkContext(), privateMode = privateOpen, userGesture = true,
+                    )
+                    TextButton(
+                        enabled = deferred != null && profileAvailable && currentBrowserWebView === browser,
+                        onClick = background@{
+                            if (activeLink != linkActions || deferred == null || !profileAvailable ||
+                                activeTabId != tab.id || currentBrowserWebView !== browser) return@background
+                            val address = BrowserTabOpenPolicy.resolve(
+                                deferred, linkContext(), privateMode = privateOpen, userGesture = true,
+                            ) ?: return@background
+                            linkActions = null
+                            // The browser creates a WebView only for activeTabId; don't change it.
+                            tabs.add(createNormalTab(address))
+                            Toast.makeText(this@DownloadBrowserActivity, "Link aberto em segundo plano.", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = browserActionColors,
+                    ) { Text("Abrir em segundo plano") }
+
                     if (browserDownloadsEnabled) TextButton(onClick = {
                         linkActions = null
                         offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())

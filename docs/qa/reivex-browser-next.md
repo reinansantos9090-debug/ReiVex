@@ -130,3 +130,13 @@ público: alguns serviços escondem identificadores no caminho. A prévia
 mostra exatamente o que foi selecionado; se a guia, página ou perfil
 mudar, a ação pendente não é reaproveitada. Verificar seletor e abertura
 do resultado no Galaxy A15.
+
+### Abrir links em segundo plano
+
+No navegador normal, mantenha um link pressionado e escolha **Abrir
+em segundo plano**. A guia atual fica selecionada, e a nova só cria
+um WebView e carrega a página quando for selecionada. Cabeçalhos da
+guia de origem não são copiados. O limite de guias do navegador
+continua valendo. **Duplicar guia** permanece pendente: o app ainda
+não identifica com confiança navegações públicas que podem ser
+refeitas sem repetir formulários ou depender de login.
