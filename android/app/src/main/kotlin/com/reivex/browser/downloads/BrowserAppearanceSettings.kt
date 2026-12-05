@@ -23,9 +23,11 @@ import com.reivex.browser.settings.SettingsSwitch
 internal fun BrowserAppearanceSettings(
     onBack: () -> Unit,
     preferencesOverride: android.content.SharedPreferences? = null,
+    onDarkeningChanged: (BrowserPageDarkening.Mode) -> Unit = {},
     onChanged: (Boolean, Int) -> Unit = { _, _ -> },
 ) = ReiVexSettingsStyle {
-    val app = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val app = context.applicationContext
     val preferences = preferencesOverride ?: remember(app) { app.getSharedPreferences(BROWSER_NAVIGATION_PREFS, Context.MODE_PRIVATE) }
     var desktop by remember(preferences) {
         mutableStateOf(runCatching { preferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false))
@@ -33,6 +35,14 @@ internal fun BrowserAppearanceSettings(
     var textScale by remember(preferences) {
         mutableIntStateOf(browserTextScale(runCatching { preferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull()))
     }
+    var darkening by remember(preferences) {
+        mutableStateOf(BrowserPageDarkening.modeFrom(runCatching {
+            preferences.getString(BrowserPageDarkening.PREF, null)
+        }.getOrNull()))
+    }
+    val darkeningPolicy = remember(context, darkening) { BrowserPageDarkening.inspect(context, darkening) }
+    val darkeningAvailable = darkeningPolicy.availability == BrowserPageDarkening.Availability.AVAILABLE &&
+        darkeningPolicy.webViewThemeIsDark == true
     val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SettingsHeader("Visualização de sites", onBack = onBack)
@@ -50,6 +60,30 @@ internal fun BrowserAppearanceSettings(
                     preferences.edit().putBoolean(BROWSER_DESKTOP_DEFAULT, enabled).apply()
                     desktop = enabled
                     onChanged(desktop, textScale)
+                },
+                colors = colors,
+            )
+            SettingsSectionLabel("Aparência do conteúdo")
+            val darkeningChecked = darkening == BrowserPageDarkening.Mode.ALLOW_ALGORITHMIC_DARKENING
+            val canToggleDarkening = darkeningAvailable || darkeningChecked
+            ListItem(
+                headlineContent = { Text("Escurecer sites compatíveis") },
+                supportingContent = {
+                    Text(when {
+                        darkeningPolicy.availability != BrowserPageDarkening.Availability.AVAILABLE ->
+                            "O WebView deste dispositivo não oferece essa opção."
+                        !darkeningAvailable -> "Só funciona quando o tema nativo do WebView está escuro."
+                        else -> "Não muda os menus do ReiVex. Sites com tema próprio ou que recusam esse recurso podem não mudar."
+                    })
+                },
+                trailingContent = { SettingsSwitch(checked = darkeningChecked, onCheckedChange = null) },
+                modifier = Modifier.fillMaxWidth().toggleable(
+                    value = darkeningChecked, role = Role.Switch, enabled = canToggleDarkening,
+                ) { enabled ->
+                    darkening = if (enabled) BrowserPageDarkening.Mode.ALLOW_ALGORITHMIC_DARKENING
+                        else BrowserPageDarkening.Mode.RESPECT_SITE_AND_SYSTEM
+                    preferences.edit().putString(BrowserPageDarkening.PREF, darkening.name).apply()
+                    onDarkeningChanged(darkening)
                 },
                 colors = colors,
             )

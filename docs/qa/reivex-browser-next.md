@@ -283,3 +283,17 @@ O movimento usa a rolagem da própria tela do WebView, sem script nem
 tarefa de fundo. Áreas internas do site com rolagem própria não são alvos.
 No Galaxy A15, conferir velocidade lenta/rápida, toque durante o movimento
 e parada ao alternar app, guia ou vídeo em tela cheia.
+
+### Escurecer conteúdo de sites compatíveis
+
+Em **Visualização de sites → Escurecer sites compatíveis**, o perfil
+normal pode permitir o escurecimento algorítmico da página. O padrão
+mantém o comportamento original. A opção depende do provedor WebView
+e do tema nativo escuro; não muda os menus. Sites com tema próprio
+ou que recusam essa opção podem continuar como estão. Se a página
+aberta não mudar, atualize-a.
+
+Não usa CSS/JavaScript injetado, não oferece intensidade e não aplica a
+opção à sessão privada. No Galaxy A15, comparar uma página clara sem
+tema próprio, outra com tema próprio, a sessão privada e a troca de
+perfil. A referência oficial está em [AndroidX WebSettingsCompat](https://developer.android.com/reference/androidx/webkit/WebSettingsCompat).

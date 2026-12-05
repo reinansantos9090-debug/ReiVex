@@ -133,6 +133,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var customSearchTemplate by mutableStateOf<String?>(null)
     private var customSearchEnabled by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
+    private var pageDarkening by mutableStateOf(BrowserPageDarkening.Mode.RESPECT_SITE_AND_SYSTEM)
     private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
     private var addressBarPlacement by mutableStateOf(BrowserAddressBarPlacement.TOP)
     private var pageTextScale by mutableIntStateOf(100)
@@ -142,6 +143,9 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     private fun loadPagePreferences() {
         defaultDesktop = runCatching { profileSessionPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
+        pageDarkening = BrowserPageDarkening.modeFrom(runCatching {
+            profileSessionPreferences.getString(BrowserPageDarkening.PREF, null)
+        }.getOrNull())
         pageTextScale = browserTextScale(runCatching { profileSessionPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
     }
 
@@ -1108,8 +1112,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        val darkeningApplied = remember(tab.id) { java.util.concurrent.atomic.AtomicReference<BrowserPageDarkening.Mode?>(null) }
         val browser=remember {
             SelectionSearchWebView(this).apply {
+                BrowserPageDarkening.apply(this, pageDarkening)
+                darkeningApplied.set(pageDarkening)
                 if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
                     val profileName = requireNotNull(profileRepository.profile(activeProfileId)?.webViewName)
                     WebViewCompat.setProfile(this, profileName)
@@ -1474,6 +1481,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                 navigate { loadNormalPage(browser, destination) }
             }
         }
+        LaunchedEffect(browser, pageDarkening) {
+            if (darkeningApplied.get() != pageDarkening && currentBrowserWebView === browser && !privateOpen) {
+                BrowserPageDarkening.apply(browser, pageDarkening)
+                darkeningApplied.set(pageDarkening)
+            }
+        }
         LaunchedEffect(tab.id) {
             // Preferences and filter preparation are independent: neither failure may
             // prevent a tab from loading. The WebView always stays usable.
@@ -1656,7 +1669,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         if (showAppearance) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences) { desktop, scale ->
+                BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences,
+                    onDarkeningChanged = { pageDarkening = it }) { desktop, scale ->
                     defaultDesktop = desktop
                     pageTextScale = scale
                 }
