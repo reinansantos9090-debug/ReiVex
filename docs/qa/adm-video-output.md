@@ -39,3 +39,25 @@ o padding inicial do áudio podem ser representados de forma diferente
 pelos contêineres, mesmo sem alterar o conteúdo dos pacotes codificados.
 
 Referência técnica: [documentação de seleção e streamcopy do FFmpeg](https://ffmpeg.org/ffmpeg.html#Stream-copy).
+
+Também foram geradas e desmontadas duas fontes finitas, HLS fMP4 e DASH
+estático de período único, cada uma com vídeo H.264 e áudio AAC alternativo
+em português e inglês. Os segmentos locais dessas duas fontes geraram
+MP4 e MKV no FFmpeg Linux (quatro montagens), preservando os idiomas e
+os hashes dos pacotes de todas as três faixas. Nenhum site remoto, áudio,
+vídeo ou legenda de terceiros foi usado no ensaio.
+
+## Roteiro de aparelho
+
+1. Baixar o mesmo arquivo MKV e TS por links diretos com a preferência
+   definida em MP4 e em MKV; comparar nome, bytes e hash do original.
+2. Usar fontes de teste próprias HLS e DASH com áudio alternativo, em MP4
+   e MKV; alternar os idiomas, procurar o fim do vídeo e conferir duração.
+3. Incluir uma legenda compatível e confirmar texto e sincronização.
+   Repetir com faixa não representável: deve falhar de modo explícito
+   ou manter o TS se autorizado, sem publicar arquivo incompleto.
+4. Pausar e retomar durante transferência e durante a publicação.
+   Conferir a preferência, limites de velocidade e duração da mídia.
+5. Em Converter mídia, tentar salvar sobre o original e cancelar no meio
+   de uma cópia opcional. Checar que o arquivo original continua íntegro
+   e que um arquivo interrompido não aparece como sucesso.
