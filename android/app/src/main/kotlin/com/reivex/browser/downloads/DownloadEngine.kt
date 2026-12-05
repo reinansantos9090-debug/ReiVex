@@ -56,7 +56,6 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         if (rate != null) rateLimiter.setLimit(rate * 1024L)
                         else if (id !in activeQueueIds.values) queueRateIterator.remove()
                     }
-                    val heldQueues = groups.filter { it.held }.mapTo(hashSetOf()) { it.id }
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
                     val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
                     val backgroundCapEnabled = preferences.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED,"false") == "true"
@@ -94,7 +93,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         val current=if(hadActive)store.all() else jobs
                         DownloadSnapshots.items.value=current
                         val now = System.currentTimeMillis()
-                        if(current.none { it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, now) })break
+                        val groupById = groups.associateBy { it.id }
+                        if(current.none { groupById[it.queueGroupId].allowsQueueStart(now) &&
+                            downloadQueueEligible(it.json, now) })break
                         // Release the worker rather than polling while any opt-in transfer
                         // requirement is unmet. Durable scheduling retries when conditions change.
                         onProgress(blocked.message)
@@ -118,9 +119,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
-                    if(active.isEmpty() && jobs.none {
-                        it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
-                    }) break
+                    if (active.isEmpty()) {
+                        val groupById = groups.associateBy { it.id }
+                        if (jobs.none { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
+                                downloadQueueEligible(it.json, queueTime) }) break
+                    }
                     guards.update(active.isNotEmpty())
                     DownloadSnapshots.items.value=jobs
                     onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
@@ -129,10 +132,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 active.values.forEach { it.cancel() }
                 active.values.joinAll()
             }
-            val heldQueues = store.heldDownloadQueueIds()
+            val groupById = store.downloadQueues().associateBy { it.id }
             val now = System.currentTimeMillis()
             waitingForRequirement || store.all().any {
-                it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, now)
+                groupById[it.queueGroupId].allowsQueueStart(now) && downloadQueueEligible(it.json, now)
             }
         } finally {
             try {

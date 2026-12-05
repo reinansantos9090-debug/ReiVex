@@ -24,7 +24,11 @@ internal data class DownloadQueueGroup(
     val parallelLimit: Int = 0,
     val highPriority: Boolean = false,
     val rateKiB: Int = 0,
+    val window: DownloadQueueWindow? = null,
 )
+
+internal fun DownloadQueueGroup?.allowsQueueStart(at: Long): Boolean =
+    this?.held != true && (this?.window?.allows(at) ?: true)
 
 internal data class DownloadQueueAdmission(val id: String, val groupId: String, val activeBefore: Int)
 
@@ -35,11 +39,12 @@ internal fun chooseDownloadQueueAdmissions(
     val slots = (globalLimit - active.size).coerceAtLeast(0)
     if (slots == 0) return emptyList()
     val groupById = groups.associateBy { it.id }
+    val closedGroups = groups.filterNot { it.allowsQueueStart(now) }.mapTo(hashSetOf()) { it.id }
     val activeGroups = active.toMutableMap()
     for (job in jobs) if (activeGroups.containsKey(job.id)) activeGroups[job.id] = job.queueGroupId
     val counts = activeGroups.values.groupingBy { it }.eachCount().toMutableMap()
     val eligible = jobs.asSequence().filter {
-        it.id !in active && groupById[it.queueGroupId]?.held != true && downloadQueueEligible(it.json, now)
+        it.id !in active && it.queueGroupId !in closedGroups && downloadQueueEligible(it.json, now)
     }.sortedWith(compareByDescending<DownloadItem> { groupById[it.queueGroupId]?.highPriority == true }
         .thenByDescending { it.json.optInt("priority") }.thenBy { it.json.optLong("created") })
     return buildList {
@@ -107,6 +112,12 @@ internal class DownloadQueueGroups(context: Context) {
         save(groups.map { if (it.id == id) it.copy(parallelLimit = parallelLimit, highPriority = highPriority, rateKiB = rateKiB) else it })
     }
 
+    fun setWindow(id: String, window: DownloadQueueWindow?) = withState { groups ->
+        require(groups.any { it.id == id }) { "Fila não encontrada." }
+        requireNotRegistering(id)
+        save(groups.map { if (it.id == id) it.copy(window = window) else it })
+    }
+
     fun requireNotRegistering(id: String) = synchronized(lock) {
         check(id !in packageRegistrations) { "Aguarde o registro do pacote terminar." }
     }
@@ -152,9 +163,14 @@ internal class DownloadQueueGroups(context: Context) {
             val name = item.getString("name")
             require(id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID || groupId.matches(id)) { "Identificador de fila inválido." }
             require(name.length in 1..MAX_NAME_LENGTH && name.isNotBlank()) { "Nome de fila inválido." }
+            val window = item.optJSONObject("window")?.let { data ->
+                runCatching { DownloadQueueWindow(data.getInt("days"), data.getInt("start"), data.getInt("end")) }.getOrNull()
+            }
+            // Old groups have no window. Invalid configurations must never start a task unrestricted.
+            val held = item.optBoolean("held") || (item.has("window") && window == null)
             DownloadQueueGroup(id, if (id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) defaultGroup.name else name,
-                item.optBoolean("held"), item.optInt("parallelLimit").coerceIn(0, MAX_QUEUE_SIMULTANEOUS),
-                item.optBoolean("highPriority"), item.optInt("rateKiB").takeIf { it in downloadableItemRates } ?: 0)
+                held, item.optInt("parallelLimit").coerceIn(0, MAX_QUEUE_SIMULTANEOUS),
+                item.optBoolean("highPriority"), item.optInt("rateKiB").takeIf { it in downloadableItemRates } ?: 0, window)
         }
         require(groups.map { it.id }.distinct().size == groups.size) { "Existem filas duplicadas." }
         val normalized = if (groups.any { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }) groups
@@ -168,7 +184,9 @@ internal class DownloadQueueGroups(context: Context) {
         val payload = JSONArray()
         groups.forEach { group ->
             payload.put(JSONObject().put("id", group.id).put("name", group.name).put("held", group.held)
-                .put("parallelLimit", group.parallelLimit).put("highPriority", group.highPriority).put("rateKiB", group.rateKiB))
+                .put("parallelLimit", group.parallelLimit).put("highPriority", group.highPriority).put("rateKiB", group.rateKiB)
+                .apply { group.window?.let { put("window", JSONObject().put("days", it.weekdays)
+                    .put("start", it.start).put("end", it.end)) } })
         }
         val raw = payload.toString()
         require(raw.length <= MAX_SERIALIZED_CHARS) { "As preferências de filas ultrapassam o limite." }

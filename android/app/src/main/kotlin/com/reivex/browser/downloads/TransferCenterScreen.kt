@@ -143,6 +143,53 @@ private fun BatchQueueMoveDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QueueWindowDialog(
+    group: DownloadQueueGroup, enabled: Boolean, onDismiss: () -> Unit,
+    onSave: (DownloadQueueWindow?) -> Unit,
+) {
+    val context = LocalContext.current
+    var days by remember(group.id) { mutableIntStateOf(group.window?.weekdays ?: 127) }
+    var start by remember(group.id) { mutableIntStateOf(group.window?.start ?: 8 * 60) }
+    var end by remember(group.id) { mutableIntStateOf(group.window?.end ?: 22 * 60) }
+    fun pickTime(value: Int, change: (Int) -> Unit) {
+        android.app.TimePickerDialog(context, { _, h, m -> change(h * 60 + m) },
+            value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Janela semanal de início") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Novos downloads da fila ${group.name} só começam nos dias e horários selecionados. Os ativos não param no fim da janela.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom").forEachIndexed { i, label ->
+                        val bit = 1 shl i
+                        FilterChip(selected = days and bit != 0, onClick = { days = days xor bit },
+                            label = { Text(label) }, enabled = enabled)
+                    }
+                }
+                TextButton(enabled = enabled, onClick = { pickTime(start) { start = it } }) {
+                    Text("Início: ${formatQueueLocalMinute(start)}")
+                }
+                TextButton(enabled = enabled, onClick = { pickTime(end) { end = it } }) {
+                    Text("Fim: ${formatQueueLocalMinute(end)}" + if (start > end) " (dia seguinte)" else "")
+                }
+                if (group.window != null) TextButton(enabled = enabled, onClick = { onSave(null) }) {
+                    Text("Remover janela")
+                }
+                if (days == 0 || start == end) Text("Selecione pelo menos um dia e horários diferentes.",
+                    color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = enabled && days != 0 && start != end,
+                onClick = { onSave(DownloadQueueWindow(days, start, end)) }) { Text("Salvar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
 private fun DownloadItem.retryGuardUntil(): Long =
     maxOf(
         transferRetryGuardUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus")),
@@ -228,6 +275,7 @@ internal fun TransferCenterScreen(
     var showQueues by remember { mutableStateOf(false) }
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
     var editQueueScheduling by remember { mutableStateOf<DownloadQueueGroup?>(null) }
+    var editQueueWindow by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var queueToDelete by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
     var batchMoveOpen by remember { mutableStateOf(false) }
@@ -455,6 +503,9 @@ internal fun TransferCenterScreen(
                             TextButton(enabled = queueControlsEnabled, onClick = { editQueueScheduling = group }) {
                                 Text("Limite e prioridade da fila")
                             }
+                            TextButton(enabled = queueControlsEnabled, onClick = { editQueueWindow = group }) {
+                                Text(group.window?.summary() ?: "Janela semanal de início")
+                            }
                             TextButton(enabled = queueControlsEnabled, onClick = {
                                 executeQueue(requestWake = group.held) {
                                     store.setDownloadQueueHeld(group.id, !group.held)
@@ -563,6 +614,14 @@ internal fun TransferCenterScreen(
                 }) { Text("Salvar") }
             },
             dismissButton = { TextButton(onClick = { editQueueScheduling = null }) { Text("Cancelar") } })
+    }
+    editQueueWindow?.let { group ->
+        QueueWindowDialog(group, queueControlsEnabled,
+            onDismiss = { editQueueWindow = null },
+            onSave = { window ->
+                editQueueWindow = null
+                executeQueue(requestWake = !group.held) { store.setDownloadQueueWindow(group.id, window) }
+            })
     }
     queueToDelete?.let { group ->
         AlertDialog(

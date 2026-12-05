@@ -31,17 +31,40 @@ object DownloadScheduling {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val manager = WorkManager.getInstance(context)
-            val heldQueues = store.heldDownloadQueueIds()
-            store.all().filter { it.state in DownloadState.pending && it.queueGroupId !in heldQueues }.forEach { item ->
+            val groups = store.downloadQueues().associateBy { it.id }
+            val recurring = mutableMapOf<String, Long>()
+            val zone = java.util.TimeZone.getDefault()
+            val queueTimeCache = mutableMapOf<Pair<String, Long>, Long?>()
+            for (item in store.all()) {
+                if (item.state !in DownloadState.pending) continue
+                val group = groups[item.queueGroupId]
+                if (group?.held == true) continue
                 val at = downloadQueueNextAt(item.json)
-                if (at > now) {
+                val window = group?.window
+                val earliest = maxOf(now, at)
+                val next = if (window == null) earliest else {
+                    val key = item.queueGroupId to earliest
+                    if (key in queueTimeCache) queueTimeCache[key]
+                    else window.nextAllowed(earliest, zone).also { queueTimeCache[key] = it }
+                } ?: continue
+                if (next <= now) continue
+                if (next != at && window != null) {
+                    recurring.merge(item.queueGroupId, next, ::minOf)
+                } else {
                     val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
-                        .setInputData(workDataOf("id" to item.id, "at" to at))
-                        .setInitialDelay(at - now, TimeUnit.MILLISECONDS)
+                        .setInputData(workDataOf("id" to item.id, "at" to next))
+                        .setInitialDelay(next - now, TimeUnit.MILLISECONDS)
                         .build()
-                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$at", ExistingWorkPolicy.KEEP, wake)
+                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$next", ExistingWorkPolicy.KEEP, wake)
                         .result.get()
                 }
+            }
+            for ((group, at) in recurring) {
+                val wake = OneTimeWorkRequestBuilder<DownloadQueueWindowWake>()
+                    .setInputData(workDataOf("group" to group, "at" to at))
+                    .setInitialDelay(at - now, TimeUnit.MILLISECONDS).build()
+                manager.enqueueUniqueWork("reivex.queue-window.$group.$at", ExistingWorkPolicy.KEEP, wake)
+                    .result.get()
             }
         }
     }
@@ -339,6 +362,59 @@ class DownloadScheduledWake(context: Context, parameters: WorkerParameters): Cor
             throw cancelled
         } catch (_: Exception) {
             Result.retry()
+        }
+    }
+}
+
+@androidx.annotation.Keep
+class DownloadQueueWindowWake(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val groupId = inputData.getString("group") ?: return@withContext Result.success()
+            val now = System.currentTimeMillis()
+            if (now < inputData.getLong("at", Long.MAX_VALUE)) return@withContext Result.retry()
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            val group = store.downloadQueues().firstOrNull { it.id == groupId } ?: return@withContext Result.success()
+            if (group.allowsQueueStart(now) && store.all().any {
+                    it.queueGroupId == groupId && downloadQueueEligible(it.json, now)
+                }) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            } else {
+                // This can be a stale wake after changing the schedule or a
+                // wake delayed past today's allowed time by Android.
+                DownloadScheduling.scheduleWakes(applicationContext)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+/** Only Android's protected clock-change broadcasts can trigger a recalculation. */
+class DownloadQueueClockReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in setOf(Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                withTimeout(8_000L) {
+                    val store = DownloadStore(context); store.ready()
+                    if (store.downloadQueues().any { it.window != null })
+                        DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
+                }
+            } catch (e: TimeoutCancellationException) {
+                // An existing persistent wake will recheck the schedule.
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The normal queue entry point can recalculate on return.
+            } finally {
+                pending.finish()
+            }
         }
     }
 }

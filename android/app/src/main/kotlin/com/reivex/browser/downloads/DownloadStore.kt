@@ -448,6 +448,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
     internal fun setDownloadQueueScheduling(id: String, parallelLimit: Int, highPriority: Boolean, rateKiB: Int = 0) =
         queueGroups.updateScheduling(id, parallelLimit, highPriority, rateKiB)
+    internal fun setDownloadQueueWindow(id: String, window: DownloadQueueWindow?) = queueGroups.setWindow(id, window)
+
 
     internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
         queueGroups.create(name, held = true, registeringPackage = true)
@@ -532,7 +534,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val group = groups.firstOrNull { group -> group.id == groupId }
             val planStillValid = planned == null || (planned.id == id && planned.groupId == groupId &&
                 ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
-            if (planStillValid && group?.held != true && downloadQueueEligible(it, now)) {
+            if (planStillValid && group.allowsQueueStart(now) && downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
