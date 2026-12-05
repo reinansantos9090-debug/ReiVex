@@ -598,6 +598,34 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
+        var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
+        var exportingReaderEpub by remember(tab.id, activeProfileId) { mutableStateOf(false) }
+        val epubDestination = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument(BrowserEpubWriter.MIME_TYPE),
+        ) { uri ->
+            val article = pendingEpubArticle
+            pendingEpubArticle = null
+            if (uri != null && article != null && !privateOpen && profileAvailable && activeTabId == tab.id) {
+                exportingReaderEpub = true
+                scope.launch {
+                    val notice = try {
+                        withContext(Dispatchers.IO) {
+                            val output = contentResolver.openOutputStream(uri)
+                                ?: throw java.io.IOException("Sem acesso ao destino")
+                            BrowserEpubWriter.write(article, output)
+                        }
+                        "Artigo exportado em EPUB."
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        "Não foi possível exportar. Escolha outro destino e tente de novo."
+                    } finally {
+                        exportingReaderEpub = false
+                    }
+                    Toast.makeText(this@DownloadBrowserActivity, notice, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         val httpsPrefs = remember(activeProfileId) { BrowserHttpsFirstPrefs(profileSessionPreferences) }
         var httpsFirstEnabled by remember(activeProfileId) { mutableStateOf(httpsPrefs.enabled) }
         var showHttpsSettings by remember(tab.id, activeProfileId) { mutableStateOf(false) }
@@ -2315,6 +2343,19 @@ class DownloadBrowserActivity: ComponentActivity() {
         readerDocument?.let { document ->
             BrowserReaderDialog(
                 document, saving = savingOfflinePage, onClose = { readerDocument = null },
+                exporting = exportingReaderEpub || pendingEpubArticle != null,
+                onExport = export@{
+                    if (privateOpen || !profileAvailable || activeTabId != tab.id ||
+                        currentBrowserWebView !== browser || readerDocument !== document ||
+                        document.blocks.isEmpty() || exportingReaderEpub || pendingEpubArticle != null) return@export
+                    pendingEpubArticle = document
+                    try {
+                        epubDestination.launch("artigo.epub")
+                    } catch (_: RuntimeException) {
+                        pendingEpubArticle = null
+                        Toast.makeText(this@DownloadBrowserActivity, "Não foi possível abrir o local de exportação.", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onSave = saveArticle@{
                     val site = offlineSite(tab.url) ?: return@saveArticle
                     if (privateOpen || !profileAvailable || savingOfflinePage ||

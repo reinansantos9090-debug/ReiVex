@@ -153,6 +153,8 @@ internal fun BrowserReaderDialog(
     document: BrowserReaderDocument,
     saving: Boolean,
     onSave: () -> Unit,
+    exporting: Boolean,
+    onExport: () -> Unit,
     onClose: () -> Unit,
 ) {
     Dialog(
@@ -172,6 +174,9 @@ internal fun BrowserReaderDialog(
                             maxLines = 2, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = onSave, enabled = !saving) {
                             Text(if (saving) "Salvando…" else "Salvar artigo offline")
+                        }
+                        TextButton(onClick = onExport, enabled = !exporting) {
+                            Text(if (exporting) "Exportando…" else "Exportar EPUB")
                         }
                         BrowserReaderSpeechControls(document)
                     }
