@@ -71,6 +71,43 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /** Parses local metadata only. Never creates or resumes a native network session. */
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
+    suspend fun verifyLocalV1(
+        bytes: ByteArray,
+        expected: Set<TorrentIdentity>,
+        selectedFiles: Set<Int>?,
+        staging: File,
+        onProgress: suspend (Int, Int) -> Unit,
+    ): TorrentLocalReport {
+        val info = readTorrentInfo(bytes)
+        try {
+            val members = validatedFiles(info)
+            val identities = torrentIdentities(info)
+            TorrentLocalIntegrity.requireIdentity(expected, identities)
+            if (identities.none { it.algorithm == "btih" })
+                throw TorrentLocalCheckUnavailable("Esta verificação é apenas para peças v1. O torrent é v2.")
+            if (selectedFiles != null && selectedFiles != members.mapTo(hashSetOf()) { it.index })
+                throw TorrentLocalCheckUnavailable("A verificação local precisa da seleção de todos os arquivos.")
+            val byIndex = members.associateBy { it.index }
+            val storage = info.files()
+            val parts = (0 until info.numFiles()).map { index ->
+                if (storage.padFileAt(index)) TorrentLocalPart(null, storage.fileOffset(index), storage.fileSize(index))
+                else {
+                    val member = byIndex.getValue(index)
+                    TorrentLocalPart(member.path, member.fileOffset, member.length)
+                }
+            }
+            return TorrentLocalIntegrity.verify(staging.toPath(), parts, info.totalSize(), info.pieceLength(),
+                info.numPieces(), hashAt = { index ->
+                    val hash = info.hashForPiece(index)
+                    try { hash.toHex() } finally { hash.swig().delete() }
+                }, onProgress = onProgress)
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,

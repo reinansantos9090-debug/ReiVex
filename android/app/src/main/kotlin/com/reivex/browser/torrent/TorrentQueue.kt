@@ -16,6 +16,10 @@ import com.reivex.browser.downloads.ReiVexPreferences
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +45,9 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
     /** Null means the original all-files behavior; an explicit set is persisted for descriptor torrents. */
     val selectedFiles: Set<Int>? = null,
     val highPriorityFiles: Set<Int> = emptySet())
+
+internal val TorrentJob.canInspectLocalPieces: Boolean
+    get() = (phase == TorrentPhase.PAUSED || phase == TorrentPhase.ERROR) && !seedPending && !seedingNow
 
 internal class TorrentQueue(
     private val app: Context,
@@ -445,6 +452,71 @@ internal class TorrentQueue(
             } else it
         }
         if (runnable) scheduleOrMarkError(id)
+    }
+
+    /** An on-demand local inspection; it never schedules, changes or resumes the transfer. */
+    suspend fun verifyLocalPieces(
+        id: String,
+        onProgress: suspend (Int, Int) -> Unit = { _, _ -> },
+    ): TorrentLocalReport = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+            throw TorrentLocalCheckUnavailable("O Android não oferece este recurso neste aparelho.")
+        val task = taskLock(id)
+        if (!task.tryLock())
+            throw TorrentLocalCheckUnavailable("Aguarde a transferência parar e tente novamente.")
+        try {
+            val job = records.value.firstOrNull { it.id == id }
+            if (job == null || !job.canInspectLocalPieces)
+                throw TorrentLocalCheckUnavailable("A verificação local só funciona em torrents pausados ou com falha.")
+            // The pool lock is never held during the scan. Once the last native session
+            // has closed, a new operation cannot touch this directory while task is held.
+            if (!engine.canReadDetachedStaging())
+                throw TorrentLocalCheckUnavailable("Aguarde as transferências e semeaduras de torrent pararem.")
+            // Resolve Android's own noBackupFilesDir alias only; never resolve aliases
+            // controlled by a torrent descriptor inside the private app tree.
+            val base = File(app.noBackupFilesDir.canonicalFile, "reivex-torrents")
+            val directory = File(base, folder(id).name)
+            val path = directory.toPath()
+            if (Files.isSymbolicLink(base.toPath()) || Files.isSymbolicLink(path))
+                throw TorrentLocalCheckUnavailable("Não foi possível usar a pasta temporária com segurança.")
+            fun openReadOnly(file: File): InputStream {
+                val filePath = file.toPath()
+                if (!Files.readAttributes(filePath, java.nio.file.attribute.BasicFileAttributes::class.java,
+                        LinkOption.NOFOLLOW_LINKS).isRegularFile)
+                    throw TorrentLocalCheckUnavailable("O arquivo de metadados não pode ser usado com segurança.")
+                return Files.newInputStream(filePath, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+            }
+            val mode = try { openReadOnly(File(directory, "mode")).use { stream ->
+                val buffer = ByteArray(7)
+                var size = 0
+                while (size < buffer.size) {
+                    val count = stream.read(buffer, size, buffer.size - size)
+                    if (count <= 0) break
+                    size += count
+                }
+                String(buffer, 0, size, Charsets.UTF_8)
+            } } catch (_: NoSuchFileException) {
+                throw TorrentLocalCheckUnavailable("Os metadados locais deste torrent não estão disponíveis.")
+            }
+            val descriptor = when (mode) {
+                "file" -> File(directory, "source")
+                "magnet" -> File(directory, "metadata")
+                else -> throw TorrentLocalCheckUnavailable("Os metadados locais deste torrent não estão disponíveis.")
+            }
+            val bytes = try { openReadOnly(descriptor).use { readDescriptor(it) } }
+                catch (_: NoSuchFileException) {
+                    throw TorrentLocalCheckUnavailable("Os metadados locais deste torrent ainda não estão disponíveis.")
+                }
+            // An old row with no trusted stored ID must not bless the hash of its own
+            // possibly replaced descriptor as the expected ID.
+            withTimeoutOrNull(TorrentLocalIntegrity.MAX_CHECK_MILLIS) {
+                TorrentNativeRunner.verifyLocalV1(bytes, job.identities, job.selectedFiles, File(directory, "data"), onProgress)
+            } ?: throw TorrentLocalCheckUnavailable("A verificação atingiu o tempo limite. Nenhum arquivo foi alterado.")
+        } catch (error: LinkageError) {
+            throw TorrentLocalCheckUnavailable("O motor nativo não está disponível neste aparelho.")
+        } finally {
+            task.unlock()
+        }
     }
 
     suspend fun remove(id: String) = withContext(Dispatchers.IO) {

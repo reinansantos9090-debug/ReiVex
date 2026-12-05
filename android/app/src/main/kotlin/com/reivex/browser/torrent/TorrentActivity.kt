@@ -26,6 +26,8 @@ import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 class TorrentActivity : ComponentActivity() {
@@ -116,6 +118,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var peerDialogJob by remember { mutableStateOf<String?>(null) }
     var piecesDialogJob by remember { mutableStateOf<String?>(null) }
     var availabilityDialogJob by remember { mutableStateOf<String?>(null) }
+    var localCheckJob by remember { mutableStateOf<String?>(null) }
     var trackerDialogJob by remember { mutableStateOf<String?>(null) }
     var trackerReview by remember { mutableStateOf<TorrentTrackerReview?>(null) }
     var trackerInput by remember { mutableStateOf("") }
@@ -249,6 +252,9 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     TextButton(onClick = { piecesDialogJob = job.id }) { Text("Peças verificadas") }
                     TextButton(onClick = { availabilityDialogJob = job.id }) { Text("Disponibilidade das peças") }
                 }
+                if (job.canInspectLocalPieces && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    TextButton(enabled = !busy, onClick = { localCheckJob = job.id }) { Text("Verificar peças locais (v1)") }
+                }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
@@ -288,6 +294,59 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         if (current != null) TorrentPieceAvailabilityDialog(
             queue.peerInspection, current, onDismiss = { availabilityDialogJob = null },
         ) else LaunchedEffect(id) { availabilityDialogJob = null }
+    }
+    localCheckJob?.let { id ->
+        var progress by remember(id) { mutableStateOf<Pair<Int, Int>?>(null) }
+        var report by remember(id) { mutableStateOf<TorrentLocalReport?>(null) }
+        var failure by remember(id) { mutableStateOf<String?>(null) }
+        LaunchedEffect(id) {
+            try {
+                report = queue.verifyLocalPieces(id) { done, total ->
+                    withContext(Dispatchers.Main.immediate) { progress = done to total }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (unavailable: TorrentLocalCheckUnavailable) {
+                failure = unavailable.message ?: "A verificação local não está disponível."
+            } catch (_: Exception) {
+                failure = "Não foi possível examinar os arquivos locais deste torrent."
+            }
+        }
+        val result = report
+        AlertDialog(
+            onDismissRequest = { localCheckJob = null },
+            title = { Text("Verificar peças locais (v1)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Compara os dados temporários com os hashes v1, sem acessar a rede nem alterar arquivos.")
+                    when {
+                        result != null -> {
+                            Text("Conferem: ${result.verified} de ${result.total}")
+                            Text("Não conferem: ${result.different}")
+                            Text("Sem dados suficientes: ${result.missing}")
+                            if (result.different > 0)
+                                Text("Uma peça incompleta também pode não conferir. A verificação não altera o progresso.")
+                        }
+                        failure != null -> Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
+                        else -> {
+                            val sample = progress
+                            if (sample == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else {
+                                val (done, total) = sample
+                                LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) },
+                                    modifier = Modifier.fillMaxWidth())
+                                Text("$done de $total peças examinadas")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { localCheckJob = null }) {
+                    Text(if (result == null && failure == null) "Cancelar" else "Fechar")
+                }
+            },
+        )
     }
     trackerDialogJob?.let { id ->
         val current = jobs.firstOrNull { it.id == id }

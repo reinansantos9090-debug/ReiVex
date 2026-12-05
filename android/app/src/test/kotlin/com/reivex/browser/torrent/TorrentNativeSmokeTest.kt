@@ -97,6 +97,38 @@ class TorrentNativeSmokeTest {
         }
     }
 
+    @Test fun manualV1VerificationUsesNativeDescriptorHashesWithoutSessions() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-local-torrent-check").toFile()
+        try {
+            val count = TorrentCreateMetainfo.PIECE_LENGTH_BYTES + 9
+            val content = ByteArray(count) { (it * 29 + 13).toByte() }
+            val staged = File(root, "movie.bin").apply { writeBytes(content) }
+            val output = java.io.ByteArrayOutputStream()
+            val built = TorrentCreateMetainfo.create(content.inputStream(), count.toLong(), staged.name, output)
+            val identity = checkNotNull(TorrentIdentity.parse("btih:${built.infoHashHex}"))
+            runBlocking {
+                suspend fun scan() = TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(identity), setOf(0),
+                    root) { _, _ -> }
+                assertEquals(TorrentLocalReport(2, 0, 0), scan())
+                assertArrayEquals(content, staged.readBytes())
+                val changed = content.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 0xff).toByte() }
+                staged.writeBytes(changed)
+                assertEquals(TorrentLocalReport(1, 1, 0), scan())
+                assertArrayEquals(changed, staged.readBytes())
+                val wrongIdentity = checkNotNull(TorrentIdentity.parse("btih:" + "1".repeat(40)))
+                assertTrue(runCatching {
+                    TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(wrongIdentity), null, root) { _, _ -> }
+                }.exceptionOrNull() is TorrentLocalCheckUnavailable)
+                assertTrue(runCatching {
+                    TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(identity), emptySet(), root) { _, _ -> }
+                }.exceptionOrNull() is TorrentLocalCheckUnavailable)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun verifiesPreviouslyStagedPiecesAndRejectsCorruption() {
         assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
         val root = Files.createTempDirectory("reivex-native-torrent").toFile()

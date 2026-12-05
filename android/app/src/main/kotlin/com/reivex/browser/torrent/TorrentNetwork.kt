@@ -48,17 +48,25 @@ internal class TorrentSessionPool {
     private var session: SessionManager? = null
     private var users = 0
     private var applied: TorrentOptions? = null
+    private var stoppedSafely = true
+
+    /** Residual disk I/O may survive handle removal while any lease keeps the session alive. */
+    fun canReadDetachedStaging(): Boolean {
+        if (!lock.tryLock()) return false
+        return try { users == 0 && session == null && stoppedSafely } finally { lock.unlock() }
+    }
 
     suspend fun acquire(options: TorrentOptions, start: (SessionManager, SessionParams) -> Unit): SessionManager =
         lock.withLock {
             val previous = session
             val active = if (previous == null) {
                 val fresh = SessionManager()
+                stoppedSafely = false
                 try {
                     start(fresh, SessionParams(options.networkSettings()))
                     fresh.resume()
                 } catch (error: Throwable) {
-                    runCatching { fresh.stop() }
+                    stoppedSafely = runCatching { fresh.stop() }.isSuccess
                     throw error
                 }
                 session = fresh
@@ -82,6 +90,7 @@ internal class TorrentSessionPool {
                 session = null
                 applied = null
                 active.stop()
+                stoppedSafely = true
             }
         }
     }
