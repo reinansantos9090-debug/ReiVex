@@ -16,7 +16,8 @@ internal object DirectDownloadContainerEvidence {
             val boxSize = (0..3).fold(0L) { acc, i -> (acc shl 8) or b(bytes, i).toLong() }
             if (boxSize !in 16L..bytes.size.toLong()) return null
             return when (ascii(bytes, 8, 4)) {
-                "M4A ", "M4B " -> Format("m4a", "audio/mp4")
+                "M4A " -> Format("m4a", "audio/mp4")
+                "M4B " -> Format("m4b", "audio/mp4")
                 "M4V " -> Format("m4v", "video/mp4")
                 "qt  " -> Format("mov", "video/quicktime")
                 "avif", "avis" -> Format("avif", "image/avif")
@@ -26,13 +27,8 @@ internal object DirectDownloadContainerEvidence {
                 else -> null
             }
         }
-        if (listOf(0x1a, 0x45, 0xdf, 0xa3).indices.all { b(bytes, it) == listOf(0x1a, 0x45, 0xdf, 0xa3)[it] }) {
-            return when (ebmlDocType(bytes)) {
-                "webm" -> Format("webm", "video/webm")
-                "matroska" -> Format("mkv", "video/x-matroska")
-                else -> null
-            }
-        }
+        if (b(bytes, 0) == 0x1a && b(bytes, 1) == 0x45 && b(bytes, 2) == 0xdf && b(bytes, 3) == 0xa3)
+            return ebmlMedia(bytes)
         return null
     }
 
@@ -49,31 +45,53 @@ internal object DirectDownloadContainerEvidence {
         }
     }
 
-    private fun ebmlDocType(bytes: ByteArray): String? {
-        fun readVint(at: Int, retainMarker: Boolean): Pair<Int, Int>? {
+    private fun ebmlMedia(bytes: ByteArray): Format? {
+        data class Element(val id: Long, val payload: Int, val end: Int, val complete: Boolean)
+
+        fun readVint(at: Int, retainMarker: Boolean): Pair<Long, Int>? {
             if (at >= bytes.size) return null
             val lead = b(bytes, at)
-            val count = (1..4).firstOrNull { (lead and (0x80 shr (it - 1))) != 0 } ?: return null
+            val count = (1..if (retainMarker) 4 else 8).firstOrNull { (lead and (0x80 shr (it - 1))) != 0 } ?: return null
             if (at > bytes.size - count) return null
             val mask = (0x80 shr (count - 1)) - 1
-            val value = (1 until count).fold(if (retainMarker) lead else (lead and mask)) { v, off ->
-                (v shl 8) or b(bytes, at + off)
+            val value = (1 until count).fold((if (retainMarker) lead else (lead and mask)).toLong()) { v, off ->
+                (v shl 8) or b(bytes, at + off).toLong()
             }
             return value to count
         }
-        val (headerSize, sizeLength) = readVint(4, false) ?: return null
-        var position = 4 + sizeLength
-        if (headerSize <= 0 || headerSize > bytes.size - position) return null
-        val limit = position + headerSize
-        repeat(32) {
-            if (position >= limit) return null
-            val (id, idLength) = readVint(position, true) ?: return null
-            val (size, length) = readVint(position + idLength, false) ?: return null
-            val payload = position + idLength + length
-            if (payload > limit || size > limit - payload) return null
-            if (id == 0x4282) return ascii(bytes, payload, size).takeIf { size in 1..16 }
-            position = payload + size
+        fun element(at: Int, limit: Int): Element? {
+            if (at >= limit) return null
+            val (id, idLength) = readVint(at, true) ?: return null
+            val (size, sizeLength) = readVint(at + idLength, false) ?: return null
+            val payload = at + idLength + sizeLength
+            if (payload > limit) return null
+            val complete = size <= limit - payload
+            return Element(id, payload, if (complete) payload + size.toInt() else limit, complete)
         }
-        return null
+        fun children(start: Int, limit: Int): Sequence<Element> = sequence {
+            var at = start
+            repeat(64) {
+                val e = element(at, limit) ?: return@sequence
+                yield(e)
+                if (!e.complete || e.end <= at) return@sequence
+                at = e.end
+            }
+        }
+        val header = element(0, bytes.size)?.takeIf { it.id == 0x1a45dfa3L && it.complete } ?: return null
+        val doctype = children(header.payload, header.end).firstOrNull {
+            it.id == 0x4282L && it.complete && it.end - it.payload in 1..16
+        }?.let { ascii(bytes, it.payload, it.end - it.payload) } ?: return null
+        if (doctype !in setOf("webm", "matroska")) return null
+        val segment = children(header.end, bytes.size).firstOrNull { it.id == 0x18538067L } ?: return null
+        val tracks = children(segment.payload, segment.end).firstOrNull { it.id == 0x1654ae6bL && it.complete } ?: return null
+        val types = children(tracks.payload, tracks.end).filter { it.id == 0xaeL && it.complete }.mapNotNull { entry ->
+            children(entry.payload, entry.end).firstOrNull { it.id == 0x83L && it.complete && it.end == it.payload + 1 }
+                ?.let { b(bytes, it.payload) }
+        }.toSet()
+        return when {
+            1 in types -> if (doctype == "webm") Format("webm", "video/webm") else Format("mkv", "video/x-matroska")
+            2 in types -> if (doctype == "webm") Format("webm", "audio/webm") else Format("mka", "audio/x-matroska")
+            else -> null
+        }
     }
 }

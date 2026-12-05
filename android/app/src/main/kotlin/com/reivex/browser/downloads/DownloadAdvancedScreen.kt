@@ -34,7 +34,7 @@ private val advancedGroups = listOf(
         AdvancedControl(AdvancedDownloadFlag.WIFI, "Manter Wi-Fi ativo durante downloads", "Solicita o bloqueio enquanto há uma transferência por Wi-Fi. O Android pode limitar seu efeito."),
     ),
     "Vídeos e legendas" to listOf(
-        AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Converter TS para MP4", "Usa conversão compatível com as faixas disponíveis. A sincronia de legendas externas pode variar."),
+        AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Converter TS para MP4", "Converte TS de transmissões e capturas compatíveis. Arquivos diretos mantêm o formato original."),
         AdvancedControl(AdvancedDownloadFlag.KEEP_TS, "Salvar TS se a conversão falhar", "Preserva o formato original, sem renomear o arquivo para MP4."),
         AdvancedControl(AdvancedDownloadFlag.INTERNAL_MEDIA, "Priorizar armazenamento interno para playlists", "Usa espaço interno para HLS/DASH quando não há um destino específico."),
         AdvancedControl(AdvancedDownloadFlag.CLEAN_LATER, "Limpar temporários de mídia em segundo plano", "Adia a remoção dos arquivos auxiliares de conversão, sem tocar em downloads concluídos."),
