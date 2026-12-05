@@ -102,3 +102,19 @@
 - No Galaxy A15: exporte com o seletor do Android, reimporte em outro perfil,
   confirme que abre sem rede e que não sobrescreve nada. Teste cancelar o
   seletor, baixar a cota e escolher documento inválido.
+
+### Tradução no navegador
+
+- Nas guias normais, abra **Traduzir página** com uma página carregada.
+  Escolha os idiomas oferecidos pelo Android. Em dispositivos compatíveis
+  com Android 12 ou posterior, o ReiVex usa o [serviço de tradução local](https://developer.android.com/reference/android/view/translation/TranslationManager);
+  a disponibilidade depende do dispositivo e dos modelos instalados.
+- O texto visível é lido em lotes limitados e não é enviado pelo ReiVex
+  à rede. O recurso não traduz formulários, editores, quadros externos
+  nem conteúdo oculto; páginas grandes podem ficar parcialmente traduzidas.
+  Após a tradução, o menu oferece **Voltar ao original**. Trocar página,
+  guia, perfil ou abrir sessão privada invalida a solicitação em andamento.
+- No Galaxy A15: compare uma página curta e outra extensa, um idioma
+  com modelo instalado e outro sem modelo, navegação durante tradução,
+  retorno à página original e um dispositivo sem provedor disponível.
+  O build e os testes controlados não verificam a disponibilidade no telefone.

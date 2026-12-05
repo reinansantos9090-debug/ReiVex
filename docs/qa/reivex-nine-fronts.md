@@ -13,7 +13,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **B05** #43 pesquisa em guias abertas
 - **B06** ~ suspensão: só a guia ativa tem WebView; medir descarte de estado/miniatura restante
 - **B07** #43 modo de leitura
-- **B08** tradução de páginas completas
+- **B08** tradução de páginas completas ~ tradução local por idioma no documento ativo e ação de desfazer; extração limitada de texto, sem quadros externos nem formulários; verificação física pendente
 - **B09** ✓ leitura dos artigos renderizados no modo de leitura com voz Android local
 - **B10** captura de página inteira
 - **B11** ✓ abrir impressão do Android para imprimir ou salvar PDF, conforme destinos disponíveis

@@ -1,5 +1,11 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.downloads.translation.AndroidPageTranslationAdapter
+import com.reivex.browser.downloads.translation.BrowserTranslationController
+import com.reivex.browser.downloads.translation.BrowserTranslationDialog
+import com.reivex.browser.downloads.translation.BrowserTranslationPolicy
+import com.reivex.browser.downloads.translation.BrowserTranslationRequest
+import com.reivex.browser.downloads.translation.evaluateTranslationScript
 import com.reivex.browser.ui.components.vexSectionAccent
 
 import android.content.Intent
@@ -579,7 +585,38 @@ class DownloadBrowserActivity: ComponentActivity() {
         var mainFrameFailed by remember { mutableStateOf(false) }
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        val scope = rememberCoroutineScope()
+        val translationController = remember(tab.id, activeProfileId) {
+            BrowserTranslationController(
+                context = this@DownloadBrowserActivity,
+                scope = scope,
+                adapter = AndroidPageTranslationAdapter(),
+                evaluate = { view, script -> view.evaluateTranslationScript(script) },
+                isCurrent = { request ->
+                    BrowserTranslationPolicy.isCurrent(
+                        request, activeTabId, activeProfileId, currentBrowserWebView?.url.orEmpty(),
+                        mainFrameEpoch, currentBrowserWebView != null && webTabId == tab.id,
+                        privateOpen || tab.home, pageLoading || mainFrameFailed,
+                    )
+                },
+                activeWebView = { currentBrowserWebView?.takeIf { webTabId == tab.id } },
+            )
+        }
+        val translationUi = translationController.state
+        DisposableEffect(translationController) {
+            onDispose { translationController.onExternalContextChanged() }
+        }
+        androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+            translationController.retryAvailability()
+        }
+        LaunchedEffect(translationUi.translated) {
+            if (translationUi.translated && translationUi.partial) {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "Parte do texto foi traduzida. Alguns trechos não estavam disponíveis.", Toast.LENGTH_SHORT).show()
+            }
+        }
         fun navigate(action: () -> Unit) {
+            translationController.beforeNavigate()
             committedNormalTabs.remove(tab.id)
             action()
         }
@@ -603,7 +640,6 @@ class DownloadBrowserActivity: ComponentActivity() {
         var sitePromptSeen by remember { mutableStateOf(false) }
         var siteDownloadJob by remember { mutableStateOf<Job?>(null) }
         val downloadStore=remember {DownloadStore(applicationContext)}
-        val scope=rememberCoroutineScope()
         val keyboardVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
         val notificationPermission=rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
@@ -839,6 +875,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         mainFrameEpoch++
+                        translationController.onMainFrameNavigation()
                         readerDocument = null
                         resetImageReview()
                         committedNormalTabs.remove(tab.id)
@@ -1171,6 +1208,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun captureTab() {
+            translationController.beforeNavigate()
             if(browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
                 val canvas=android.graphics.Canvas(bitmap)
@@ -1190,6 +1228,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
                 imageGallery != null -> resetImageReview()
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
+                translationUi.visible -> translationController.close()
                 showMedia -> showMedia=false
                 browser.canGoBack() -> navigate { browser.goBack() }
                 else -> finish()
@@ -1570,7 +1609,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 onClick={menu=false;captureTab();onNewTab()})
                             DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
                                 menu=false
-                                if (privateSupported) { captureTab(); privateOpen = true } else privacyNotice = true
+                                if (privateSupported) {
+                                    captureTab()
+                                    privateOpen = true
+                                } else privacyNotice = true
                             })
                             DropdownMenuItem(
                                 text = { Text("Perfil: ${currentProfile.label}") },
@@ -1611,6 +1653,32 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
                                     onClick = { menu = false; startImageGallery() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (translationUi.translated) "Voltar ao original" else "Traduzir página") },
+                                    enabled = !pageLoading && !mainFrameFailed && !privateOpen &&
+                                        currentBrowserWebView === browser && tab.url == browser.url.orEmpty() &&
+                                        BrowserTranslationPolicy.isEligibleUrl(browser.url.orEmpty()),
+                                    onClick = {
+                                        menu = false
+                                        if (translationUi.translated) {
+                                            translationController.restoreOriginal()
+                                        } else {
+                                            val request = BrowserTranslationRequest(tab.id, activeProfileId,
+                                                browser.url.orEmpty(), mainFrameEpoch)
+                                            browser.evaluateJavascript("(document.documentElement.lang || '').slice(0, 35)") { raw ->
+                                                if (BrowserTranslationPolicy.isCurrent(
+                                                        request, activeTabId, activeProfileId, browser.url.orEmpty(),
+                                                        mainFrameEpoch, currentBrowserWebView === browser,
+                                                        privateOpen || tab.home, pageLoading || mainFrameFailed,
+                                                    )
+                                                ) {
+                                                    val lang = runCatching { JSONArray("[$raw]").optString(0) }.getOrDefault("")
+                                                    translationController.open(request, lang)
+                                                }
+                                            }
+                                        }
+                                    },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Modo de leitura") },
@@ -2049,6 +2117,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
             )
         }
+        BrowserTranslationDialog(
+            state = translationUi,
+            onSource = translationController::setSource,
+            onTarget = translationController::setTarget,
+            onTranslate = translationController::translate,
+            onAskSettings = translationController::askOpenSettings,
+            onConfirmSettings = translationController::confirmOpenSettings,
+            onDismissSettings = translationController::dismissSettingsConfirmation,
+            onCheckAgain = translationController::retryAvailability,
+            onClose = translationController::close,
+        )
         readerDocument?.let { document ->
             BrowserReaderDialog(
                 document, saving = savingOfflinePage, onClose = { readerDocument = null },

@@ -135,7 +135,7 @@ jobs:
 
       - name: Test browser capture with the controlled DOM fixture
         if: github.event_name == 'pull_request'
-        run: node --test android/app/src/test/js/browser-media-capture.test.cjs
+        run: node --test android/app/src/test/js/*.test.cjs
 
       - name: Test complete Android JVM suite
         if: github.event_name == 'pull_request'
