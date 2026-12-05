@@ -101,7 +101,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **T04** magnet para torrents criados
 - **T05** ~ seleção de arquivos já existe; distinguir níveis de prioridade
 - **T06** detalhes dos pares
-- **T07** ~ rastreadores padrão já existem; editar por torrent
+- **T07** ~ revisar rastreadores por torrent e adicionar/remover ajustes próprios para torrents públicos verificados. Aplica no próximo início; não altera originais/padrões globais e não adiciona a torrents privados ou sem metadados.
 - **T08** ~ rechecagem avulsa: motor oferece forceRecheck, mas o ReiVex não mantém handle após conclusão; falta fluxo próprio
 - **T09** mover arquivos sem perder progresso
 - **T10** listas de bloqueio de IP

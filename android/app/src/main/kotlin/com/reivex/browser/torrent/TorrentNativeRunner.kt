@@ -30,6 +30,11 @@ internal data class TorrentManifest(
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
 )
+internal data class TorrentTrackerMetadata(
+    val identities: Set<TorrentIdentity>,
+    val isPrivate: Boolean,
+    val trackers: List<String>,
+)
 
 internal object TorrentNativeRunner {
     /** Parse the bounded descriptor locally, without creating a session. */
@@ -54,6 +59,18 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /** Privacy and embedded tracker metadata from the verified local .torrent info dictionary. */
+    fun descriptorTrackerMetadata(bytes: ByteArray): TorrentTrackerMetadata {
+        val info = readTorrentInfo(bytes)
+        try {
+            validatedFiles(info)
+            return TorrentTrackerMetadata(torrentIdentities(info), info.isPrivate,
+                info.trackers().map { it.url() }.distinct())
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,
@@ -62,6 +79,9 @@ internal object TorrentNativeRunner {
         options: TorrentOptions,
         selectedFiles: Set<Int>? = null,
         highPriorityFiles: Set<Int> = emptySet(),
+        userTrackerOverrideId: String? = null,
+        userTrackerOverrides: List<String> = emptyList(),
+        userTrackerOverridesFor: suspend (Set<TorrentIdentity>) -> List<String> = { emptyList() },
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         pool: TorrentSessionPool = TorrentSessionPool(),
@@ -120,8 +140,17 @@ internal object TorrentNativeRunner {
             }
             if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
             else {
-                val trackers = job.trackers().map { it.url() }.toHashSet()
-                options.defaultTrackers.filterNot(trackers::contains).forEach { job.addTracker(AnnounceEntry(it)) }
+                val verifiedOverrideList = if (userTrackerOverrideId == null && userTrackerOverrides.isEmpty())
+                    userTrackerOverridesFor(identities) else TorrentTrackerOverrides.verifiedOverrides(
+                    identities, userTrackerOverrideId, userTrackerOverrides,
+                )
+                val additions = TorrentTrackerOverrides.additionalTrackers(
+                    TorrentPrivacy.PUBLIC,
+                    job.trackers().map { it.url() },
+                    options.defaultTrackers,
+                    verifiedOverrideList,
+                )
+                additions.forEach { job.addTracker(AnnounceEntry(it)) }
             }
             job.swig().set_max_connections(options.effectivePerTorrentConnections)
             job.swig().set_max_uploads(options.uploadSlots)

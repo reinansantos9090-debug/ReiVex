@@ -57,6 +57,28 @@ class TorrentQueueIdentityTest {
         assertEquals(queue.jobs.value.map { it.id }, reloaded.jobs.value.map { it.id })
     }
 
+    @Test fun magnetWithoutCachedMetadataCannotReceiveOverrideAndReviewDoesNotScheduleExtraWork() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("reivex.torrents", Context.MODE_PRIVATE)
+        prefs.edit().remove("jobs").remove("tracker_overrides_v1").commit()
+        val scheduled = mutableListOf<String>()
+        val queue = TorrentQueue(context, scheduleWork = { scheduled += it })
+        try {
+            queue.enqueueMagnet(v1)
+            val job = queue.jobs.value.single()
+            assertEquals(TorrentPrivacy.UNKNOWN, queue.trackerReview(job.id).privacy)
+            val failure = runCatching {
+                queue.addTrackerOverride(job.id, "https://tracker.example/announce")
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertEquals("A privacidade deste torrent ainda não pôde ser confirmada.", failure?.message)
+            assertTrue(prefs.getString("tracker_overrides_v1", null).isNullOrBlank())
+            assertEquals(listOf(job.id), scheduled)
+        } finally {
+            prefs.edit().remove("jobs").remove("tracker_overrides_v1").commit()
+        }
+    }
+
     @Test fun migratesLegacyNamesAndJobsWithoutRemovingPreviousDuplicates() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val root = File(context.noBackupFilesDir, "reivex-torrents")

@@ -116,6 +116,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var peerDialogJob by remember { mutableStateOf<String?>(null) }
     var piecesDialogJob by remember { mutableStateOf<String?>(null) }
     var availabilityDialogJob by remember { mutableStateOf<String?>(null) }
+    var trackerDialogJob by remember { mutableStateOf<String?>(null) }
+    var trackerReview by remember { mutableStateOf<TorrentTrackerReview?>(null) }
+    var trackerInput by remember { mutableStateOf("") }
+    var trackerError by remember { mutableStateOf<String?>(null) }
+    var trackerDialogGeneration by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -126,6 +131,42 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             catch (e:CancellationException) { throw e }
             catch (_:Exception) { error=failure }
             finally { busy=false }
+        }
+    }
+    fun loadTrackerReview(id: String, generation: Int) {
+        trackerReview = null
+        trackerError = null
+        scope.launch {
+            try {
+                val result = queue.trackerReview(id)
+                if (trackerDialogJob == id && trackerDialogGeneration == generation) trackerReview = result
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (trackerDialogJob == id && trackerDialogGeneration == generation)
+                    trackerError = "Não foi possível ler os rastreadores deste torrent."
+            }
+        }
+    }
+    fun saveTrackerAction(id: String, generation: Int, action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        trackerError = null
+        scope.launch {
+            try {
+                action()
+                val result = queue.trackerReview(id)
+                if (trackerDialogJob == id && trackerDialogGeneration == generation) trackerReview = result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (trackerDialogJob == id && trackerDialogGeneration == generation)
+                    trackerError = when (failure) {
+                        is java.io.IOException, is IllegalArgumentException -> failure.message?.take(160)
+                        else -> null
+                    } ?: "Não foi possível salvar esta alteração."
+            } finally {
+                busy = false
+            }
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pendingFile=it }
@@ -190,6 +231,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total),
                         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                TextButton(enabled = !busy, onClick = {
+                    trackerDialogJob = job.id
+                    trackerDialogGeneration++
+                    trackerInput = ""
+                    loadTrackerReview(job.id, trackerDialogGeneration)
+                }) { Text("Rastreadores") }
                 if (job.seedPending) {
                     Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
                         else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
@@ -241,6 +288,68 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         if (current != null) TorrentPieceAvailabilityDialog(
             queue.peerInspection, current, onDismiss = { availabilityDialogJob = null },
         ) else LaunchedEffect(id) { availabilityDialogJob = null }
+    }
+    trackerDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id }
+        if (current == null) LaunchedEffect(id) { trackerDialogJob = null }
+        else AlertDialog(
+            onDismissRequest = { trackerDialogJob = null; trackerInput = "" },
+            title = { Text("Rastreadores do torrent") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("As alterações valem na próxima inicialização. Não reiniciam nem alteram uma transferência ativa.",
+                        style = MaterialTheme.typography.bodySmall)
+                    when (trackerReview?.privacy ?: TorrentPrivacy.UNKNOWN) {
+                        TorrentPrivacy.UNKNOWN -> Text("A privacidade ainda não foi confirmada pelos metadados locais. Overrides ficam bloqueados; esta tela não busca metadados na rede.")
+                        TorrentPrivacy.PRIVATE -> Text("Torrent privado confirmado. Os rastreadores embutidos são preservados e overrides não são aplicados.")
+                        TorrentPrivacy.PUBLIC -> Text("Torrent público confirmado pelos metadados locais. Os rastreadores padrão globais continuam valendo.")
+                    }
+                    if (trackerReview == null && trackerError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    trackerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    trackerReview?.let { review ->
+                        if (review.rows.isEmpty()) Text("Nenhum rastreador local para listar.",
+                            style = MaterialTheme.typography.bodySmall)
+                        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                            items(review.rows, key = { "${it.origin}:${it.displayLabel}" }) { row ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                    Text(row.displayLabel, style = MaterialTheme.typography.bodyMedium)
+                                    Text(when (row.origin) {
+                                        TorrentTrackerOrigin.EMBEDDED -> "Embutido · preservado"
+                                        TorrentTrackerOrigin.GLOBAL_DEFAULT -> "Padrão global · gerenciado nas configurações"
+                                        TorrentTrackerOrigin.USER_OVERRIDE -> if (review.privacy == TorrentPrivacy.PUBLIC)
+                                            "Override deste torrent · próxima inicialização"
+                                        else "Override salvo · não aplicado sem privacidade pública confirmada"
+                                    }, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (row.removable) TextButton(enabled = !busy, onClick = {
+                                        saveTrackerAction(id, trackerDialogGeneration) { queue.removeTrackerOverride(id, row.url) }
+                                    }) { Text("Remover override") }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = trackerInput,
+                            onValueChange = { trackerInput = it.take(512) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("URL de tracker") },
+                            singleLine = true,
+                            enabled = review.canAdd && options.mayDownload && !busy,
+                        )
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { trackerDialogJob = null; trackerInput = "" }) { Text("Fechar") } },
+            confirmButton = { TextButton(
+                enabled = trackerReview?.canAdd == true && options.mayDownload && trackerInput.isNotBlank() && !busy,
+                onClick = {
+                    val value = trackerInput
+                    saveTrackerAction(id, trackerDialogGeneration) {
+                        queue.addTrackerOverride(id, value)
+                        trackerInput = ""
+                    }
+                },
+            ) { Text("Adicionar override") } },
+        )
     }
     removing?.let { job ->
         AlertDialog(

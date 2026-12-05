@@ -126,6 +126,96 @@ internal class TorrentQueue(
         prefs.edit().putString("options_v1", value.encode()).apply()
     }
 
+    /** Local-only tracker review. Magnet privacy stays unknown until verified metadata is cached. */
+    suspend fun trackerReview(id: String): TorrentTrackerReview = withContext(Dispatchers.IO) {
+        val job = records.value.firstOrNull { it.id == id } ?: throw IOException("Este torrent não está na fila.")
+        val identities = if (job.identities.isNotEmpty()) job.identities else legacyIdentities(job)
+        val metadata = verifiedTrackerMetadata(job, identities)
+        val stableId = TorrentTrackerOverrides.stableId(metadata?.identities ?: identities)
+        val overrides = trackerOverrides(stableId)
+        TorrentTrackerOverrides.review(
+            metadata?.identities ?: identities,
+            metadata?.let { if (it.isPrivate) TorrentPrivacy.PRIVATE else TorrentPrivacy.PUBLIC }
+                ?: TorrentPrivacy.UNKNOWN,
+            metadata?.trackers.orEmpty(),
+            if (metadata?.isPrivate == false) readOptions().defaultTrackers else emptyList(),
+            overrides,
+        )
+    }
+
+    /** Save a local override only after exact torrent identity and public privacy are verified. */
+    suspend fun addTrackerOverride(id: String, rawUrl: String) = withContext(Dispatchers.IO) {
+        check(readOptions().mayDownload) { "Ative o download de torrents nas configurações." }
+        val job = records.value.firstOrNull { it.id == id } ?: throw IOException("Este torrent não está na fila.")
+        val identities = if (job.identities.isNotEmpty()) job.identities else legacyIdentities(job)
+        val metadata = verifiedTrackerMetadata(job, identities)
+            ?: throw IOException("A privacidade deste torrent ainda não pôde ser confirmada.")
+        if (metadata.isPrivate) throw IOException("Overrides não são permitidos em torrents privados.")
+        val stableId = TorrentTrackerOverrides.stableId(metadata.identities)
+            ?: throw IOException("Não foi possível identificar este torrent.")
+        val alreadyPresent = (metadata.trackers + readOptions().defaultTrackers).toHashSet()
+        val value = TorrentTrackerOverrides.validateUrl(rawUrl)
+            ?: throw IOException("Informe um rastreador público sem credenciais ou parâmetros, com caminho /announce, /announce.php ou vazio.")
+        synchronized(trackerOverridesLock) {
+            val store = readTrackerOverrideStore()
+            if (stableId !in store && store.size >= TorrentTrackerOverrides.MAX_STORED_TORRENTS) {
+                throw IOException("O limite de torrents com overrides foi atingido.")
+            }
+            val updated = TorrentTrackerOverrides.add(store[stableId].orEmpty(), value, alreadyPresent)
+                ?: throw IOException("Tracker duplicado ou limite de ${TorrentTrackerOverrides.MAX_PER_TORRENT} overrides atingido.")
+            store[stableId] = updated
+            check(prefs.edit().putString("tracker_overrides_v1", TorrentTrackerOverrides.encodeStore(store)).commit()) {
+                "Não foi possível salvar o override do tracker."
+            }
+        }
+    }
+
+    /** Remove only the saved user override; embedded and global trackers are never rewritten. */
+    suspend fun removeTrackerOverride(id: String, exactUrl: String) = withContext(Dispatchers.IO) {
+        val job = records.value.firstOrNull { it.id == id } ?: throw IOException("Este torrent não está na fila.")
+        val identities = if (job.identities.isNotEmpty()) job.identities else legacyIdentities(job)
+        val metadata = verifiedTrackerMetadata(job, identities)
+        val stableId = TorrentTrackerOverrides.stableId(metadata?.identities ?: identities)
+            ?: throw IOException("Não foi possível identificar este torrent.")
+        synchronized(trackerOverridesLock) {
+            val store = readTrackerOverrideStore()
+            val current = store[stableId].orEmpty()
+            val updated = TorrentTrackerOverrides.remove(current, exactUrl)
+            if (updated.size == current.size) return@synchronized
+            if (updated.isEmpty()) store.remove(stableId) else store[stableId] = updated
+            check(prefs.edit().putString("tracker_overrides_v1", TorrentTrackerOverrides.encodeStore(store)).commit()) {
+                "Não foi possível remover o override do tracker."
+            }
+        }
+    }
+
+    private fun readTrackerOverrideStore(): MutableMap<String, List<String>> =
+        TorrentTrackerOverrides.decodeStore(prefs.getString("tracker_overrides_v1", null)).toMutableMap()
+
+    private fun trackerOverrides(stableId: String?): List<String> = synchronized(trackerOverridesLock) {
+        if (stableId == null) emptyList() else readTrackerOverrideStore()[stableId].orEmpty()
+    }
+
+    private suspend fun overridesForIdentities(identities: Set<TorrentIdentity>): List<String> =
+        trackerOverrides(TorrentTrackerOverrides.stableId(identities))
+
+    private fun verifiedTrackerMetadata(
+        job: TorrentJob,
+        expectedIdentities: Set<TorrentIdentity>,
+    ): TorrentTrackerMetadata? = runCatching {
+        val dir = folder(job.id)
+        val mode = File(dir, "mode").readText()
+        val descriptor = when (mode) {
+            "file" -> File(dir, "source")
+            "magnet" -> File(dir, "metadata").takeIf { it.isFile } ?: return null
+            else -> return null
+        }
+        if (!descriptor.isFile || descriptor.length() !in 1..MAX_TORRENT_METADATA_BYTES.toLong()) return null
+        val metadata = TorrentNativeRunner.descriptorTrackerMetadata(descriptor.readBytes())
+        if (expectedIdentities.isEmpty() || !metadata.identities.containsAll(expectedIdentities)) return null
+        metadata
+    }.getOrNull()
+
     suspend fun applyAvailability(previous: TorrentOptions, current: TorrentOptions) = withContext(NonCancellable + Dispatchers.IO) {
         availabilityLock.withLock { reconcileAvailability(previous, current) }
     }
@@ -396,6 +486,7 @@ internal class TorrentQueue(
                     File(dir,"metadata"),readOptions(),
                     selectedFiles = records.value.firstOrNull { it.id == id }?.selectedFiles,
                     highPriorityFiles = records.value.firstOrNull { it.id == id }?.highPriorityFiles.orEmpty(),
+                    userTrackerOverridesFor = { overridesForIdentities(it) },
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                     pool = engine,
                     onMetadata = { identities ->
@@ -511,6 +602,7 @@ internal class TorrentQueue(
                             File(dir,"metadata"), options,
                             selectedFiles = initial.selectedFiles,
                             highPriorityFiles = initial.highPriorityFiles,
+                            userTrackerOverridesFor = { overridesForIdentities(it) },
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
                             onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
@@ -641,6 +733,7 @@ internal class TorrentQueue(
 
     companion object {
         @Volatile private var instance: TorrentQueue? = null
+        private val trackerOverridesLock = Any()
         fun get(context:Context): TorrentQueue = instance ?: synchronized(this) {
             instance ?: TorrentQueue(context.applicationContext).also { instance=it }
         }
