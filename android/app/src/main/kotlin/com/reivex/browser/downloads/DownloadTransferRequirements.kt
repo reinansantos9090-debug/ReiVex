@@ -68,6 +68,6 @@ internal fun serverConfirmsParallelRanges(
                 contentLength == it.end - it.start + 1
         } == true)
 
-/** Explicit per-file compatibility mode begins with a plain GET, not a speculative range. */
-internal fun preferNewDownloadRange(offset: Long, connectionOverride: Int): Boolean =
-    offset == 0L && connectionOverride != 1
+/** Skip speculative ranges in any single-stream or fallback mode. The resume path owns Range at positive offsets. */
+internal fun preferNewDownloadRange(offset: Long, connectionCount: Int, parallelDisabled: Boolean = false): Boolean =
+    offset == 0L && connectionCount > 1 && !parallelDisabled

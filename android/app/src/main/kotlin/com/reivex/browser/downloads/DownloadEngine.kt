@@ -183,6 +183,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             phase=DownloadFailureMessage.Phase.CONNECTION
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
+            val connections = downloadConnectionCount(prefs.getPreference("downloads.connections", "4"), connectionOverride)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!metalinkTransfer && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
@@ -223,7 +224,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
-                preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
+                preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
+                closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
                 allowMediaHttpDowngrade=!metalinkTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
@@ -381,7 +383,6 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             val useExistingParallelRanges = connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")

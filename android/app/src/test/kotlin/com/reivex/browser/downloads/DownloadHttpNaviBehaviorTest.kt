@@ -92,7 +92,9 @@ class DownloadHttpNaviBehaviorTest {
         }
         assertEquals(1,seen.size)
         assertEquals("",seen.single().get("Range"))
-        assertTrue(preferNewDownloadRange(0,0))
+        assertTrue(preferNewDownloadRange(0, downloadConnectionCount("4", 0)))
+        assertFalse(preferNewDownloadRange(0, downloadConnectionCount("1", 0)))
+        assertFalse(preferNewDownloadRange(0, 4, parallelDisabled = true))
     }
 
     @Test fun explicitlySelectingOneConnectionStillResumesWithAValidator() = serve(
