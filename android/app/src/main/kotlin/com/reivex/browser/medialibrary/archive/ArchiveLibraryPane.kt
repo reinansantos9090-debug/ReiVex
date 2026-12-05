@@ -32,6 +32,7 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var name by remember(selected) { mutableStateOf("Arquivo") }
     var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingGzipSource by remember { mutableStateOf<Uri?>(null) }
+    var pendingTarSource by remember { mutableStateOf<Uri?>(null) }
     var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingEntrySelection by remember { mutableStateOf<Pair<Uri, Set<String>>?>(null) }
 
@@ -49,6 +50,8 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 result = e.message ?: "A extração excedeu o tempo limite."
             } catch (e: GzipPartialOutputFailure) {
                 result = e.message ?: "A pasta incompleta não pôde ser removida. Confira o destino escolhido."
+            } catch (e: TarExtractionFailure) {
+                result = e.message ?: "Não foi possível concluir a extração TAR."
             } catch (e: IllegalArgumentException) {
                 result = e.message ?: "Não foi possível processar o arquivo."
             } catch (e: Exception) {
@@ -93,6 +96,14 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
             }
         }
     }
+    val tarDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingTarSource
+        pendingTarSource = null
+        if (tree != null && source != null && source == selected && source in files) perform {
+            val count = SafeTarOperations.extract(context, source, tree)
+            "Extração TAR concluída: $count itens em uma nova pasta. O original foi mantido."
+        }
+    }
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
         compressFiles = picked.distinct()
         if (compressFiles.isNotEmpty()) compressDestination.launch(null)
@@ -125,13 +136,22 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
                     Text("Selecionar arquivos")
                 }
+            } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
+                item {
+                    Text("Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
+                    Text("Somente ustar padrão, arquivos e pastas comuns; extensões GNU/PAX não são aceitas. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e 2 minutos.",
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(enabled = task == null, onClick = {
+                        selected?.let { source -> pendingTarSource = source; tarDestination.launch(null) }
+                    }) { Text("Extrair .tar") }
+                }
             } else if (name.endsWith(".gz", true) && selected?.let { it in files } == true) {
                 item {
                     Text("Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
                     Text("Limites: até 256 MB comprimidos, 1 GB descomprimido e 2 minutos.",
                         style = MaterialTheme.typography.bodySmall)
                     if (name.endsWith(".tar.gz", true)) {
-                        Text("Será criado um arquivo .tar; o ReiVex não extrai o conteúdo TAR.",
+                        Text("Será criado um arquivo .tar. Se quiser, selecione-o depois para abrir o conteúdo TAR separadamente.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedButton(enabled = task == null, onClick = {
