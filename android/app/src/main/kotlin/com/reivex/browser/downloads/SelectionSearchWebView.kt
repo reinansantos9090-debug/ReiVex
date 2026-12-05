@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
 
@@ -12,6 +13,15 @@ import android.webkit.WebView
 internal class SelectionSearchWebView(context: Context) : WebView(context) {
     var requestSelectedTextSearch: ((ActionMode) -> Unit)? = null
     private val searchItemId = View.generateViewId()
+    var onUserTouchStart: (() -> Unit)? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) onUserTouchStart?.invoke()
+        return super.dispatchTouchEvent(event)
+    }
+
+    fun maxViewScrollY(): Int =
+        (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(scrollY.coerceAtLeast(0))
 
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
         if (type != ActionMode.TYPE_FLOATING || requestSelectedTextSearch == null) {

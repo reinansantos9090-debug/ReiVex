@@ -270,3 +270,16 @@ fica na memória até confirmação ou descarte, e não fica disponível no
 modo privado. A consulta confirmada abre uma guia sem copiar cabeçalhos.
 No Galaxy A15, conferir o menu flutuante do WebView em seleção real,
 a disponibilidade junto de Copiar e o cancelamento.
+
+### Rolagem automática com velocidade ajustável
+
+Nas páginas que podem rolar no perfil normal padrão, abra o menu do
+navegador, escolha **Rolagem automática**, ajuste a velocidade e inicie.
+Use **Parar rolagem** ou toque na própria página para voltar ao controle
+manual. A rolagem termina ao chegar ao fim, navegar, trocar de guia,
+entrar em tela cheia ou sair do navegador. Não começa novamente sozinha.
+
+O movimento usa a rolagem da própria tela do WebView, sem script nem
+tarefa de fundo. Áreas internas do site com rolagem própria não são alvos.
+No Galaxy A15, conferir velocidade lenta/rápida, toque durante o movimento
+e parada ao alternar app, guia ou vídeo em tela cheia.

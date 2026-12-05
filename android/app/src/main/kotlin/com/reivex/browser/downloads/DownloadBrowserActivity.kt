@@ -805,6 +805,16 @@ class DownloadBrowserActivity: ComponentActivity() {
         var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
         var pinSiteRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderRequest?>(null) }
         var pinSiteInFlight by remember(tab.id) { mutableStateOf(false) }
+        var showAutoScroll by remember(tab.id) { mutableStateOf(false) }
+        var autoScrollSpeed by remember(tab.id) { mutableIntStateOf(60) }
+        var autoScrollPending by remember(tab.id) { mutableStateOf<Int?>(null) }
+        var autoScrollRunning by remember(tab.id) { mutableStateOf(false) }
+        val autoScroll = remember(tab.id) { BrowserAutoScroll() }
+        fun stopAutoScroll(reason: BrowserAutoScroll.StopReason) {
+            autoScroll.stop(reason)
+            autoScrollPending = null
+            autoScrollRunning = false
+        }
         var selectedTextPreview by remember(tab.id, activeProfileId) {
             mutableStateOf<Pair<BrowserSelectedTextSearch.RequestStamp, String>?>(null)
         }
@@ -919,6 +929,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             translationController.retryAvailability()
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+            stopAutoScroll(BrowserAutoScroll.StopReason.LIFECYCLE_PAUSED)
             pendingHttp = null
             httpsConfirmation.clear()
         }
@@ -929,6 +940,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
+            stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
             pendingHttp = null
             if (!approvedHttp) httpsConfirmation.clear()
             translationController.beforeNavigate()
@@ -1535,6 +1547,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         DisposableEffect(browser) {onDispose {
             browser.requestSelectedTextSearch = null
+            browser.onUserTouchStart = null
+            stopAutoScroll(BrowserAutoScroll.StopReason.DISPOSED)
             activeBlockToken.set(null)
             blockCounter.forgetTab(tab.id)
             cancelLocation()
@@ -2071,6 +2085,60 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun canRetainOfflineSource(url: String): Boolean =
             offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
 
+        fun autoScrollContext() = BrowserAutoScroll.Context(
+            tabId = activeTabId,
+            profileId = activeProfileId,
+            navigationEpoch = mainFrameEpoch.toLong(),
+            visible = offlineCaptureReady() && browser.isAttachedToWindow && browser.isShown &&
+                browser.hasWindowFocus() && !menu && !tab.home,
+            resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            privateMode = privateOpen,
+            fullscreen = fullscreen.active,
+            scrollY = browser.scrollY,
+            maxScrollY = if (browser.canScrollVertically(1)) browser.maxViewScrollY() else browser.scrollY,
+        )
+        SideEffect {
+            browser.onUserTouchStart = {
+                if (autoScrollRunning || autoScrollPending != null) stopAutoScroll(BrowserAutoScroll.StopReason.USER_TOUCH)
+            }
+        }
+        LaunchedEffect(autoScrollPending) {
+            val requestedSpeed = autoScrollPending ?: return@LaunchedEffect
+            // The speed dialog briefly owns window focus. Wait for the page to receive it again.
+            repeat(8) {
+                if (!browser.hasWindowFocus()) withFrameNanos { }
+            }
+            if (autoScrollPending != requestedSpeed) return@LaunchedEffect
+            autoScrollPending = null
+            autoScrollRunning = autoScroll.start(requestedSpeed, browser.resources.displayMetrics.density, autoScrollContext())
+            if (!autoScrollRunning) {
+                Toast.makeText(this@DownloadBrowserActivity, "Não há mais espaço para rolar nesta página.",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+        LaunchedEffect(autoScrollRunning, mainFrameEpoch, activeTabId, activeProfileId) {
+            if (!autoScrollRunning) return@LaunchedEffect
+            var previous = withFrameNanos { it }
+            while (autoScrollRunning && autoScroll.state == BrowserAutoScroll.State.RUNNING) {
+                val now = withFrameNanos { it }
+                val delta = autoScroll.advanceFrame((now - previous) / 1_000_000L, autoScrollContext())
+                if (delta > 0) browser.scrollBy(0, delta)
+                previous = now
+            }
+            autoScrollRunning = false
+        }
+        if (showAutoScroll && !privateOpen && activeProfileId == DEFAULT_BROWSER_PROFILE_ID) {
+            BrowserAutoScrollDialog(autoScrollSpeed,
+                BrowserAutoScroll.MIN_SPEED_DP_PER_SECOND..BrowserAutoScroll.MAX_SPEED_DP_PER_SECOND,
+                onStart = { speed ->
+                    showAutoScroll = false
+                    autoScrollSpeed = speed
+                    autoScrollPending = speed
+                },
+                onDismiss = { showAutoScroll = false },
+            )
+        }
+
         fun selectedTextCurrentPage() = BrowserSelectedTextSearch.CurrentPage(
             activeTabId, activeProfileId, mainFrameEpoch.toLong(),
             browser.url.takeIf { offlineCaptureReady() }, privateOpen,
@@ -2418,6 +2486,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         }
                                     },
                                 )
+                                if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID && !privateOpen) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rolagem automática") },
+                                        enabled = offlineCaptureReady() && browser.canScrollVertically(1),
+                                        onClick = {
+                                            menu = false
+                                            stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+                                            if (offlineCaptureReady()) showAutoScroll = true
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Encontrar na página") },
                                     leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -2579,6 +2658,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else AndroidView(factory={browser},modifier=Modifier.weight(1f).fillMaxWidth())
+                if (autoScrollRunning) {
+                    TextButton(
+                        onClick = { stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) { Text("Parar rolagem") }
+                }
                 if (addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
                 if (!keyboardVisible) BrowserNavigationBar(
                     canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
