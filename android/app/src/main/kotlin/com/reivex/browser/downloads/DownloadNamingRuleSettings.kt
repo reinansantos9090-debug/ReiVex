@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import java.math.BigDecimal
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -79,7 +80,9 @@ internal fun DownloadNamingRuleSettings(onDismiss: () -> Unit) {
                     current.isEmpty() -> Text("Nenhuma regra salva.")
                     else -> current.forEachIndexed { position, rule ->
                         HorizontalDivider()
-                        val match = listOfNotNull(rule.host, rule.extension?.let { ".$it" }).joinToString(" · ")
+                        val match = listOfNotNull(rule.host, rule.extension?.let { ".$it" },
+                            rule.minimumBytes?.let { "mín. ${formatNamingRuleMiB(it)} MiB" },
+                            rule.maximumBytes?.let { "máx. ${formatNamingRuleMiB(it)} MiB" }).joinToString(" · ")
                         Text("${position + 1}. $match", style = MaterialTheme.typography.titleSmall)
                         Text(rule.operation.describe(), style = MaterialTheme.typography.bodySmall)
                         Row {
@@ -143,8 +146,14 @@ private fun DownloadNamingRuleEditor(
     }) }
     var replacement by remember { mutableStateOf((existing as? DownloadRenameRule.Operation.ReplaceLiteral)?.replacement.orEmpty()) }
     var actionMenu by remember { mutableStateOf(false) }
-    val candidate = DownloadNamingRules.validated(host.trim().ifEmpty { null }, extension.trim().ifEmpty { null },
-        action.operation(literal, replacement))
+    var minimum by remember { mutableStateOf(rule?.minimumBytes?.let(::formatNamingRuleMiB).orEmpty()) }
+    var maximum by remember { mutableStateOf(rule?.maximumBytes?.let(::formatNamingRuleMiB).orEmpty()) }
+    val minBytes = parseNamingRuleMiB(minimum)
+    val maxBytes = parseNamingRuleMiB(maximum)
+    val validBounds = (minimum.isBlank() || minBytes != null) && (maximum.isBlank() || maxBytes != null) &&
+        (minBytes == null || maxBytes == null || minBytes <= maxBytes)
+    val candidate = if (validBounds) DownloadNamingRules.validated(host.trim().ifEmpty { null },
+        extension.trim().ifEmpty { null }, action.operation(literal, replacement), minBytes, maxBytes) else null
 
     AlertDialog(
         onDismissRequest = onBack,
@@ -157,6 +166,13 @@ private fun DownloadNamingRuleEditor(
                     placeholder = { Text("exemplo.com") }, singleLine = true, enabled = !saving)
                 OutlinedTextField(extension, { extension = it.take(17) }, label = { Text("Extensão final") },
                     placeholder = { Text("pdf") }, singleLine = true, enabled = !saving)
+                OutlinedTextField(minimum, { minimum = it.take(40) }, label = { Text("Mínimo (MiB, opcional)") },
+                    singleLine = true, enabled = !saving)
+                OutlinedTextField(maximum, { maximum = it.take(40) }, label = { Text("Máximo (MiB, opcional)") },
+                    singleLine = true, enabled = !saving)
+                Text("Se preencher um limite, a regra só vale depois que o tamanho desse link for confirmado.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (!validBounds) Text("Confira os limites de tamanho.", color = MaterialTheme.colorScheme.error)
                 Box {
                     OutlinedButton(onClick = { actionMenu = true }, enabled = !saving) { Text("Ação: ${action.label}") }
                     DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
@@ -171,7 +187,7 @@ private fun DownloadNamingRuleEditor(
                 if (action == NamingAction.REPLACE) OutlinedTextField(replacement,
                     { replacement = it.take(DownloadRenameRule.MAX_LITERAL_LENGTH) },
                     label = { Text("Substituir por (opcional)") }, singleLine = true, enabled = !saving)
-                if (candidate == null && literal.isNotEmpty()) Text("Confira o domínio, a extensão e o texto da regra.",
+                if (candidate == null && validBounds && literal.isNotEmpty()) Text("Confira o domínio, a extensão e o texto da regra.",
                     color = MaterialTheme.colorScheme.error)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -180,3 +196,15 @@ private fun DownloadNamingRuleEditor(
         dismissButton = { TextButton(enabled = !saving, onClick = onBack) { Text("Cancelar") } },
     )
 }
+
+private val NAME_RULE_BYTES_PER_MIB = BigDecimal.valueOf(1_048_576L)
+private val NAME_RULE_SIZE_INPUT = Regex("[0-9]+(?:[.,][0-9]+)?")
+
+private fun parseNamingRuleMiB(raw: String): Long? {
+    val value = raw.trim()
+    if (value.length !in 1..40 || !NAME_RULE_SIZE_INPUT.matches(value)) return null
+    return runCatching { BigDecimal(value.replace(',', '.')).multiply(NAME_RULE_BYTES_PER_MIB).longValueExact() }.getOrNull()
+}
+
+private fun formatNamingRuleMiB(bytes: Long): String =
+    BigDecimal.valueOf(bytes).divide(NAME_RULE_BYTES_PER_MIB).stripTrailingZeros().toPlainString().replace('.', ',')

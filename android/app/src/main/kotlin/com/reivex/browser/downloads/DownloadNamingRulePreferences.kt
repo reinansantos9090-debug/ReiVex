@@ -17,11 +17,13 @@ internal object DownloadNamingRulePreferences {
 
     fun encode(rules: List<DownloadNamingRules.Rule>): String {
         require(rules.size <= DownloadNamingRules.LIMIT && rules.distinct().size == rules.size)
-        require(rules.all { DownloadNamingRules.validated(it.host, it.extension, it.operation) == it })
+        require(rules.all { DownloadNamingRules.validated(it.host, it.extension, it.operation, it.minimumBytes, it.maximumBytes) == it })
         return JSONArray(rules.map { rule ->
             JSONObject().apply {
                 rule.host?.let { put("host", it) }
                 rule.extension?.let { put("extension", it) }
+                rule.minimumBytes?.let { put("minimumBytes", it) }
+                rule.maximumBytes?.let { put("maximumBytes", it) }
                 when (val op = rule.operation) {
                     is DownloadRenameRule.Operation.Prefix -> put("op", "prefix").put("text", op.literal)
                     is DownloadRenameRule.Operation.SuffixBeforeExtension -> put("op", "suffix").put("text", op.literal)
@@ -41,6 +43,11 @@ internal object DownloadNamingRulePreferences {
             val literal = row.get("text") as? String ?: error("Invalid rule literal")
             fun optional(key: String): String? =
                 if (row.has(key)) row.get(key) as? String ?: error("Invalid rule field") else null
+            fun optionalBytes(key: String): Long? = if (!row.has(key)) null else when (val value = row.get(key)) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> throw IllegalArgumentException("Expected whole bytes for a name rule")
+            }
             val operation = when (row.get("op")) {
                 "prefix" -> DownloadRenameRule.Operation.Prefix(literal)
                 "suffix" -> DownloadRenameRule.Operation.SuffixBeforeExtension(literal)
@@ -48,7 +55,8 @@ internal object DownloadNamingRulePreferences {
                     optional("replacement") ?: error("Missing replacement"))
                 else -> error("Unknown rule operation")
             }
-            requireNotNull(DownloadNamingRules.validated(optional("host"), optional("extension"), operation))
+            requireNotNull(DownloadNamingRules.validated(optional("host"), optional("extension"), operation,
+                optionalBytes("minimumBytes"), optionalBytes("maximumBytes")))
         }.also { require(it.distinct().size == it.size) }
     }
 }

@@ -2086,15 +2086,6 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             namingRulesUnavailable = true
         }
     }
-    val namingRuleUrl = url.trim()
-    val nameProposal = remember(namingRules, namingRuleUrl, name, reviewedName, editing?.id,
-        replaceWithInitialSource, hlsHint) {
-        DownloadNamingRules.suggest(
-            namingRules, namingRuleUrl, name.trim(),
-            newFileReview = editing == null && !replaceWithInitialSource && !hlsHint,
-            userChoseName = reviewedName,
-        )
-    }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
     var destinationManual by remember(editing?.id) { mutableStateOf(false) }
     var folderRules by remember(editing?.id) { mutableStateOf<DownloadFolderRules.Snapshot?>(null) }
@@ -2160,6 +2151,18 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var sizeProbeUrl by remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
     }
+    fun namingSize(): Long? = sizeResult?.let {
+        DownloadNamingRules.confirmedSize(it.bytes, it.exact, it.source, sizeProbeUrl, url.trim())
+    }
+    fun currentNameProposal(size: Long?) = DownloadNamingRules.suggest(
+        namingRules, url.trim(), name.trim(),
+        newFileReview = editing == null && !replaceWithInitialSource && !hlsHint,
+        userChoseName = reviewedName, confirmedSize = size,
+    )
+    val namingRuleUrl = url.trim()
+    val observedNamingSize = namingSize()
+    val nameProposal = remember(namingRules, namingRuleUrl, name, reviewedName, editing?.id,
+        replaceWithInitialSource, hlsHint, observedNamingSize) { currentNameProposal(observedNamingSize) }
     val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
     val suggestedFolderRule = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
         if (editing == null) folderRules?.suggest(url.trim(), name.trim(), ruleSize, destinationManual) else null
@@ -2512,7 +2515,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton(enabled = canEdit, onClick = {
                                 if (!busy && !reviewedName && namingRuleUrl == url.trim() &&
-                                    preview.originalFilename == name.trim()) {
+                                    preview.originalFilename == name.trim() && currentNameProposal(namingSize()) == preview) {
                                     DownloadRenameRule.confirmedFilename(preview, explicitlyConfirmed = true,
                                         eligibleNewItem = editing == null && !replaceWithInitialSource)?.let {
                                         name = it
