@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -72,9 +74,13 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onToggleTree: (() -> Unit)? = null,
     overviewLayout: BrowserTabOverviewLayout = BrowserTabOverviewLayout.GRID,
     onOverviewLayoutChange: ((BrowserTabOverviewLayout) -> Unit)? = null,
+    profileScope: String = "normal",
+    onCloseSelected: ((BrowserTabBatchPolicy.MultiClosePlan) -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     val compactLayout = !privateMode && overviewLayout == BrowserTabOverviewLayout.COMPACT
+    var selectingTabs by remember(profileScope, privateMode) { mutableStateOf(false) }
+    val selectedTabIds = remember(profileScope, privateMode) { mutableStateSetOf<String>() }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<String?>(null) }
     var filterOpen by remember { mutableStateOf(false) }
@@ -99,6 +105,15 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         val byId = tabs.associateBy(BrowserTab::id)
         entries.map { byId.getValue(it.tabId) }
     } ?: visibleTabs
+    val selectionContext = "$profileScope|$query|${filter.orEmpty()}|${if (treeLayout != null) "tree" else if (compactLayout) "compact" else "grid"}"
+    val selectionSnapshot = if (selectingTabs) tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) } else emptyList()
+    val allVisible = if (selectingTabs) BrowserTabBatchPolicy.selectAllVisible(
+        displayedTabs.map { it.id }, selectionSnapshot,
+    ) else emptySet()
+    val effectiveSelection = if (selectingTabs) selectedTabIds.intersect(allVisible) else emptySet()
+    LaunchedEffect(allVisible, selectingTabs) {
+        if (selectingTabs) selectedTabIds.retainAll(allVisible) else selectedTabIds.clear()
+    }
     val reorderAvailable = treeLayout == null && organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
         tabs.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
         privateMode = privateMode,
@@ -117,6 +132,14 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
+    var pendingSelectedClose by remember(profileScope, privateMode) {
+        mutableStateOf<BrowserTabBatchPolicy.MultiClosePlan?>(null)
+    }
+    fun cancelSelection() {
+        pendingSelectedClose = null
+        selectingTabs = false
+        selectedTabIds.clear()
+    }
     val flatOrder = treeLayout == null && query.isBlank() && filter == null && tabs.none { it.placement.groupId != null }
     fun requestBatch(plan: BrowserTabBatchPlan) {
         if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
@@ -144,6 +167,23 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
             dismissButton = { TextButton(onClick = { pendingBatch = null }, colors = actionColors) { Text("Cancelar") } },
         )
     }
+    pendingSelectedClose?.takeIf { selectingTabs && !privateMode }?.let { plan ->
+        AlertDialog(
+            onDismissRequest = ::cancelSelection,
+            title = { Text(if (plan.selectedIds.size == 1) "Fechar a guia selecionada?" else "Fechar ${plan.selectedIds.size} guias selecionadas?") },
+            text = { Text("As guias fixadas não serão fechadas. Conteúdo e formulários não salvos podem ser perdidos.") },
+            confirmButton = { TextButton(onClick = {
+                pendingSelectedClose = null
+                val latest = BrowserTabBatchPolicy.resolveSelected(
+                    plan, selectionSnapshot, effectiveSelection,
+                    profileScope, selectionContext, privateMode,
+                )
+                if (latest != null) onCloseSelected?.invoke(plan)
+                cancelSelection()
+            }, colors = actionColors) { Text("Fechar") } },
+            dismissButton = { TextButton(onClick = ::cancelSelection, colors = actionColors) { Text("Cancelar") } },
+        )
+    }
     editGroup?.let { group ->
         BrowserTabGroupDialog(group, exists = organizationGroups.any { it.id == group.id },
             onDismiss = { editGroup = null },
@@ -153,7 +193,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
             } },
         )
     }
-    androidx.activity.compose.BackHandler(onBack=onBack)
+    androidx.activity.compose.BackHandler { if (selectingTabs) cancelSelection() else onBack() }
     val dismissThreshold=with(LocalDensity.current) { 52.dp.toPx() }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -161,17 +201,25 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                        if (!privateMode) DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
+                        if (!privateMode && onCloseSelected != null) DropdownMenuItem(
+                            text = { Text(if (selectingTabs) "Cancelar seleção" else "Selecionar guias") },
+                            onClick = {
+                                menu = false
+                                selectingTabs = !selectingTabs
+                                selectedTabIds.clear()
+                            },
+                        )
+                        if (!privateMode && !selectingTabs) DropdownMenuItem(text={Text("Reabrir última guia")}, enabled=canReopen,
                             onClick={menu=false;onReopen()})
-                        if (!privateMode && onSavedSessions != null) DropdownMenuItem(
+                        if (!privateMode && !selectingTabs && onSavedSessions != null) DropdownMenuItem(
                             text = { Text("Sessões de guias") },
                             onClick = { menu = false; onSavedSessions() },
                         )
-                        if (!privateMode && onSaveOfflineBatch != null) DropdownMenuItem(
+                        if (!privateMode && !selectingTabs && onSaveOfflineBatch != null) DropdownMenuItem(
                             text = { Text("Salvar guias offline") },
                             onClick = { menu = false; onSaveOfflineBatch() },
                         )
-                        if (!privateMode && onOverviewLayoutChange != null) DropdownMenuItem(
+                        if (!privateMode && !selectingTabs && onOverviewLayoutChange != null) DropdownMenuItem(
                             text = { Text(if (compactLayout) "Visualização em grade" else "Visualização compacta") },
                             onClick = {
                                 menu = false
@@ -180,28 +228,42 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 )
                             },
                         )
-                        if (organized && onToggleTree != null) DropdownMenuItem(
+                        if (organized && !selectingTabs && onToggleTree != null) DropdownMenuItem(
                             text = { Text(if (treeEnabled) "Desativar árvore" else "Visualização em árvore") },
                             onClick = { menu = false; onToggleTree() },
                         )
-                        if (organized && onSaveGroup != null) DropdownMenuItem(
+                        if (organized && !selectingTabs && onSaveGroup != null) DropdownMenuItem(
                             text = { Text("Novo grupo") }, enabled = organizationGroups.size < MAX_BROWSER_TAB_GROUPS,
                             onClick = {
                                 menu = false
                                 editGroup = BrowserTabGroup(java.util.UUID.randomUUID().toString(), "", 0)
                             },
                         )
-                        if (organized && onSaveGroup != null && activeGroup != null) DropdownMenuItem(
+                        if (organized && !selectingTabs && onSaveGroup != null && activeGroup != null) DropdownMenuItem(
                             text = { Text("Editar grupo") }, onClick = { menu = false; editGroup = activeGroup },
                         )
-                        DropdownMenuItem(text={Text(if (hasPins) "Fechar guias não fixadas" else "Fechar todas as guias")},
+                        if (!selectingTabs) DropdownMenuItem(text={Text(if (hasPins) "Fechar guias não fixadas" else "Fechar todas as guias")},
                             enabled = !hasPins || tabs.any { !it.placement.pinned },
                             onClick={menu=false;confirmCloseAll=true})
                     }
                 }
-                if (onNew != null) IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
+                if (onNew != null && !selectingTabs) IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
                     Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
+            }
+            if (selectingTabs) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${effectiveSelection.size} selecionadas", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(enabled = allVisible.isNotEmpty(), onClick = {
+                    if (effectiveSelection == allVisible) selectedTabIds.removeAll(allVisible)
+                    else { selectedTabIds.clear(); selectedTabIds.addAll(allVisible) }
+                }) { Text(if (allVisible.isNotEmpty() && effectiveSelection == allVisible) "Desmarcar todas" else "Selecionar todas") }
+                TextButton(enabled = effectiveSelection.isNotEmpty(), onClick = {
+                    val plan = BrowserTabBatchPolicy.planSelected(
+                        selectionSnapshot, effectiveSelection,
+                        profileScope, selectionContext, privateMode,
+                    )
+                    if (plan != null) pendingSelectedClose = plan
+                }) { Text("Fechar") }
             }
             if (organized) {
                 OutlinedTextField(
@@ -289,7 +351,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                         )
                     }
                     Card(
-                        onClick={onSelect(tab)},
+                        onClick = {
+                            if (selectingTabs) {
+                                if (tab.id in allVisible && !selectedTabIds.add(tab.id)) selectedTabIds.remove(tab.id)
+                            } else onSelect(tab)
+                        },
                         modifier=Modifier.fillMaxWidth()
                             .then(if (treeLayout == null && !compactLayout) Modifier.aspectRatio(0.78f)
                                 else Modifier.padding(start = (treeEntry?.depth ?: 0).times(14).dp))
@@ -302,7 +368,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 val bounds = coordinates.boundsInRoot()
                                 if (reorderBounds[tab.id] != bounds) reorderBounds[tab.id] = bounds
                             }
-                            .then(if (reorderAvailable) Modifier else closeSwipe),
+                            .then(if (selectingTabs || reorderAvailable) Modifier else closeSwipe),
                         shape=RoundedCornerShape(12.dp),
                         border=when {
                             draggingTabId != null && tab.id == reorderDropTargetId ->
@@ -316,13 +382,19 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     ) {
                         Column(
                             (if (treeLayout == null && !compactLayout) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                                .then(if (compactLayout && reorderAvailable) closeSwipe else Modifier)
+                                .then(if (compactLayout && reorderAvailable && !selectingTabs) closeSwipe else Modifier)
                                 .padding(10.dp),
                         ) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment=Alignment.CenterVertically,
                             ) {
+                                if (selectingTabs) {
+                                    Checkbox(checked = tab.id in effectiveSelection, enabled = tab.id in allVisible,
+                                        onCheckedChange = { checked -> if (checked) selectedTabIds.add(tab.id) else selectedTabIds.remove(tab.id) },
+                                        modifier = Modifier.semantics { contentDescription = if (tab.placement.pinned) "Guia fixada, não selecionável" else "Selecionar guia ${tab.title}" },
+                                    )
+                                }
                                 if ((treeEntry?.depth ?: 0) > 0) {
                                     Icon(Icons.Filled.SubdirectoryArrowRight, "Guia derivada, nível ${treeEntry?.depth}",
                                         modifier = Modifier.size(16.dp))
@@ -344,7 +416,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
-                                if (reorderAvailable) {
+                                if (reorderAvailable && !selectingTabs) {
                                     Box(
                                         Modifier.size(if (compactLayout) 48.dp else 36.dp)
                                             .onGloballyPositioned { handleCoordinates = it }
@@ -397,7 +469,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                         Icon(Icons.Filled.DragHandle, "Segure e arraste para reordenar", Modifier.size(22.dp).align(Alignment.Center))
                                     }
                                 }
-                                if (organized) {
+                                if (organized && !selectingTabs) {
                                     Box {
                                         IconButton(onClick = { actions = true }, modifier = Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
                                             Icon(if (tab.placement.pinned) Icons.Filled.PushPin else Icons.Filled.MoreVert,
@@ -445,14 +517,14 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                 onClick = { actions = false; onClose(tab) })
                                         }
                                     }
-                                } else IconButton(onClick={onClose(tab)}, modifier=Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
+                                } else if (!selectingTabs) IconButton(onClick={onClose(tab)}, modifier=Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
                                     Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
                                 }
                             }
                             if (treeLayout == null && !compactLayout) Box(
                                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.background)
-                                    .then(if (reorderAvailable) closeSwipe else Modifier),
+                                    .then(if (reorderAvailable && !selectingTabs) closeSwipe else Modifier),
                                 contentAlignment=Alignment.Center,
                             ) {
                                 val bitmap=tab.preview

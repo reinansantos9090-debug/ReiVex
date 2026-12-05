@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserTabBatchPolicyTest {
+    @Test fun selectedBatchClosesOnlyVisibleSelectedNonPinnedAndRevalidatesScope() {
+        val tabs = listOf(BrowserTabBatchItem("a", false), BrowserTabBatchItem("pin", true), BrowserTabBatchItem("b", false))
+        val selected = setOf("a", "b")
+        val plan = BrowserTabBatchPolicy.planSelected(tabs, selected, "profile-1", "query:all", false)!!
+        assertEquals(listOf("a", "b"), BrowserTabBatchPolicy.resolveSelected(
+            plan, tabs, selected, "profile-1", "query:all", false,
+        ))
+        assertNull(BrowserTabBatchPolicy.resolveSelected(plan, tabs, selected, "profile-2", "query:all", false))
+        assertNull(BrowserTabBatchPolicy.resolveSelected(plan, tabs, selected, "profile-1", "query:new", false))
+        assertNull(BrowserTabBatchPolicy.resolveSelected(plan, tabs, selected, "profile-1", "query:all", true))
+        assertNull(BrowserTabBatchPolicy.resolveSelected(plan, tabs, setOf("a"), "profile-1", "query:all", false))
+        assertNull(BrowserTabBatchPolicy.planSelected(tabs, setOf("pin"), "profile-1", "all", false))
+    }
+
+    @Test fun selectionPruningAndSelectAllRespectVisibilityAndPins() {
+        val tabs = listOf(BrowserTabBatchItem("a", false), BrowserTabBatchItem("hidden", false), BrowserTabBatchItem("pin", true))
+        assertEquals(setOf("a"), BrowserTabBatchPolicy.pruneSelection(setOf("a", "hidden", "pin"), listOf("a", "pin"), tabs))
+        assertEquals(setOf("a"), BrowserTabBatchPolicy.selectAllVisible(listOf("a", "pin"), tabs))
+    }
+
     @Test fun closeOthersUsesAllNormalTabsButNeverAnchorOrPins() {
         val tabs = listOf(
             BrowserTabBatchItem("anchor", pinned = false),

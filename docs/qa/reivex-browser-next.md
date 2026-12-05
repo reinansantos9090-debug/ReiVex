@@ -107,6 +107,21 @@ Guias fixadas e a guia de referência são preservadas. Fechar várias
 ou atingir a guia ativa pede confirmação; uma mudança na seleção
 invalida a confirmação. Não se aplica à sessão privada.
 
+Em **Guias → Opções → Selecionar guias**, toque nos cartões ou caixas para
+selecionar e desmarcar guias; **Selecionar todas** atua apenas sobre os itens
+elegíveis visíveis no layout atual (grade, lista compacta ou árvore). Guias
+fixadas aparecem desabilitadas. Busca e filtro removem da seleção itens que
+saíram da tela. Fechar selecionadas sempre pede confirmação, revalida perfil,
+contexto, IDs e fixação, e usa o histórico existente de guias fechadas.
+Enquanto o modo está ativo, tocar no cartão seleciona; swipe, reordenação,
+menu por guia e abertura de novas guias ficam desativados. Cancelar, sair da
+tela ou trocar perfil limpa a seleção. O modo não existe na sessão privada.
+
+No Galaxy A15, validar seleção/desmarcação individual e todas visíveis em
+grade, lista e árvore; busca/filtro e seleção oculta; guia fixada; cancelar;
+alterar o perfil ou fechar a tela; fechar conjunto incluindo a guia ativa,
+confirmar reabertura/desfazer e testar a sessão privada.
+
 ### Contagem do filtro de rede
 
 Na guia normal, **Pedidos bloqueados nesta página** mostra o total

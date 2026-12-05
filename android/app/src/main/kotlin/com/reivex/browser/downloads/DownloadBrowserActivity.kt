@@ -564,6 +564,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                 canReopenTab = recentlyClosed.hasEntries
             }
         }
+        fun closeTabsByIds(closingIds: List<String>, fallbackTabId: String) {
+            val closing = tabs.filter { it.id in closingIds && !it.placement.pinned }
+            closing.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+            closing.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+            tabs.removeAll(closing.toSet())
+            if (tabs.isEmpty()) newTab()
+            else if (tabs.none { it.id == activeTabId }) activeTabId = fallbackTabId.takeIf { id -> tabs.any { it.id == id } } ?: tabs.first().id
+        }
         fun closeBatch(plan: BrowserTabBatchPlan) {
             if (privateOpen || !profileAvailable) return
             val snapshot = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
@@ -572,11 +580,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                     "As guias mudaram. Abra o menu e tente novamente.", Toast.LENGTH_SHORT).show()
                 return
             }
-            val closing = tabs.filter { it.id in closingIds && !it.placement.pinned }
-            closing.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
-            closing.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
-            tabs.removeAll(closing.toSet())
-            if (tabs.none { it.id == activeTabId }) activeTabId = plan.anchorId
+            closeTabsByIds(closingIds, plan.anchorId)
+        }
+        fun closeSelectedBatch(plan: BrowserTabBatchPolicy.MultiClosePlan) {
+            if (privateOpen || !profileAvailable || !overview || activeProfileId != plan.profileId) return
+            val current = tabs.map { BrowserTabBatchItem(it.id, it.placement.pinned) }
+            val ids = BrowserTabBatchPolicy.resolveSelected(
+                plan, current, plan.selectedIds.toSet(), activeProfileId, plan.context, privateOpen,
+            ) ?: run {
+                Toast.makeText(this@DownloadBrowserActivity, "As guias mudaram. Selecione-as novamente.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            closeTabsByIds(ids, activeTabId)
         }
         fun reorderOverview(expected: List<String>, proposed: List<String>) {
             if (!overview || privateOpen || !profileAvailable) return
@@ -734,6 +749,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                 else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
             },
             onCloseBatch = ::closeBatch,
+            profileScope = activeProfileId,
+            onCloseSelected = ::closeSelectedBatch,
             onReorder = ::reorderOverview,
             treeEnabled = tabTreeEnabled,
             onToggleTree = { tabTreeEnabled = !tabTreeEnabled },

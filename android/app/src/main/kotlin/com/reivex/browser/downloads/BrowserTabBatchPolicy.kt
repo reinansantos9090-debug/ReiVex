@@ -28,6 +28,44 @@ internal data class BrowserTabBatchPlan(
  * then calls resolve against the latest list/selection immediately before closing by stable ID.
  */
 internal object BrowserTabBatchPolicy {
+    data class MultiClosePlan(
+        val profileId: String,
+        val context: String,
+        val selectedIds: List<String>,
+        val basisTabs: List<BrowserTabBatchItem>,
+    )
+
+    fun pruneSelection(selectedIds: Set<String>, visibleIds: List<String>, tabs: List<BrowserTabBatchItem>): Set<String> {
+        val eligible = tabs.filterNot(BrowserTabBatchItem::pinned).map(BrowserTabBatchItem::id).toSet()
+        return selectedIds.intersect(visibleIds.toSet()).intersect(eligible)
+    }
+
+    fun selectAllVisible(visibleIds: List<String>, tabs: List<BrowserTabBatchItem>): Set<String> {
+        val eligible = tabs.filterNot(BrowserTabBatchItem::pinned).map(BrowserTabBatchItem::id).toSet()
+        return visibleIds.filterTo(linkedSetOf()) { it in eligible }
+    }
+
+    fun planSelected(
+        tabs: List<BrowserTabBatchItem>, selectedIds: Set<String>, profileId: String,
+        context: String, privateMode: Boolean,
+    ): MultiClosePlan? {
+        if (privateMode || profileId.isBlank() || context.isBlank() || !validSnapshot(tabs)) return null
+        val selected = tabs.filter { it.id in selectedIds && !it.pinned }.map(BrowserTabBatchItem::id)
+        if (selected.isEmpty() || selected.size != selectedIds.size) return null
+        return MultiClosePlan(profileId, context, selected, tabs.toList())
+    }
+
+    fun resolveSelected(
+        plan: MultiClosePlan, tabs: List<BrowserTabBatchItem>, selectedIds: Set<String>,
+        profileId: String, context: String, privateMode: Boolean,
+    ): List<String>? {
+        if (privateMode || profileId != plan.profileId || context != plan.context ||
+            selectedIds != plan.selectedIds.toSet() || tabs != plan.basisTabs || !validSnapshot(tabs)) return null
+        return plan.selectedIds.takeIf { ids ->
+            ids.isNotEmpty() && ids.all { id -> tabs.any { it.id == id && !it.pinned } }
+        }
+    }
+
     fun closeOthers(
         tabs: List<BrowserTabBatchItem>,
         anchorId: String,
