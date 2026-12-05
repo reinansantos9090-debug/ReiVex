@@ -10,6 +10,8 @@ internal enum class BrowserSiteDisplayMode {
 /** Exact-HTTPS-origin persistence for normal browser profile display preferences. */
 internal object BrowserSitePreferences {
     const val PREF = "browser_site_display_modes_v1"
+    const val JAVASCRIPT_BLOCK_PREF = "browser_site_javascript_block_origins_v1"
+    const val THIRD_PARTY_COOKIE_BLOCK_PREF = "browser_site_third_party_cookie_block_origins_v1"
     const val IMAGE_PREF = "browser_site_image_modes_v1"
     const val TEXT_SCALE_PREF = "browser_site_text_scales_v1"
     const val MAX_SITES = 100
@@ -89,21 +91,26 @@ internal object BrowserSitePreferences {
         return origin in entries
     }
 
-    fun setImagesDisabled(entries: Set<String>, urlOrOrigin: String, disabled: Boolean): Set<String> {
-        val origin = BrowserPrivacyPolicy.secureOrigin(urlOrOrigin) ?: return canonicalizeImageOrigins(entries)
-        val values = decodeImageOrigins(entries).toMutableSet()
-        if (disabled) {
+    fun setImagesDisabled(entries: Set<String>, urlOrOrigin: String, disabled: Boolean): Set<String> =
+        setRestrictedOrigin(entries, urlOrOrigin, disabled)
+
+    fun canonicalizeImageOrigins(entries: Set<String>): Set<String> = canonicalizeRestrictedOrigins(entries)
+
+    fun setRestrictedOrigin(entries: Set<String>, urlOrOrigin: String, restricted: Boolean): Set<String> {
+        val origin = BrowserPrivacyPolicy.secureOrigin(urlOrOrigin) ?: return canonicalizeRestrictedOrigins(entries)
+        val values = canonicalizeRestrictedOrigins(entries).toMutableSet()
+        if (restricted) {
             if (origin !in values && values.size >= MAX_SITES) return values
             values.add(origin)
         } else values.remove(origin)
-        return values.toSortedSet().take(MAX_SITES).toSet()
+        return values.toSortedSet()
     }
 
-    fun canonicalizeImageOrigins(entries: Set<String>): Set<String> = decodeImageOrigins(entries).toSortedSet().take(MAX_SITES).toSet()
-
-    private fun decodeImageOrigins(entries: Set<String>): Set<String> = entries.asSequence().sorted().mapNotNull { value ->
-        BrowserPrivacyPolicy.secureOrigin(value)?.takeIf { it == value }
-    }.take(MAX_SITES).toSet()
+    fun canonicalizeRestrictedOrigins(entries: Set<String>): Set<String> = entries.asSequence()
+        .sorted()
+        .filter { BrowserPrivacyPolicy.secureOrigin(it) == it }
+        .take(MAX_SITES)
+        .toSet()
 
     fun canonicalize(entries: Set<String>): Set<String> = encode(decode(entries))
 

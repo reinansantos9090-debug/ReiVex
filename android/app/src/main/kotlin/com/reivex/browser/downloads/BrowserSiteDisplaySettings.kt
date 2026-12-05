@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,10 +32,20 @@ internal fun BrowserSiteDisplaySettings(
     onRefresh: () -> Unit,
     onClearTabOverride: () -> Unit,
     onClose: () -> Unit,
+    javaScriptBlocked: Boolean = false,
+    thirdPartyCookiesBlocked: Boolean = false,
+    profileBlocksThirdPartyCookies: Boolean = false,
+    onControlsChange: ((BrowserSiteControlRules) -> Unit)? = null,
+    onOpenInNewTab: (() -> Unit)? = null,
 ) {
+    val controls = BrowserSiteControlRules(javaScriptBlocked, imagesDisabled, thirdPartyCookiesBlocked)
+    fun changeImages(disabled: Boolean) {
+        if (onControlsChange == null) onImagesDisabledChange(disabled)
+        else onControlsChange(controls.copy(blockImages = disabled))
+    }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Versão deste site") },
+        title = { Text(if (onControlsChange != null) "Controles deste site" else "Versão deste site") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(origin, style = MaterialTheme.typography.bodyMedium)
@@ -43,6 +54,9 @@ internal fun BrowserSiteDisplaySettings(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (onControlsChange != null) {
+                    Text("Versão do site", style = MaterialTheme.typography.titleSmall)
+                }
                 BrowserSiteDisplayMode.entries.forEach { mode ->
                     val label = when (mode) {
                         BrowserSiteDisplayMode.PROFILE_DEFAULT -> "Padrão do perfil"
@@ -57,15 +71,60 @@ internal fun BrowserSiteDisplaySettings(
                 }
                 Text("Imagens da página", style = MaterialTheme.typography.titleSmall)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    RadioButton(selected = !imagesDisabled, onClick = { onImagesDisabledChange(false) })
-                    TextButton(onClick = { onImagesDisabledChange(false) }) { Text("Usar padrão") }
+                    RadioButton(selected = !imagesDisabled, onClick = { changeImages(false) })
+                    TextButton(onClick = { changeImages(false) }) { Text("Usar padrão") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    RadioButton(selected = imagesDisabled, onClick = { onImagesDisabledChange(true) })
-                    TextButton(onClick = { onImagesDisabledChange(true) }) { Text("Desativar carregamento automático") }
+                    RadioButton(selected = imagesDisabled, onClick = { changeImages(true) })
+                    TextButton(onClick = { changeImages(true) }) { Text("Desativar carregamento automático") }
                 }
-                Text("Aplica-se ao carregamento automático de imagens nesta origem HTTPS e perfil. Não é bloqueador de segurança ou rastreadores; imagens já carregadas ou em cache podem continuar visíveis. Navegações dinâmicas e alguns caminhos do WebView podem não ser interceptados.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (onControlsChange == null) {
+                    Text(
+                        "A regra afeta o carregamento automático nesta origem HTTPS e perfil. Imagens já carregadas podem continuar visíveis. Alguns caminhos do WebView aplicam a regra depois que a página começa a carregar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = javaScriptBlocked,
+                            onCheckedChange = { onControlsChange(controls.copy(blockJavaScript = it)) },
+                        )
+                        TextButton(onClick = { onControlsChange(controls.copy(blockJavaScript = !javaScriptBlocked)) }) {
+                            Text("Desativar JavaScript")
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = thirdPartyCookiesBlocked,
+                            onCheckedChange = { onControlsChange(controls.copy(blockThirdPartyCookies = it)) },
+                        )
+                        TextButton(
+                            onClick = {
+                                onControlsChange(controls.copy(blockThirdPartyCookies = !thirdPartyCookiesBlocked))
+                            },
+                        ) { Text("Bloquear cookies de terceiros") }
+                    }
+                    if (profileBlocksThirdPartyCookies) {
+                        Text(
+                            "O perfil já bloqueia cookies de terceiros.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "As regras entram em vigor ao abrir ou recarregar a página pelo ReiVex. " +
+                            "Em algumas navegações, a regra só é aplicada depois que o carregamento começa. " +
+                            "Um bloqueio pode continuar nesta guia ao seguir links. " +
+                            "Abra o endereço em uma nova guia para voltar aos padrões após remover a regra.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val defaults = BrowserSiteControlRules()
+                    if (controls != defaults) {
+                        TextButton(onClick = { onControlsChange(defaults) }) { Text("Restaurar controles do perfil") }
+                    }
+                }
                 Text("Tamanho do texto", style = MaterialTheme.typography.titleSmall)
                 (listOf<Int?>(null) + BROWSER_TEXT_SCALE_CHOICES).forEach { scale ->
                     val label = if (scale == null) "Usar padrão do perfil" else "$scale%"
@@ -76,7 +135,12 @@ internal fun BrowserSiteDisplaySettings(
                 }
                 Text("Aplica-se após esta origem HTTPS carregar. Mudar o tamanho não recarrega a página.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = onRefresh) { Text("Atualizar esta página") }
+                TextButton(onClick = onRefresh) {
+                    Text(if (onControlsChange != null) "Recarregar esta página" else "Atualizar esta página")
+                }
+                if (onOpenInNewTab != null) {
+                    TextButton(onClick = onOpenInNewTab) { Text("Abrir em nova guia") }
+                }
                 if (tabOverride != null) {
                     Text(
                         "Esta guia está fixada na versão ${if (tabOverride) "para computador" else "móvel"} e tem prioridade sobre a regra do site.",
