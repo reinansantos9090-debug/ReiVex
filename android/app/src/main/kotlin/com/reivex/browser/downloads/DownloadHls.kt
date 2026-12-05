@@ -99,7 +99,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
     }
     internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         limiter: DownloadChunkPacer,cookieProvider:DownloadCookieProvider?=null,
-        browserProfileBound:Boolean=false): Boolean {
+        browserProfileBound:Boolean=false, outputFormat: StreamOutputFormat = StreamOutputFormat.MP4): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
         suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
             withContext(Dispatchers.IO) {
@@ -137,68 +137,13 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             var depth=0
             while(text.contains("#EXT-X-STREAM-INF:")) {
                 require(depth++<4) {"Playlists aninhadas demais"}
-                val lines=text.lines(); val variants=lines.indices.filter {lines[it].startsWith("#EXT-X-STREAM-INF:")}.mapNotNull { i ->
-                    val a=attributes(lines[i]); val relative=lines.drop(i+1).firstOrNull {it.isNotBlank() && !it.startsWith('#')} ?: return@mapNotNull null
-                    Triple(a["BANDWIDTH"]?.toLongOrNull() ?: 0,URL(URL(manifest),relative.trim()).toString(),a["AUDIO"])
+                val chosen = HlsAssemblyPlan.chooseVariant(text, manifest)
+                val tracks = HlsAssemblyPlan.externalTracks(text, manifest, chosen)
+                if (tracks.isNotEmpty()) {
+                    return receiveSplit(id, url, chosen, tracks, HlsAssemblyPlan.hasInBandAudio(text, chosen),
+                        headers, target, limiter, cookieProvider, browserProfileBound, useOkHttp, outputFormat)
                 }
-                val chosen=variants.maxByOrNull {it.first} ?: error("Nenhuma qualidade disponível")
-                if(chosen.third!=null) {
-                    val audio=audioRenditionUrl(text,manifest,chosen.third!!)
-                        ?: throw IllegalStateException("Playlist HLS com faixa de áudio inválida")
-                    // Export only finite VOD, not live streams of unknown duration.
-                    val videoText=String(fetch(chosen.second,2*1024*1024),Charsets.UTF_8)
-                    val audioText=String(fetch(audio,2*1024*1024),Charsets.UTF_8)
-                    require(videoText.contains("#EXT-X-ENDLIST") && audioText.contains("#EXT-X-ENDLIST")) {
-                        "A conversão de playlists ao vivo não está disponível"
-                    }
-                    val converted=DownloadMediaTranscoder.tryAdaptiveHls(
-                        context,url,ProfileBoundMediaDataSource.factory(
-                            url,headers,cookieProvider,browserProfileBound,
-                        ),
-                    )
-                        ?: throw IllegalStateException("Este aparelho ou servidor não permitiu montar as faixas HLS em MP4")
-                    try {
-                        if(store.get(id)?.state!="DOWNLOADING")return false
-                        var copied=0L
-                        target.open().use {out ->
-                            out.setLength(0);out.seek(0)
-                            converted.inputStream().use {input ->
-                                val buffer=ByteArray(256*1024)
-                                while(true) {
-                                    currentCoroutineContext().ensureActive()
-                                    if(store.get(id)?.state!="DOWNLOADING")throw Paused()
-                                    val n=input.read(buffer)
-                                    if(n<0)break
-                                    out.write(buffer,0,n);copied+=n
-                                }
-                            }
-                            out.sync()
-                        }
-                        require(copied==converted.length() && copied>0L) {"MP4 HLS incompleto"}
-                        val duration=runCatching {
-                            val meta=android.media.MediaMetadataRetriever()
-                            try {
-                                meta.setDataSource(converted.absolutePath)
-                                meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                    ?.toDoubleOrNull()?.div(1000.0) ?: 0.0
-                            } finally {meta.release()}
-                        }.getOrDefault(0.0)
-                        val current=store.get(id) ?: return false
-                        val outputName=DownloadContainerDetector.outputName(current.name,"mp4")
-                        store.mutate(id) {
-                            it.put("hls",true).put("mime","video/mp4").put("name",outputName)
-                                .put("serverNameResolved",true).put("bytes",copied).put("total",copied)
-                                .put("hlsCount",1).put("hlsIndex",1).put("speed",0)
-                            if(it.optLong("episodeId")==0L)
-                                it.put("virtualUri","content://" + context.packageName +
-                                    ".downloads/" + id + "/" + Uri.encode(outputName))
-                        }
-                        DownloadCaptureGuard.approveHls(context,store,id,duration)
-                        runCatching {target.syncName()}
-                        return true
-                    } finally { if (DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.CLEAN_LATER)) DownloadAdvancedCleanup.defer(context, converted) else converted.delete() }
-                }
-                text=String(fetch(chosen.second,2*1024*1024,onEffectiveUrl={ manifest=it }),Charsets.UTF_8)
+                text = String(fetch(chosen.url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }), Charsets.UTF_8)
             }
             val playlist=parse(text,manifest)
             val fingerprint=DownloadStore.digest(text.toByteArray())
@@ -211,6 +156,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             val tsIntegrity=if(extension=="ts") DownloadTsSegmentIntegrity() else null
             val base=item.name.substringBeforeLast('.',item.name)
             store.mutate(id) {
+                it.remove(ADAPTIVE_OUTPUT_FORMAT)
                 it.put("hls",true).put("mime",if(extension=="ts") "video/mp2t" else "video/mp4").put("total",-1).put("hlsCount",playlist.segments.size)
                 it.put("hlsDurationUs",(playlist.duration*1_000_000.0).toLong())
                 it.put("name","$base.$extension")
@@ -236,15 +182,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     try {
                         val cipher=if(segment.key!=null) {
                             val key=keys[segment.key] ?: fetch(segment.key,16).also {require(it.size==16);keys[segment.key]=it}
-                            val iv=ByteArray(16)
-                            if(segment.iv!=null) {
-                                val hex=segment.iv.removePrefix("0x").padStart(32,'0')
-                                require(hex.length==32)
-                                for(i in 0..15)iv[i]=hex.substring(i*2,i*2+2).toInt(16).toByte()
-                            } else for(i in 0..7)iv[15-i]=(segment.sequence ushr (8*i)).toByte()
-                            Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
-                                init(Cipher.DECRYPT_MODE,SecretKeySpec(key,"AES"),IvParameterSpec(iv))
-                            }
+                            segmentCipher(segment, key)
                         } else null
                         val span=segment.byteSpan
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
@@ -299,5 +237,85 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             return true
         } catch(_: Paused) {return false}
     }
+    private suspend fun receiveSplit(
+        id: String, origin: String, variant: HlsVariant, tracks: List<HlsExternalTrack>,
+        hasInBandAudio: Boolean, headers: Map<String, String>, target: DownloadTransferFile,
+        pacer: DownloadChunkPacer, cookies: DownloadCookieProvider?, profileBound: Boolean,
+        useOkHttp: Boolean, outputFormat: StreamOutputFormat,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = true)
+        try {
+            val fetcher = AdaptiveStreamFetcher(assembly, origin, headers, cookies, profileBound,
+                allowMediaHttpDowngrade = true, useOkHttp = useOkHttp, pacer = pacer)
+            suspend fun playlist(url: String): Playlist {
+                val buffer = java.io.ByteArrayOutputStream()
+                val effectiveUrl = fetcher.read(url, buffer, 2L * 1024 * 1024)
+                val text = buffer.toString(Charsets.UTF_8.name())
+                require(!text.contains("#EXT-X-STREAM-INF:")) {
+                    "Playlists aninhadas com faixas separadas não são suportadas."
+                }
+                return parse(text, effectiveUrl)
+            }
+            val media = playlist(variant.url)
+            val renditions = tracks.map { it to playlist(it.url) }
+            assembly.assemble(media.duration) { directory ->
+                val video = File(directory, "video")
+                val main = stageRendition(fetcher, media, video, StreamTrackType.VIDEO)
+                listOf(main.copy(requireEmbeddedAudio = hasInBandAudio)) +
+                    renditions.mapIndexed { index, (track, parts) ->
+                        stageRendition(fetcher, parts, File(directory, "track-$index"), track.type)
+                            .copy(language = track.language, title = track.title, defaultTrack = track.defaultTrack)
+                    }
+            }
+        } catch (_: AdaptiveTransferPaused) {
+            false
+        }
+    }
+
+    private suspend fun stageRendition(
+        fetcher: AdaptiveStreamFetcher, playlist: Playlist, file: File, type: StreamTrackType,
+    ): StreamMuxInput {
+        if (type == StreamTrackType.SUBTITLE && playlist.init == null) {
+            require(playlist.segments.size == 1 && playlist.segments[0].key == null) {
+                "Esta legenda HLS segmentada precisa de uma linha do tempo que a montagem ainda não suporta."
+            }
+        }
+        val keys = mutableMapOf<String, ByteArray>()
+        file.outputStream().buffered().use { out ->
+            playlist.init?.let { fetcher.read(it, out, 16L * 1024 * 1024, playlist.initByteSpan) }
+            for (segment in playlist.segments) {
+                val cipher = segment.key?.let { keyUrl ->
+                    val key = keys[keyUrl] ?: java.io.ByteArrayOutputStream(16).let { buffer ->
+                        fetcher.read(keyUrl, buffer, 16)
+                        buffer.toByteArray().also { require(it.size == 16); keys[keyUrl] = it }
+                    }
+                    segmentCipher(segment, key)
+                }
+                val limit = if (type == StreamTrackType.SUBTITLE) 2L * 1024 * 1024 else 1024L * 1024 * 1024
+                fetcher.read(segment.url, out, limit, segment.byteSpan, cipher)
+            }
+        }
+        if (type == StreamTrackType.SUBTITLE && playlist.init == null) {
+            require(!file.readText().contains("X-TIMESTAMP-MAP", ignoreCase = true)) {
+                "O deslocamento desta legenda WebVTT não pode ser preservado na montagem."
+            }
+        }
+        val demuxer = file.inputStream().use { input -> localStreamDemuxer(input.readNBytesCompat(4096), type) }
+            ?: throw IllegalArgumentException("Formato de faixa HLS separado incompatível")
+        return StreamMuxInput(file.absolutePath, demuxer, type)
+    }
+
+    private fun segmentCipher(segment: Segment, key: ByteArray): Cipher {
+        val iv = ByteArray(16)
+        if (segment.iv != null) {
+            val hex = segment.iv.removePrefix("0x").padStart(32, '0')
+            require(hex.length == 32)
+            for (i in iv.indices) iv[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        } else for (i in 0..7) iv[15 - i] = (segment.sequence ushr (8 * i)).toByte()
+        return Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        }
+    }
+
     private class Paused: IOException()
 }
