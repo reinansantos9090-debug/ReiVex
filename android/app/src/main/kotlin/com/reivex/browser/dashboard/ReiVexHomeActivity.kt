@@ -221,6 +221,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     REMOTE_ZIP("Prévia de ZIP remoto", Icons.Filled.FolderOpen),
     WEBDAV_TOOL("WebDAV", Icons.Filled.FolderOpen),
     SFTP_TOOL("SFTP", Icons.Filled.FolderOpen),
+    FTPS_TOOL("FTPS", Icons.Filled.FolderOpen),
     ACTIVITY("Atividades", Icons.Filled.History),
     DEVICES("Entre dispositivos", Icons.Filled.Devices),
     DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
@@ -271,7 +272,7 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
         Destination.BACKUP -> Destination.SETTINGS
         Destination.DEVICE_PEER -> Destination.DEVICES
         Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
+        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
         Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
         else -> Destination.DOWNLOADS
     }
@@ -323,7 +324,7 @@ private fun ReiVexShell(
                 if (next == Destination.SETTINGS) settingsParent = destination
                 if (next != Destination.DEVICE_PEER) {
                     toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.DEVICES)) destination else null
+                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES)) destination else null
                 }
                 savedDestination = next
             }
@@ -379,6 +380,9 @@ private fun ReiVexShell(
                                 }
                                 Destination.REMOTE_ZIP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     RemoteZipPreviewScreen(isActive = page == destination, onBack = ::goBack)
+                                }
+                                Destination.FTPS_TOOL -> if (page == destination) {
+                                    com.reivex.browser.filehub.ftps.FtpsBrowserScreen(onBack = ::goBack)
                                 }
                                 Destination.SFTP_TOOL -> if (page == destination) {
                                     com.reivex.browser.filehub.sftp.SftpBrowserScreen(onBack = ::goBack)
@@ -445,7 +449,7 @@ private fun ReiVexShell(
                 Column(Modifier.fillMaxSize()) {
                     movableBody(Modifier.weight(1f).fillMaxWidth())
                     // Keep editors/scanners focused, especially while the keyboard is open.
-                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL)) {
+                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
                         NavigationBar(
                             modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
                             containerColor = MaterialTheme.colorScheme.background,
@@ -490,6 +494,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
         Destination.REMOTE_ZIP to "Liste o conteúdo de um ZIP a partir de um link HTTPS",
         Destination.WEBDAV_TOOL to "Navegue por uma pasta HTTPS e salve arquivos que você escolher",
         Destination.SFTP_TOOL to "Abra um servidor verificado e salve os arquivos escolhidos",
+        Destination.FTPS_TOOL to "Navegue e salve arquivos de um servidor FTP com TLS",
         Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
         Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
     ).filterNot { (entry, _) -> entry == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O },
