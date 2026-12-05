@@ -151,6 +151,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pageDarkening by mutableStateOf(BrowserPageDarkening.Mode.RESPECT_SITE_AND_SYSTEM)
     private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
     private var siteImagePreferences by mutableStateOf<Set<String>>(emptySet())
+    private var siteTextScalePreferences by mutableStateOf<Set<String>>(emptySet())
     private var addressBarPlacement by mutableStateOf(BrowserAddressBarPlacement.TOP)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
@@ -348,6 +349,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         )
         siteImagePreferences = BrowserSitePreferences.canonicalizeImageOrigins(
             profileSessionPreferences.getStringSet(BrowserSitePreferences.IMAGE_PREF, emptySet()).orEmpty(),
+        )
+        siteTextScalePreferences = BrowserSitePreferences.canonicalizeTextScales(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.TEXT_SCALE_PREF, emptySet()).orEmpty(),
         )
         val savedProfileId = savedInstanceState?.getString("browser.profile_id")
         val savedProfileMatches = savedProfileId == activeProfileId ||
@@ -1150,6 +1154,20 @@ class DownloadBrowserActivity: ComponentActivity() {
             val settings = view.settings
             if (settings.loadsImagesAutomatically != shouldLoad) settings.loadsImagesAutomatically = shouldLoad
         }
+        fun applySiteTextScale(view: WebView, url: String) {
+            if (privateOpen || !profileAvailable || currentBrowserWebView !== view) return
+            val scale = BrowserSitePreferences.textScaleForOrigin(siteTextScalePreferences, url, pageTextScale)
+            if (view.settings.textZoom != scale) view.settings.textZoom = scale
+        }
+        fun saveSiteTextScale(origin: String, scale: Int?): Boolean {
+            if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+            val updated = BrowserSitePreferences.setTextScale(siteTextScalePreferences, origin, scale)
+            if (BrowserSitePreferences.explicitTextScale(updated, origin) != scale) return false
+            if (updated == siteTextScalePreferences) return true
+            siteTextScalePreferences = updated
+            profileSessionPreferences.edit().putStringSet(BrowserSitePreferences.TEXT_SCALE_PREF, updated).apply()
+            return true
+        }
         fun saveSiteImagesDisabled(origin: String, disabled: Boolean): Boolean {
             if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
             val updated = BrowserSitePreferences.setImagesDisabled(siteImagePreferences, origin, disabled)
@@ -1482,6 +1500,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         applySiteImagePreference(view, url)
+                        if (!privateOpen && committedOrigin != BrowserPrivacyPolicy.secureOrigin(url) &&
+                            view.settings.textZoom != pageTextScale) view.settings.textZoom = pageTextScale
                         adFilterMainPage.set(url)
                         offlineBatchCredentialTabs.remove(tab.id)
                         offlineBatchReadyTabs.remove(tab.id)
@@ -1530,6 +1550,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         if (view.url == url) {
                             applySiteImagePreference(view, url)
+                            if (!mainFrameFailed && !manuallyStopped) applySiteTextScale(view, url)
                             trackSmartRequests.set(detectionAllowed(url) && !tab.home)
                             committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
                             if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
@@ -1765,8 +1786,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browser.findAllAsync(query)
             }
         }
-        LaunchedEffect(browser,pageTextScale) {
-            if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
+        LaunchedEffect(browser, pageTextScale, pageLoading, committedOrigin) {
+            if (privateOpen) {
+                if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
+            } else if (!pageLoading && tab.id in committedNormalTabs &&
+                committedOrigin == BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())) {
+                applySiteTextScale(browser, browser.url.orEmpty())
+            }
         }
         LaunchedEffect(showSettings) {
             if(!showSettings && rememberedMode!=BrowserAdBlock.mode) {
@@ -2271,6 +2297,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                 tabOverride = tab.desktopModeOverride,
                 desktopAvailable = desktopUA != null,
                 imagesDisabled = BrowserSitePreferences.imagesDisabled(siteImagePreferences, currentSiteOrigin),
+                selectedTextScale = BrowserSitePreferences.explicitTextScale(siteTextScalePreferences, currentSiteOrigin),
+                onTextScaleChange = change@{ scale ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (!saveSiteTextScale(currentSiteOrigin, scale)) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Não foi possível salvar o tamanho do texto deste site.", Toast.LENGTH_SHORT).show()
+                    } else applySiteTextScale(browser, currentSiteOrigin)
+                },
                 onModeChange = change@{ mode ->
                     if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
                         currentBrowserWebView !== browser ||

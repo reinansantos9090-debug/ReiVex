@@ -6,6 +6,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserSitePreferencesTest {
+    @Test fun textScaleIsExactHttpsOriginOverrideAndCanInheritProfileDefault() {
+        val saved = BrowserSitePreferences.setTextScale(emptySet(), "https://Example.org:443/a", 130)
+        assertEquals(setOf("https://example.org|130"), saved)
+        assertEquals(130, BrowserSitePreferences.textScaleForOrigin(saved, "https://example.org/b", 115))
+        assertEquals(115, BrowserSitePreferences.textScaleForOrigin(saved, "https://www.example.org", 115))
+        assertEquals(115, BrowserSitePreferences.textScaleForOrigin(saved, "https://example.org:8443", 115))
+        assertEquals(115, BrowserSitePreferences.textScaleForOrigin(saved, "http://example.org", 115))
+        assertTrue(BrowserSitePreferences.setTextScale(saved, "https://example.org", null).isEmpty())
+    }
+
+    @Test fun textScaleRejectsInvalidValuesAndMalformedStoredOrigins() {
+        for (url in listOf("http://example.org", "file:///tmp/x", "https://user@example.org")) {
+            assertTrue(BrowserSitePreferences.setTextScale(emptySet(), url, 150).isEmpty())
+        }
+        assertEquals(setOf("https://valid.example|150"), BrowserSitePreferences.canonicalizeTextScales(setOf(
+            "https://EXAMPLE.org|150", "https://example.org/path|130", "http://example.org|115",
+            "https://user:secret@example.org|100", "https://valid.example|150", "https://bad.example|125",
+        )))
+    }
+
     @Test fun imagePreferenceUsesExactSecureOriginAndDefaultsOnRedirectOrigins() {
         val disabled = BrowserSitePreferences.setImagesDisabled(emptySet(), "https://example.org/a", true)
         assertTrue(BrowserSitePreferences.imagesDisabled(disabled, "https://example.org/b"))

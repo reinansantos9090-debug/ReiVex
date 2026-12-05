@@ -15,6 +15,15 @@ User-agent and viewport are display preferences, not security boundaries.
 
 These rules change only user agent and viewport display mode. They do not change JavaScript, image loading, cookies, third-party cookies, or site permissions, and they do not alter ad blocking or download handling.
 
+The same dialog also lets the user inherit the active profile's global text
+size or choose a supported percentage. The exact HTTPS-origin override is
+stored in the active normal profile and changing it updates the current WebView
+without reload or another request. Pending URLs do not activate a site rule:
+the global value is restored at navigation start, then the final committed
+HTTPS origin selects its value. HTTP and other ineligible origins use the
+global value. Private browsing keeps its existing global text-size behavior
+and never reads or saves site text rules.
+
 ## Galaxy A15 validation
 
 1. In a normal tab, open an HTTPS site known to vary its layout by user
@@ -27,3 +36,9 @@ These rules change only user agent and viewport display mode. They do not change
 3. Test browser back/forward and a redirect chain; the browser must not
    loop or restart on page commit. For a destination reached through an
    unsupported renderer navigation, explicitly reload to apply its setting.
+4. Set a global text size, choose **Usar padrão do perfil** and each supported
+   override on an HTTPS origin. Change origins by address bar and redirect,
+   then use back/forward; only the final committed exact origin should receive
+   its value, with no reload when changing the control. Repeat in another
+   normal profile and private browsing to verify isolation and unchanged
+   private behavior.

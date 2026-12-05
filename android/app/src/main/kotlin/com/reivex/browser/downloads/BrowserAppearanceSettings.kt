@@ -89,7 +89,7 @@ internal fun BrowserAppearanceSettings(
             )
             SettingsSectionLabel("Tamanho do texto", "Ajusta o texto nas guias normais sem mudar os menus do ReiVex.")
             Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                listOf(100, 115, 130, 150).forEach { scale ->
+                BROWSER_TEXT_SCALE_CHOICES.forEach { scale ->
                     val selected = textScale == scale
                     ListItem(
                         headlineContent = { Text(if (scale == 100) "100% (padrão)" else "$scale%") },

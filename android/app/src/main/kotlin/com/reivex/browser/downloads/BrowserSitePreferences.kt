@@ -11,7 +11,47 @@ internal enum class BrowserSiteDisplayMode {
 internal object BrowserSitePreferences {
     const val PREF = "browser_site_display_modes_v1"
     const val IMAGE_PREF = "browser_site_image_modes_v1"
+    const val TEXT_SCALE_PREF = "browser_site_text_scales_v1"
     const val MAX_SITES = 100
+
+    fun textScaleForOrigin(entries: Set<String>, urlOrOrigin: String, profileScale: Int): Int =
+        explicitTextScale(entries, urlOrOrigin) ?: profileScale
+
+    fun explicitTextScale(entries: Set<String>, urlOrOrigin: String): Int? {
+        val origin = BrowserPrivacyPolicy.secureOrigin(urlOrOrigin) ?: return null
+        val prefix = "$origin|"
+        return entries.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+            ?.toIntOrNull()?.takeIf { it in BROWSER_TEXT_SCALE_CHOICES }
+    }
+
+    fun setTextScale(entries: Set<String>, urlOrOrigin: String, scale: Int?): Set<String> {
+        val origin = BrowserPrivacyPolicy.secureOrigin(urlOrOrigin) ?: return canonicalizeTextScales(entries)
+        val values = decodeTextScales(entries).toMutableMap()
+        if (scale != null && scale !in BROWSER_TEXT_SCALE_CHOICES) return encodeTextScales(values)
+        if (scale == null) values.remove(origin) else {
+            if (origin !in values && values.size >= MAX_SITES) return encodeTextScales(values)
+            values[origin] = scale
+        }
+        return encodeTextScales(values)
+    }
+
+    fun canonicalizeTextScales(entries: Set<String>): Set<String> = encodeTextScales(decodeTextScales(entries))
+
+    private fun decodeTextScales(entries: Set<String>): Map<String, Int> {
+        val result = linkedMapOf<String, Int>()
+        entries.asSequence().sorted().forEach { record ->
+            val fields = record.split('|')
+            if (fields.size != 2) return@forEach
+            val origin = BrowserPrivacyPolicy.secureOrigin(fields[0])?.takeIf { it == fields[0] } ?: return@forEach
+            val scale = fields[1].toIntOrNull()?.takeIf { it in BROWSER_TEXT_SCALE_CHOICES } ?: return@forEach
+            result[origin] = scale
+            if (result.size >= MAX_SITES) return result
+        }
+        return result
+    }
+
+    private fun encodeTextScales(values: Map<String, Int>): Set<String> =
+        values.toSortedMap().entries.take(MAX_SITES).mapTo(linkedSetOf()) { (origin, scale) -> "$origin|$scale" }
 
     fun forOrigin(entries: Set<String>, urlOrOrigin: String): BrowserSiteDisplayMode {
         val origin = BrowserPrivacyPolicy.secureOrigin(urlOrOrigin) ?: return BrowserSiteDisplayMode.PROFILE_DEFAULT

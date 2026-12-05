@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +24,8 @@ internal fun BrowserSiteDisplaySettings(
     tabOverride: Boolean?,
     desktopAvailable: Boolean,
     imagesDisabled: Boolean,
+    selectedTextScale: Int?,
+    onTextScaleChange: (Int?) -> Unit,
     onModeChange: (BrowserSiteDisplayMode) -> Unit,
     onImagesDisabledChange: (Boolean) -> Unit,
     onRefresh: () -> Unit,
@@ -32,7 +36,7 @@ internal fun BrowserSiteDisplaySettings(
         onDismissRequest = onClose,
         title = { Text("Versão deste site") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(origin, style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "A preferência vale para este endereço HTTPS e para o perfil atual.",
@@ -61,6 +65,16 @@ internal fun BrowserSiteDisplaySettings(
                     TextButton(onClick = { onImagesDisabledChange(true) }) { Text("Desativar carregamento automático") }
                 }
                 Text("Aplica-se ao carregamento automático de imagens nesta origem HTTPS e perfil. Não é bloqueador de segurança ou rastreadores; imagens já carregadas ou em cache podem continuar visíveis. Navegações dinâmicas e alguns caminhos do WebView podem não ser interceptados.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Tamanho do texto", style = MaterialTheme.typography.titleSmall)
+                (listOf<Int?>(null) + BROWSER_TEXT_SCALE_CHOICES).forEach { scale ->
+                    val label = if (scale == null) "Usar padrão do perfil" else "$scale%"
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        RadioButton(selected = selectedTextScale == scale, onClick = { onTextScaleChange(scale) })
+                        TextButton(onClick = { onTextScaleChange(scale) }) { Text(label) }
+                    }
+                }
+                Text("Aplica-se após esta origem HTTPS carregar. Mudar o tamanho não recarrega a página.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = onRefresh) { Text("Atualizar esta página") }
                 if (tabOverride != null) {

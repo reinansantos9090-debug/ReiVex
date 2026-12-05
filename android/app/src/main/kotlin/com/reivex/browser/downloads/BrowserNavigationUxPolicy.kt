@@ -51,10 +51,11 @@ internal object BrowserNavigationUxPolicy {
 internal const val BROWSER_NAVIGATION_PREFS = "reivex.browser_navigation"
 internal const val BROWSER_DESKTOP_DEFAULT = "prefer_desktop"
 internal const val BROWSER_TEXT_SCALE = "web_text_scale"
+internal val BROWSER_TEXT_SCALE_CHOICES = listOf(100, 115, 130, 150)
 internal const val MAX_NORMAL_BROWSER_TABS = 24
 
 internal fun browserTextScale(raw: String?): Int =
-    raw?.toIntOrNull()?.takeIf { it in listOf(100,115,130,150) } ?: 100
+    raw?.toIntOrNull()?.takeIf { it in BROWSER_TEXT_SCALE_CHOICES } ?: 100
 
 internal data class BrowserNormalTabState(
     val address: String,
