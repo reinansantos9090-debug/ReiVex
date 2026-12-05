@@ -126,7 +126,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.webkit:webkit:1.16.0")
     implementation("androidx.work:work-runtime-ktx:2.11.1")
     // Match the version already used by the downloader and its remux pipeline.
     implementation("androidx.media3:media3-exoplayer:1.11.1")
