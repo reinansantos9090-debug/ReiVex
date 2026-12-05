@@ -50,6 +50,20 @@ class DirectDownloadFormatEngineTest {
         FileCase("package.xapk", "application/zip", true),
     )
 
+    @Test fun typeSignaturesDoNotGuessAnIsoVideoOrAnEbmlSubtype() {
+        assertEquals("webm", DirectDownloadContainerEvidence.specificType(read("clip.webm"))?.extension)
+        assertEquals("mkv", DirectDownloadContainerEvidence.specificType(read("clip.mkv"))?.extension)
+        assertEquals("avi", DirectDownloadContainerEvidence.specificType(read("clip.avi"))?.extension)
+        assertEquals("m4a", DirectDownloadContainerEvidence.specificType(read("tone.m4a"))?.extension)
+        assertEquals("ogg", DirectDownloadContainerEvidence.specificType(read("tone.ogg"))?.extension)
+        assertNull(DirectDownloadContainerEvidence.specificType(
+            byteArrayOf(0,0,0,20) + "ftypisom".toByteArray() + ByteArray(8),
+        ))
+        assertNull(DirectDownloadContainerEvidence.specificType(
+            byteArrayOf(0x1a, 0x45, 0xdf.toByte(), 0xa3.toByte()) + ByteArray(16),
+        ))
+    }
+
     private fun read(name: String): ByteArray = requireNotNull(
         javaClass.getResourceAsStream("/download-format-fixtures/$name"),
     ).use { it.readBytes() }
@@ -90,8 +104,8 @@ class DirectDownloadFormatEngineTest {
     @Test fun directFilesAcrossTwoServersKeepTheirNamesAndBytesAndRejectBadDigest() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val codec = object : DownloadSecretCodec {
-            override fun encrypt(value: String) = value
-            override fun decrypt(value: String) = value
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
         }
         val store = DownloadStore(context, codec)
         val requestAuth = ConcurrentLinkedQueue<String>()
@@ -121,12 +135,14 @@ class DirectDownloadFormatEngineTest {
         }
         try {
             ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 190_000)
-            val rows = (cases + cases.first()).mapIndexed { index, case ->
-                val basename = if (case.headerNamed) "file.bin" else case.name
+            val renamedMkv = "meu-video.bin"
+            val rows = (cases + cases.first() + cases[1]).mapIndexed { index, case ->
+                val manuallyRenamed = index == cases.size + 1
+                val basename = if (manuallyRenamed) renamedMkv else if (case.headerNamed) "file.bin" else case.name
                 val url = "http://127.0.0.1:${origin.port}/download/$index/$basename"
                 val expected = if (index == cases.size) "0".repeat(64) else sha(input.getValue(case))
                 store.enqueue(url, basename, "", expected, "SHA-256", mapOf("Authorization" to "Basic fixture"),
-                    automaticName = true, recordQueueActivity = false)
+                    automaticName = !manuallyRenamed, recordQueueActivity = false)
             }
             withTimeout(25_000) { DownloadEngine(context, store).run({}) }
             for ((index, case) in cases.withIndex()) {
@@ -136,9 +152,13 @@ class DirectDownloadFormatEngineTest {
                 val output = File(requireNotNull(Uri.parse(item.output).path))
                 assertArrayEquals(case.name, input.getValue(case), output.readBytes())
             }
-            val corrupted = requireNotNull(store.get(rows.last().id))
+            val corrupted = requireNotNull(store.get(rows[cases.size].id))
             assertEquals("CORRUPT", corrupted.state)
             assertTrue(corrupted.output.isBlank())
+            val manuallyRenamed = requireNotNull(store.get(rows.last().id))
+            assertEquals("COMPLETE", manuallyRenamed.state)
+            assertEquals(renamedMkv, manuallyRenamed.name)
+            assertArrayEquals(input.getValue(cases[1]), File(requireNotNull(Uri.parse(manuallyRenamed.output).path)).readBytes())
             assertTrue("Credentials must not cross ports/origins", requestAuth.isEmpty())
         } finally {
             origin.close()

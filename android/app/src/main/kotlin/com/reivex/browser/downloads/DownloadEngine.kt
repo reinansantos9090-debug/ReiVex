@@ -740,18 +740,27 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val header=runCatching {
             target.inputStream().use { input ->
                 val buffer=ByteArray(4096)
-                val count=input.read(buffer)
-                if(count>0) buffer.copyOf(count) else byteArrayOf()
+                var count=0
+                while(count<buffer.size) {
+                    val read=input.read(buffer,count,buffer.size-count)
+                    if(read<=0) break
+                    count+=read
+                }
+                buffer.copyOf(count)
             }
         }.getOrDefault(byteArrayOf())
-        val actualContainer=DownloadContainerDetector.sniff(header)
-        val correctedOrdinaryName=if(actualContainer==null &&
-            DownloadPublicationPolicy.canInferNewName(beforePublication.json.optBoolean("automaticName"), originalName)
-        ) DownloadFileKind.recoveredName(
+        val actualContainer=DownloadContainerDetector.sniff(header).takeIf { managedVideo }
+        val inferDirectName = !managedVideo && DownloadPublicationPolicy.canInferNewName(
+            beforePublication.json.optBoolean("automaticName"), originalName,
+        )
+        val directContainer = if (inferDirectName)
+            DirectDownloadContainerEvidence.specificType(header) else null
+        val correctedOrdinaryName=if(inferDirectName && directContainer==null) DownloadFileKind.recoveredName(
             originalName,beforePublication.json.optString("responseFileName"),
             beforePublication.json.optString("responseMime"),header)
             else null
-        val verifiedOriginalName=correctedOrdinaryName ?: originalName
+        val verifiedOriginalName=directContainer?.let { DownloadContainerDetector.outputName(originalName,it.extension) }
+            ?: correctedOrdinaryName ?: originalName
         val originalExtension=verifiedOriginalName.substringAfterLast('.', "").lowercase()
         // A .bin response may contain valid MP4/TS/MKV data, but an arbitrary
         // binary is not an episode. Do not publish it as a playable video.
@@ -781,7 +790,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         }
         val trustedManagedContainer = actualContainer.takeIf { managedVideo }
         val sourceExtension=trustedManagedContainer?.extension ?: originalExtension
-        val sourceMime=trustedManagedContainer?.mime ?: correctedOrdinaryName?.let {
+        val sourceMime=trustedManagedContainer?.mime ?: directContainer?.mime ?: correctedOrdinaryName?.let {
             val ext=DownloadFileKind.extension(it)
             android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: when(ext) {
@@ -911,7 +920,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 savedOriginal.isNotBlank()) {
                 store.mutate(id) {
                     it.put("name",outputName).put("mime",outputMime)
-                    if(correctedOrdinaryName!=null) it.put("serverNameResolved",true)
+                    if(correctedOrdinaryName!=null || directContainer!=null) it.put("serverNameResolved",true)
                     if(didRemux) it.put("remuxSourceName",originalName)
                     else it.remove("remuxSourceName")
                 }
@@ -920,6 +929,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             store.mutate(id){if(it.optString("state") in DownloadState.pending)it.put("state","SAVING")}
             if(store.get(id)?.state!="SAVING") return
             val finalItem=store.get(id) ?: return
+            if (!managedVideo && (finalItem.bytes <= 0L || finalItem.bytes != target.size()))
+                throw DownloadStorageFailure(IOException("O tamanho salvo não confere com os bytes recebidos"))
             val destination=if(target.isPublic) {
                 target.publish(publicRemux ?: (target.uri ?: error("Arquivo público ausente")),
                     finalItem.name,finalItem.mime)
