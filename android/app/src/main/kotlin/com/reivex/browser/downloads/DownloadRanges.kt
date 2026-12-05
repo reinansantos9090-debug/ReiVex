@@ -70,11 +70,15 @@ internal object DownloadRanges {
         hostConnections: DownloadHostConnections? = null,
     ): Boolean = target.open().use { out ->
         val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
-            inspectionGeneration != null && RangeFallbackCheckpoint.strong(validator) }
+            inspectionGeneration != null && SparseHttpCheckpoint.eligibleTag(validator) }
             ?.let { DownloadStore.digest(ResolvedDownloadResource.key(url, it).toByteArray()) }
         val restored = if (fingerprint != null && savedSparse != null && inspectionGeneration != null) {
-            SparseHttpCheckpoint.restore(savedSparse, total, inspectionGeneration, fingerprint, validator,
-                start, out.length(), out::readAt)
+            // A SAF/MediaStore write descriptor can expose a write-only
+            // FileChannel. Verify from an independently opened reader.
+            target.openReader().use { input ->
+                SparseHttpCheckpoint.restore(savedSparse, total, inspectionGeneration, fingerprint, validator,
+                    start, input.length(), input::readAt)
+            }
         } else emptyList()
         val ledger = fingerprint?.let {
             SparseHttpCheckpoint(total, checkNotNull(inspectionGeneration), it, validator, restored)

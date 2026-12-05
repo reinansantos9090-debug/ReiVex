@@ -44,9 +44,11 @@ internal class SparseHttpCheckpoint(
         private const val MAX_PART_BYTES = 4 * 1024 * 1024
         private val digestPattern = Regex("[a-f0-9]{64}")
 
+        fun eligibleTag(tag: String): Boolean = tag.length <= 512 && RangeFallbackCheckpoint.strong(tag)
+
         fun canKeep(row: JSONObject): Boolean {
             val saved = row.optJSONObject(SPARSE_HTTP_CHECKPOINT) ?: return false
-            return RangeFallbackCheckpoint.strong(row.optString("validator")) &&
+            return eligibleTag(row.optString("validator")) &&
                 saved.optString("etag") == row.optString("validator") &&
                 saved.optLong("total", -1) == row.optLong("total", -2) &&
                 saved.optLong("generation", -1) == row.optLong("generation", 0) &&
@@ -66,7 +68,7 @@ internal class SparseHttpCheckpoint(
             readAt: (Long, ByteArray, Int, Int) -> Int,
         ): List<SparseHttpPart> {
             if (saved == null || total <= prefix || prefix < 0 || length < prefix ||
-                !RangeFallbackCheckpoint.strong(etag) || !digestPattern.matches(resource) ||
+                !eligibleTag(etag) || !digestPattern.matches(resource) ||
                 saved.optLong("total", -1) != total || saved.optLong("generation", -1) != generation ||
                 saved.optString("etag") != etag || saved.optString("resource") != resource
             ) return emptyList()
