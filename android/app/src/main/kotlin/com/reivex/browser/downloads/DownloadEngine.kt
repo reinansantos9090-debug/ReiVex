@@ -26,6 +26,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val guards = DownloadPowerGuards(context)
         val bodyHistory = DownloadBodyStats.local(context)
         try {
+            val advancedRequirements = DownloadAdvancedPreferences(context)
             store.ready()
             store.all().filter { it.state in setOf("DOWNLOADING","VERIFYING","SAVING") }.forEach { item ->
                 store.mutate(item.id) { it.put("state","QUEUED") }
@@ -112,7 +113,22 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val limit=(preferences.getPreference("downloads.parallel","2").toIntOrNull() ?: 2)
                         .coerceIn(1, MAX_QUEUE_SIMULTANEOUS)
                     val queueTime = System.currentTimeMillis()
-                    for (planned in chooseDownloadQueueAdmissions(jobs, groups, activeQueueIds, limit, queueTime)) {
+                    val plannedAdmissions = chooseDownloadQueueAdmissions(jobs, groups, activeQueueIds, limit, queueTime)
+                    val thermalAdmission = thermalDownloadAdmission(
+                        enabled = advancedRequirements.enabled(AdvancedDownloadFlag.DEFER_THERMAL),
+                        sdk = Build.VERSION.SDK_INT, hasCandidate = plannedAdmissions.isNotEmpty(), hasActive = active.isNotEmpty(),
+                    ) { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) readDownloadThermalStatus(context) else null }
+                    if (thermalAdmission == ThermalDownloadAdmission.DEFER_IDLE) {
+                        guards.update(false)
+                        DownloadSnapshots.items.value=jobs
+                        onProgress("Aguardando o aparelho esfriar para iniciar downloads")
+                        // Keep eligibility and server deadlines intact. Use the existing
+                        // OS backoff instead of creating a thermal polling worker.
+                        waitingForRequirement=true
+                        break
+                    }
+                    val admissions = if (thermalAdmission == ThermalDownloadAdmission.ALLOW) plannedAdmissions else emptyList()
+                    for (planned in admissions) {
                         val itemDomainBatch = domainRateBatch
                         val itemHostConnections = hostConnections
                         val itemQueueLimiter = queueRateLimiters.getOrPut(planned.groupId) {

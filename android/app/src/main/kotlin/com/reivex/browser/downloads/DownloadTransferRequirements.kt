@@ -1,5 +1,10 @@
 package com.reivex.browser.downloads
 
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import androidx.annotation.RequiresApi
+
 internal const val DOWNLOAD_WIFI_TRANSPORT_ONLY = "downloads.wifi_transport_only"
 
 internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
@@ -40,6 +45,34 @@ internal fun blockedDownloadRequirement(
     // that a split-tunnel VPN routes this particular app through its tunnel.
     requireVpn && !vpnActive -> DownloadRequirement.VPN
     else -> null
+}
+
+/** Keep a thermal hold separate from requirements that cancel active HTTP work. */
+internal enum class ThermalDownloadAdmission {
+    ALLOW, KEEP_ACTIVE, DEFER_IDLE,
+}
+
+internal fun thermalDownloadAdmission(
+    enabled: Boolean,
+    sdk: Int,
+    hasCandidate: Boolean,
+    hasActive: Boolean,
+    readStatus: () -> Int?,
+): ThermalDownloadAdmission {
+    if (!enabled || sdk < Build.VERSION_CODES.Q || !hasCandidate) return ThermalDownloadAdmission.ALLOW
+    // Android reports ordinal thermal severity, not a hardware temperature.
+    // An absent or unrecognised signal must not strand a user's queue.
+    val status = readStatus() ?: return ThermalDownloadAdmission.ALLOW
+    if (status !in PowerManager.THERMAL_STATUS_SEVERE..PowerManager.THERMAL_STATUS_SHUTDOWN)
+        return ThermalDownloadAdmission.ALLOW
+    return if (hasActive) ThermalDownloadAdmission.KEEP_ACTIVE else ThermalDownloadAdmission.DEFER_IDLE
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+internal fun readDownloadThermalStatus(context: Context): Int? = try {
+    context.getSystemService(PowerManager::class.java)?.currentThermalStatus
+} catch (_: RuntimeException) {
+    null
 }
 
 internal const val DOWNLOAD_ITEM_CONNECTIONS = "itemConnections"

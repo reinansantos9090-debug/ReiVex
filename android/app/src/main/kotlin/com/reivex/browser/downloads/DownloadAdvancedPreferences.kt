@@ -12,7 +12,7 @@ import android.view.WindowManager
 import java.util.UUID
 
 internal enum class AdvancedDownloadFlag(val key: String, val default: Boolean = false) {
-    SCREEN("screen"), CPU("cpu"), WIFI("wifi"), CONVERT_TS("convert_ts", true),
+    SCREEN("screen"), CPU("cpu"), WIFI("wifi"), DEFER_THERMAL("defer_thermal"), CONVERT_TS("convert_ts", true),
     KEEP_TS("keep_ts", true), INTERNAL_MEDIA("internal_media"), CLEAN_LATER("clean_later"),
     SUBTITLES("subtitles"), SUBTITLE_VIDEO_FOLDER("subtitle_video_folder"),
     CATEGORY_FOLDERS("category_folders"),

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ private val advancedGroups = listOf(
         AdvancedControl(AdvancedDownloadFlag.SCREEN, "Manter tela ligada", "Só enquanto uma tela do ReiVex está em primeiro plano."),
         AdvancedControl(AdvancedDownloadFlag.CPU, "Manter CPU ativa durante downloads", "Não mantém a tela ligada e pode aumentar o consumo de bateria."),
         AdvancedControl(AdvancedDownloadFlag.WIFI, "Manter Wi-Fi ativo durante downloads", "Solicita o bloqueio enquanto há uma transferência por Wi-Fi. O Android pode limitar seu efeito."),
+        AdvancedControl(AdvancedDownloadFlag.DEFER_THERMAL, "Adiar downloads quando o aparelho aquecer", "Espera o Android deixar de indicar aquecimento grave antes de iniciar novas transferências da fila HTTP. Não interrompe downloads em andamento nem afeta torrents."),
     ),
     "Vídeos e legendas" to listOf(
         AdvancedControl(AdvancedDownloadFlag.CONVERT_TS, "Remultiplexar TS de transmissões", "Junta faixas compatíveis no formato de saída escolhido sem reencodificar áudio e vídeo. Não altera arquivos diretos."),
@@ -164,7 +166,8 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                         menu = "stream-format"
                     }
                 }
-                controls.forEach { item(key = it.flag.key) {
+                controls.filter { it.flag != AdvancedDownloadFlag.DEFER_THERMAL || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
+                    .forEach { item(key = it.flag.key) {
                     val checked = remember(revision) { prefs.enabled(it.flag) }
                     val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||
                         remember(revision) { prefs.enabled(AdvancedDownloadFlag.CONVERT_TS) }
