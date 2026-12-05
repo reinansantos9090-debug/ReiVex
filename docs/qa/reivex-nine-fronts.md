@@ -65,7 +65,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D11** cotas diária/mensal
 - **D12** ~ conferir limites por servidor nas conexões efetivas
 - **D13** ~ verificação manual existente; automatizar checksum quando houver referência confiável
-- **D14** importação SFV
+- **D14** importação SFV ✓ Ferramentas → Integridade → Verificar lista SFV; lê a pasta selecionada, verifica CRC32 sem modificar arquivos e exibe resultado individual. Teste físico do seletor pendente.
 - **D15** renomeação por regras
 - **D16** armazenamento por site/extensão/tamanho
 - **D17** modelos de URLs numeradas

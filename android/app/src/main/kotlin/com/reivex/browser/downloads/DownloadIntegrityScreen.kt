@@ -55,6 +55,11 @@ private class IntegritySelection(val uri: Uri)
 
 @Composable
 internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
+    var sfvScreen by remember { mutableStateOf(false) }
+    if (sfvScreen) {
+        DownloadIntegritySfvScreen(onBack = { sfvScreen = false })
+        return
+    }
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
@@ -150,6 +155,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            OutlinedButton(onClick = { sfvScreen = true }, enabled = !reading) { Text("Verificar lista SFV") }
             VexSectionLabel("Arquivo", if (selection == null) "Nenhum arquivo selecionado." else fileName ?: "Arquivo selecionado")
             OutlinedButton(
                 onClick = {
