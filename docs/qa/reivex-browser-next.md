@@ -494,3 +494,21 @@ usam esse formulário. Se a autorização da pasta sugerida acabar
 antes do envio, confira o novo destino e confirme novamente.
 No Galaxy A15, testar autorização revogada, precedência e mudança
 de nome após o servidor responder.
+
+### Som e vibração por resultado de download
+
+Em **Configurações → Notificações**, abra os ajustes do Android para
+downloads concluídos. Para configurar falhas separadamente, ative
+**Separar notificações de falha**; esse canal começa sem som nem
+vibração e só é usado para novas falhas observadas durante uma
+transferência. O canal anterior e o padrão de conclusão não mudam.
+Avisos silenciados na configuração existente, permissões e Não
+Perturbe continuam valendo. Em versões em que não for possível saber
+se o silêncio foi escolhido pelo usuário, vale a configuração mais
+restritiva. Não há notificação de teste automática.
+
+Ajustes de som e vibração são feitos pelo usuário no
+[canal do Android](https://developer.android.com/develop/ui/compose/notifications/channels).
+No Galaxy A15, verificar som/vibração diferentes por resultado,
+falhas antigas, silêncio do canal anterior, Não Perturbe e acesso
+ao menu de permissões.

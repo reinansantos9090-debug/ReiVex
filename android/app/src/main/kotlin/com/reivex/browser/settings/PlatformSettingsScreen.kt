@@ -12,7 +12,6 @@ import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -159,11 +158,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
             SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_HTTPS_SETTINGS, true))
-            SettingsTarget.NOTIFICATIONS -> launch(
-                if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
-            )
             SettingsTarget.ACTIVITY -> onTool(Destination.ACTIVITY)
             SettingsTarget.FAVORITES_BACKUP -> onTool(Destination.BACKUP)
             SettingsTarget.BATCH -> onTool(Destination.BATCH)
@@ -256,6 +250,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 }
                 else -> when (val item = SettingsTarget.valueOf(route.removePrefix("item:"))) {
                     SettingsTarget.SMART -> SmartDownloadSettings(::back, onSmartDownloadChange)
+                    SettingsTarget.NOTIFICATIONS -> DownloadOutcomeNotificationSettings(::back)
                     SettingsTarget.SPACE -> StorageSettings(::back)
                     SettingsTarget.CLEANUP -> StorageSettings(::back, cleanupOnly = true)
                     SettingsTarget.FEEDS -> FeedsScreen(::back) { title, url, _ ->
