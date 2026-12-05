@@ -319,8 +319,7 @@ class DownloadEngine(private val context: Context) {
             )
             val disposition=connection.getHeaderField("Content-Disposition")
             val resolvedUrl=connection.url.toString()
-            val responseFileName=DownloadResourceIdentity.bestName(disposition,resolvedUrl,contentType)
-                ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
+            val responseFileName=DownloadResourceIdentity.resolvedName(disposition,resolvedUrl,sourceUrl,contentType)
             store.mutate(id) {
                 // Keep independently verified HTTP file identity so a bogus
                 // page-derived '.mp4' can be corrected after inspecting bytes.

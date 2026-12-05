@@ -224,8 +224,8 @@ internal object DownloadSizeProbe {
                     else -> "headers-only"
                 }
                 Result(bytes,bytes!=null,source,
-                    DownloadResourceIdentity.bestName(c.getHeaderField("Content-Disposition"),
-                        c.url.toString(),c.contentType),c.contentType)
+                    DownloadResourceIdentity.resolvedName(c.getHeaderField("Content-Disposition"),
+                        c.url.toString(), url, c.contentType),c.contentType)
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }
             catch(_: Exception) { Result.Unknown }
             finally { connection?.disconnect() }

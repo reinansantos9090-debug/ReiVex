@@ -2476,7 +2476,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading)) {
+                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading ||
+                        (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
                         Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
                     }
                 }

@@ -25,6 +25,15 @@ confirmado com identidade do recurso, tamanho e ETag forte correspondentes.
 Não se presume que todo redirecionamento tenha a mesma semântica. A espera
 de conexão não é tratada como uma confirmação de que Range é incompatível.
 
+A heurística antiga também descartava alguns nomes de pacotes versionados
+longos, como a variante systemwebview desta release, como se fossem IDs
+mistos de armazenamento. A extensão conhecida e a versão no nome agora
+preservam o arquivo identificado. O cabeçalho final tem preferência quando
+útil; se faltar nome válido no CDN, o app usa o nome conhecido da origem ou
+uma extensão provisória baseada no tipo verdadeiro. Um arquivo direto
+reconhecido pode ser confirmado enquanto a consulta de tamanho continua;
+não é preciso aguardar o tamanho para colocá-lo na fila.
+
 ## Ensaio no Galaxy A15
 
 1. Abra a release no ReiVex Browser e escolha aquele APK. Anote nome, tipo

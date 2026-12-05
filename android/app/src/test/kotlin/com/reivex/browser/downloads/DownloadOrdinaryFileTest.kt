@@ -35,6 +35,54 @@ class DownloadOrdinaryFileTest {
             githubPage,apkUrl,"CloudStream.apk"))
     }
 
+    @Test fun opaqueRedirectWithKnownArchiveMimeGetsReplaceableFilename() {
+        val redirected="https://cdn.example/objects/8fe665d3e6f704da38443162bcd2a408"
+        val provisional=DownloadResourceIdentity.bestName(
+            null,redirected,"application/vnd.android.package-archive")
+        assertEquals("download.apk",provisional)
+        assertTrue(DownloadIdentity.isGenericMediaName(provisional!!))
+        assertFalse(DownloadFileKind.isVideoDownload(
+            redirected,null,"application/vnd.android.package-archive",false))
+
+        // A later response name (including GitHub's signed redirect query
+        // equivalent) replaces the provisional stem without exposing a token.
+        assertEquals("CandyBrowser-v0.49.0-arm64-v8a-release.apk",
+            DownloadResourceIdentity.bestName(
+                "attachment; filename*=UTF-8''CandyBrowser-v0.49.0-arm64-v8a-release.apk",
+                redirected,"application/vnd.android.package-archive"))
+        assertEquals("CandyBrowser-v0.49.0-arm64-v8a-release.apk",
+            DownloadResourceIdentity.bestName(null,
+                "$redirected?response-content-disposition=attachment%3B%20filename%3DCandyBrowser-v0.49.0-arm64-v8a-release.apk",
+                "application/vnd.android.package-archive"))
+    }
+
+    @Test fun mimeFallbackDoesNotInventFilesForPagesOrUnknownBinary() {
+        val opaque="https://cdn.example/objects/8fe665d3e6f704da38443162bcd2a408"
+        assertNull(DownloadResourceIdentity.bestName(null,opaque,"application/octet-stream"))
+        assertNull(DownloadResourceIdentity.bestName(null,opaque,"text/html"))
+        assertFalse(BrowserDownloadTargetPolicy.allows(
+            "https://github.com/project/releases/latest", "text/html", responseObserved = true))
+    }
+
+    @Test fun longVersionedGitHubApkIsNeitherOpaqueNorVideoAndCanStartBeforeSize() {
+        val name = "CandyBrowser-v0.49.0-systemwebview-release.apk"
+        val source = "https://github.com/sk2andy/candy-browser/releases/download/v0.49.0/$name"
+        val cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/123/445912df-e4dc-417c-a640-864366f7b514"
+        assertFalse(DownloadResourceIdentity.opaque(name))
+        assertEquals(name, DownloadIdentity.suggestedName("Candy Browser releases", source, "download.bin"))
+        assertEquals(name, DownloadResourceIdentity.resolvedName(null, cdn, source, "application/octet-stream"))
+        assertEquals(name, DownloadResourceIdentity.resolvedName(null, cdn, source, "application/vnd.android.package-archive"))
+        assertEquals(name, DownloadResourceIdentity.bestName("attachment; filename=$name", cdn, "application/octet-stream"))
+        assertEquals("package.apk", DownloadResourceIdentity.bestName(
+            "attachment; filename=package.bin", cdn, "application/vnd.android.package-archive"))
+        assertFalse(DownloadFileKind.isVideoDownload(source, null, "application/octet-stream", true))
+        assertTrue(directReviewMayStartWithoutSize(source))
+        assertTrue(planDownloadReviewMetadata(source, fromBrowser = false, hlsHint = false)!!.headersOnly)
+        assertFalse(directReviewMayStartWithoutSize("https://github.com/sk2andy/candy-browser/releases"))
+        assertFalse(directReviewMayStartWithoutSize("https://cdn.example/index.m3u8"))
+        assertFalse(directReviewMayStartWithoutSize("https://cdn.example/watch?filename=$name"))
+    }
+
     @Test fun mediaPageCannotOverrideNonVideoExtension() {
         assertEquals("CloudStream.apk",DownloadIdentity.capturedFileName(
             githubPage,apkUrl,"application/vnd.android.package-archive"))

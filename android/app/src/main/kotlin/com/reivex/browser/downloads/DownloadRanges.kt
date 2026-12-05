@@ -266,7 +266,8 @@ internal object DownloadRanges {
             val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
             suspend fun open(target: String): DownloadHttpResponse = try {
                 DownloadHttp.connectTransfer(
-                    target, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+                    target, headers, offset, validator, end,
+                    allowMediaHttpDowngrade = allowMediaHttpDowngrade && target == url,
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },

@@ -10,6 +10,7 @@ internal object DownloadResourceIdentity {
     private val numericId=Regex("""^\d{3,}$""")
     private val hexId=Regex("""(?i)^[a-f0-9]{16,}$""")
     private val uuid=Regex("""(?i)^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$""")
+    private val versionedFilename = Regex("""(?i)^[a-z][a-z0-9 ._-]{2,}[-_ .]v?\d+(?:\.\d+)+(?=[-_. ]|$)""")
     private val extensions=setOf("mp4","m4v","ts","m2ts","mkv","mov","avi","wmv","flv","webm","3gp","m3u8","mpd","bin")
 
     /** RFC 5987 uses path escaping; preserve literal '+' rather than turning it into a space. */
@@ -41,6 +42,8 @@ internal object DownloadResourceIdentity {
     fun opaque(value:String):Boolean {
         val name=value.substringAfterLast('/').substringBefore('?').trim()
         val stem=name.substringBeforeLast('.',name).lowercase(Locale.ROOT)
+        // A long versioned package name is not a mixed-case storage token.
+        if (DownloadFileKind.isOrdinaryFileName(name) && versionedFilename.containsMatchIn(stem)) return false
         return stem.isBlank() || technical.matches(stem) || numericId.matches(stem) || hexId.matches(stem) ||
             uuid.matches(stem) || stem.length>190 ||
             // CDN capability tokens are mixed-case IDs, sometimes with a v1. prefix.
@@ -77,7 +80,18 @@ internal object DownloadResourceIdentity {
     }
 
     fun bestName(disposition:String?,url:String,contentType:String?):String? {
-        val name=this.disposition(disposition)?.takeUnless(::opaque) ?: fromUrl(url) ?: return null
+        val name=this.disposition(disposition)?.takeIf { DownloadFileKind.isOrdinaryFileName(it) || !opaque(it) } ?: fromUrl(url)
+        // A redirect may end at an opaque object URL with no filename, and
+        // some servers omit Content-Disposition. Preserve the known ordinary
+        // file identity from its specific MIME instead of leaving the browser
+        // offer as download.bin (or letting it resemble a media stream).
+        // `download` remains a generic stem, so a later authoritative server
+        // filename can still replace this provisional name.
+        if(name==null) return DownloadFileKind.ordinaryExtensionFromMime(contentType)
+            ?.let { "download.$it" }
+        val declaredOrdinary = DownloadFileKind.ordinaryExtensionFromMime(contentType)
+        if (name.endsWith(".bin", true) && declaredOrdinary != null)
+            return clean(name.substringBeforeLast('.') + "." + declaredOrdinary)
         val ext=name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val inferred=when(contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
             "video/mp4" -> "mp4"
@@ -98,6 +112,16 @@ internal object DownloadResourceIdentity {
         return clean(if(ext !in extensions && !DownloadFileKind.isOrdinaryFileName(name) &&
             inferred!=null) name+"."+inferred else name)
             .takeIf(String::isNotBlank)
+    }
+
+    fun resolvedName(disposition: String?, resolvedUrl: String, originalUrl: String, contentType: String?): String? {
+        val resolved = bestName(disposition, resolvedUrl, contentType)
+        val original = bestName(null, originalUrl, contentType)
+        if (resolved == null) return original
+        if (DownloadFileKind.isOrdinaryFileName(this.disposition(disposition))) return resolved
+        if (opaque(resolved) && original != null && DownloadFileKind.isOrdinaryFileName(original) && !opaque(original))
+            return original
+        return resolved
     }
 
     fun contextualEpisodeName(url:String):String? {
