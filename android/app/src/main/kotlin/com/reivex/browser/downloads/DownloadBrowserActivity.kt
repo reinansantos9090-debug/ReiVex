@@ -619,12 +619,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
                 bindProfile = { view ->
                     runCatching {
-                        if (run.plan.profile == DEFAULT_BROWSER_PROFILE_ID) true
+                        val cookieManager = if (run.plan.profile == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
                         else {
                             val name = requireNotNull(profileRepository.profile(run.plan.profile)?.webViewName)
                             WebViewCompat.setProfile(view, name)
-                            WebViewCompat.getProfile(view).name == name
+                            val profile = WebViewCompat.getProfile(view)
+                            check(profile.name == name)
+                            profile.cookieManager
                         }
+                        if (profileSessionPreferences.getBoolean(BrowserThirdPartyCookies.BLOCK_PREF, false)) {
+                            cookieManager.setAcceptThirdPartyCookies(view, false)
+                            check(!cookieManager.acceptThirdPartyCookies(view))
+                        }
+                        true
                     }.getOrDefault(false)
                 },
                 onFinished = { result ->
@@ -1145,6 +1152,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
+        var blockThirdPartyCookies by remember(activeProfileId) {
+            mutableStateOf(profileSessionPreferences.getBoolean(BrowserThirdPartyCookies.BLOCK_PREF, false))
+        }
         val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
         var pageFocus by remember(activeTabId, activeProfileId) { mutableStateOf(false) }
         var pageFocusEpoch by remember(activeTabId, activeProfileId) { mutableIntStateOf(mainFrameEpoch) }
@@ -1357,7 +1367,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 val profileCookies = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
                     CookieManager.getInstance() else WebViewCompat.getProfile(this).cookieManager
                 profileCookies.setAcceptCookie(true)
-                profileCookies.setAcceptThirdPartyCookies(this,true)
+                profileCookies.setAcceptThirdPartyCookies(this, BrowserThirdPartyCookies.pageAcceptance(blockThirdPartyCookies))
                 webViewClient=object: WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         val load = activeBlockToken.get()
@@ -1553,7 +1563,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                             val popupCookies = WebViewCompat.getProfile(popup).cookieManager
                             popupCookies.setAcceptCookie(true)
-                            popupCookies.setAcceptThirdPartyCookies(popup, true)
+                        }
+                        val namedProfile = activeProfileId != DEFAULT_BROWSER_PROFILE_ID
+                        val cookiePolicyApplied = runCatching {
+                            BrowserThirdPartyCookies.popupAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
+                                val cookieManager = if (namedProfile) WebViewCompat.getProfile(popup).cookieManager
+                                    else CookieManager.getInstance()
+                                cookieManager.setAcceptThirdPartyCookies(popup, accept)
+                                check(cookieManager.acceptThirdPartyCookies(popup) == accept)
+                            }
+                        }.isSuccess
+                        if (!cookiePolicyApplied) {
+                            popup.destroy()
+                            return false
                         }
                         popupViews.add(popup)
                         fun closePopup() {
@@ -2708,6 +2730,33 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text(if (blockThirdPartyCookies) "Permitir cookies de terceiros" else "Bloquear cookies de terceiros") },
+                                onClick = {
+                                    menu = false
+                                    if (currentBrowserWebView === browser && activeTabId == tab.id &&
+                                        profileRepository.selectedProfileOrNull()?.id == activeProfileId) {
+                                        val next = !blockThirdPartyCookies
+                                        val applied = runCatching {
+                                            val manager = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
+                                                else WebViewCompat.getProfile(browser).cookieManager
+                                            val accept = BrowserThirdPartyCookies.pageAcceptance(next)
+                                            manager.setAcceptThirdPartyCookies(browser, accept)
+                                            check(manager.acceptThirdPartyCookies(browser) == accept)
+                                            profileSessionPreferences.edit().putBoolean(BrowserThirdPartyCookies.BLOCK_PREF, next).apply()
+                                        }.isSuccess
+                                        if (applied) {
+                                            blockThirdPartyCookies = next
+                                            popupViews.toList().forEach { popup ->
+                                                if (popupViews.remove(popup)) { popup.stopLoading(); popup.destroy() }
+                                            }
+                                        }
+                                        Toast.makeText(this@DownloadBrowserActivity,
+                                            if (applied) "Preferência deste perfil atualizada. Recarregue se necessário."
+                                            else "Não foi possível aplicar a preferência deste perfil.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
                             DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
                             DropdownMenuItem(

@@ -642,3 +642,15 @@ locais regulares. Validar o seletor e a abertura do SRT no Galaxy A15.
 Referências: [Matroska: mapeamentos de codecs](https://www.matroska.org/technical/codec_specs.html),
 [RFC 9559](https://www.rfc-editor.org/rfc/rfc9559.html) e
 [Android Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files).
+
+### Cookies de terceiros por perfil normal
+
+No menu do navegador normal, **Bloquear cookies de terceiros** controla a
+política do perfil atual. A opção se aplica à guia e às WebViews seguintes,
+inclusive pop-ups e reaberturas para captura offline. O padrão preserva o
+comportamento anterior. A opção não apaga cookies já guardados, não
+desativa cookies próprios dos sites e não muda a sessão privada.
+
+A API do [CookieManager do Android](https://developer.android.com/reference/android/webkit/CookieManager)
+define a política por WebView. Validar no Galaxy A15 com dois perfis
+normais, login incorporado e sessão privada.
