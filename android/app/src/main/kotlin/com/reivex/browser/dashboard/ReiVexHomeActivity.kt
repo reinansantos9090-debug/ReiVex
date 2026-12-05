@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -213,6 +214,7 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     INTEGRITY("Integridade", Icons.Filled.Verified),
     LINK_CHECK("Checar link", Icons.Filled.Link),
     MEDIA_CONVERSION("Converter mídia", Icons.Filled.Build),
+    MEDIA_INSPECTION("Informações da mídia", Icons.Filled.Info),
     TEXT_EDITOR("Editor de texto", Icons.Filled.Edit),
     WEBDAV_TOOL("WebDAV", Icons.Filled.FolderOpen),
     ACTIVITY("Atividades", Icons.Filled.History),
@@ -265,7 +267,7 @@ internal fun shellParentRoute(route: Destination, toolParent: Destination? = nul
         Destination.BACKUP -> Destination.SETTINGS
         Destination.DEVICE_PEER -> Destination.DEVICES
         Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
+        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
         Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
         else -> Destination.DOWNLOADS
     }
@@ -317,7 +319,7 @@ private fun ReiVexShell(
                 if (next == Destination.SETTINGS) settingsParent = destination
                 if (next != Destination.DEVICE_PEER) {
                     toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL, Destination.DEVICES)) destination else null
+                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL, Destination.DEVICES)) destination else null
                 }
                 savedDestination = next
             }
@@ -364,6 +366,9 @@ private fun ReiVexShell(
                                 Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
                                 Destination.MEDIA_CONVERSION -> if (page == destination) {
                                     com.reivex.browser.medialibrary.conversion.MediaConversionScreen(onBack = ::goBack)
+                                }
+                                Destination.MEDIA_INSPECTION -> if (page == destination) {
+                                    com.reivex.browser.medialibrary.inspection.MediaInspectionScreen(onBack = ::goBack)
                                 }
                                 Destination.TEXT_EDITOR -> if (page == destination) {
                                     com.reivex.browser.editor.PlainTextEditorScreen(onBack = ::goBack)
@@ -430,7 +435,7 @@ private fun ReiVexShell(
                 Column(Modifier.fillMaxSize()) {
                     movableBody(Modifier.weight(1f).fillMaxWidth())
                     // Keep editors/scanners focused, especially while the keyboard is open.
-                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL)) {
+                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.WEBDAV_TOOL)) {
                         NavigationBar(
                             modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
                             containerColor = MaterialTheme.colorScheme.background,
@@ -470,6 +475,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Direc
         Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
         Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
         Destination.MEDIA_CONVERSION to "Recorte vídeo MP4 ou extraia áudio M4A de um arquivo local",
+        Destination.MEDIA_INSPECTION to "Consulte formato, duração e faixas de um arquivo local",
         Destination.TEXT_EDITOR to "Abra um texto UTF-8 e salve uma cópia editada",
         Destination.WEBDAV_TOOL to "Navegue por uma pasta HTTPS e salve arquivos que você escolher",
         Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",

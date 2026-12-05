@@ -346,3 +346,16 @@ remotas não faz parte desta versão.
 
 No Galaxy A15, conferir reabertura, cancelamento, mudança do nome mostrado
 pelo provedor e revogação da permissão antes de abrir.
+
+### Informações técnicas de áudio e vídeo
+
+Em **Ferramentas → Informações da mídia**, escolha um arquivo local no
+seletor do Android. A consulta mostra o tipo e duração quando detectados,
+e os dados disponíveis de cada faixa de áudio/vídeo, como resolução,
+canais, taxa de amostragem e bitrate. Não edita o arquivo, não salva a
+seleção e não usa rede. Provedores remotos, contêineres que o Android
+não consegue interpretar e campos ausentes não são simulados.
+
+No Galaxy A15, conferir MP4 com áudio, um arquivo somente áudio, um
+formato não suportado, permissão negada e cancelamento. O diálogo do
+player continua independente.
