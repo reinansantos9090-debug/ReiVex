@@ -1,0 +1,73 @@
+# Navegação e leitura offline
+
+## Por que esta seleção
+
+- A biblioteca existente guarda arquivos MHTML por perfil. A busca anterior
+  filtra apenas título e domínio. Convém indexar o conteúdo localmente e
+  preservar os arquivos já guardados em vez de criar uma segunda biblioteca.
+- O navegador já restaura guias normais por perfil, com filtros de privacidade.
+  A busca e a organização devem usar o gerenciador existente, sem adicionar
+  URLs sensíveis ou credenciais ao armazenamento.
+- O modo de leitura deve extrair apenas texto da página aberta. O usuário
+  deve poder voltar à mesma guia sem recarregar. Páginas sem artigo legível
+  devem conservar a navegação normal e mostrar a limitação.
+- Referências de interface e fluxo: [EinkBro, ações do menu](https://github.com/plateaukao/einkbro/wiki/Action-Menu)
+  e [Linkwarden, preservação e pesquisa](https://docs.linkwarden.app/usage/preservation).
+  Não se importa código nem se adiciona um serviço de sincronização.
+
+## Critérios para validar
+
+1. Abrir várias guias, buscar pelo título e pelo endereço, limpar a busca e
+   recuperar a lista completa. Fixar uma guia, testar fechamento em lote,
+   fechar/reabrir o app e mudar de perfil. Não gravar guias privadas.
+2. Abrir um artigo carregado no navegador. Modo de leitura deve mostrar os
+   parágrafos principais sem controles/menus da página. Voltar mantém a guia e
+   seu contexto. Cobrir página vazia, não suportada e troca de página durante a
+   extração.
+3. Salvar páginas de dois perfis. Sem internet, buscar uma frase que não está no
+   título, organizar em coleção e tags, registrar nota e alternar lido/não lido.
+   Fechar/reabrir e repetir. Um perfil não mostra dados do outro.
+4. Reabrir um MHTML existente, testar item sem texto compatível, apagar uma
+   cópia e confirmar que o resultado de busca some sem afetar outras páginas.
+5. No Galaxy A15, testar teclado e áreas de toque com guias e biblioteca,
+   incluindo diferentes provedores WebView. Android físico é evidência
+   independente de compilação e testes JVM.
+
+## Triagem das demais frentes
+
+- **Navegador:** grupos de guias são a próxima extensão natural do estado por
+  perfil. Tradução do texto no aparelho evita enviar o conteúdo do site, mas
+  necessita baixar modelos e não equivale a traduzir toda a página no lugar.
+  PDF, voz, EPUB e tradução merecem fluxos separados do modo de leitura.
+- **Offline:** preservar MHTML e o limite existente. Versões, importação,
+  atualização, notas por trecho, lotes e deduplicação precisam manter cotas e
+  origem por perfil; uma cópia salva não autoriza refazer requisições com cookies.
+- **Privacidade:** começar depois por controles efetivos e verificáveis.
+  Cofre de senhas, proxy, DNS e WebRTC não devem aparecer como opções se o
+  WebView ou a arquitetura não sustentarem seu comportamento e isolamento.
+- **Downloads:** priorizar limite por tarefa e checksum antes de protocolos
+  adicionais. Espelhos exigem prova de identidade antes de combinar partes.
+- **Download Inteligente:** galeria e seleção de imagens ganham prioridade sobre
+  varreduras amplas. Manter limites, confirmação explícita e isolamento de sessão.
+- **Torrents:** sequência, prioridade por arquivo e dados de peças exigem
+  verificação da API do motor e respeito às preferências de semeadura.
+- **Arquivos:** a extração ZIP já tem operações próprias; ampliar formatos exige
+  validação de caminhos, limites de extração e compatibilidade com SAF.
+- **Mídia:** conversão local pode partir dos encoders do Android; não confundir
+  combinação de codecs disponível no aparelho com suporte universal.
+- **Dispositivos:** descoberta local não implica confiar automaticamente no host.
+  Retomada e controle remoto devem preservar autenticação e autorização separadas.
+
+### Pontos de projeto para a próxima etapa
+
+- **Grupos:** manter um identificador opaco estável e nome/cor por grupo,
+  com grupo opcional por guia. A restauração deve manter o vínculo mesmo
+  quando uma URL sensível virar guia vazia. Excluir o grupo só desagrupa,
+  não fecha páginas. Grupos vazios e abas fixadas precisam de tratamento
+  explícito. Perfil privado não participa desse armazenamento.
+- **Tradução:** o [ML Kit Android](https://developers.google.com/ml-kit/language/translation/android)
+  roda a tradução localmente após baixar o modelo; os
+  [termos de atribuição](https://developers.google.com/ml-kit/language/translation/translation-terms)
+  continuam aplicáveis. Uma alternativa deve ser avaliada por qualidade,
+  tamanho, suporte ao WebView, licença e funcionamento offline. Nenhuma
+  tradução remota automática para páginas privadas ou autenticadas.

@@ -95,6 +95,7 @@ private fun mediaRequestKey(url:String):String = runCatching {
 class DownloadBrowserActivity: ComponentActivity() {
     private val paneMotion = ReiVexPaneMotion(this)
     private val tabs=mutableStateListOf<BrowserTab>()
+    private val tabGroups = mutableStateListOf<BrowserTabGroup>()
     private val recentlyClosed = ClosedNormalBrowserTabs()
     // The tab overview disposes the WebView before a tab is closed.
     private val committedNormalTabs = mutableSetOf<String>()
@@ -139,10 +140,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
     private fun persistCurrentProfileTabs(): Boolean {
-        val (snapshot, selected) = normalTabSnapshot()
+        val (snapshot, selected, organization) = normalTabSnapshot()
         return profileSessionPreferences.edit()
             .putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
             .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
+            .putString("normal_tab_organization", organization.encode())
             .putInt("normal_tab_selected", selected)
             .commit()
     }
@@ -268,8 +270,15 @@ class DownloadBrowserActivity: ComponentActivity() {
             ?: emptyList()
         val desktopFlags = if (stateUrls != null) savedInstanceState?.getString("browser.desktop_modes")
             else if (diskTabs != null) profileSessionPreferences.getString("normal_tab_desktop_modes", null) else null
-        restoreNormalBrowserTabs(restored, desktopFlags).forEach { saved ->
+        val organization = decodeBrowserTabOrganization(
+            if (stateUrls != null) savedInstanceState?.getString("browser.organization")
+            else profileSessionPreferences.getString("normal_tab_organization", null),
+            minOf(restored.size, MAX_NORMAL_BROWSER_TABS),
+        )
+        tabGroups.addAll(organization.groups)
+        restoreNormalBrowserTabs(restored, desktopFlags).forEachIndexed { index, saved ->
             tabs.add(createNormalTab(saved.address, desktop = saved.desktop).apply {
+                placement = organization.placementAt(index)
                 if (saved.address.isNotBlank()) title = BrowserAdBlock.host(saved.address)
             })
         }
@@ -329,22 +338,25 @@ class DownloadBrowserActivity: ComponentActivity() {
         incomingGeneration++
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT)
     }
-    private fun normalTabSnapshot(): Pair<List<BrowserNormalTabState>, Int> {
+    private fun normalTabSnapshot(): Triple<List<BrowserNormalTabState>, Int, BrowserTabOrganization> {
         val selected = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
         val start = (selected - MAX_NORMAL_BROWSER_TABS + 1).coerceAtLeast(0)
-        return tabs.drop(start).take(MAX_NORMAL_BROWSER_TABS).map { tab ->
+        val window = tabs.drop(start).take(MAX_NORMAL_BROWSER_TABS)
+        val addresses = window.map { tab ->
             val address = if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
             BrowserNormalTabState(address, tab.desktopMode)
-        } to (selected - start)
+        }
+        return Triple(addresses, selected - start, BrowserTabOrganization(tabGroups.toList(), window.map { it.placement }))
     }
 
     override fun onSaveInstanceState(outState:Bundle) {
         super.onSaveInstanceState(outState)
         paneMotion.onSaveInstanceState(outState)
-        val (snapshot, selected) = normalTabSnapshot()
+        val (snapshot, selected, organization) = normalTabSnapshot()
         outState.putString("browser.profile_id", activeProfileId)
         outState.putStringArrayList("browser.urls", ArrayList(snapshot.map { it.address }))
         outState.putString("browser.desktop_modes", encodeDesktopFlags(snapshot))
+        outState.putString("browser.organization", organization.encode())
         outState.putInt("browser.selected", selected)
     }
 
@@ -358,10 +370,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         // Persist normal tabs as they change, not only when Android saves the Activity.
         // Private tabs live in BrowserPrivateScreen and are never part of this snapshot.
         LaunchedEffect(profileAvailable) {
-            if (profileAvailable) snapshotFlow { normalTabSnapshot() }.collect { (snapshot, selected) ->
+            if (profileAvailable) snapshotFlow { normalTabSnapshot() }.collect { (snapshot, selected, organization) ->
                 if (snapshot.isNotEmpty()) profileSessionPreferences.edit()
                     .putString("normal_tabs", JSONArray(snapshot.map { it.address }).toString())
                     .putString("normal_tab_desktop_modes", encodeDesktopFlags(snapshot))
+                    .putString("normal_tab_organization", organization.encode())
                     .putInt("normal_tab_selected", selected).apply()
             }
         }
@@ -403,7 +416,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             onSelect={activeTabId=it.id;overview=false},
             onClose={tab ->
                 val index=tabs.indexOf(tab)
-                if (index >= 0) {
+                if (index >= 0 && !tab.placement.pinned) {
                     rememberClosed(tab)
                     tabs.removeAt(index)
                     if(tabs.isEmpty())newTab()
@@ -411,12 +424,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }, onNew={newTab()}, onBack={overview=false},
             onCloseAll={
-                tabs.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
-                tabs.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
-                tabs.clear()
-                newTab()
+                val closing = tabs.filterNot { it.placement.pinned }
+                closing.filterNot { it.id == activeTabId }.forEach(::rememberClosed)
+                closing.firstOrNull { it.id == activeTabId }?.let(::rememberClosed)
+                tabs.removeAll(closing.toSet())
+                if (tabs.isEmpty()) newTab()
+                else if (tabs.none { it.id == activeTabId }) activeTabId = tabs.first().id
             },
             onReopen=::reopenLatest, canReopen=canReopenTab,
+            organizationGroups = tabGroups.toList(),
+            onPlacement = { tab, placement -> if (tab in tabs) tab.placement = placement },
+            onSaveGroup = { group ->
+                val index = tabGroups.indexOfFirst { it.id == group.id }
+                if (index >= 0) tabGroups[index] = group
+                else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
+            },
+            onDeleteGroup = { group ->
+                tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
+                tabGroups.removeAll { it.id == group.id }
+            },
         )
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
             key(tab.id, tab.permissionRevision) {
