@@ -25,12 +25,17 @@ object DownloadScheduling {
         WorkManager.getInstance(context).cancelUniqueWork("reivex.native-downloads").result.get()
         schedule(context)
     }
-    suspend fun scheduleWakes(context: Context) {
+    suspend fun scheduleWakes(context: Context, rebaseQueueWindowWakes: Boolean = false) {
         val store = DownloadStore(context)
         store.ready()
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val manager = WorkManager.getInstance(context)
+            // A clock adjustment can leave the wall deadline unchanged while
+            // invalidating the already-registered relative JobScheduler delay.
+            // Replace only delayed wakes controlled by a weekly window, never
+            // the transfer worker, UIDT, or unrelated scheduled downloads.
+            val windowWakePolicy = if (rebaseQueueWindowWakes) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
             val groups = store.downloadQueues().associateBy { it.id }
             val recurring = mutableMapOf<String, Long>()
             val zone = java.util.TimeZone.getDefault()
@@ -53,23 +58,28 @@ object DownloadScheduling {
                 } else {
                     val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
                         .setInputData(workDataOf("id" to item.id, "at" to next))
-                        .setInitialDelay(next - now, TimeUnit.MILLISECONDS)
+                        .setInitialDelay((next - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                         .build()
-                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$next", ExistingWorkPolicy.KEEP, wake)
-                        .result.get()
+                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$next",
+                        if (window == null) ExistingWorkPolicy.KEEP else windowWakePolicy, wake).await()
                 }
             }
             for ((group, at) in recurring) {
                 val wake = OneTimeWorkRequestBuilder<DownloadQueueWindowWake>()
                     .setInputData(workDataOf("group" to group, "at" to at))
-                    .setInitialDelay(at - now, TimeUnit.MILLISECONDS).build()
-                manager.enqueueUniqueWork("reivex.queue-window.$group.$at", ExistingWorkPolicy.KEEP, wake)
-                    .result.get()
+                    .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                    .build()
+                manager.enqueueUniqueWork("reivex.queue-window.$group.$at", windowWakePolicy, wake).await()
             }
         }
     }
-    suspend fun schedule(context: Context, userInitiated: Boolean = true, ensureSuccessor: Boolean = false) {
-        scheduleWakes(context)
+    suspend fun schedule(
+        context: Context,
+        userInitiated: Boolean = true,
+        ensureSuccessor: Boolean = false,
+        rebaseQueueWindowWakes: Boolean = false,
+    ) {
+        scheduleWakes(context, rebaseQueueWindowWakes)
         val preferences=ReiVexPreferences(context)
         val unmetered=preferences.getPreference("downloads.wifi_only","false")=="true"
         val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
@@ -95,8 +105,9 @@ object DownloadScheduling {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.SECONDS).build()
         // A successor closes the enqueue-versus-runner-finish race. A KEEP-only queue can
         // strand a new download when a previous worker is just returning success.
-        WorkManager.getInstance(context).enqueueUniqueWork("reivex.native-downloads",
+        val enqueue = WorkManager.getInstance(context).enqueueUniqueWork("reivex.native-downloads",
             if(userInitiated || ensureSuccessor) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,request)
+        if (rebaseQueueWindowWakes) enqueue.await()
     }
 
     // The active small icon is a monochrome version of the official ReiVex R.
@@ -394,22 +405,46 @@ class DownloadQueueWindowWake(context: Context, parameters: WorkerParameters) : 
     }
 }
 
+@androidx.annotation.Keep
+class DownloadQueueClockReconciler(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            if (store.downloadQueues().any { it.window != null }) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false,
+                    ensureSuccessor = true, rebaseQueueWindowWakes = true)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
 /** Only Android's protected clock-change broadcasts can trigger a recalculation. */
 class DownloadQueueClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action !in setOf(Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) return
+        if (intent.action != Intent.ACTION_TIME_CHANGED && intent.action != Intent.ACTION_TIMEZONE_CHANGED) return
         val pending = goAsync()
+        val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeout(8_000L) {
-                    val store = DownloadStore(context); store.ready()
-                    if (store.downloadQueues().any { it.window != null })
-                        DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
+                    // Keep the broadcast short; do not scan the database and
+                    // enqueue potentially many rescheduled wakes in this scope.
+                    // Serialize multiple clock events without stopping an
+                    // ongoing reconciliation halfway through.
+                    val request = OneTimeWorkRequestBuilder<DownloadQueueClockReconciler>().build()
+                    WorkManager.getInstance(appContext).enqueueUniqueWork("reivex.queue-clock-reconcile",
+                        ExistingWorkPolicy.APPEND_OR_REPLACE, request).await()
                 }
-            } catch (e: TimeoutCancellationException) {
-                // An existing persistent wake will recheck the schedule.
-            } catch (e: CancellationException) {
-                throw e
+            } catch (_: TimeoutCancellationException) {
+                // The persistent wakes still recheck wall time and the current window.
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 // The normal queue entry point can recalculate on return.
             } finally {

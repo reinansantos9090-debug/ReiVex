@@ -144,10 +144,22 @@ substitui horários individuais ou requisitos de rede.
 Quando uma janela adia tarefas que já estão na fila, o Android agenda
 uma ativação agrupada por fila. O início é aproximado e depende de
 permissões, bateria, rede e escalonamento do Android. Mudanças do relógio
-ou do fuso recalculam a fila; não se usa permissão de alarme exato.
-Uma ativação atrasada fora da janela não inicia downloads até a próxima
-janela elegível. Testar dias úteis, janela que cruza meia-noite,
-mudança de fuso, espera de servidor sobreposta e relógio de verão.
+ou do fuso programam uma nova conferência persistente, que recalcula a
+espera das janelas sem cancelar transferências ativas nem alterar seus
+horários individuais. Não se usa permissão de alarme exato. Uma
+ativação atrasada fora da janela não inicia downloads até a próxima
+janela elegível.
+
+No avanço do relógio, a fila pode abrir na primeira hora local válida
+dentro da janela; se a janela inteira for pulada, permanece fechada. No
+recuo, uma hora repetida pode abrir a janela duas vezes, inclusive em
+uma janela que começou no dia anterior.
+
+No aparelho, teste uma fila com janela futura após adiantar e atrasar
+o relógio manualmente (mesmo quando o horário programado não muda),
+mudar de fuso e retomar o aplicativo. Confirme que uma transferência
+ativa não é reiniciada, uma fila fora da janela não começa e uma espera
+por rede ou pelo servidor não é antecipada.
 
 ### Espaço no meio da transferência
 
