@@ -1,10 +1,7 @@
 package com.reivex.browser.downloads
 
 internal object BrowserMediaPackagePolicy {
-    const val MAX_ITEMS = 5
-    private const val MAX_REVIEW_CANDIDATES = 96
-    const val MAX_KNOWN_BYTES = 8L * 1024 * 1024 * 1024
-
+    enum class Action { DOWNLOAD_NOW, ADD_TO_QUEUE }
     data class Candidate(
         val url: String,
         val page: String,
@@ -14,31 +11,54 @@ internal object BrowserMediaPackagePolicy {
         val targetAllowed: Boolean = true,
     )
 
-    data class Review(val page: String, val candidates: List<Candidate>, val skipped: Int)
+    data class Review(
+        val page: String,
+        val candidates: List<Candidate>,
+        val skipped: Int,
+        val candidatesMayBeTruncated: Boolean = false,
+    )
 
-    fun review(candidates: List<Candidate>, currentPage: String, eligible: Boolean): Review? {
+    fun review(
+        candidates: List<Candidate>,
+        currentPage: String,
+        eligible: Boolean,
+        candidatesMayBeTruncated: Boolean = false,
+    ): Review? {
         if (!eligible || candidates.isEmpty() || currentPage.length !in 8..16_384) return null
         val page = runCatching { DownloadHttp.validateUrl(currentPage).toString() }.getOrNull() ?: return null
         val seen = mutableSetOf<String>()
-        val reviewed = candidates.take(MAX_REVIEW_CANDIDATES)
-        val accepted = reviewed.filter { item ->
+        val accepted = candidates.filter { item ->
             if (item.url.length !in 8..16_384 || item.page != page || item.observedCredential || !item.targetAllowed) {
                 return@filter false
             }
             val safe = runCatching {
                 DownloadHttp.validateUrl(item.url)
             }.isSuccess && item.format in setOf("video", "audio", "hls", "dash", "file", "subtitle") &&
-                item.knownBytes?.let { it !in 1..MAX_KNOWN_BYTES } != true
+                item.knownBytes?.let { it <= 0 } != true
+            // Fragments are not sent over HTTP, but preserve the complete query:
+            // signed URLs differing by tokens/parameters are different resources.
             safe && seen.add(item.url.substringBefore('#'))
         }
-        return Review(page, accepted, candidates.size - accepted.size)
+        return Review(page, accepted, candidates.size - accepted.size, candidatesMayBeTruncated)
     }
 
     fun selected(review: Review, selectedUrls: Set<String>): List<Candidate>? {
-        if (selectedUrls.isEmpty() || selectedUrls.size > MAX_ITEMS) return null
+        if (selectedUrls.isEmpty()) return null
         val result = review.candidates.filter { it.url in selectedUrls }
-        return result.takeIf { it.size == selectedUrls.size && it.sumOf { candidate -> candidate.knownBytes ?: 0L } <= MAX_KNOWN_BYTES }
+        return result.takeIf { it.size == selectedUrls.size }
     }
+
+    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int)
+
+    fun summary(selection: List<Candidate>): SelectionSummary = SelectionSummary(
+        knownBytes = selection.mapNotNull { it.knownBytes }.fold(java.math.BigInteger.ZERO) { total, bytes ->
+            total + java.math.BigInteger.valueOf(bytes)
+        },
+        unknownSizes = selection.count { it.knownBytes == null },
+    )
+
+    fun shouldReleaseQueue(action: Action, insertedCount: Int, contextCurrent: Boolean): Boolean =
+        action == Action.DOWNLOAD_NOW && insertedCount > 0 && contextCurrent
 
     fun isCurrent(review: Review, page: String, profile: String, expectedProfile: String,
         epoch: Int, expectedEpoch: Int, resumed: Boolean, privateMode: Boolean): Boolean =

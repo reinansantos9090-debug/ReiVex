@@ -11,44 +11,66 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
 internal fun BrowserMediaPackageDialog(
     review: BrowserMediaPackagePolicy.Review,
     onDismiss: () -> Unit,
-    onConfirm: (List<BrowserMediaPackagePolicy.Candidate>) -> Unit,
+    onConfirm: (List<BrowserMediaPackagePolicy.Candidate>, BrowserMediaPackagePolicy.Action) -> Unit,
 ) {
-    var selected by remember(review) { mutableStateOf(emptySet<String>()) }
+    var selected by remember(review) {
+        mutableStateOf<Set<String>>(review.candidates.mapTo(linkedSetOf()) { it.url })
+    }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
     }
+    val summary = remember(selectedCandidates) {
+        selectedCandidates?.let(BrowserMediaPackagePolicy::summary)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Adicionar pacote à fila") },
+        title = { Text("Pacote de downloads") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Escolha até ${BrowserMediaPackagePolicy.MAX_ITEMS} downloads. O pacote ficará retido. Para iniciar, libere-o em Fila.")
-                if (review.skipped > 0) Text("${review.skipped} links ficaram fora da seleção.")
+                Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
+                summary?.let {
+                    Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
+                }
+                if (review.candidatesMayBeTruncated) Text(
+                    "A detecção mantém até 96 opções nesta página. Pode haver outros itens que não aparecem aqui; recarregue a página para atualizar a lista.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (review.skipped > 0) Text("${review.skipped} itens incompatíveis ou repetidos foram ignorados.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
+                        Text("Selecionar todos")
+                    }
+                    TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
+                }
                 if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
-                if (selected.isNotEmpty() && selectedCandidates == null) Text("Os tamanhos conhecidos somam mais de 8 GiB. Remova um item.")
-                LazyColumn(Modifier.heightIn(max = 350.dp)) {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(review.candidates, key = { it.url }) { candidate ->
                         val checked = candidate.url in selected
-                        val canSelect = checked || selected.size < BrowserMediaPackagePolicy.MAX_ITEMS
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
-                                value = checked, enabled = canSelect, role = Role.Checkbox,
+                                value = checked, role = Role.Checkbox,
                             ) {
                                 selected = if (checked) selected - candidate.url else selected + candidate.url
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Checkbox(checked, onCheckedChange = null, enabled = canSelect)
+                            Checkbox(checked, onCheckedChange = null)
                             Column(Modifier.padding(start = 10.dp)) {
-                                Text(DownloadResourceIdentity.bestName(null, candidate.url, null)
-                                    ?: "Arquivo detectado",
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(candidate.format.uppercase(), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    DownloadResourceIdentity.bestName(null, candidate.url, null) ?: "Arquivo detectado",
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    candidate.knownBytes?.let { "$it bytes" } ?: "Tamanho desconhecido",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
@@ -56,8 +78,15 @@ internal fun BrowserMediaPackageDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { selectedCandidates?.let(onConfirm) }, enabled = selectedCandidates != null) {
-                Text("Adicionar pacote (${selected.size})")
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(
+                    onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE) } },
+                    enabled = selectedCandidates != null,
+                ) { Text("Adicionar à fila (${selected.size})") }
+                TextButton(
+                    onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW) } },
+                    enabled = selectedCandidates != null,
+                ) { Text("Baixar agora") }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },

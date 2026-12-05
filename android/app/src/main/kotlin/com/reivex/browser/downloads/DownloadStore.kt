@@ -224,6 +224,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         preserveExisting: Boolean = false, initialPaused: Boolean = false,
         initialQueueGroupId: String? = null,
         beforePackageInsert: (suspend () -> Unit)? = null,
+        recordQueueActivity: Boolean = true,
         sessionWorkspaceId: String? = null,
         metalinkSources: List<String> = emptyList(),
         pausedCopy: DownloadCopySettings? = null,
@@ -350,7 +351,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             return@withContext get(existingId) ?: earlier
         }
         val created = get(id)!!
-        LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
+        if (recordQueueActivity) LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
     internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
@@ -430,6 +431,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+    internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
+        queueGroups.create(name, held = true, registeringPackage = true)
+    internal fun finishPackageQueueRegistration(id: String, release: Boolean): Boolean =
+        queueGroups.finishPackageRegistration(id, release)
+    internal fun abandonPackageQueueRegistration(id: String) = queueGroups.abandonPackageRegistration(id)
 
     internal fun removeEmptyHeldDownloadQueue(id: String) = queueGroups.removeEmptyHeld(id) {
         db.read { connection ->
@@ -444,7 +450,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     internal fun assignDownloadQueue(id: String, groupId: String) = queueGroups.withState { groups ->
         require(groups.any { it.id == groupId }) { "Fila não encontrada." }
+        queueGroups.requireNotRegistering(groupId)
         mutate(id) {
+            queueGroups.requireNotRegistering(it.downloadQueueGroupId())
             check(it.optString("state") !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
                 "Aguarde a transferência atual ou pause-a antes de mover."
             }

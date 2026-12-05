@@ -544,11 +544,23 @@ incompletas; validar seleção, captura e cancelamento no Galaxy A15.
 
 ### Pacotes no Download Inteligente
 
-Em **downloads detectados → Adicionar pacote**, revise até cinco itens da
-página do perfil normal. A revisão limita a soma dos tamanhos conhecidos a
-8 GiB; tamanhos desconhecidos continuam desconhecidos. O grupo é criado
-retido: não há consultas de rede nem início automático. Use **Fila →
-Liberar novos inícios** para iniciar as transferências.
+Em **downloads detectados → Adicionar pacote**, a lista inclui todos os
+candidatos elegíveis que a detecção manteve para a página do perfil normal.
+O usuário pode selecionar todos ou desmarcar itens individualmente; não há
+limite artificial de quantidade ou soma de bytes do pacote. A tela informa a
+soma dos tamanhos conhecidos sem overflow e quantos continuam desconhecidos,
+sem fazer HEAD/probe. O shelf da detecção ainda mantém no máximo 96 opções;
+ao atingir esse número, a tela avisa que outros candidatos podem não estar
+visíveis. Não aumenta a captura/extrator DOM para contornar esse limite. A
+carga manual de páginas adicionais ainda não está implementada; a descoberta
+ampla permanece limitada a essa fronteira e exige próxima iteração de UI e
+varredura DOM paginada sob gesto, sem nova requisição de rede nem ponte exposta.
+
+O grupo é criado retido enquanto os itens são inseridos. **Adicionar à fila**
+mantém a fila retida; **Baixar agora** libera somente o grupo do pacote e
+chama a agenda uma vez. A fila global ainda decide simultaneidade, prioridades,
+requisitos de rede e horários configurados; início imediato não é garantido.
+Não há consultas de rede para estimar tamanhos.
 
 A confirmação revalida página, guia, perfil e contexto; links indisponíveis e
 com credenciais observadas são ignorados. O pacote não copia cabeçalhos de
@@ -556,7 +568,13 @@ autenticação ou Referer; as transferências usam o isolamento de cookies por
 perfil e endereço já aplicado pelo motor. Duplicados são preservados e
 contados à parte. Se a operação for interrompida, os itens já gravados
 continuam retidos; só a fila vazia criada pela própria operação é removida.
-Validar o diálogo e a liberação da fila no Galaxy A15.
+Validar seleção de centenas de candidatos, selecionar/desmarcar todos,
+bytes desconhecidos e soma sem overflow, URLs duplicadas versus query tokens
+distintos, retenção em **Adicionar à fila**, liberação e uma chamada de agenda
+somente em **Baixar agora**, integridade/duplicados SQLite, limites e filtros
+globais da fila. Confirmar cancelamento/troca de perfil com resultado parcial
+honesto e que somente fila vazia própria seja removida. Validar o diálogo e a
+liberação da fila no Galaxy A15.
 
 ### Peças verificadas de um torrent
 

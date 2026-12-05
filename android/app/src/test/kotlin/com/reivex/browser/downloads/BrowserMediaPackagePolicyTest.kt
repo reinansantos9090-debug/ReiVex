@@ -15,48 +15,55 @@ class BrowserMediaPackagePolicyTest {
         targetAllowed: Boolean = true,
     ) = BrowserMediaPackagePolicy.Candidate(url, pageUrl, format, bytes, credential, targetAllowed)
 
-    @Test fun reviewKeepsOnlySupportedBoundedSamePageCandidatesAndDeduplicates() {
+    @Test fun reviewKeepsSupportedSamePageCandidatesAndDeduplicatesExactUrls() {
         val review = BrowserMediaPackagePolicy.review(listOf(
             candidate(),
+            candidate(url = "https://cdn.test/video.mp4#section"),
             candidate(url = "https://cdn.test/audio.m4a", format = "audio"),
-            candidate(url = "https://cdn.test/video.mp4#other"),
+            candidate(url = "https://cdn.test/video.mp4?token=other"),
             candidate(url = "https://cdn.test/elsewhere.mp4", pageUrl = "https://other.test/watch"),
             candidate(url = "https://cdn.test/secret.mp4", credential = true),
-            candidate(url = "https://cdn.test/huge.mp4", bytes = BrowserMediaPackagePolicy.MAX_KNOWN_BYTES + 1),
+            candidate(url = "https://cdn.test/huge.mp4", bytes = Long.MAX_VALUE),
             candidate(url = "https://cdn.test/landing", targetAllowed = false),
         ), page, eligible = true)
 
         assertNotNull(review)
-        assertEquals(listOf("https://cdn.test/video.mp4", "https://cdn.test/audio.m4a"),
+        assertEquals(listOf("https://cdn.test/video.mp4", "https://cdn.test/audio.m4a",
+            "https://cdn.test/video.mp4?token=other", "https://cdn.test/huge.mp4"),
             review!!.candidates.map { it.url })
-        assertEquals(5, review.skipped)
+        assertEquals(4, review.skipped)
     }
 
-    @Test fun reviewRejectsInvalidContextAndBoundsCandidateWork() {
+    @Test fun reviewRejectsInvalidContextAndRetainsLargeReview() {
         assertNull(BrowserMediaPackagePolicy.review(listOf(candidate()), page, eligible = false))
         assertNull(BrowserMediaPackagePolicy.review(listOf(candidate()), "file:///private", eligible = true))
-        val bounded = BrowserMediaPackagePolicy.review(List(97) { candidate(url = "https://cdn.test/$it.mp4") }, page, true)!!
-        assertEquals(96, bounded.candidates.size)
-        assertEquals(1, bounded.skipped)
-        assertNull(BrowserMediaPackagePolicy.selected(bounded, bounded.candidates.take(6).map { it.url }.toSet()))
-        assertNotNull(BrowserMediaPackagePolicy.selected(bounded, setOf("https://cdn.test/95.mp4")))
+        val large = BrowserMediaPackagePolicy.review(List(140) { candidate(url = "https://cdn.test/$it.mp4") }, page, true)!!
+        assertEquals(140, large.candidates.size)
+        assertEquals(0, large.skipped)
+        val allUrls = large.candidates.map { it.url }.toSet()
+        assertEquals(140, BrowserMediaPackagePolicy.selected(large, allUrls)!!.size)
+        assertNull(BrowserMediaPackagePolicy.selected(large, emptySet()))
+        val truncated = BrowserMediaPackagePolicy.review(listOf(candidate()), page, true, candidatesMayBeTruncated = true)!!
+        assertTrue(truncated.candidatesMayBeTruncated)
         val incompatible = BrowserMediaPackagePolicy.review(listOf(candidate(bytes = 0)), page, true)!!
         assertTrue(incompatible.candidates.isEmpty())
         assertEquals(1, incompatible.skipped)
     }
 
-    @Test fun selectedItemsAreExplicitBoundedAndWithinKnownTotalLimit() {
+    @Test fun selectedItemsHaveNoArtificialCountOrAggregateByteCeiling() {
         val review = BrowserMediaPackagePolicy.review(listOf(
-            candidate(url = "https://cdn.test/a.mp4", bytes = BrowserMediaPackagePolicy.MAX_KNOWN_BYTES),
-            candidate(url = "https://cdn.test/b.mp4", bytes = 1),
+            candidate(url = "https://cdn.test/a.mp4", bytes = Long.MAX_VALUE),
+            candidate(url = "https://cdn.test/b.mp4", bytes = Long.MAX_VALUE),
             candidate(url = "https://cdn.test/c.mp4", bytes = null),
         ), page, true)!!
 
         assertNull(BrowserMediaPackagePolicy.selected(review, emptySet()))
-        assertNull(BrowserMediaPackagePolicy.selected(review, setOf("https://cdn.test/a.mp4", "https://cdn.test/b.mp4")))
         assertNull(BrowserMediaPackagePolicy.selected(review, setOf("https://unknown.test/x.mp4")))
-        assertEquals(listOf("https://cdn.test/c.mp4"),
-            BrowserMediaPackagePolicy.selected(review, setOf("https://cdn.test/c.mp4"))!!.map { it.url })
+        val selected = BrowserMediaPackagePolicy.selected(review, review.candidates.map { it.url }.toSet())!!
+        assertEquals(3, selected.size)
+        val summary = BrowserMediaPackagePolicy.summary(selected)
+        assertEquals(java.math.BigInteger.valueOf(Long.MAX_VALUE).multiply(java.math.BigInteger.TWO), summary.knownBytes)
+        assertEquals(1, summary.unknownSizes)
     }
 
     @Test fun staleProfileEpochPageLifecycleAndPrivateContextsAreRefused() {
@@ -73,5 +80,20 @@ class BrowserMediaPackagePolicyTest {
         assertFalse(current(expectedEpoch = 4))
         assertFalse(current(resumed = false))
         assertFalse(current(private = true))
+    }
+
+    @Test fun onlyDownloadNowWithInsertedItemsAndCurrentContextReleasesPackageQueue() {
+        assertTrue(BrowserMediaPackagePolicy.shouldReleaseQueue(
+            BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW, 1, true,
+        ))
+        assertFalse(BrowserMediaPackagePolicy.shouldReleaseQueue(
+            BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE, 1, true,
+        ))
+        assertFalse(BrowserMediaPackagePolicy.shouldReleaseQueue(
+            BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW, 0, true,
+        ))
+        assertFalse(BrowserMediaPackagePolicy.shouldReleaseQueue(
+            BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW, 1, false,
+        ))
     }
 }

@@ -27,10 +27,14 @@ internal class DownloadQueueGroups(context: Context) {
         block(read())
     }
 
-    fun create(name: String, held: Boolean = false): DownloadQueueGroup = withState { groups ->
+    fun create(
+        name: String, held: Boolean = false, registeringPackage: Boolean = false,
+    ): DownloadQueueGroup = withState { groups ->
+        require(!registeringPackage || held)
         require(groups.size < MAX_GROUPS) { "Limite de filas atingido." }
         val group = DownloadQueueGroup(UUID.randomUUID().toString(), validatedName(name, groups), held)
         save(groups + group)
+        if (registeringPackage) check(packageRegistrations.add(group.id))
         group
     }
 
@@ -43,19 +47,39 @@ internal class DownloadQueueGroups(context: Context) {
 
     fun setHeld(id: String, held: Boolean) = withState { groups ->
         require(groups.any { it.id == id }) { "Fila não encontrada." }
+        if (!held) requireNotRegistering(id)
         save(groups.map { if (it.id == id) it.copy(held = held) else it })
+    }
+
+    fun requireNotRegistering(id: String) = synchronized(lock) {
+        check(id !in packageRegistrations) { "Aguarde o registro do pacote terminar." }
+    }
+
+    // Resolve exactly this queue. If the process dies, persisted rows remain held.
+    fun finishPackageRegistration(id: String, release: Boolean) = withState { groups ->
+        if (packageRegistrations.remove(id) && release) {
+            require(groups.any { it.id == id && it.held }) { "Fila retida do pacote indisponível." }
+            save(groups.map { if (it.id == id) it.copy(held = false) else it })
+            true
+        } else false
+    }
+
+    fun abandonPackageRegistration(id: String) = synchronized(lock) {
+        packageRegistrations.remove(id)
+        Unit
     }
 
     /** Serialize membership changes and runner claims with deletion. */
     fun delete(id: String, moveMembers: (DownloadQueueGroup) -> Unit) = withState { groups ->
         require(id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) { "A fila padrão não pode ser removida." }
+        requireNotRegistering(id)
         val group = groups.firstOrNull { it.id == id } ?: error("Fila não encontrada.")
         moveMembers(group)
         save(groups.filterNot { it.id == id })
     }
 
     fun removeEmptyHeld(id: String, hasMembers: () -> Boolean): Unit = withState { groups ->
-        if (id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID && groups.any { it.id == id && it.held } && !hasMembers()) {
+        if (id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID && id !in packageRegistrations && groups.any { it.id == id && it.held } && !hasMembers()) {
             save(groups.filterNot { it.id == id })
         }
     }
@@ -102,5 +126,6 @@ internal class DownloadQueueGroups(context: Context) {
         val defaultGroup = DownloadQueueGroup(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, "Padrão")
         val groupId = Regex("[a-f0-9-]{36}")
         val lock = Any()
+        val packageRegistrations = mutableSetOf<String>()
     }
 }

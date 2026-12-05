@@ -1,4 +1,6 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.activity.ActivityKind
+import com.reivex.browser.activity.LocalActivityLog
 
 import com.reivex.browser.credentials.CredentialVaultScreen
 import com.reivex.browser.downloads.translation.AndroidPageTranslationAdapter
@@ -32,7 +34,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.webkit.*
@@ -3436,7 +3440,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     item.capture != null, item.declaredAudio,
                                 ),
                             ) }
-                            BrowserMediaPackagePolicy.review(inputs, page, eligible = true)?.let { review ->
+                            BrowserMediaPackagePolicy.review(
+                                inputs, page, eligible = true,
+                                candidatesMayBeTruncated = visible.size >= 96,
+                            )?.let { review ->
                                 mediaPackageRequest = BrowserMediaPackageRequest(
                                     review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
                                 )
@@ -3464,7 +3471,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             BrowserMediaPackageDialog(
                 request.review,
                 onDismiss = { mediaPackageRequest = null },
-                onConfirm = confirm@{ selection ->
+                onConfirm = confirm@{ selection, action ->
                     if (submitting) return@confirm
                     mediaPackageRequest = null
                     if (!requestStillCurrent()) {
@@ -3473,20 +3480,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     val selected = BrowserMediaPackagePolicy.selected(request.review, selection.map { it.url }.toSet())
                         ?: return@confirm
-                    // Snapshot reviewed metadata and the WebView user agent on Main.
-                    val inputs = selected.mapNotNull { item ->
-                        val choice = request.choices[item.url] ?: return@mapNotNull null
-                        val mime = when (item.format) {
-                            "hls" -> "application/vnd.apple.mpegurl"
-                            "dash" -> "application/dash+xml"
-                            else -> choice.mimeHint.takeIf(String::isNotBlank)
-                        }
-                        val disposition = choice.disposition.takeIf(String::isNotBlank)
-                        val filename = DownloadResourceIdentity.bestName(disposition, item.url, mime)
-                            ?: URLUtil.guessFileName(item.url, disposition, mime)
-                        val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
-                        BrowserMediaPackageInput(item, filename, evidence)
-                    }
+                    // Snapshot only lightweight references on Main. Names and player
+                    // evidence are prepared in bounded chunks on a worker dispatcher.
                     val headers = request.webView.settings.userAgentString.orEmpty()
                         .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
                         ?.let { mapOf("User-Agent" to it) }.orEmpty()
@@ -3495,55 +3490,89 @@ class DownloadBrowserActivity: ComponentActivity() {
                         var group: DownloadQueueGroup? = null
                         var added = 0
                         var duplicates = 0
-                        var skipped = selected.size - inputs.size
+                        var skipped = 0
                         var failed = 0
                         var packageError = false
                         var cleanupFailed = false
+                        var packageQueueReleased = false
                         try {
                             val destination = withContext(Dispatchers.IO) {
                                 ReiVexPreferences(applicationContext)
                                     .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
                             }
-                            for ((item, filename, evidence) in inputs) {
-                                if (!requestStillCurrent()) break
-                                if (hasObservedExportCredential(item.url)) {
-                                    skipped++
-                                    continue
-                                }
-                                if (group == null) {
-                                    withContext(Dispatchers.IO) {
-                                        val suffix = java.util.UUID.randomUUID().toString().take(8)
-                                        // Keep the ID even if cancellation occurs on return to Main.
-                                        group = downloadStore.createDownloadQueue("Mídia $suffix", held = true)
+                            packageLoop@ for (chunkStart in selected.indices step 64) {
+                                currentCoroutineContext().ensureActive()
+                                val chunkEnd = minOf(chunkStart + 64, selected.size)
+                                for (index in chunkStart until chunkEnd) {
+                                    currentCoroutineContext().ensureActive()
+                                    val item = selected[index]
+                                    if (!requestStillCurrent()) break@packageLoop
+                                    val choice = request.choices[item.url]
+                                    if (choice == null || hasObservedExportCredential(item.url)) {
+                                        skipped++
+                                        continue
+                                    }
+                                    val input = withContext(Dispatchers.Default) {
+                                        val mime = when (item.format) {
+                                            "hls" -> "application/vnd.apple.mpegurl"
+                                            "dash" -> "application/dash+xml"
+                                            else -> choice.mimeHint.takeIf(String::isNotBlank)
+                                        }
+                                        val disposition = choice.disposition.takeIf(String::isNotBlank)
+                                        val filename = DownloadResourceIdentity.bestName(disposition, item.url, mime)
+                                            ?: URLUtil.guessFileName(item.url, disposition, mime)
+                                        val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
+                                        BrowserMediaPackageInput(item, filename, evidence)
+                                    }
+                                    if (group == null) {
+                                        withContext(Dispatchers.IO) {
+                                            val suffix = java.util.UUID.randomUUID().toString().take(8)
+                                            // Keep the ID even if cancellation occurs on return to Main.
+                                            group = downloadStore.createRegisteringPackageQueue("Mídia $suffix")
+                                        }
+                                    }
+                                    try {
+                                        downloadStore.enqueue(
+                                            url = item.url, name = input.filename, destination = destination,
+                                            expectedHash = "", hashType = "SHA-256", headers = headers,
+                                            automaticName = true,
+                                            playerCapture = input.evidence?.let { org.json.JSONObject(it) },
+                                            hlsHint = item.format == "hls", detectedSize = item.knownBytes,
+                                            initialQueueGroupId = checkNotNull(group).id,
+                                            recordQueueActivity = false,
+                                            sessionWorkspaceId = request.profile,
+                                            beforePackageInsert = {
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
+                                                    if (hasObservedExportCredential(item.url)) throw BrowserMediaPackageItemUnavailable()
+                                                }
+                                            },
+                                        )
+                                        added++
+                                    } catch (_: BrowserMediaPackageContextChanged) {
+                                        break@packageLoop
+                                    } catch (_: BrowserMediaPackageItemUnavailable) {
+                                        skipped++
+                                    } catch (_: DownloadPackageDuplicateException) {
+                                        duplicates++
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        failed++
                                     }
                                 }
-                                try {
-                                    downloadStore.enqueue(
-                                        url = item.url, name = filename, destination = destination,
-                                        expectedHash = "", hashType = "SHA-256", headers = headers,
-                                        automaticName = true,
-                                        playerCapture = evidence?.let { org.json.JSONObject(it) },
-                                        hlsHint = item.format == "hls", detectedSize = item.knownBytes,
-                                        initialQueueGroupId = checkNotNull(group).id,
-                                        sessionWorkspaceId = request.profile,
-                                        beforePackageInsert = {
-                                            withContext(Dispatchers.Main.immediate) {
-                                                if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
-                                                if (hasObservedExportCredential(item.url)) throw BrowserMediaPackageItemUnavailable()
-                                            }
-                                        },
-                                    )
-                                    added++
-                                } catch (_: BrowserMediaPackageContextChanged) {
-                                    break
-                                } catch (_: BrowserMediaPackageItemUnavailable) {
-                                    skipped++
-                                } catch (_: DownloadPackageDuplicateException) {
-                                    duplicates++
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    failed++
+                            }
+                            group?.let { queue ->
+                                val canRelease = BrowserMediaPackagePolicy.shouldReleaseQueue(
+                                    action, added, failed == 0 && requestStillCurrent(),
+                                )
+                                withContext(Dispatchers.IO) {
+                                    val stillCurrent = canRelease && withContext(Dispatchers.Main.immediate) {
+                                        requestStillCurrent()
+                                    }
+                                    currentCoroutineContext().ensureActive()
+                                    packageQueueReleased = downloadStore.finishPackageQueueRegistration(queue.id, stillCurrent)
+                                    if (packageQueueReleased) DownloadScheduling.schedule(applicationContext)
                                 }
                             }
                         } catch (cancelled: CancellationException) {
@@ -3551,24 +3580,33 @@ class DownloadBrowserActivity: ComponentActivity() {
                         } catch (_: Exception) {
                             packageError = true
                         } finally {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                group?.let { queue ->
-                                    if (added == 0) {
-                                        cleanupFailed = runCatching {
-                                            downloadStore.removeEmptyHeldDownloadQueue(queue.id)
-                                        }.isFailure
+                            try {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    group?.let { queue ->
+                                        downloadStore.abandonPackageQueueRegistration(queue.id)
+                                        if (added == 0) {
+                                            cleanupFailed = runCatching {
+                                                downloadStore.removeEmptyHeldDownloadQueue(queue.id)
+                                            }.isFailure
+                                        } else {
+                                            LocalActivityLog.record(applicationContext, ActivityKind.DOWNLOAD,
+                                                "Pacote de mídia registrado na fila")
+                                        }
+                                        DownloadSnapshots.refresh(applicationContext)
                                     }
-                                    DownloadSnapshots.refresh(applicationContext)
                                 }
+                            } finally {
+                                submitting = false
                             }
-                            submitting = false
                         }
                         val unprocessed = selected.size - added - duplicates - skipped - failed
                         if (packageError) failed += unprocessed else skipped += unprocessed
                         mediaPackageMessage = buildString {
                             append("Adicionados: $added · Duplicados: $duplicates · Ignorados: $skipped · Falhas: $failed.")
-                            if (added > 0) append(" Em Fila, selecione \"Liberar novos inícios\" no pacote.")
-                            if (packageError) append(" Não foi possível criar a fila do pacote.")
+                            if (added > 0 && !packageQueueReleased) append(" Os itens permanecem retidos; confira a fila antes de liberá-la.")
+                            else if (added > 0 && packageQueueReleased && !packageError)
+                                append(" A fila do pacote foi liberada e enviada à agenda; início depende das regras globais, rede e horários configurados.")
+                            if (packageError) append(" Não foi possível concluir a operação do pacote.")
                             if (cleanupFailed) append(" Não foi possível remover a fila vazia.")
                         }
                     }
