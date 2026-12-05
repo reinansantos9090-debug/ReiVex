@@ -1322,6 +1322,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var categoryName by rememberSaveable { mutableStateOf("") }
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
+    var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1352,7 +1353,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         }
     } else sort
     fun goBack() {
-        if (fileManagerOpen) {
+        if (storageReviewOpen) {
+            storageReviewOpen = false
+        } else if (fileManagerOpen) {
             fileManagerOpen = false
             refresh++
         } else if (viewerCategory != null) {
@@ -1369,7 +1372,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             extension = ""
         }
     }
-    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null || fileManagerOpen)) { goBack() }
+    BackHandler(enabled = isActive && (category != null || searchAll || viewerCategory != null || fileManagerOpen || storageReviewOpen)) { goBack() }
 
     LaunchedEffect(store, refresh, isActive) {
         if (!isActive) return@LaunchedEffect
@@ -1544,6 +1547,11 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         }
     }
 
+    if (storageReviewOpen && isActive) {
+        StorageDownloadReviewScreen(entries.map { it.item }, onBack = ::goBack)
+        return
+    }
+
     if (fileManagerOpen && isActive) {
         FilesManagerRoute(store, onBack = ::goBack)
         return
@@ -1579,6 +1587,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         .semantics { heading() },
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
                 )
+                IconButton(onClick = { storageReviewOpen = true }) {
+                    Icon(Icons.Filled.Storage, contentDescription = "Downloads grandes e antigos")
+                }
                 IconButton(onClick = { fileManagerOpen = true }) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
                 }

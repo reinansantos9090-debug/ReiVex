@@ -77,6 +77,23 @@ class DownloadCopyTest {
         assertEquals(guarded.size, store.all().size)
     }
 
+    @Test fun completionTimeIsPersistedOnlyWhenPublishingTheOutput() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val previous = store.enqueue("https://example.test/old.bin", "old.bin", "", "", "SHA-256", emptyMap())
+        store.mutate(previous.id) { it.put("state", "COMPLETE") }
+        assertNull(store.get(previous.id)!!.completedAtEpochMillis)
+
+        val current = store.enqueue("https://example.test/new.bin", "new.bin", "", "", "SHA-256", emptyMap())
+        assertNull(store.get(current.id)!!.completedAtEpochMillis)
+        store.mutate(current.id) { it.put("state", "SAVING") }
+        val before = System.currentTimeMillis()
+        store.complete(current.id, android.net.Uri.parse("content://example.test/new.bin"), finalBytes = 150L)
+        val verified = DownloadStore(app, codec).get(current.id)!!
+        assertEquals("COMPLETE", verified.state)
+        assertEquals(150L, verified.bytes)
+        assertTrue(verified.completedAtEpochMillis!! in before..System.currentTimeMillis())
+    }
+
     @Test fun copyNameKeepsExtensionAndBoundsLength() {
         val first = downloadCopyFilename("a".repeat(198) + ".mp4", "12345678-test")
         val second = downloadCopyFilename("a".repeat(198) + ".mp4", "98765432-test")

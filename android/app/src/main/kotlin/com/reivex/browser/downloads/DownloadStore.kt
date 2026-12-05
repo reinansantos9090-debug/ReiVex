@@ -64,6 +64,8 @@ data class DownloadItem(val json: JSONObject) {
     val bytes: Long get() = json.optLong("bytes")
     val total: Long get() = json.optLong("total", -1)
     val generation: Long get() = json.optLong("generation")
+    internal val completedAtEpochMillis: Long? get() =
+        (json.opt("completedAtEpochMillis") as? Number)?.toLong()?.takeIf { state == "COMPLETE" && it > 0 }
     val mime: String get() = json.optString("mime", "application/octet-stream")
     val output: String get() = json.optString("output")
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
@@ -332,6 +334,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
             check(data.optString("state")=="SAVING") { "O download não está na etapa de publicação" }
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
+                .put("completedAtEpochMillis", System.currentTimeMillis())
                 .put("name", DownloadItem(data).name)
             // PR #296: the exported MP4 can have a different byte length from its TS source.
             if (finalBytes > 0L) data.put("bytes", finalBytes).put("total", finalBytes)

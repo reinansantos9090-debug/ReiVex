@@ -387,3 +387,16 @@ Não são copiados para revisões ou exportados em ZIP. Uma seleção
 sobreposta ou incompatível não desloca destaques já salvos.
 No Galaxy A15, testar toque longo, seleção com os marcadores, remoção,
 rotação e leitura depois de reabrir a biblioteca.
+
+### Revisar downloads grandes e antigos
+
+Em **Arquivos → Downloads grandes e antigos**, escolha um limite de
+tamanho ou de idade. A lista classifica registros concluídos do ReiVex e
+verifica a leitura de até 200 resultados por consulta. Não percorre
+pastas nem apaga arquivos. Use **Atualizar** para consultar os dados
+novamente. A idade usa a data gravada na conclusão do download, sem
+estimar a data dos registros anteriores à mudança. O tamanho mostrado
+é o salvo pelo ReiVex quando disponível.
+
+No Galaxy A15, conferir as duas categorias, arquivos ausentes e
+permissão revogada. Uma instalação existente não perde registros.
