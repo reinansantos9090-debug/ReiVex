@@ -244,7 +244,7 @@ class DownloadEngine(private val context: Context) {
             val fallbackResource=item.json.optString("rangeFallbackResource")
             if (resume > 0L && code == 206 && fallbackResource.isNotBlank() &&
                 !RangeFallbackCheckpoint.matches(item.total, validator, fallbackResource, range?.total,
-                    connection.getHeaderField("ETag"), DownloadStore.digest(connection.url.toString().toByteArray()))) {
+                    connection.getHeaderField("ETag"), DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, connection.url.toString()).toByteArray()))) {
                 restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão da parte salva; reiniciando com segurança")
             }
@@ -382,9 +382,9 @@ class DownloadEngine(private val context: Context) {
                 item.json.optBoolean("parallelDisabled"),
             )
             if(useExistingParallelRanges || useProgressiveRanges) {
-                // Record a preservable prefix only for a clean plan whose
-                // initial request and every fragment reference the same URL.
-                val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }
+                // Each fragment must still refer to the negotiated resource, and only a strong
+                // tag plus the same total can make a committed prefix reusable.
+                val knownResource = resolvedUrl
                 httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
@@ -409,7 +409,7 @@ class DownloadEngine(private val context: Context) {
                 }
                 catch(error: IOException) {
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
-                    val keep = knownResource != null && checkpoint.total == total &&
+                    val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
                             checkpoint.json.optString("validator"),newValidator)
                     // On the next attempt transfer() trims any bytes beyond
@@ -417,8 +417,9 @@ class DownloadEngine(private val context: Context) {
                     if (!keep) restart(id,target,progressiveSession)
                     store.mutate(id) {
                         it.put("parallelDisabled",true)
-                        if (keep && knownResource != null)
-                            it.put("rangeFallbackResource",DownloadStore.digest(knownResource.toByteArray()))
+                        if (keep) it.put("rangeFallbackResource", DownloadStore.digest(
+                            ResolvedDownloadResource.key(sourceUrl, knownResource).toByteArray(),
+                        ))
                     }
                     store.get(id)?.let { progressiveSession?.reset(it.generation) }
                     if (error is DownloadRetryableHttpFailure) throw error

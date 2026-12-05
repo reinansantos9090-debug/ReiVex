@@ -35,9 +35,9 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false, allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
-        hostConnections: DownloadHostConnections? = null, stillActive: () -> Boolean,
+        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url, stillActive: () -> Boolean,
     ): DownloadHttpResponse =
-        connectInternal(url, headers, offset, validator, end, url, "GET", 20_000, 25_000, null, null,
+        connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
             redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
@@ -57,8 +57,8 @@ object DownloadHttp {
         val origin=URL(validateUrl(credentialOrigin).toASCIIString())
         var target=URL(validateUrl(url).toASCIIString())
         // A full-file initial range is common in download managers, but some
-        // servers reject it. On a 400/405/416/501, unusable 206 or socket
-        // failure, retry once with plain GET. Never use this fallback for 401/403.
+        // servers reject it. On a 400/405/416/501 or unusable 206, retry once
+        // with plain GET. Transport failures go to the queue; 401/403 never fall back.
         var initialRange=preferInitialRange && method=="GET" && offset==0L &&
             end==null && probeRange==null
         var redirects=0
@@ -101,13 +101,7 @@ object DownloadHttp {
                 if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
                     conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
                     connection.setRequestProperty("If-None-Match",conditionalEtag)
-                val code=try {connection.responseCode} catch(error: IOException) {
-                    if(initialRange) {
-                        initialRange=false
-                        return@repeat
-                    }
-                    throw error
-                }
+                val code = connection.responseCode
                 if(code in setOf(301,302,303,307,308)) {
                     val location=connection.getHeaderField("Location")
                     if(location.isNullOrBlank())throw IOException("Redirecionamento sem destino")
