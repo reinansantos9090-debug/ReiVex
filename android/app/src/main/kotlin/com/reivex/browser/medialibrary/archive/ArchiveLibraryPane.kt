@@ -31,6 +31,7 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var loading by remember(selected) { mutableStateOf(false) }
     var name by remember(selected) { mutableStateOf("Arquivo") }
     var compressFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingGzipSource by remember { mutableStateOf<Uri?>(null) }
     var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingEntrySelection by remember { mutableStateOf<Pair<Uri, Set<String>>?>(null) }
 
@@ -42,6 +43,12 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 result = work()
             } catch (c: CancellationException) {
                 throw c
+            } catch (e: GzipExtractionLimit) {
+                result = e.message ?: "O arquivo excede os limites de extração."
+            } catch (e: GzipExtractionTimeout) {
+                result = e.message ?: "A extração excedeu o tempo limite."
+            } catch (e: GzipPartialOutputFailure) {
+                result = e.message ?: "A pasta incompleta não pôde ser removida. Confira o destino escolhido."
             } catch (e: IllegalArgumentException) {
                 result = e.message ?: "Não foi possível processar o arquivo."
             } catch (e: Exception) {
@@ -70,6 +77,20 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
         if (tree != null && compressFiles.isNotEmpty()) {
             val picked = compressFiles
             perform { "Arquivo criado: ${SafeZipOperations.compress(context, picked, tree)}" }
+        }
+    }
+    val gzipDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val source = pendingGzipSource
+        pendingGzipSource = null
+        if (tree != null && source != null && source == selected && source.let { it in files }) perform {
+            try {
+                val output = SafeGzipOperations.extract(context, source, tree)
+                "GZIP descomprimido: $output. O original foi mantido."
+            } catch (_: java.util.zip.ZipException) {
+                "O arquivo GZIP está inválido ou contém um CRC incorreto."
+            } catch (_: java.io.EOFException) {
+                "O arquivo GZIP terminou antes do esperado."
+            }
         }
     }
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
@@ -103,6 +124,22 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 Text("Selecione os arquivos e a pasta de destino. O ReiVex cria um ZIP novo e mantém os originais.")
                 OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
                     Text("Selecionar arquivos")
+                }
+            } else if (name.endsWith(".gz", true) && selected?.let { it in files } == true) {
+                item {
+                    Text("Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
+                    Text("Limites: até 256 MB comprimidos, 1 GB descomprimido e 2 minutos.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (name.endsWith(".tar.gz", true)) {
+                        Text("Será criado um arquivo .tar; o ReiVex não extrai o conteúdo TAR.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(enabled = task == null, onClick = {
+                        selected?.let { source ->
+                            pendingGzipSource = source
+                            gzipDestination.launch(null)
+                        }
+                    }) { Text("Descomprimir .gz") }
                 }
             } else if (!name.endsWith(".zip", true)) item {
                 VexEmptyState("Prévia indisponível", "Use “Abrir em outro app” na lista para tipos que o ReiVex não visualiza.")

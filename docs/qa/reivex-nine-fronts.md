@@ -112,7 +112,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 - **A01** = extrair ZIP em SafeZipOperations
 - **A02** = compactar arquivos em SafeZipOperations; ampliar pastas se não cobertas
-- **A03** 7Z, TAR, GZIP e RAR conforme biblioteca segura/licença
+- **A03** ~ GZIP em Arquivos: descomprime localmente para uma saída verificada; .tar.gz produz o .tar, ainda sem abrir TAR, 7Z e RAR. Teste físico pendente.
 - **A04** ✓ extração seletiva
 - **A05** descompactação opcional automática
 - **A06** cofre com criptografia e biometria
