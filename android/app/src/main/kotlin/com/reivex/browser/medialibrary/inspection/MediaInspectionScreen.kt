@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 internal fun MediaInspectionScreen(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    var subtitleExport by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<LocalMediaInspector.Result?>(null) }
@@ -50,6 +51,10 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+    if (subtitleExport) {
+        MediaSubtitleExportScreen(onBack = { subtitleExport = false })
+        return
     }
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader("Informações da mídia", onBack = onBack)
@@ -73,6 +78,11 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
                 }
             },
         ) { Text("Escolher áudio ou vídeo") }
+        androidx.compose.material3.OutlinedButton(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            enabled = !loading && !choosing,
+            onClick = { subtitleExport = true },
+        ) { Text("Exportar legenda de MKV") }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (pickerError) Text("O seletor de arquivos do Android não está disponível.", Modifier.padding(16.dp))
         when (val current = result) {

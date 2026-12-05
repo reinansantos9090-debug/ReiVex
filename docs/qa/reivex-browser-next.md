@@ -624,3 +624,21 @@ nem baixa algo adicional. O motor ainda resolve colisões de nomes.
 A regra não se aplica a importações em lote, edição de tarefas e manifestos
 conhecidos. Ela guarda apenas os critérios de domínio/extensão e a operação,
 não URLs completas nem credenciais. A regra avulsa continua disponível.
+
+### Exportar legenda de um MKV local
+
+Em **Ferramentas → Informações da mídia → Exportar legenda de MKV**, escolha
+um documento local e uma faixa `S_TEXT/UTF8`. O ReiVex prepara um SRT novo
+com os tempos explícitos dos blocos, sem estimar o fim de uma fala. Escolha o
+destino no Android. O vídeo original não é alterado, não há acesso remoto e
+nenhum arquivo existente com conteúdo é sobrescrito.
+
+A exportação não abrange ASS, faixas de imagem, MP4 ou blocos de texto com
+duração ausente, camadas de codificação ou marcação incompatível. O vídeo
+pode ter até 2 GiB e a saída até 4 MiB; também há limites de tempo e blocos.
+O Android pode recusar documentos indisponíveis ou que não sejam arquivos
+locais regulares. Validar o seletor e a abertura do SRT no Galaxy A15.
+
+Referências: [Matroska: mapeamentos de codecs](https://www.matroska.org/technical/codec_specs.html),
+[RFC 9559](https://www.rfc-editor.org/rfc/rfc9559.html) e
+[Android Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files).
