@@ -46,3 +46,26 @@ o ponto de partida verificado de trabalho ainda não validado. A lista não
 Referências técnicas: [semântica de faixas e condicionais HTTP (RFC 9110)](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests),
 [aria2: integridade e limites de conexões](https://aria2.github.io/manual/en/html/aria2c.html),
 [FAQ oficial do 1DM+](https://www.apps2sd.info/idmp/faq).
+
+## Segunda rodada: pacotes, filas e a parte final do HTTP
+
+- **Pacotes**: buscar pelo nome exibido (sem consultar o servidor),
+  filtrar por vídeo, áudio, arquivo ou legenda e inverter somente os
+  itens visíveis. A seleção original de itens ocultos não muda; a
+  confirmação mostra o total e continua agindo sobre toda a seleção.
+  Verificar seleção em uma página com vários blocos, rotação, teclado e
+  destinos diferentes.
+- **Filas**: até 100 grupos, contando a fila padrão e as criadas pelos
+  pacotes. Nenhuma alteração de formato: nomes, IDs, retenções e membros
+  existentes são preservados. Conferir abertura da lista, renovação de
+  estado entre telas, excesso de filas e retenção de pacotes novos.
+- **Equilibrar últimas partes HTTP**: opção desligada por padrão em
+  Configurações avançadas → Transferência HTTP. Na última rodada
+  incompleta, divide o restante em partes equilibradas de pelo menos
+  512 KiB quando isso disponibiliza mais conexões dentro dos limites
+  escolhidos. Não muda as rodadas cheias, o método antecipado, os
+  downloads com limitação ativa no host negociado nem a reprodução
+  progressiva. Continua dependente de faixas e validação do servidor.
+  Validar igualdade byte a byte em servidor de teste; comparar cauda
+  com e sem limitação por conexão antes de recomendar a opção como
+  ganho de velocidade. Não é um controlador adaptativo de rede completo.
