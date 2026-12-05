@@ -91,6 +91,8 @@ class DownloadResourceIdentityTest {
 
     @Test fun explicitNamesSurviveGenericOrIncorrectMime() {
         val url="https://cdn.example/object"
+        assertEquals("file.jpg",DownloadResourceIdentity.resolvedName(
+            null,url,"https://files.example/file.jpg","application/octet-stream"))
         assertEquals("picture.raw",DownloadResourceIdentity.bestName(
             "attachment; filename=picture.raw",url,"image/jpeg"))
         assertEquals("video.avi",DownloadResourceIdentity.resolvedName(

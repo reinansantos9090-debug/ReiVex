@@ -337,9 +337,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 } else it.remove("responseMime")
                 if(it.optBoolean("automaticName") && !it.has("playerCapture")) {
                     val candidate=responseFileName
+                    val declared=DownloadResourceIdentity.authoritativeName(disposition)!=null
                     if(!candidate.isNullOrBlank() && candidate.length<=200 &&
                         candidate.none { char -> char=='/' || char=='\\' || char.code<32 } &&
-                        !DownloadIdentity.isGenericMediaName(candidate)) {
+                        (declared || !DownloadIdentity.isGenericMediaName(candidate))) {
                         val previous=it.optString("name")
                         val episodeContext=Regex("""(?i)(?:epis[oó]dio|episode|ep)[\s._-]*\d+""")
                             .containsMatchIn(previous)
@@ -347,8 +348,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             .equals(candidate.substringBeforeLast('.',candidate),true)
                         if((!episodeContext || !DownloadPublicationPolicy.managedVideo(
                                 it.has("playerCapture"),it.optBoolean("hls"),it.optBoolean("adaptiveDash"))) &&
-                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem ||
-                                DownloadResourceIdentity.authoritativeName(disposition)!=null)) {
+                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem || declared)) {
                             it.put("name",candidate).put("serverNameResolved",true)
                             // The virtual URI is the stable player source. Server name
                             // refinement updates the label and public row only.

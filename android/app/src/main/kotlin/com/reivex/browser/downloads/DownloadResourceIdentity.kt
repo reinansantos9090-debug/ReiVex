@@ -104,11 +104,15 @@ internal object DownloadResourceIdentity {
         queryFilename(disposition)?.takeUnless(::opaque)?.let{return it}
         for(key in listOf("filename","file_name","download_name","downloadname")) {
             val candidate=clean(query[key].orEmpty())
-            if(candidate.isNotBlank() && !opaque(candidate))return candidate
+            if(isUrlFileName(candidate))return candidate
         }
         return runCatching{URI(url).rawPath}.getOrNull()?.substringAfterLast('/')
-            ?.let(::decode)?.let(::clean)?.takeIf{it.isNotBlank()&&!opaque(it)}
+            ?.let(::decode)?.let(::clean)?.takeIf(::isUrlFileName)
     }
+
+    private fun isUrlFileName(name:String):Boolean =
+        name.isNotBlank() && (!opaque(name) ||
+            technical.matches(name.substringBeforeLast('.')) && hasConcreteExtension(name))
 
     private fun queryDispositionName(url:String):String? {
         val query=params(url)
