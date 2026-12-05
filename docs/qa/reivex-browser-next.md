@@ -52,3 +52,15 @@ navegador; a busca geral e os outros grupos continuam disponíveis.
 Os demais grupos do desenho só devem aparecer quando tiverem controles
 reais no contexto do navegador. O teste visual e de navegação Android
 continua separado do teste da lista de rotas.
+
+### QR da página atual
+
+Menu do navegador → **QR code da página**. A ação só vale para uma
+página HTTPS já carregada no perfil normal. Conferir o endereço completo
+na tela antes de tocar em **Mostrar QR**: ele pode conter parâmetros
+privados, e nada é copiado ou enviado automaticamente. O QR é gerado
+localmente, sem rede ou cache, e é descartado ao sair do diálogo, trocar
+de guia/perfil ou mudar de página. Links com credenciais explícitas não
+são aceitos. O teste JVM confere o texto decodificado; a leitura pela
+câmera de outro aparelho e a aparência no Galaxy A15 ainda precisam
+de teste físico.

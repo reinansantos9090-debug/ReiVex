@@ -7,6 +7,9 @@ import com.reivex.browser.downloads.translation.BrowserTranslationDialog
 import com.reivex.browser.downloads.translation.BrowserTranslationPolicy
 import com.reivex.browser.downloads.translation.BrowserTranslationRequest
 import com.reivex.browser.downloads.translation.evaluateTranslationScript
+import com.reivex.browser.ui.components.BrowserPageQrDialog
+import com.reivex.browser.ui.components.BrowserPageQrPolicy
+import com.reivex.browser.ui.components.BrowserPageQrRequest
 import com.reivex.browser.ui.components.vexSectionAccent
 
 import android.content.Intent
@@ -597,6 +600,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var mainFrameFailed by remember { mutableStateOf(false) }
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
         val scope = rememberCoroutineScope()
         var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
         var exportingReaderEpub by remember(tab.id, activeProfileId) { mutableStateOf(false) }
@@ -970,7 +974,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (request.isForMainFrame) committedNormalTabs.remove(tab.id)
                         return false
                     }
+                    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                        if (isReload || pageQrRequest?.url != url) pageQrRequest = null
+                    }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        pageQrRequest = null
                         trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
                         pendingHttp = null
@@ -1975,6 +1983,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         menu=false
                                         shareWebAddress(url)
                                     })
+                                    if (BrowserPageQrPolicy.canReveal(url, privateOpen)) DropdownMenuItem(
+                                        text = { Text("QR code da página") },
+                                        enabled = !pageLoading && !mainFrameFailed && currentBrowserWebView === browser &&
+                                            browser.url == url && tab.id in committedNormalTabs,
+                                        onClick = {
+                                            menu = false
+                                            if (!privateOpen && profileAvailable && !tab.home && !pageLoading &&
+                                                !mainFrameFailed && activeTabId == tab.id && currentBrowserWebView === browser &&
+                                                browser.url == url && tab.id in committedNormalTabs
+                                            ) pageQrRequest = BrowserPageQrRequest(tab.id, activeProfileId, mainFrameEpoch, url)
+                                        },
+                                    )
                                     val cleanLink = BrowserSharePrivacy.stripTrackingParameters(url)
                                     if (cleanLink != url) DropdownMenuItem(text={Text("Compartilhar link limpo")},onClick={
                                         menu=false
@@ -2340,6 +2360,17 @@ class DownloadBrowserActivity: ComponentActivity() {
             onCheckAgain = translationController::retryAvailability,
             onClose = translationController::close,
         )
+        pageQrRequest?.let { request ->
+            if (request.isCurrent(activeTabId, activeProfileId, mainFrameEpoch, browser.url,
+                    !privateOpen && profileAvailable && !tab.home && !pageLoading &&
+                        !mainFrameFailed && currentBrowserWebView === browser && tab.id in committedNormalTabs,
+                )
+            ) {
+                BrowserPageQrDialog(request.url, privateMode = false, onDismiss = { pageQrRequest = null })
+            } else {
+                LaunchedEffect(request) { if (pageQrRequest == request) pageQrRequest = null }
+            }
+        }
         readerDocument?.let { document ->
             BrowserReaderDialog(
                 document, saving = savingOfflinePage, onClose = { readerDocument = null },
