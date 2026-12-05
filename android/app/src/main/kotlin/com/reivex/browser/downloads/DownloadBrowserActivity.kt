@@ -2258,6 +2258,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             scrollY = browser.scrollY,
             maxScrollY = if (browser.canScrollVertically(1)) browser.maxViewScrollY() else browser.scrollY,
         )
+        fun pageJumpContext() = BrowserPageJumpPolicy.Context(
+            activeTabId = activeTabId,
+            activeProfileNormal = !privateOpen && profileAvailable,
+            currentPageUrl = browser.url.orEmpty(),
+            currentPageEpoch = mainFrameEpoch,
+            liveWebView = offlineCaptureReady() && browser.isAttachedToWindow && browser.isShown &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+            isHome = tab.home,
+            fullscreen = fullscreen.active,
+            pageLoading = pageLoading,
+            scrollY = browser.scrollY,
+            maxScrollY = if (browser.canScrollVertically(1)) browser.maxViewScrollY() else browser.scrollY,
+        )
+        fun jumpPage(request: BrowserPageJumpPolicy.Request, destination: BrowserPageJumpPolicy.Destination) {
+            val target = BrowserPageJumpPolicy.decide(request, pageJumpContext(), destination).targetY ?: return
+            stopAutoScroll(BrowserAutoScroll.StopReason.USER_STOP)
+            browser.scrollTo(browser.scrollX, target)
+        }
         SideEffect {
             browser.onUserTouchStart = {
                 if (autoScrollRunning || autoScrollPending != null) stopAutoScroll(BrowserAutoScroll.StopReason.USER_TOUCH)
@@ -2693,6 +2711,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         }
                                     },
                                 )
+                                if (!privateOpen && profileAvailable) {
+                                    val request = BrowserPageJumpPolicy.Request(tab.id, tab.url, mainFrameEpoch)
+                                    DropdownMenuItem(
+                                        text = { Text("Ir ao início da página") },
+                                        enabled = BrowserPageJumpPolicy.decide(request, pageJumpContext(), BrowserPageJumpPolicy.Destination.TOP).allowed,
+                                        onClick = { menu = false; jumpPage(request, BrowserPageJumpPolicy.Destination.TOP) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Ir ao fim da página") },
+                                        enabled = BrowserPageJumpPolicy.decide(request, pageJumpContext(), BrowserPageJumpPolicy.Destination.BOTTOM).allowed,
+                                        onClick = { menu = false; jumpPage(request, BrowserPageJumpPolicy.Destination.BOTTOM) },
+                                    )
+                                }
                                 if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID && !privateOpen) {
                                     DropdownMenuItem(
                                         text = { Text("Rolagem automática") },

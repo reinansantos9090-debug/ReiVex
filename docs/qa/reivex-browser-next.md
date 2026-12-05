@@ -452,3 +452,15 @@ A exportação preserva subpastas em ZIP versão 2. A exportação sem
 subpastas mantém versão 1. O ReiVex aceita as duas; versões antigas
 do app não abrem um ZIP versão 2. Testar navegação, mover à raiz e
 exportar/importar no Galaxy A15.
+
+### Ir ao início ou fim da página
+
+No menu de uma página carregada do navegador normal, use **Ir ao
+início da página** ou **Ir ao fim da página**. O comando para a
+rolagem automática e atua na página principal, sem JavaScript ou
+novas requisições próprias. Em páginas de rolagem infinita, o fim
+é o do conteúdo disponível naquele momento. Áreas internas do site
+com rolagem própria não são alteradas.
+
+No Galaxy A15, testar zoom, páginas longas, páginas sem rolagem e
+a transição entre rolagem automática e esses atalhos.
