@@ -582,6 +582,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
         var siteDisplaySelection by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var privacyNotice by remember { mutableStateOf(false) }
+        var showWebViewDiagnostics by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
         val privateSupported = remember { supportsPrivateBrowser() }
         var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
@@ -1607,6 +1608,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 chooseHome = false
             }
         }
+        if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
         if (privacyNotice) AlertDialog(
             onDismissRequest = { privacyNotice = false },
             title = { Text("Sessão privada indisponível") },
@@ -2111,6 +2113,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
                             DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                            DropdownMenuItem(
+                                text = { Text("Compatibilidade do WebView") },
+                                onClick = { menu = false; showWebViewDiagnostics = true },
+                            )
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
                                 menu=false;captureTab();onOpenLinkTab("")
                             })

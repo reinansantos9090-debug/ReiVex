@@ -140,3 +140,13 @@ guia de origem não são copiados. O limite de guias do navegador
 continua valendo. **Duplicar guia** permanece pendente: o app ainda
 não identifica com confiança navegações públicas que podem ser
 refeitas sem repetir formulários ou depender de login.
+
+### Compatibilidade do WebView
+
+**Compatibilidade do WebView** está no menu normal e no privado.
+O diagnóstico local é somente leitura: mostra a versão do WebView,
+a API do Android e o suporte ao isolamento e à limpeza de dados,
+além de explicar as diferenças de cookies e HTTPS. Não lê sites,
+endereços, histórico, permissões individuais ou sessões. Não é
+um teste de que uma página específica funcionará. Conferir o
+resultado no Galaxy A15 e em um WebView que não suporte perfis.

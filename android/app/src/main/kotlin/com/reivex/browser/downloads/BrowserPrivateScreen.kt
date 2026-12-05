@@ -139,6 +139,7 @@ internal fun BrowserPrivateScreen(
     var overview by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var privacyNote by remember { mutableStateOf(false) }
+    var showWebViewDiagnostics by remember { mutableStateOf(false) }
     var downloadNote by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -388,6 +389,7 @@ internal fun BrowserPrivateScreen(
         )
         return
     }
+    if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
     if (privacyNote) AlertDialog(
         onDismissRequest = { privacyNote = false },
         title = { Text("Navegação privada") },
@@ -426,6 +428,10 @@ internal fun BrowserPrivateScreen(
                             text = { Text("Sobre a navegação privada") },
                             leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
                             onClick = { menu = false; privacyNote = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Compatibilidade do WebView") },
+                            onClick = { menu = false; showWebViewDiagnostics = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Encerrar sessão privada") },
