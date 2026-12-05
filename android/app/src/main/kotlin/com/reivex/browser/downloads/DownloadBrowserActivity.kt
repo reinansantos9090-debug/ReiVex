@@ -530,6 +530,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
     }
+    private fun hasObservedExportCredential(url: String): Boolean =
+        mediaRequests[mediaRequestKey(url)]?.second?.keys.orEmpty().any { name ->
+            name.equals("Authorization", true) || name.equals("Cookie", true) ||
+                name.contains("token", true) || name.equals("X-API-Key", true)
+        }
+
+    private data class DetectedExportSelection(
+        val request: BrowserReaderRequest,
+        val profile: String,
+        val candidates: List<DetectedLinkExportCandidate>,
+    )
+
+    private data class PendingDetectedExport(
+        val selection: DetectedExportSelection,
+        val preview: DetectedLinkExportPreview,
+        val format: DetectedExportFormat,
+    )
+
     private data class SiteDownloadRequest(
         val consent: BrowserSiteDownloadConsent,
         val source: BrowserMediaOption,
@@ -662,6 +680,46 @@ class DownloadBrowserActivity: ComponentActivity() {
         var blockedRequestSnapshot by remember(tab.id, activeProfileId) { mutableStateOf<Int?>(null) }
         var pageQrRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageQrRequest?>(null) }
         val scope = rememberCoroutineScope()
+        var detectedExportSelection by remember(tab.id, activeProfileId) { mutableStateOf<DetectedExportSelection?>(null) }
+        var pendingDetectedExport by remember(tab.id, activeProfileId) { mutableStateOf<PendingDetectedExport?>(null) }
+        fun completeDetectedExport(uri: Uri?, format: DetectedExportFormat) {
+            val pending = pendingDetectedExport
+            pendingDetectedExport = null
+            if (uri?.scheme != "content" || pending == null || pending.format != format ||
+                pending.selection.profile != activeProfileId || privateOpen || !profileAvailable ||
+                pending.selection.request.tabId != activeTabId ||
+                pending.selection.request.pageEpoch != mainFrameEpoch ||
+                pending.selection.request.pageUrl != currentBrowserWebView?.url) return
+            if (pending.preview.items.any { hasObservedExportCredential(it.url) }) {
+                Toast.makeText(this@DownloadBrowserActivity,
+                    "A página informou novos links restritos. Revise a seleção de novo.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            scope.launch {
+                val message = try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = when (format) {
+                            DetectedExportFormat.TXT -> DetectedLinkExport.txtUtf8(pending.preview)
+                            DetectedExportFormat.CSV -> DetectedLinkExport.csvUtf8(pending.preview)
+                        }
+                        val output = contentResolver.openOutputStream(uri) ?: throw java.io.IOException("Sem acesso ao destino")
+                        output.use { it.write(bytes) }
+                    }
+                    "Links salvos em ${format.name}."
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    "Não foi possível salvar os links neste destino."
+                }
+                Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+        val detectedTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DetectedExportFormat.TXT.mimeType)) {
+            completeDetectedExport(it, DetectedExportFormat.TXT)
+        }
+        val detectedCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DetectedExportFormat.CSV.mimeType)) {
+            completeDetectedExport(it, DetectedExportFormat.CSV)
+        }
         var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
         var exportingReaderEpub by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         val epubDestination = rememberLauncherForActivityResult(
@@ -1060,6 +1118,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         pageQrRequest = null
                         siteDisplaySelection = null
                         blockedRequestSnapshot = null
+                        detectedExportSelection = null
+                        pendingDetectedExport = null
                         val normalLoad = !privateOpen && profileAvailable && activeTabId == tab.id &&
                             (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
                         blockCounter.activate(tab.id.takeIf { normalLoad })
@@ -2548,7 +2608,50 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     }
                 },
+                dismissButton = {
+                    if (visible.isNotEmpty() && !privateOpen && browserDownloadsEnabled && tab.headers.isEmpty()) TextButton(
+                        onClick = prepare@{
+                            val page = browser.url.orEmpty()
+                            if (privateOpen || tab.home || currentBrowserWebView !== browser ||
+                                activeTabId != tab.id || pageLoading || tab.url != page ||
+                                !BrowserReaderPolicy.isHttpDocument(page)) return@prepare
+                            val entries = visible.take(DetectedLinkExport.MAX_CANDIDATES).map {
+                                DetectedLinkExportCandidate(it.url, it.format, it.quality, hasObservedExportCredential(it.url))
+                            }
+                            showMedia = false
+                            detectedExportSelection = DetectedExportSelection(
+                                BrowserReaderRequest(tab.id, page, mainFrameEpoch), activeProfileId, entries,
+                            )
+                        },
+                    ) { Text("Exportar links") }
+                },
                 confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+            )
+        }
+        detectedExportSelection?.takeIf {
+            !privateOpen && profileAvailable && activeProfileId == it.profile && currentBrowserWebView === browser &&
+                activeTabId == it.request.tabId && mainFrameEpoch == it.request.pageEpoch && browser.url == it.request.pageUrl
+        }?.let { selection ->
+            DetectedLinksExportDialog(selection.candidates,
+                onExport = export@{ preview, format ->
+                    if (!preview.canExport || pendingDetectedExport != null || privateOpen ||
+                        selection.profile != activeProfileId || activeTabId != selection.request.tabId ||
+                        currentBrowserWebView !== browser || mainFrameEpoch != selection.request.pageEpoch ||
+                        browser.url != selection.request.pageUrl) return@export
+                    detectedExportSelection = null
+                    pendingDetectedExport = PendingDetectedExport(selection, preview, format)
+                    try {
+                        when (format) {
+                            DetectedExportFormat.TXT -> detectedTxt.launch(format.filename)
+                            DetectedExportFormat.CSV -> detectedCsv.launch(format.filename)
+                        }
+                    } catch (_: RuntimeException) {
+                        pendingDetectedExport = null
+                        Toast.makeText(this@DownloadBrowserActivity, "Não foi possível abrir o seletor de arquivos.",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onClose = { detectedExportSelection = null },
             )
         }
         imageGallery?.let { snapshot ->

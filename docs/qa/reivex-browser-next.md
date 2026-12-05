@@ -117,3 +117,16 @@ que o Android não repassa a esse ponto. A contagem usa só um identificador
 volátil e não arquiva URLs. O teste JVM verifica o descarte de eventos de
 um carregamento cujo identificador já mudou. Conferir num aparelho com
 uma página controlada, trocando de guia, recarregando e abrindo o privado.
+
+### Exportar links detectados
+
+Em **Downloads detectados → Exportar links**, selecione os endereços
+e confirme TXT ou CSV no seletor do Android. A exportação considera
+o filtro atual da lista, não baixa arquivos e não inclui cabeçalhos,
+cookies ou credenciais. São excluídos links não HTTPS, com parâmetros,
+fragmentos, autenticação observada ou segmentos de caminho conhecidos
+por representar credenciais. Isso não certifica que um endereço seja
+público: alguns serviços escondem identificadores no caminho. A prévia
+mostra exatamente o que foi selecionado; se a guia, página ou perfil
+mudar, a ação pendente não é reaproveitada. Verificar seletor e abertura
+do resultado no Galaxy A15.
