@@ -32,6 +32,7 @@ class TorrentActivity : ComponentActivity() {
     companion object { const val EXTRA_SETTINGS = "com.reivex.browser.torrent.SETTINGS" }
     private var incoming by mutableStateOf<Uri?>(null)
     private var settings by mutableStateOf(false)
+    private var creating by mutableStateOf(false)
     private var openedFromSettings = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,21 +42,30 @@ class TorrentActivity : ComponentActivity() {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        BackHandler(enabled = settings && !openedFromSettings) { settings = false }
-                        if (settings) {
+                        BackHandler(enabled = (settings && !openedFromSettings) || creating) {
+                            if (creating) creating = false else settings = false
+                        }
+                        if (creating) VexScreenHeader("Criar torrent", onBack = { creating = false })
+                        else if (settings) {
                             ReiVexSettingsStyle {
                                 SettingsHeader("Configurações de torrent", onBack = {
                                     if (openedFromSettings) finish() else settings = false
                                 })
                             }
                         } else VexScreenHeader("Torrents", onBack = { finish() }) {
-                            if (Build.VERSION.SDK_INT >= 26) TextButton(onClick = { settings=true }) { Text("Configurações") }
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                TextButton(onClick = { creating = true }) { Text("Criar") }
+                                TextButton(onClick = { settings = true }) { Text("Configurações") }
+                            }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
                         else {
                             val queue=remember { TorrentQueue.get(applicationContext) }
-                            if (settings) ReiVexSettingsStyle { TorrentSettings(queue) }
-                            else TorrentList(queue,incoming) { incoming=null }
+                            when {
+                                creating -> TorrentCreationPane()
+                                settings -> ReiVexSettingsStyle { TorrentSettings(queue) }
+                                else -> TorrentList(queue, incoming) { incoming = null }
+                            }
                         }
                     }
                 }
@@ -69,6 +79,7 @@ class TorrentActivity : ComponentActivity() {
     }
 
     private fun accept(intent: Intent) {
+        creating = false
         openedFromSettings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
         settings = openedFromSettings
         if (intent.action != Intent.ACTION_VIEW) return

@@ -224,3 +224,20 @@ abre o endereço nem troca de perfil. Atalhos de links locais, de arquivo,
 com consultas ou fragmentos, ou de rotas de credenciais conhecidas não
 são oferecidos. Validar no Galaxy A15 com o launcher instalado, app aberto
 e fechado, mudança de perfil e cancelamento do pedido.
+
+### Criar um torrent v1 e um magnet localmente
+
+Abra **Torrents → Criar → Escolher arquivo próprio**. Escolha um arquivo
+com nome e tamanho conhecidos, confira a confirmação e deixe o ReiVex
+ler o arquivo. Depois, escolha onde salvar o `.torrent` ou abra o menu
+do Android para compartilhar o magnet. Nada é enviado automaticamente.
+
+A criação usa um comprimento fixo de peça e memória limitada; muda de
+estado somente depois de conferir o comprimento real da entrada. Não
+altera o arquivo original nem usa rastreadores ou semeadura. Um cliente
+BitTorrent que possua o arquivo ainda precisa disponibilizá-lo para
+outras pessoas. A versão atual só cria torrents de arquivo único;
+pastas, múltiplos arquivos e opção manual de trackers não estão nesta
+entrega. Testes físicos: provedores com tamanho indisponível, cancelar
+durante leitura longa, gerar e reimportar o metainfo, exportar via SAF e
+compartilhar o magnet sem iniciar transferência.
