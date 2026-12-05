@@ -37,6 +37,8 @@ object DownloadScheduling {
             // the transfer worker, UIDT, or unrelated scheduled downloads.
             val windowWakePolicy = if (rebaseQueueWindowWakes) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
             val groups = store.downloadQueues().associateBy { it.id }
+            val trafficTarget = downloadTrafficBudgetStatus(context, now)
+            var needsBudgetReset = false
             val recurring = mutableMapOf<String, Long>()
             val zone = java.util.TimeZone.getDefault()
             val queueTimeCache = mutableMapOf<Pair<String, Long>, Long?>()
@@ -52,6 +54,11 @@ object DownloadScheduling {
                     if (key in queueTimeCache) queueTimeCache[key]
                     else window.nextAllowed(earliest, zone).also { queueTimeCache[key] = it }
                 } ?: continue
+                val budgetAt = trafficTarget.deferUntil
+                if (budgetAt != null && item.isSubjectToHttpTarget() && next < budgetAt) {
+                    needsBudgetReset = true
+                    continue
+                }
                 if (next <= now) continue
                 if (next != at && window != null) {
                     recurring.merge(item.queueGroupId, next, ::minOf)
@@ -63,6 +70,13 @@ object DownloadScheduling {
                     manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$next",
                         if (window == null) ExistingWorkPolicy.KEEP else windowWakePolicy, wake).await()
                 }
+            }
+            if (needsBudgetReset) trafficTarget.deferUntil?.let { at ->
+                val reset = OneTimeWorkRequestBuilder<DownloadHttpBudgetResetWake>()
+                    .setInputData(workDataOf("at" to at))
+                    .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                    .build()
+                manager.enqueueUniqueWork("reivex.http-target-reset.$at", windowWakePolicy, reset).await()
             }
             for ((group, at) in recurring) {
                 val wake = OneTimeWorkRequestBuilder<DownloadQueueWindowWake>()
@@ -405,13 +419,58 @@ class DownloadQueueWindowWake(context: Context, parameters: WorkerParameters) : 
     }
 }
 
+/** Rechecks the current limit and queue at the UTC boundary without retrying each download. */
+@androidx.annotation.Keep
+class DownloadHttpBudgetResetWake(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val now = System.currentTimeMillis()
+            val scheduled = inputData.getLong("at", 0L)
+            if (scheduled <= 0L) return@withContext Result.success()
+            val current = downloadTrafficBudgetStatus(applicationContext, now)
+            if (current.deferUntil != null) {
+                if (current.deferUntil == scheduled && now < scheduled) {
+                    // A clock rollback can make an elapsed-time wake early. Let
+                    // a different worker replace the delay, rather than retrying
+                    // or trying to replace this currently running reset itself.
+                    val reconcile = OneTimeWorkRequestBuilder<DownloadQueueClockReconciler>().build()
+                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                        "reivex.queue-clock-reconcile", ExistingWorkPolicy.APPEND_OR_REPLACE, reconcile,
+                    ).await()
+                } else {
+                    DownloadScheduling.scheduleWakes(applicationContext)
+                }
+                return@withContext Result.success()
+            }
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            val groups = store.downloadQueues().associateBy { it.id }
+            if (store.all().any { it.isSubjectToHttpTarget() &&
+                    groups[it.queueGroupId].allowsQueueStart(now) && downloadQueueEligible(it.json, now)
+                }) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            } else {
+                DownloadScheduling.scheduleWakes(applicationContext)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A synchronously failing scheduling/DB operation is distinct
+            // from reaching a target and may be retried by the platform.
+            if (runAttemptCount < 2) Result.retry() else Result.failure()
+        }
+    }
+}
+
 @androidx.annotation.Keep
 class DownloadQueueClockReconciler(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val store = DownloadStore(applicationContext)
             store.ready()
-            if (store.downloadQueues().any { it.window != null }) {
+            if (store.downloadQueues().any { it.window != null } ||
+                downloadTrafficBudgetTargets(applicationContext).enabled) {
                 DownloadScheduling.schedule(applicationContext, userInitiated = false,
                     ensureSuccessor = true, rebaseQueueWindowWakes = true)
             }
