@@ -31,7 +31,7 @@ internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long,
 
 internal class OfflineLimitException : IOException()
 
-internal class BrowserOfflineStore(private val root: File, workspace: String) {
+internal class BrowserOfflineStore(private val root: File, private val workspace: String) {
     private val dir = File(root, MessageDigest.getInstance("SHA-256")
         .digest(workspace.toByteArray(Charsets.UTF_8))
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') })
@@ -267,6 +267,89 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         }
     }
 
+    data class ArticleMarking(
+        val key: OfflineArticleHighlightPolicy.PageKey,
+        val text: String,
+        val truncated: Boolean,
+        val marks: List<OfflineArticleHighlightPolicy.Highlight>,
+        internal val encodedMarks: String,
+    )
+
+    /** Uses extracted plain text only; opening this surface never loads an HTML/WebView resource. */
+    fun articleMarking(id: String): ArticleMarking? {
+        val archive = synchronized(lock) {
+            if (!validId(id) || readMetadata(File(dir, "$id.json"))?.optBoolean("isArticle") != true) return null
+            file(id)
+        } ?: return null
+        val size = archive.length()
+        val stamp = archive.lastModified()
+        val fullText = OfflineSearchText.extract(archive)
+        if (fullText.isBlank()) return null
+        val boundary = ARTICLE_MARKING_TEXT_LIMIT.coerceAtMost(fullText.length)
+        val end = if (boundary < fullText.length && Character.isHighSurrogate(fullText[boundary - 1]) &&
+            Character.isLowSurrogate(fullText[boundary])) boundary - 1 else boundary
+        val text = fullText.substring(0, end)
+        val key = OfflineArticleHighlightPolicy.PageKey(workspace, id)
+        return synchronized(lock) {
+            val meta = readMetadata(File(dir, "$id.json")) ?: return@synchronized null
+            if (!meta.optBoolean("isArticle") || file(id) == null || archive.length() != size ||
+                archive.lastModified() != stamp) return@synchronized null
+            val array = meta.optJSONArray("articleMarks") ?: JSONArray()
+            val entries = (0 until minOf(array.length(), ARTICLE_MARK_LIMIT)).mapNotNull { index ->
+                val entry = array.optJSONObject(index) ?: return@mapNotNull null
+                val start = entry.optInt("start", -1)
+                val endExclusive = entry.optInt("end", -1)
+                if (start !in 0 until text.length || endExclusive !in (start + 1)..text.length ||
+                    endExclusive - start > ARTICLE_MARK_LENGTH_LIMIT) return@mapNotNull null
+                OfflineArticleHighlightPolicy.create(key, text, start, endExclusive)?.takeIf {
+                    it.articleFingerprint == entry.optString("article") && it.rangeFingerprint == entry.optString("range")
+                }
+            }.sortedBy { it.start }
+            var lastEnd = 0
+            val usable = entries.filter { mark ->
+                (mark.start >= lastEnd).also { accepted -> if (accepted) lastEnd = mark.endExclusive }
+            }
+            ArticleMarking(key, text, end < fullText.length, usable, array.toString())
+        }
+    }
+
+    /** Re-reads the exact article, never moves ranges, and refuses stale annotation state. */
+    fun setArticleMark(
+        expected: ArticleMarking,
+        start: Int,
+        end: Int,
+        remove: Boolean,
+    ): ArticleMarking? {
+        if (expected.key.profileId != workspace || end.toLong() - start.toLong() !in 1L..ARTICLE_MARK_LENGTH_LIMIT.toLong()) return null
+        val current = articleMarking(expected.key.pageId) ?: return null
+        if (current != expected) return null
+        val mark = OfflineArticleHighlightPolicy.create(current.key, current.text, start, end) ?: return null
+        val updated = if (remove) {
+            if (mark !in current.marks) return null
+            current.marks - mark
+        } else {
+            if (current.marks.size >= ARTICLE_MARK_LIMIT ||
+                current.marks.any { it.start < mark.endExclusive && mark.start < it.endExclusive }) return null
+            (current.marks + mark).sortedBy { it.start }
+        }
+        // Recheck metadata with the same mutation lock used by other article edits. Only the
+        // marks field changes; notes, reading state, and the immutable MHTML are untouched.
+        return synchronized(lock) {
+            val id = current.key.pageId
+            val target = File(dir, "$id.json")
+            val meta = readMetadata(target) ?: return@synchronized null
+            if (!meta.optBoolean("isArticle") || file(id) == null) return@synchronized null
+            if ((meta.optJSONArray("articleMarks")?.toString() ?: "[]") != current.encodedMarks) return@synchronized null
+            val array = JSONArray()
+            updated.forEach { item ->
+                array.put(JSONObject().put("start", item.start).put("end", item.endExclusive)
+                    .put("article", item.articleFingerprint).put("range", item.rangeFingerprint))
+            }
+            meta.put("articleMarks", array)
+            if (writeJsonAtomically(target, meta)) current.copy(marks = updated, encodedMarks = array.toString()) else null
+        }
+    }
+
     fun updateDetails(id: String, collection: String, tags: List<String>, notes: String): Boolean =
         synchronized(lock) {
             if (!validId(id) || !File(dir, "$id.mhtml").isFile) return@synchronized false
@@ -394,6 +477,9 @@ internal class BrowserOfflineStore(private val root: File, workspace: String) {
         private const val MAX_PER_WORKSPACE = 50
         private const val MAX_GLOBAL_FILES = 120
         private const val MAX_GLOBAL_BYTES = 200L * 1024 * 1024
+        const val ARTICLE_MARK_LIMIT = 24
+        const val ARTICLE_MARK_LENGTH_LIMIT = 400
+        private const val ARTICLE_MARKING_TEXT_LIMIT = 32_000
         private const val MAX_METADATA_BYTES = 16_384L
         private const val TEMP_MIN_AGE = 60 * 60 * 1_000L
         private fun validId(id: String) = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }

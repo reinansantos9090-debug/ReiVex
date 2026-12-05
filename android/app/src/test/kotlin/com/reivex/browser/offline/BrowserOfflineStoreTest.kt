@@ -366,6 +366,43 @@ Content-Type: text/html; charset=UTF-8
         assertTrue(store.file(parent.id)!!.isFile)
     }
 
+    @Test fun articleMarksPersistOnlyForTheExactLocalCopy() {
+        val workspace = "highlights"
+        val store = BrowserOfflineStore(temp.root, workspace)
+        val page = store.finishLocalNormalPage(
+            store.reserve().apply { writeText(article("First quote then second quote")) },
+            "Article", "example.test", "https://example.test/article", true,
+        )
+        val initial = store.articleMarking(page.id)!!
+        val offset = initial.text.indexOf("second")
+        val originalArchive = store.file(page.id)!!.readText()
+        assertTrue(offset > 0)
+        val saved = store.setArticleMark(initial, offset, offset + 6, remove = false)!!
+        assertEquals("second", saved.marks.single().snippet)
+        assertNull(store.setArticleMark(initial, 0, 5, remove = false))
+        assertNull(store.setArticleMark(saved, offset - 1, offset + 2, remove = false))
+        assertNull(BrowserOfflineStore(temp.root, "other").articleMarking(page.id))
+        assertTrue(store.updateDetails(page.id, "Test", listOf("tag"), "A separate note"))
+        val reopened = BrowserOfflineStore(temp.root, workspace).articleMarking(page.id)!!
+        assertEquals(saved.marks, reopened.marks)
+        val revision = store.finishTopLevelVersion(
+            store.reserve().apply { writeText(article("First quote then second quote")) },
+            page.id, "Revision", "https://example.test/article", true,
+            userConfirmed = true, topLevelCaptureSucceeded = true,
+        )
+        assertTrue(store.articleMarking(revision.id)!!.marks.isEmpty())
+        assertEquals(originalArchive, store.file(page.id)!!.readText())
+        val removed = store.setArticleMark(reopened, offset, offset + 6, remove = true)!!
+        assertTrue(removed.marks.isEmpty())
+        assertEquals("A separate note", store.list().single { it.id == page.id }.notes)
+    }
+
+    @Test fun articleMarkingDoesNotShowOrdinarySavedWebPages() {
+        val store = BrowserOfflineStore(temp.root, "normal-pages")
+        val page = store.finish(store.reserve().apply { writeText(article("Page content")) }, "Page", "example.test")
+        assertNull(store.articleMarking(page.id))
+    }
+
     private fun profileDir(workspace: String): String =
         MessageDigest.getInstance("SHA-256").digest(workspace.toByteArray(Charsets.UTF_8))
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }

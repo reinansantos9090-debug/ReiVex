@@ -372,3 +372,18 @@ existente no próprio perfil; não recebe autorização extra.
 Podem ser recusados endereços com parâmetros, fragmentos, sinais de
 credenciais ou com carregamento ainda em curso. No Galaxy A15,
 conferir a confirmação, o cancelamento, a guia original e o modo privado.
+
+### Destacar texto de um artigo salvo
+
+Ao abrir um artigo salvo pela biblioteca offline, escolha **Destaques**.
+Toque e segure no texto, selecione o trecho e use **Destacar seleção**.
+Para remover, selecione exatamente o trecho destacado. A seleção vale
+apenas para o texto extraído apresentado nessa tela; a cópia HTML
+original não é alterada. O limite é 24 destaques de até 400 caracteres.
+Artigos longos mostram apenas o início na tela de destaque.
+
+Os destaques ficam no perfil e na versão do artigo que os recebeu.
+Não são copiados para revisões ou exportados em ZIP. Uma seleção
+sobreposta ou incompatível não desloca destaques já salvos.
+No Galaxy A15, testar toque longo, seleção com os marcadores, remoção,
+rotação e leitura depois de reabrir a biblioteca.

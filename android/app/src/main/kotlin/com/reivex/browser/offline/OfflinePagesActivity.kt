@@ -395,6 +395,12 @@ private fun formatOfflineBytes(bytes: Long): String =
 @Composable
 private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var marking by remember(store, page.id) { mutableStateOf(false) }
+    if (marking && page.isArticle) {
+        BackHandler { marking = false }
+        OfflineArticleMarkingScreen(page, store, onBack = { marking = false })
+        return
+    }
     var failed by remember(page.id) { mutableStateOf(false) }
     val uri by produceState<Uri?>(null, page.id) {
         val file = withContext(Dispatchers.IO) { runCatching { store.file(page.id) }.getOrNull() }
@@ -407,7 +413,9 @@ private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack
         }
     }
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader(page.title, "Cópia local", onBack = onBack)
+        VexScreenHeader(page.title, "Cópia local", onBack = onBack) {
+            if (page.isArticle) TextButton(onClick = { marking = true }) { Text("Destaques") }
+        }
         val grant = uri
         when {
             failed -> Text("Não foi possível abrir a cópia neste WebView.", Modifier.padding(16.dp))
