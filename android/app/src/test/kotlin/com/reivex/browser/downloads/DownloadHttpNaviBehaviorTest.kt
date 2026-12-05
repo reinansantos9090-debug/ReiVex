@@ -5,6 +5,8 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 /** A local HTTP server validates real request headers and response fallback. */
 class DownloadHttpNaviBehaviorTest {
@@ -47,6 +49,25 @@ class DownloadHttpNaviBehaviorTest {
                 if(worker.isAlive)worker.interrupt()
             }
         }
+    }
+
+    @Test fun sameHostRedirectsReleaseOldPermitBeforeTakingTheNextOne() = serve(
+        listOf(
+            "HTTP/1.1 302 Found\r\nLocation: /final.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA",
+        ),
+    ) { url, seen ->
+        val cap = DownloadHostConnections(1)
+        runBlocking {
+            withTimeout(4000L) {
+                DownloadHttp.connectTransfer(url, emptyMap(), 0, null, hostConnections = cap, stillActive = { true }).use {
+                    assertEquals(1, cap.activeHosts)
+                    assertEquals("DATA", it.connection.inputStream.bufferedReader().use { body -> body.readText() })
+                }
+                assertEquals(0, cap.activeHosts)
+            }
+        }
+        assertEquals(listOf("GET /media.mp4 HTTP/1.1", "GET /final.mp4 HTTP/1.1"), seen.map { it.line })
     }
 
     @Test fun firstGetRequestsOpenEndedRangeAndAccepts206() = serve(

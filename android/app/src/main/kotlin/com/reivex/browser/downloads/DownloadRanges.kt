@@ -64,6 +64,7 @@ internal object DownloadRanges {
         allowMediaHttpDowngrade: Boolean = true,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
+        hostConnections: DownloadHostConnections? = null,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -79,6 +80,7 @@ internal object DownloadRanges {
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             pacerForHosts = pacerForHosts,
+            hostConnections = hostConnections,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
@@ -245,6 +247,7 @@ internal object DownloadRanges {
         private val allowMediaHttpDowngrade: Boolean = true,
         private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
+        private val hostConnections: DownloadHostConnections? = null,
     ) {
         var position = start
             private set
@@ -257,16 +260,20 @@ internal object DownloadRanges {
             val offset = range.first
             val end = range.last
             val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
-            val connection = DownloadHttp.connect(
-                url, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
-                redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
-                browserProfileBound = browserProfileBound,
-                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-            )
-            responseHosts?.add(connection.url.host)
-            val bodyPacer = responseHosts?.let { pacerForHosts?.invoke(it) } ?: limiter
+            val response = try {
+                DownloadHttp.connectTransfer(
+                    url, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+                    redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
+                    browserProfileBound = browserProfileBound,
+                    onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
+                    hostConnections = hostConnections, stillActive = isDownloading,
+                )
+            } catch (_: DownloadHostWaitStopped) { throw Paused() }
+            val connection = response.connection
             var inspected: DownloadRangeInspection.Reading? = null
             try {
+                responseHosts?.add(connection.url.host)
+                val bodyPacer = responseHosts?.let { pacerForHosts?.invoke(it) } ?: limiter
                 val status = connection.responseCode
                 if (status in setOf(401, 403, 404, 410)) throw Refused(status)
                 if (status in setOf(408, 425, 429) || status >= 500)
@@ -296,7 +303,7 @@ internal object DownloadRanges {
                 }
                 return Part(offset, bytes)
             } finally {
-                try { connection.disconnect() } finally { DownloadRangeInspection.end(inspected) }
+                try { response.close() } finally { DownloadRangeInspection.end(inspected) }
             }
         }
 

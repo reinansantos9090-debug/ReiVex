@@ -163,7 +163,13 @@ private val backgroundSpeedOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_BACKGROUND_RATE, "1024",
     listOf("256" to "256 KiB/s", "512" to "512 KiB/s", "1024" to "1.024 KiB/s", "2048" to "2.048 KiB/s", "4096" to "4.096 KiB/s"),
 )
-private val networkChoices = listOf(speedOption, backgroundSpeedOption)
+private val hostConnectionOption = DownloadChoice(
+    "Conexões HTTP por servidor",
+    "Limita as respostas HTTP diretas e por partes que o ReiVex mantém abertas por host, contando todos os downloads ativos. Não limita sondagens, HLS, DASH ou torrents. Mudanças valem quando não houver mais downloads ativos.",
+    Icons.Filled.Speed, DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0",
+    downloadHostConnectionChoices.map { it.toString() to if (it == 0) "Sem limite adicional" else "$it" },
+)
+private val networkChoices = listOf(speedOption, backgroundSpeedOption, hostConnectionOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -341,6 +347,9 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 ) { save(DOWNLOAD_BACKGROUND_RATE_ENABLED, it.toString()) }
                 DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
                     selected = backgroundSpeedOption
+                }
+                DownloadSettingRow(hostConnectionOption, values[hostConnectionOption.key], enabled) {
+                    selected = hostConnectionOption
                 }
                 SettingsSectionLabel("Limite por domínio exato")
                 Text("Vale para o corpo de arquivos HTTP diretos. O limite total e o limite do arquivo ainda prevalecem. Em redirecionamentos, aplica os limites de todos os domínios atravessados; não altera as novas tentativas.",

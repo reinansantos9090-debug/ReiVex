@@ -35,10 +35,13 @@ class DownloadEngine(private val context: Context) {
                 val active=mutableMapOf<String,Job>()
                 val preferences=ReiVexPreferences(context)
                 var domainRateBatch = DownloadDomainRateBatch(null)
+                var hostConnections: DownloadHostConnections? = null
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
                     if (active.isEmpty()) {
                         domainRateBatch = domainRateBatch.atIdle(preferences.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, ""))
+                        val cap = parseDownloadHostConnectionLimit(preferences.getPreference(DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0"))
+                        hostConnections = cap.takeIf { it > 0 }?.let { DownloadHostConnections(it) }
                     }
                     val jobs=store.all()
                     val heldQueues = store.heldDownloadQueueIds()
@@ -93,7 +96,8 @@ class DownloadEngine(private val context: Context) {
                     }
                         .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
                             val itemDomainBatch = domainRateBatch
-                            active[item.id]=launch { transfer(item.id, itemDomainBatch) }
+                            val itemHostConnections = hostConnections
+                            active[item.id]=launch { transfer(item.id, itemDomainBatch, itemHostConnections) }
                         }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
@@ -122,10 +126,11 @@ class DownloadEngine(private val context: Context) {
             } finally {guards.close();runner.unlock()}
         }
     }
-    private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch) {
+    private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
         val advanced = DownloadAdvancedPreferences(context)
         val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
+        var httpResponse: DownloadHttpResponse? = null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         val target = DownloadTransferFile(context, store, id)
@@ -210,13 +215,15 @@ class DownloadEngine(private val context: Context) {
                 verifyAndSave(id,target); return
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
-            connection=DownloadHttp.connect(sourceUrl,requestHeaders,resume,validator,
+            httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
                 allowMediaHttpDowngrade=!metalinkTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound=browserProfileBound,
-                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } })
+                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
+                hostConnections = hostConnections, stillActive = { isDownloading(id) })
+            connection=httpResponse.connection
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
             responseHosts?.add(actualHost)
@@ -263,7 +270,7 @@ class DownloadEngine(private val context: Context) {
             if(contentType in setOf("text/html","application/xhtml+xml")) throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
             if(!metalinkTransfer && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                connection.disconnect(); connection=null
+                httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
@@ -272,7 +279,7 @@ class DownloadEngine(private val context: Context) {
             }
             if(contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                connection.disconnect();connection=null
+                httpResponse.close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
@@ -368,7 +375,7 @@ class DownloadEngine(private val context: Context) {
                 // Record a preservable prefix only for a clean plan whose
                 // initial request and every fragment reference the same URL.
                 val knownResource = resolvedUrl.takeIf { resume == 0L && it == sourceUrl }
-                connection.disconnect(); connection=null
+                httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
                         resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
@@ -382,7 +389,8 @@ class DownloadEngine(private val context: Context) {
                         progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
-                        pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts)
+                        pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
+                        hostConnections = hostConnections)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -523,6 +531,8 @@ class DownloadEngine(private val context: Context) {
                 runCatching { store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","QUEUED").put("speed",0) } }
             }
             throw cancelled
+        } catch (_: DownloadHostWaitStopped) {
+            return
         } catch(error: Exception) {
             val item=store.get(id) ?: return
             if(item.state !in DownloadState.pending && item.state != "PAUSED") return
@@ -617,7 +627,7 @@ class DownloadEngine(private val context: Context) {
             }
         } finally {
             try {
-                connection?.disconnect()
+                httpResponse?.close()
             } finally {
                 activeTransfers.remove(id)
                 if (store.get(id)?.state == "CANCELLED") runCatching { store.cleanupCancelledTransfer(id) }
