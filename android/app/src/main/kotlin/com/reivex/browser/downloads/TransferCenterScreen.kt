@@ -178,6 +178,7 @@ private fun queueView(items: List<DownloadItem>, now: Long): TransferQueueView {
     return TransferQueueView(rows, counts, speed, nextActionAt, now, actions)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TransferCenterScreen(
     onBack: () -> Unit,
