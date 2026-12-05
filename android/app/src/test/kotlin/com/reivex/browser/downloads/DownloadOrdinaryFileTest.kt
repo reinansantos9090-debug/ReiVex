@@ -119,6 +119,53 @@ class DownloadOrdinaryFileTest {
             byteArrayOf(0,0,0,24)+"ftypisom".toByteArray()))
     }
 
+    @Test fun signaturesCoverArchivesImagesAndAudioWithoutGuessingContainerSubtype() {
+        fun bytes(vararg values:Int)=values.map(Int::toByte).toByteArray()
+        val zip=DownloadFileKind.signature(bytes(0x50,0x4b,0x03,0x04))!!
+        assertEquals("zip",zip.extension)
+        assertEquals(DownloadFileKind.SignatureKind.ARCHIVE,zip.kind)
+        assertNotEquals("apk",zip.extension)
+        assertEquals("rar",DownloadFileKind.signature(bytes(0x52,0x61,0x72,0x21,0x1a,0x07,0x01,0x00))?.extension)
+        assertEquals("7z",DownloadFileKind.signature(bytes(0x37,0x7a,0xbc,0xaf,0x27,0x1c))?.extension)
+        assertEquals("webp",DownloadFileKind.signature("RIFF0000WEBP".toByteArray())?.extension)
+        assertEquals("flac",DownloadFileKind.signature("fLaC".toByteArray())?.extension)
+        assertEquals("wav",DownloadFileKind.signature("RIFF0000WAVE".toByteArray())?.extension)
+        assertEquals("mp3",DownloadFileKind.signature(
+            byteArrayOf(0x49,0x44,0x33,0x04,0x00,0x00,0x00,0x00,0x00,0x00))?.extension)
+
+        val mp4=DownloadFileKind.signature(bytes(0x00,0x00,0x00,0x18)+"ftypisom".toByteArray())!!
+        val ebml=DownloadFileKind.signature(bytes(0x1a,0x45,0xdf,0xa3))!!
+        val ogg=DownloadFileKind.signature("OggS".toByteArray())!!
+        for(ambiguous in listOf(mp4,ebml,ogg)) {
+            assertNull(ambiguous.extension)
+            assertEquals(DownloadFileKind.SignatureKind.AMBIGUOUS_CONTAINER,ambiguous.kind)
+        }
+    }
+
+    @Test fun doesNotAppendMimeExtensionToExistingNameAndPreservesExplicitDuplicates() {
+        assertEquals("installer.apk.apk",DownloadResourceIdentity.bestName(
+            "attachment; filename=installer.apk.apk","https://cdn.example/object","application/octet-stream"))
+        assertEquals("installer.apk",DownloadResourceIdentity.bestName(
+            "attachment; filename=installer.apk","https://cdn.example/object","application/vnd.android.package-archive"))
+        assertEquals("package.apk",DownloadResourceIdentity.bestName(
+            "attachment; filename=package.bin","https://cdn.example/object","application/vnd.android.package-archive"))
+        assertEquals("archive.zip",DownloadResourceIdentity.bestName(
+            "attachment; filename=archive.zip","https://cdn.example/object","application/vnd.android.package-archive"))
+    }
+
+    @Test fun directBrowserOffersKeepNamesInsteadOfBorrowingPageTitles() {
+        val page="Solo Leveling - Episódio 01"
+        assertEquals("recording.avi",DownloadIdentity.browserOfferName(page,
+            "https://source.test/recording.avi",null,"video/x-msvideo",false))
+        assertEquals("Manual final.docx",DownloadIdentity.browserOfferName(page,
+            "https://source.test/contents","attachment; filename*=UTF-8''Manual%20final.docx",
+            "application/octet-stream",false))
+        assertEquals("download",DownloadIdentity.browserOfferName(page,
+            "https://cdn.test/object/8fe665d3e6f704da38443162bcd2a408",null,"application/octet-stream",false))
+        assertEquals("Solo Leveling - Episódio 01.mp4",DownloadIdentity.browserOfferName(page,
+            "https://cdn.test/video.mp4",null,"video/mp4",true))
+    }
+
     @Test fun keepActualVideoFlowsIntact() {
         val page="Solo Leveling - Episódio 01"
         val videoUrl="https://cdn.example/solo.mp4"
@@ -136,7 +183,7 @@ class DownloadOrdinaryFileTest {
         assertFalse(DownloadFileKind.isVideoDownload(
             "https://github.com/some/project/releases/download/v1/opaque-token",
             null,"application/octet-stream",false))
-        assertEquals("download.bin",DownloadIdentity.suggestedName(
+        assertEquals("download",DownloadIdentity.suggestedName(
             githubPage,"https://example.com/a/0123456789abcdef0123456789abcdef",
             "download.bin"))
     }

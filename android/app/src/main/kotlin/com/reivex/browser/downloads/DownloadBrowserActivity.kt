@@ -3968,8 +3968,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             else -> choice.mimeHint.takeIf(String::isNotBlank)
                                         }
                                         val disposition = choice.disposition.takeIf(String::isNotBlank)
-                                        val filename = DownloadResourceIdentity.bestName(disposition, item.url, mime)
-                                            ?: URLUtil.guessFileName(item.url, disposition, mime)
+                                        val filename = DownloadIdentity.browserOfferName("", item.url, disposition, mime, capturedVideo = false)
                                         val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
                                         BrowserMediaPackageInput(item, filename, evidence)
                                     }
@@ -4383,15 +4382,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         // the page title/URL may supply an automatic anime filename.
         val pageTitle=DownloadIdentity.episodeTitleFromPage(title, web?.url.orEmpty())
             .ifBlank { DownloadIdentity.episodeTitleFromPage(title, page) }
-        // Only media downloads may inherit a page/anime title. APKs,
-        // PDFs, ZIPs and other browser downloads must retain their actual
-        // filename and extension from Content-Disposition, URL or MIME.
-        val isVideo=DownloadFileKind.isVideoDownload(
-            url,disposition,mime,capture!=null)
-        val filename=if(pageTitle.isNotBlank() && isVideo)
-            DownloadIdentity.capturedFileName(pageTitle,url,mime)
-        else DownloadResourceIdentity.bestName(disposition,url,mime)
-            ?: URLUtil.guessFileName(url,disposition,mime)
+        val filename=DownloadIdentity.browserOfferName(pageTitle,url,disposition,mime,capture!=null)
         offerError=""
         pendingOffer=BrowserDownloadOffer(
             url=url,headers=headers.keySet().associateWith {headers.getString(it).orEmpty()},

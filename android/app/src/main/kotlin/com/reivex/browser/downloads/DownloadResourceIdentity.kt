@@ -6,20 +6,51 @@ import java.util.Locale
 
 /** HTTP and signed-URL download metadata, independent of network and UI. */
 internal object DownloadResourceIdentity {
-    private val technical=Regex("""(?i)^(?:index|master|playlist|manifest|stream|video|videoplayback|download|file|media|resource|output|blob|part)(?:[-_. ]*\d+)?$""")
+    private val technical=Regex("""(?i)^(?:index|master|playlist|manifest|stream|video|videoplayback|download|downloadfile|file|media|resource|output|blob|part|object|asset|attachment|artifact|binary|unknown|tmp)(?:[-_. ]*\d+)?$""")
     private val numericId=Regex("""^\d{3,}$""")
     private val hexId=Regex("""(?i)^[a-f0-9]{16,}$""")
     private val uuid=Regex("""(?i)^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$""")
     private val versionedFilename = Regex("""(?i)^[a-z][a-z0-9 ._-]{2,}[-_ .]v?\d+(?:\.\d+)+(?=[-_. ]|$)""")
-    private val extensions=setOf("mp4","m4v","ts","m2ts","mkv","mov","avi","wmv","flv","webm","3gp","m3u8","mpd","bin")
+    private val bidiControls=Regex("[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]")
+    private val encodedBidi=Regex("(?i)%e2%80%(?:8e|8f|aa|ab|ac|ad|ae|af)|%e2%81%(?:a6|a7|a8|a9)|%ef%bb%bf")
 
     /** RFC 5987 uses path escaping; preserve literal '+' rather than turning it into a space. */
     private fun decode(value:String,charset:String="UTF-8"):String =
         runCatching {URLDecoder.decode(value.replace("+","%2B"),charset)}.getOrDefault(value)
+    private fun decodeQuery(value:String):String =
+        runCatching {URLDecoder.decode(value,"UTF-8")}.getOrDefault(value)
 
-    private fun clean(value:String):String = value.trim().trim('"','\'')
-        .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]""")," ")
-        .replace(Regex("""\s+""")," ").trim().trim('.').take(195).trim().trim('.')
+    private fun clean(value:String):String {
+        // Do not decode a second time: filename= is a literal token while
+        // filename*= and URL components are decoded exactly at their parser.
+        val cleaned=value.replace(encodedBidi,"")
+            .replace(Regex("(?i)%(?:2e|2f|5c|00|0[1-9a-f]|1[0-9a-f]|7f)")," ")
+            .trim().trim('"','\'').replace(bidiControls,"")
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]""")," ")
+            .replace(Regex("""\s+""")," ").trim().trim('.')
+        if(cleaned.length<=195 && cleaned.toByteArray(Charsets.UTF_8).size<=240)return cleaned
+        val ext=cleaned.substringAfterLast('.',"").takeIf { it.length in 1..16 && it.all(Char::isLetterOrDigit) }
+        val stem=if(ext==null) cleaned else cleaned.substringBeforeLast('.')
+        val allowance=240-(ext?.toByteArray(Charsets.UTF_8)?.size?.plus(1)?:0)
+        val bounded=truncateUtf8(stem,allowance,195-(ext?.length?.plus(1)?:0)).trimEnd(' ','.')
+        return if(ext==null) bounded else "$bounded.$ext"
+    }
+
+    private fun truncateUtf8(value:String,maxBytes:Int,maxUnits:Int):String {
+        val out=StringBuilder()
+        var offset=0
+        var used=0
+        while(offset<value.length) {
+            val codePoint=value.codePointAt(offset)
+            val chunk=String(Character.toChars(codePoint))
+            val size=chunk.toByteArray(Charsets.UTF_8).size
+            if(used+size>maxBytes || out.length+chunk.length>maxUnits)break
+            out.append(chunk)
+            used+=size
+            offset+=Character.charCount(codePoint)
+        }
+        return out.toString()
+    }
 
     fun disposition(header:String?):String? {
         if(header.isNullOrBlank())return null
@@ -35,7 +66,7 @@ internal object DownloadResourceIdentity {
         }
         val match=Regex("""(?i)(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;]*))""")
             .find(header)?:return null
-        return clean(decode(match.groupValues.drop(1).firstOrNull(String::isNotBlank).orEmpty()))
+        return clean(match.groupValues.drop(1).firstOrNull(String::isNotBlank).orEmpty())
             .takeIf(String::isNotBlank)
     }
 
@@ -61,8 +92,8 @@ internal object DownloadResourceIdentity {
     private fun params(url:String):Map<String,String> {
         val raw=runCatching {URI(url).rawQuery}.getOrNull()?:return emptyMap()
         return raw.split('&').take(80).mapNotNull {entry ->
-            if(entry.isBlank())null else decode(entry.substringBefore('=')).lowercase(Locale.ROOT) to
-                decode(entry.substringAfter('=',""))
+            if(entry.isBlank())null else decodeQuery(entry.substringBefore('=')).lowercase(Locale.ROOT) to
+                decodeQuery(entry.substringAfter('=',""))
         }.toMap()
     }
 
@@ -70,7 +101,7 @@ internal object DownloadResourceIdentity {
         val query=params(url)
         val disposition=sequenceOf("response-content-disposition","response_content_disposition","content-disposition")
             .mapNotNull(query::get).firstOrNull()
-        disposition(disposition)?.takeUnless(::opaque)?.let{return it}
+        queryFilename(disposition)?.takeUnless(::opaque)?.let{return it}
         for(key in listOf("filename","file_name","download_name","downloadname")) {
             val candidate=clean(query[key].orEmpty())
             if(candidate.isNotBlank() && !opaque(candidate))return candidate
@@ -79,21 +110,24 @@ internal object DownloadResourceIdentity {
             ?.let(::decode)?.let(::clean)?.takeIf{it.isNotBlank()&&!opaque(it)}
     }
 
+    private fun queryDispositionName(url:String):String? {
+        val query=params(url)
+        return sequenceOf("response-content-disposition","response_content_disposition","content-disposition")
+            .mapNotNull(query::get).mapNotNull(::queryFilename).firstOrNull { !opaque(it) }
+    }
+
+    // Some object stores legacy-escape spaces inside this URL-only value.
+    private fun queryFilename(value:String?):String? =
+        disposition(value)?.replace("%20"," ")?.let(::clean)
+
+    internal fun authoritativeName(header:String?):String? =
+        disposition(header)?.takeUnless { opaque(it) && DownloadFileKind.extension(it) in setOf("bin", "tmp", "dat") }
+
     fun bestName(disposition:String?,url:String,contentType:String?):String? {
-        val name=this.disposition(disposition)?.takeIf { DownloadFileKind.isOrdinaryFileName(it) || !opaque(it) } ?: fromUrl(url)
-        // A redirect may end at an opaque object URL with no filename, and
-        // some servers omit Content-Disposition. Preserve the known ordinary
-        // file identity from its specific MIME instead of leaving the browser
-        // offer as download.bin (or letting it resemble a media stream).
-        // `download` remains a generic stem, so a later authoritative server
-        // filename can still replace this provisional name.
-        if(name==null) return DownloadFileKind.ordinaryExtensionFromMime(contentType)
-            ?.let { "download.$it" }
-        val declaredOrdinary = DownloadFileKind.ordinaryExtensionFromMime(contentType)
-        if (name.endsWith(".bin", true) && declaredOrdinary != null)
-            return clean(name.substringBeforeLast('.') + "." + declaredOrdinary)
-        val ext=name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val inferred=when(contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
+        val name=authoritativeName(disposition) ?: fromUrl(url)
+        val declared=DownloadFileKind.ordinaryExtensionFromMime(contentType)
+        if(name==null) return declared?.let { "download.$it" }
+        val inferred = declared ?: when(contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
             "video/mp4" -> "mp4"
             "video/mp2t" -> "ts"
             "video/x-matroska" -> "mkv"
@@ -103,25 +137,38 @@ internal object DownloadResourceIdentity {
             "video/x-ms-wmv" -> "wmv"
             "video/x-flv" -> "flv"
             "video/3gpp" -> "3gp"
-            // Generic downloads must also get their real extension when
-            // Content-Disposition and the URL have a name without a suffix.
-            else -> DownloadFileKind.ordinaryExtensionFromMime(contentType)
+            "video/mpeg" -> "mpeg"
+            else -> null
         }
-        // A real .apk/.pdf/.zip filename must not gain a fake .mp4 suffix,
-        // even if the server's Content-Type is generic or incorrect.
-        return clean(if(ext !in extensions && !DownloadFileKind.isOrdinaryFileName(name) &&
-            inferred!=null) name+"."+inferred else name)
-            .takeIf(String::isNotBlank)
+        val extension=DownloadFileKind.extension(name)
+        val normalized=when {
+            inferred==null -> name
+            extension=="bin" && declared!=null -> name.substringBeforeLast('.')+"."+inferred
+            !hasExplicitSuffix(name) -> "$name.$inferred"
+            else -> name
+        }
+        return clean(normalized).takeIf(String::isNotBlank)
     }
 
     fun resolvedName(disposition: String?, resolvedUrl: String, originalUrl: String, contentType: String?): String? {
-        val resolved = bestName(disposition, resolvedUrl, contentType)
-        val original = bestName(null, originalUrl, contentType)
-        if (resolved == null) return original
-        if (DownloadFileKind.isOrdinaryFileName(this.disposition(disposition))) return resolved
-        if (opaque(resolved) && original != null && DownloadFileKind.isOrdinaryFileName(original) && !opaque(original))
-            return original
-        return resolved
+        val declared=authoritativeName(disposition)
+        if(declared!=null) return bestName(disposition,resolvedUrl,contentType)
+        val signedDisposition=queryDispositionName(resolvedUrl)
+        if(signedDisposition!=null) return bestName(null,resolvedUrl,contentType)
+        val resolved=bestName(null,resolvedUrl,contentType)
+        val original=bestName(null,originalUrl,contentType)
+        val originalHasConcreteName=fromUrl(originalUrl)?.let(::hasConcreteExtension)==true
+        if(originalHasConcreteName) return original
+        return resolved?.takeUnless(::opaque) ?: original ?: resolved
+    }
+
+    private fun hasExplicitSuffix(name:String):Boolean = DownloadFileKind.extension(name).let {
+        it.length in 1..20 && it.any(Char::isLetter) && it.all(Char::isLetterOrDigit)
+    }
+
+    private fun hasConcreteExtension(name:String):Boolean {
+        val ext=DownloadFileKind.extension(name)
+        return hasExplicitSuffix(name) && ext!="bin" && ext !in setOf("m3u8","mpd","html","htm")
     }
 
     fun contextualEpisodeName(url:String):String? {

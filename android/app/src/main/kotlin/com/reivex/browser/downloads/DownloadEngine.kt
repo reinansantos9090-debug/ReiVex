@@ -345,8 +345,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             .containsMatchIn(previous)
                         val matchingStem=previous.substringBeforeLast('.',previous)
                             .equals(candidate.substringBeforeLast('.',candidate),true)
-                        if(!episodeContext &&
-                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem)) {
+                        if((!episodeContext || !DownloadPublicationPolicy.managedVideo(
+                                it.has("playerCapture"),it.optBoolean("hls"),it.optBoolean("adaptiveDash"))) &&
+                            (DownloadIdentity.isGenericMediaName(previous) || matchingStem ||
+                                DownloadResourceIdentity.authoritativeName(disposition)!=null)) {
                             it.put("name",candidate).put("serverNameResolved",true)
                             // The virtual URI is the stable player source. Server name
                             // refinement updates the label and public row only.
