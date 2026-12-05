@@ -60,7 +60,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D06** FTP/FTPS
 - **D07** SFTP com host key validada
 - **D08** WebDAV
-- **D09** filas independentes
+- **D09** filas independentes ✓ filas nomeadas, suspensão de novos inícios e movimentação sem perder progresso; limites globais preservados
 - **D10** limites de velocidade/conexões por domínio
 - **D11** cotas diária/mensal
 - **D12** ~ conferir limites por servidor nas conexões efetivas

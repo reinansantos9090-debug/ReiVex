@@ -31,7 +31,8 @@ object DownloadScheduling {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val manager = WorkManager.getInstance(context)
-            store.all().filter { it.state in DownloadState.pending }.forEach { item ->
+            val heldQueues = store.heldDownloadQueueIds()
+            store.all().filter { it.state in DownloadState.pending && it.queueGroupId !in heldQueues }.forEach { item ->
                 val at = downloadQueueNextAt(item.json)
                 if (at > now) {
                     val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
@@ -290,7 +291,9 @@ class DownloadScheduledWake(context: Context, parameters: WorkerParameters): Cor
             val id = inputData.getString("id") ?: return Result.success()
             val at = inputData.getLong("at", -1L)
             val item = withContext(Dispatchers.IO) {
-                DownloadStore(applicationContext).get(id)
+                val store = DownloadStore(applicationContext)
+                val heldQueues = store.heldDownloadQueueIds()
+                store.get(id)?.takeUnless { it.queueGroupId in heldQueues }
             } ?: return Result.success()
             if (item.state !in DownloadState.pending || downloadQueueNextAt(item.json) != at) {
                 return Result.success()

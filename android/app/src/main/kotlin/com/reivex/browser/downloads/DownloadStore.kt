@@ -33,6 +33,7 @@ object DownloadState {
 
 data class DownloadItem(val json: JSONObject) {
     val id: String get() = json.getString("id")
+    internal val queueGroupId: String get() = json.downloadQueueGroupId()
     // The app-controlled virtual URI protects the original episode filename from
     // a generic CDN/provider rename. When remux changes TS <-> MP4, the new
     // container extension recorded by the engine must take precedence instead.
@@ -103,6 +104,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     private val context = context.applicationContext
     private val db = ReiVexDownloadsDatabase(context)
+    private val queueGroups = DownloadQueueGroups(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
     fun partial(id: String): File {
         require(id.matches(Regex("[a-f0-9-]{36}")))
@@ -286,15 +288,57 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download concluído")
     }
-    internal fun claimPending(id: String, now: Long): DownloadItem? {
+    internal fun downloadQueues(): List<DownloadQueueGroup> = queueGroups.all()
+
+    internal fun heldDownloadQueueIds(): Set<String> =
+        downloadQueues().filter { it.held }.mapTo(mutableSetOf()) { it.id }
+
+    internal fun createDownloadQueue(name: String): DownloadQueueGroup = queueGroups.create(name)
+
+    internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
+
+    internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+
+    internal fun assignDownloadQueue(id: String, groupId: String) = queueGroups.withState { groups ->
+        require(groups.any { it.id == groupId }) { "Fila não encontrada." }
+        mutate(id) {
+            check(it.optString("state") !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
+                "Aguarde a transferência atual ou pause-a antes de mover."
+            }
+            it.put(DOWNLOAD_QUEUE_GROUP_ID, groupId)
+        }
+    }
+
+    internal fun deleteDownloadQueue(groupId: String) = queueGroups.delete(groupId) {
+        db.transaction { connection ->
+            val members = connection.rawQuery("SELECT id, data FROM native_downloads", null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val data = JSONObject(cursor.getString(1))
+                        if (data.downloadQueueGroupId() == groupId) add(cursor.getString(0) to data)
+                    }
+                }
+            }
+            for ((id, data) in members) {
+                // Keep the record, partial file, user pause and retry/schedule intact.
+                data.put(DOWNLOAD_QUEUE_GROUP_ID, DEFAULT_DOWNLOAD_QUEUE_GROUP_ID)
+                connection.update("native_downloads", ContentValues().apply {
+                    put("data", data.toString())
+                }, "id=?", arrayOf(id))
+            }
+        }
+    }
+
+    internal fun claimPending(id: String, now: Long): DownloadItem? = queueGroups.withState { groups ->
         var claimed = false
         val item = mutate(id) {
-            if (downloadQueueEligible(it, now)) {
+            val held = groups.any { group -> group.id == it.downloadQueueGroupId() && group.held }
+            if (!held && downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
         }
-        return item.takeIf { claimed }
+        item.takeIf { claimed }
     }
 
     fun setQueueEarliestStart(id: String, start: Long) {

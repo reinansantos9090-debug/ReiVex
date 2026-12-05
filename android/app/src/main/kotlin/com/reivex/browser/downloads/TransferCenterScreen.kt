@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +61,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 private data class TransferQueueSelection(val action: TransferQueueAction, val ids: List<String>)
+private data class QueueNameEdit(val group: DownloadQueueGroup?)
 private data class TransferQueueEntry(val item: DownloadItem, val bucket: TransferBucket)
 private data class TransferQueueView(
     val entries: List<TransferQueueEntry>,
@@ -118,7 +122,14 @@ internal fun TransferCenterScreen(
     val scope = rememberCoroutineScope()
     val snapshot by DownloadSnapshots.items.collectAsStateWithLifecycle()
     var retryClock by remember { mutableLongStateOf(0L) }
-    val view = remember(snapshot, retryClock) { queueView(snapshot, System.currentTimeMillis()) }
+    var queueGroups by remember { mutableStateOf<List<DownloadQueueGroup>>(emptyList()) }
+    var selectedQueueId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedQueue = queueGroups.firstOrNull { it.id == selectedQueueId }
+    val groupsById = remember(queueGroups) { queueGroups.associateBy { it.id } }
+    val view = remember(snapshot, retryClock, selectedQueue?.id, scheduledOnly) {
+        val groupId = selectedQueue?.id.takeUnless { scheduledOnly }
+        queueView(if (groupId == null) snapshot else snapshot.filter { it.queueGroupId == groupId }, System.currentTimeMillis())
+    }
     val scheduledRows = remember(view, scheduledOnly) {
         if (!scheduledOnly) emptyList() else view.entries.mapNotNull { entry ->
             scheduledTransferStart(entry.item.state, entry.item.json.optLong("earliestStart"), view.sampledAt)
@@ -144,6 +155,10 @@ internal fun TransferCenterScreen(
     var schedulingFailed by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
     var showMenu by remember { mutableStateOf(false) }
+    var showQueues by remember { mutableStateOf(false) }
+    var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
+    var queueToDelete by remember { mutableStateOf<DownloadQueueGroup?>(null) }
+    var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
 
     // The transfer job and its worker already publish progress to DownloadSnapshots.
     // Read storage on entry or explicit refresh, not on another polling loop.
@@ -152,7 +167,11 @@ internal fun TransferCenterScreen(
         loading = true
         loadFailed = false
         try {
-            withContext(Dispatchers.IO) { DownloadSnapshots.items.value = store.all() }
+            queueGroups = withContext(Dispatchers.IO) {
+                val groups = if (scheduledOnly) emptyList() else store.downloadQueues()
+                DownloadSnapshots.items.value = store.all()
+                groups
+            }
             loaded = true
         } catch (e: CancellationException) {
             throw e
@@ -225,6 +244,55 @@ internal fun TransferCenterScreen(
         }
     }
 
+    fun executeQueue(requestWake: Boolean = false, operation: () -> Unit) {
+        if (busy || loading || loadFailed) return
+        if (!queueActionLock.tryLock()) {
+            notice = "Já há outra ação em andamento. Aguarde e tente novamente."
+            return
+        }
+        busy = true
+        notice = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable) {
+                    try {
+                        withContext(Dispatchers.IO) { operation() }
+                        if (requestWake) {
+                            schedulingFailed = withContext(Dispatchers.IO) {
+                                runCatching { DownloadScheduling.schedule(app) }.isFailure
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalArgumentException) {
+                        notice = e.message ?: "Não foi possível alterar a fila."
+                    } catch (_: Exception) {
+                        notice = "Não foi possível concluir a alteração da fila."
+                    } finally {
+                        try {
+                            queueGroups = withContext(Dispatchers.IO) {
+                                val groups = store.downloadQueues()
+                                DownloadSnapshots.items.value = store.all()
+                                groups
+                            }
+                            loaded = true
+                            loadFailed = false
+                            if (queueGroups.none { it.id == selectedQueueId }) selectedQueueId = null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            loadFailed = true
+                        }
+                    }
+                }
+            } finally {
+                queueActionLock.unlock()
+                busy = false
+            }
+        }
+    }
+
+    val queueControlsEnabled = loaded && !loadFailed && !loading && !busy
     BackHandler(enabled = isActive && busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
@@ -275,6 +343,52 @@ internal fun TransferCenterScreen(
                 }
             }
             if (loaded) {
+                if (!scheduledOnly) item("queue-groups") {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        VexSectionLabel("Filas de downloads",
+                            "Uma fila com inícios suspensos deixa os downloads em andamento terminarem.")
+                        Box {
+                            TextButton(onClick = { showQueues = true }, enabled = queueControlsEnabled) {
+                                Text(selectedQueue?.name ?: "Todas as filas")
+                            }
+                            DropdownMenu(expanded = showQueues, onDismissRequest = { showQueues = false }) {
+                                DropdownMenuItem(text = { Text("Todas as filas") }, onClick = {
+                                    selectedQueueId = null
+                                    filter = null
+                                    showQueues = false
+                                })
+                                queueGroups.forEach { group ->
+                                    DropdownMenuItem(text = {
+                                        Text(if (group.held) "${group.name} · inícios suspensos" else group.name,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }, onClick = {
+                                        selectedQueueId = group.id
+                                        filter = null
+                                        showQueues = false
+                                    })
+                                }
+                            }
+                        }
+                        TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
+                            Text("Criar fila")
+                        }
+                        selectedQueue?.let { group ->
+                            TextButton(enabled = queueControlsEnabled, onClick = {
+                                executeQueue(requestWake = group.held) {
+                                    store.setDownloadQueueHeld(group.id, !group.held)
+                                }
+                            }) { Text(if (group.held) "Liberar novos inícios" else "Suspender novos inícios") }
+                            if (group.id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) {
+                                TextButton(onClick = { editQueueName = QueueNameEdit(group) }, enabled = queueControlsEnabled) {
+                                    Text("Renomear fila")
+                                }
+                                TextButton(onClick = { queueToDelete = group }, enabled = queueControlsEnabled) {
+                                    Text("Excluir fila")
+                                }
+                            }
+                        }
+                    }
+                }
                 item("summary") {
                     if (scheduledOnly) {
                         VexSectionLabel("Próximos horários",
@@ -296,12 +410,74 @@ internal fun TransferCenterScreen(
                     }
                 }
                 items(rows, key = { "transfer:${it.item.id}" }) { entry ->
-                    TransferQueueCard(context, entry, view.sampledAt, loaded && !loadFailed && !loading && !busy) { action ->
+                    val member = groupsById[entry.item.queueGroupId]
+                    TransferQueueCard(context, entry, view.sampledAt, queueControlsEnabled,
+                        queueLabel = member?.let {
+                            if (it.held) "${it.name} · inícios suspensos" else it.name
+                        }.takeUnless { scheduledOnly },
+                        onMoveQueue = if (!scheduledOnly && queueGroups.size > 1 &&
+                            entry.item.state !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
+                            { downloadToMove = entry.item }
+                        } else null) { action ->
                         execute(TransferQueueSelection(action, listOf(entry.item.id)))
                     }
                 }
             }
         }
+    }
+    editQueueName?.let { edit ->
+        var name by remember(edit) { mutableStateOf(edit.group?.name.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { editQueueName = null },
+            title = { Text(if (edit.group == null) "Criar fila" else "Renomear fila") },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it.take(40) },
+                    singleLine = true, label = { Text("Nome da fila") })
+            },
+            confirmButton = {
+                TextButton(enabled = queueControlsEnabled && name.isNotBlank(), onClick = {
+                    editQueueName = null
+                    val clean = name.trim()
+                    executeQueue {
+                        if (edit.group == null) store.createDownloadQueue(clean)
+                        else store.renameDownloadQueue(edit.group.id, clean)
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { editQueueName = null }) { Text("Cancelar") } },
+        )
+    }
+    queueToDelete?.let { group ->
+        AlertDialog(
+            onDismissRequest = { queueToDelete = null },
+            title = { Text("Excluir ${group.name}?") },
+            text = { Text("Os downloads, arquivos e pausas individuais serão preservados. " +
+                "Os itens passam à fila Padrão e poderão começar conforme as regras dela.") },
+            confirmButton = {
+                TextButton(enabled = queueControlsEnabled, onClick = {
+                    queueToDelete = null
+                    executeQueue(requestWake = true) { store.deleteDownloadQueue(group.id) }
+                }) { Text("Excluir fila") }
+            },
+            dismissButton = { TextButton(onClick = { queueToDelete = null }) { Text("Cancelar") } },
+        )
+    }
+    downloadToMove?.let { download ->
+        AlertDialog(
+            onDismissRequest = { downloadToMove = null },
+            title = { Text("Mover para outra fila") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    queueGroups.filterNot { it.id == download.queueGroupId }.forEach { group ->
+                        TextButton(enabled = queueControlsEnabled, onClick = {
+                            downloadToMove = null
+                            executeQueue(requestWake = !group.held) { store.assignDownloadQueue(download.id, group.id) }
+                        }) { Text(if (group.held) "${group.name} · inícios suspensos" else group.name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { downloadToMove = null }) { Text("Cancelar") } },
+        )
     }
     pending?.let { confirmation ->
         val explanation = when (confirmation.action) {
@@ -310,7 +486,10 @@ internal fun TransferCenterScreen(
             TransferQueueAction.RETRY -> "Recoloca falhas na fila. Itens aguardando tentativa automática seguem o horário previsto. Falhas de integridade não serão reiniciadas."
         }
         AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
-            text = { Text("${confirmation.ids.size} na fila inteira, não apenas no filtro atual. $explanation") },
+            text = {
+                val scopeLabel = selectedQueue?.let { "na fila ${it.name}" } ?: "em todas as filas"
+                Text("${confirmation.ids.size} itens $scopeLabel, não apenas no filtro de estado atual. $explanation")
+            },
             confirmButton = { TextButton(onClick = { pending = null; execute(confirmation) },
                 enabled = !loadFailed && !loading && !busy) { Text("Confirmar") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancelar") } })
@@ -346,6 +525,8 @@ private fun TransferQueueCard(
     entry: TransferQueueEntry,
     now: Long,
     controlsEnabled: Boolean,
+    queueLabel: String?,
+    onMoveQueue: (() -> Unit)?,
     action: (TransferQueueAction) -> Unit,
 ) {
     val item = entry.item
@@ -376,6 +557,10 @@ private fun TransferQueueCard(
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (queueLabel != null) {
+            Text("Fila: $queueLabel", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Text(label, style = MaterialTheme.typography.labelLarge,
             color = if (entry.bucket == TransferBucket.ATTENTION) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -401,7 +586,13 @@ private fun TransferQueueCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (actionForState != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically) {
-            TextButton(enabled = controlsEnabled && !blockedRetry, onClick = { action(actionForState) }) { Text(actionForState.label) }
+            TextButton(enabled = controlsEnabled &&
+                (actionForState == TransferQueueAction.PAUSE || !blockedRetry), onClick = { action(actionForState) }) {
+                Text(actionForState.label)
+            }
+        }
+        if (onMoveQueue != null) {
+            TextButton(enabled = controlsEnabled, onClick = onMoveQueue) { Text("Mover para outra fila") }
         }
     }
 }
