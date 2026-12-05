@@ -54,7 +54,7 @@ class NearbyHttpServerTest {
         assertNotNull(catalog.addText("Shared link", "https://example.test/path"))
         serverClock = AtomicLong(1_000_000L)
         val address = InetAddress.getByName("127.0.0.1") as Inet4Address
-        tlsIdentity = NearbyTlsIdentity.create(address, sslProvider = "SunJSSE", keyPairProvider = "SunEC")
+        tlsIdentity = NearbyTlsIdentity.create(address, sslProvider = "SunJSSE")
         server = NearbyHttpServer(
             address = address,
             prefixLength = 8,
@@ -107,7 +107,6 @@ class NearbyHttpServerTest {
         val otherIdentity = NearbyTlsIdentity.create(
             InetAddress.getByName("127.0.0.1") as Inet4Address,
             sslProvider = "SunJSSE",
-            keyPairProvider = "SunEC",
         )
         val wrongPin = pinnedClientContext(otherIdentity.certificate)
         org.junit.Assert.assertThrows(SSLException::class.java) {
