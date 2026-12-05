@@ -64,6 +64,7 @@ import com.reivex.browser.R
 import com.reivex.browser.filehub.LocalFolderFavoritesSection
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
+import com.reivex.browser.torrent.torrentIncomingIntent
 import com.reivex.browser.torrent.TorrentQueue
 import com.reivex.browser.torrent.ProgressiveTorrentRegistry
 import com.reivex.browser.medialibrary.video.VideoBookmarkStore
@@ -123,6 +124,8 @@ class DownloadsActivity: ComponentActivity() {
     private val paneMotion = ReiVexPaneMotion(this)
     companion object {
         internal const val EXTRA_OPEN_QUEUE = "com.reivex.browser.extra.OPEN_QUEUE"
+        private val EXPLICIT_SOURCE_KEYS = listOf("url", "downloadUrl", "mediaUrl", "videoUrl",
+            "streamUrl", "fileUrl", "sourceUrl", "download_url", "media_url")
         const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
     }
 
@@ -141,6 +144,7 @@ class DownloadsActivity: ComponentActivity() {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) { finish(); return }
+        if (routeSharedMagnet(intent)) { finish(); return }
         showIntent(intent)
         setContent { ReiVexComposeTheme {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -171,8 +175,22 @@ class DownloadsActivity: ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) return
+        if (routeSharedMagnet(intent)) return
         setIntent(intent); showIntent(intent)
     }
+
+    private fun routeSharedMagnet(intent: Intent): Boolean = runCatching {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return@runCatching false
+        val magnet = torrentIncomingIntent(intent)?.takeIf { it.scheme == "magnet" } ?: return@runCatching false
+        if (DownloadSourceSelection.choose(
+                texts = listOfNotNull(intent.getStringExtra(Intent.EXTRA_SUBJECT)),
+                explicitUrls = EXPLICIT_SOURCE_KEYS.mapNotNull { intent.getStringExtra(it) },
+            ).isNotEmpty()
+        ) return@runCatching false
+        startReiVexPane(this, Intent(this, TorrentActivity::class.java)
+            .setAction(Intent.ACTION_VIEW).setData(magnet))
+        true
+    }.getOrDefault(false)
 
     private fun showIntent(intent: Intent) {
         // Only the plain explicit navigation intent opts into Arquivos. An
@@ -205,8 +223,7 @@ class DownloadsActivity: ComponentActivity() {
     private fun accept(intent: Intent) {
         val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
         val directFields=listOfNotNull(intent.dataString) +
-            listOf("url","downloadUrl","mediaUrl","videoUrl","streamUrl",
-                "fileUrl","sourceUrl","download_url","media_url").mapNotNull { key ->
+            EXPLICIT_SOURCE_KEYS.mapNotNull { key ->
                 intent.getStringExtra(key)
             }
         val copiedItems=buildList {
