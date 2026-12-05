@@ -92,3 +92,12 @@ Teste local: uma parte esparsa válida é reaproveitada e uma parte
 adulterada é baixada novamente; a saída inteira é conferida byte a
 byte. Repetir no Galaxy A15 com armazenamento SAF/MediaStore e
 encerramento do processo ou troca de rede.
+
+## Referências SHA-512 do Metalink
+
+O seletor aceita SHA-256 e SHA-512 completos. O algoritmo indicado
+acompanha a tarefa até a verificação final; um hash incorreto impede
+a publicação. O verificador calcula as referências aplicáveis em
+uma leitura. Os espelhos ainda não são combinados por partes: cada
+origem alternativa começa no byte zero quando a política de espelhos
+permite, e a verificação se aplica ao arquivo completo.

@@ -4,7 +4,7 @@ package com.reivex.browser.downloads
  * Safe sequential failover for Metalink sources.
  *
  * RFC 5854 and RFC 6249 define multiple source URIs and hashes. This queue
- * verifies only a complete file SHA-256, so each origin is tried from byte
+ * verifies a complete file SHA-256 or SHA-512, so each origin is tried from byte
  * zero and a file is never assembled from different servers. Unlike aria2's
  * piece-checksum mode, this policy has no authenticated per-piece hashes.
  * Retry-After handling remains with DownloadRetryPolicy (RFC 9110 §10.2.3).

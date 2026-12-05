@@ -68,8 +68,8 @@ class DirectDownloadFormatEngineTest {
         javaClass.getResourceAsStream("/download-format-fixtures/$name"),
     ).use { it.readBytes() }
 
-    private fun sha(bytes: ByteArray) =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private fun sha(bytes: ByteArray, algorithm: String = "SHA-256") =
+        MessageDigest.getInstance(algorithm).digest(bytes).joinToString("") { "%02x".format(it) }
 
     private class Endpoint(private val respond: (String, Map<String, String>, Socket) -> Unit) : AutoCloseable {
         private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -140,9 +140,13 @@ class DirectDownloadFormatEngineTest {
                 val manuallyRenamed = index == cases.size + 1
                 val basename = if (manuallyRenamed) renamedMkv else if (case.headerNamed) "file.bin" else case.name
                 val url = "http://127.0.0.1:${origin.port}/download/$index/$basename"
-                val expected = if (index == cases.size) "0".repeat(64) else sha(input.getValue(case))
-                store.enqueue(url, basename, "", expected, "SHA-256", mapOf("Authorization" to "Basic fixture"),
-                    automaticName = !manuallyRenamed, recordQueueActivity = false)
+                val isMetalink = index >= cases.size
+                val algorithm = if (isMetalink) "SHA-512" else "SHA-256"
+                val expected = if (index == cases.size) "0".repeat(128) else sha(input.getValue(case), algorithm)
+                store.enqueue(url, basename, "", expected, algorithm,
+                    if (isMetalink) emptyMap() else mapOf("Authorization" to "Basic fixture"),
+                    automaticName = !manuallyRenamed, recordQueueActivity = false,
+                    metalinkSources = if (isMetalink) listOf(url) else emptyList())
             }
             withTimeout(25_000) { DownloadEngine(context, store).run({}) }
             for ((index, case) in cases.withIndex()) {
