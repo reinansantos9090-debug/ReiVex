@@ -336,6 +336,7 @@ onBack: (() -> Unit)? = null) {
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var segmentDetailsTarget by remember(isActive) { mutableStateOf<String?>(null) }
+    var retryHistoryTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -657,6 +658,10 @@ onBack: (() -> Unit)? = null) {
     segmentDetailsTarget?.takeIf { isActive }?.let { id ->
         val selected = items.firstOrNull { it.id == id }
         if (selected != null) DownloadSegmentDetailsDialog(selected, onDismiss = { segmentDetailsTarget = null })
+    }
+    retryHistoryTarget?.takeIf { isActive }?.let { id ->
+        val selected = items.firstOrNull { it.id == id }
+        DownloadRetryHistoryDialog(selected, onDismiss = { retryHistoryTarget = null })
     }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
@@ -1085,6 +1090,10 @@ onBack: (() -> Unit)? = null) {
                                         )
                                         DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
                                     }
+                                    if (item.json.has(DOWNLOAD_RETRY_HISTORY)) DropdownMenuItem(
+                                        text = { Text("Histórico de tentativas") },
+                                        onClick = { menu = false; retryHistoryTarget = item.id },
+                                    )
                                     if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
                                         text={Text("Copiar diagnóstico")},
                                         leadingIcon={Icon(Icons.Filled.ContentCopy,null)},

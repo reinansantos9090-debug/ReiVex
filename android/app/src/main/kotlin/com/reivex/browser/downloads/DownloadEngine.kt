@@ -679,6 +679,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // resumable even after many attempts. Only definitive bad sources,
             // invalid destinations and rejected captured media are terminal.
             val storageFailure=isDownloadStorageFailure(error,phase)
+            val historyFailure = classifyRetryHistoryFailure(error, confirmedStatus, storageFailure)
+            fun recordHistory(row: JSONObject, plannedRetry: Long?) {
+                row.appendDownloadRetryHistory(DownloadRetryHistoryPolicy.Event(
+                    occurredAtMs = now, phase = phase, failure = historyFailure,
+                    httpStatus = confirmedStatus.takeIf { it in 100..599 },
+                    retryAtMs = plannedRetry?.takeIf { it >= now },
+                ))
+            }
             val retryable=(error is IOException && error !is PermanentFailure &&
                 error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected &&
                 error !is RestrictedDownloadRedirect) || storageFailure
@@ -723,6 +731,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 .put("lastFailureKind", error.javaClass.simpleName.take(64))
                                 .put("lastFailurePhase", phase.name)
                                 .put("message", "A próxima fonte confirmada será tentada desde o início.")
+                            recordHistory(it, next)
                             listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost", DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                                 .forEach(it::remove)
                         }
@@ -769,6 +778,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         else if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
                         else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                     })
+                recordHistory(it, nextAttempt.takeUnless { permanent })
             }
         } finally {
             try {
