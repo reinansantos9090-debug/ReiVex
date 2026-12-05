@@ -106,7 +106,8 @@ internal fun BrowserPrivateScreen(
     var progress by remember { mutableIntStateOf(0) }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var loading by remember { mutableStateOf(false) }
-    var pageVisible by remember { mutableStateOf(false) }
+    var navigation by remember(attempt) { mutableStateOf(PrivateBrowserNavigationState()) }
+    val pageVisible = navigation.hasVisibleDocument
     var submission by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
@@ -145,6 +146,9 @@ internal fun BrowserPrivateScreen(
                     allowContentAccess = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_NO_CACHE
+                    userAgentString = BrowserNavigationUxPolicy.mobileUserAgent(
+                        WebSettings.getDefaultUserAgent(context),
+                    )
                     setSupportMultipleWindows(false)
                     javaScriptCanOpenWindowsAutomatically = false
                     safeBrowsingEnabled = true
@@ -152,6 +156,7 @@ internal fun BrowserPrivateScreen(
                 browser.webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView, newProgress: Int) {
                         progress = newProgress
+                        if (newProgress == 100 && navigation.currentNavigationCommitted) loading = false
                     }
                     override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
                     override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
@@ -162,6 +167,7 @@ internal fun BrowserPrivateScreen(
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val blocked = BrowserPrivacyPolicy.secureOrigin(request.url.toString()) == null
                         if (blocked && request.isForMainFrame) {
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "A sessão privada só abre páginas HTTPS."
                         }
@@ -179,50 +185,65 @@ internal fun BrowserPrivateScreen(
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                         if (BrowserPrivacyPolicy.secureOrigin(url) == null) {
                             view.stopLoading()
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "A sessão privada só abre páginas HTTPS."
                             return
                         }
+                        navigation = navigation.mainFrameStarted()
+                        submission++
                         message = ""
                         loading = true
+                        progress = 0
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        if (message.isBlank() && BrowserPrivacyPolicy.secureOrigin(url) != null) {
-                            if (!pageVisible) loading = false
-                            pageVisible = true
+                        if (loading && view.url == url && BrowserPrivacyPolicy.secureOrigin(url) != null) {
+                            navigation = navigation.pageCommitted(url)
+                            if (!home) address = url.take(4096)
+                            if (progress == 100) loading = false
                         }
                     }
                     override fun onPageFinished(view: WebView, url: String) {
                         // onPageFinished is not a paint signal. Keep the first-load placeholder
                         // until a page actually commits or the deadline expires.
-                        if (pageVisible) loading = false
+                        if (navigation.currentNavigationCommitted && navigation.committedUrl == url) loading = false
                     }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) {
+                            navigation = navigation.mainFrameFailed()
                             loading = false
                             message = "Não foi possível carregar esta página."
                         }
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                        if (request.isForMainFrame) {
-                            loading = false
-                            message = if (request.url.scheme.equals("http", true)) "A sessão privada só abre páginas HTTPS."
-                                else "O site respondeu com HTTP " + response.statusCode + ". Alguns sites exigem cookies."
+                        if (PrivateBrowserHttpPolicy.shouldReportMainFrameError(
+                                request.isForMainFrame, response.statusCode, request.url.toString(),
+                            )
+                        ) {
+                            // An HTTPS server can still send a legitimate sign-in or error document.
+                            // Only the WebView commit can make that content visible.
+                            message = "O site respondeu com HTTP ${response.statusCode}."
                         }
                     }
                     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
                         handler.cancel()
-                        loading = false
-                        message = "Conexão recusada: certificado inválido."
+                        // Invalid subresources stay blocked but cannot hide a valid main document.
+                        if (error.url == address || error.url == view.url) {
+                            navigation = navigation.mainFrameFailed()
+                            loading = false
+                            message = "Conexão recusada: certificado inválido."
+                        }
                     }
                     override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
                         handler.cancel()
+                        navigation = navigation.mainFrameFailed()
                         loading = false
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         rendererGone = true
+                        navigation = navigation.mainFrameFailed()
                         loading = false
                         runCatching { created.close(rendererGone = true) }
                         return true
@@ -245,12 +266,13 @@ internal fun BrowserPrivateScreen(
         onDispose { runCatching { sessionForEffect?.close() } }
     }
     val browser = privateView?.view?.takeUnless { rendererGone }
-    LaunchedEffect(browser, submission, pageVisible, loading) {
-        if (browser != null && loading && !pageVisible) {
+    LaunchedEffect(browser, submission, navigation.currentNavigationCommitted, loading) {
+        if (browser != null && navigation.shouldRunWatchdog(loading)) {
             delay(20_000L)
-            if (!rendererGone && loading && !pageVisible) {
+            if (!rendererGone && navigation.shouldRunWatchdog(loading)) {
+                navigation = navigation.mainFrameFailed()
                 loading = false
-                message = "A página demorou para responder. Confira sua conexão e tente novamente."
+                if (message.isBlank()) message = "A página demorou para responder. Confira sua conexão e tente novamente."
                 browser.stopLoading()
             }
         }
@@ -264,6 +286,7 @@ internal fun BrowserPrivateScreen(
             homeSearch = ""
             message = ""
             addressError = false
+            navigation = navigation.mainFrameStarted()
             loading = true
             progress = 0
             submission++
@@ -291,8 +314,10 @@ internal fun BrowserPrivateScreen(
             !pageVisible -> submit(address)
             else -> {
                 message = ""
+                navigation = navigation.mainFrameStarted()
                 loading = true
                 progress = 0
+                submission++
                 browser.reload()
             }
         }
@@ -327,7 +352,7 @@ internal fun BrowserPrivateScreen(
                 address = address,
                 onAddressChange = { address = it.take(4096); addressError = false },
                 onGo = { submit(address) },
-                httpsLoaded = pageVisible && !home,
+                httpsLoaded = navigation.showsHttpsFor(address, home),
                 privateMode = true,
                 enabled = browser != null,
             ) {
@@ -396,7 +421,7 @@ internal fun BrowserPrivateScreen(
                         action = if (providerSupported && !initializing) "Tentar em nova sessão" else null,
                         onAction = {
                             rendererGone = false; address = ""; homeSearch = ""; message = ""; loading = false
-                            home = true; addressError = false; pageVisible = false; submission = 0; progress = 0
+                            home = true; addressError = false; navigation = PrivateBrowserNavigationState(); submission = 0; progress = 0
                             canBack = false; canForward = false; attempt++
                         },
                     )
