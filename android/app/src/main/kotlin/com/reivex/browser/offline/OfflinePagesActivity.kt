@@ -41,11 +41,12 @@ class OfflinePagesActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val workspace = intent.getStringExtra(WORKSPACE)?.takeIf { it.length in 1..128 } ?: run { finish(); return }
+        val pageId = intent.getStringExtra(PAGE_ID)?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
         setContent {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     val store = remember(workspace) { browserOfflineStore(this, workspace) }
-                    OfflinePages(store, workspace, onBack = ::finish)
+                    OfflinePages(store, workspace, pageId, onBack = ::finish)
                 }
             }
         }
@@ -53,13 +54,15 @@ class OfflinePagesActivity : ComponentActivity() {
 
     internal companion object {
         private const val WORKSPACE = "offline.workspace"
-        fun intent(context: Context, workspace: String) =
+        private const val PAGE_ID = "offline.page-id"
+        fun intent(context: Context, workspace: String, pageId: String? = null) =
             Intent(context, OfflinePagesActivity::class.java).putExtra(WORKSPACE, workspace)
+                .putExtra(PAGE_ID, pageId)
     }
 }
 
 @Composable
-private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: () -> Unit) {
+private fun OfflinePages(store: BrowserOfflineStore, workspace: String, startPageId: String?, onBack: () -> Unit) {
     var updates by remember(workspace) { mutableIntStateOf(0) }
     var remove by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
     var confirmed by remember(workspace) { mutableStateOf<OfflinePage?>(null) }
@@ -72,10 +75,20 @@ private fun OfflinePages(store: BrowserOfflineStore, workspace: String, onBack: 
     var collectionMenu by remember(workspace) { mutableStateOf(false) }
     var quotaMenu by remember(workspace) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var initialPageHandled by androidx.compose.runtime.saveable.rememberSaveable(workspace, startPageId) {
+        mutableStateOf(startPageId == null)
+    }
     val pages by produceState<List<OfflinePage>?>(null, workspace, updates) {
         val result = withContext(Dispatchers.IO) { runCatching { store.list() } }
         value = result.getOrDefault(emptyList())
         if (result.isFailure) message = "Não foi possível ler a biblioteca offline."
+    }
+    LaunchedEffect(pages, initialPageHandled) {
+        if (initialPageHandled) return@LaunchedEffect
+        val current = pages ?: return@LaunchedEffect
+        initialPageHandled = true
+        preview = current.firstOrNull { it.id == startPageId }
+        if (preview == null) message = "Esta página não está disponível na biblioteca deste perfil."
     }
     val usage by produceState<OfflineStorageUsage?>(null, workspace, updates) {
         value = withContext(Dispatchers.IO) { runCatching { store.usage() }.getOrNull() }

@@ -64,3 +64,15 @@ de guia/perfil ou mudar de página. Links com credenciais explícitas não
 são aceitos. O teste JVM confere o texto decodificado; a leitura pela
 câmera de outro aparelho e a aparência no Galaxy A15 ainda precisam
 de teste físico.
+
+### Busca unificada neste navegador
+
+**Menu → Buscar neste navegador** reúne as guias normais abertas, os
+favoritos, o histórico recente do navegador (até 40 itens) e títulos
+e domínios das cópias offline deste perfil. Busca por título e endereço
+sem parâmetros ou fragmentos nos resultados. Para pesquisar o texto
+completo de um artigo salvo, use a busca própria da biblioteca offline.
+Ao selecionar um item salvo, o app abre a cópia local pelo identificador,
+sem reabrir o site. A busca não lê guias privadas nem arquivos de outros
+perfis. Testar no Galaxy A15 o toque em cada origem e voltar da cópia
+offline para a lista.

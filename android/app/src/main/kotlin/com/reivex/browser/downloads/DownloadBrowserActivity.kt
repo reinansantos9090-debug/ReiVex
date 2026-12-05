@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.offline.OfflineLimitException
 import com.reivex.browser.offline.OfflinePagesActivity
+import com.reivex.browser.offline.browserOfflineStore
 import com.reivex.browser.offline.offlineSite
 import com.reivex.browser.offline.saveBrowserOfflinePage
 import com.reivex.browser.offline.saveBrowserOfflineArticle
@@ -491,6 +492,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
+        var searchWorkspace by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var showProfileDialog by remember { mutableStateOf(false) }
         var showCredentialVault by remember(activeProfileId, tab.id) { mutableStateOf(false) }
         LaunchedEffect(profileSettingsRequested) {
@@ -1842,6 +1844,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 },
                             )
                             if (canReopenTab) DropdownMenuItem(text={Text("Reabrir guia fechada")},onClick={menu=false;captureTab();onReopenTab()})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Buscar neste navegador") },
+                                onClick = { menu = false; searchWorkspace = activeProfileId },
+                            )
                             DropdownMenuItem(text={Text("Histórico")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.HISTORY})
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
                             DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
@@ -2360,6 +2366,36 @@ class DownloadBrowserActivity: ComponentActivity() {
             onCheckAgain = translationController::retryAvailability,
             onClose = translationController::close,
         )
+        searchWorkspace?.takeIf { it == activeProfileId && !privateOpen && profileAvailable }?.let { workspace ->
+            val offlineMatches by produceState<List<WorkspaceOfflineSearchInput>?>(null, workspace) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        browserOfflineStore(applicationContext, workspace).list()
+                            .map { WorkspaceOfflineSearchInput(it.id, it.title, it.site) }
+                    }.getOrDefault(emptyList())
+                }
+            }
+            BrowserWorkspaceSearchDialog(
+                tabs = tabs.filterNot { it.home }.map { WorkspaceTabSearchInput(it.id, it.title, it.url) },
+                favorites = favorites.map { WorkspaceLinkSearchInput(it.title, it.url) },
+                recents = recents.map { WorkspaceLinkSearchInput(it.title, it.url) },
+                offlinePages = offlineMatches.orEmpty(), offlineLoading = offlineMatches == null, privateMode = false,
+                onSelect = select@{ result ->
+                    if (workspace != activeProfileId || privateOpen || !profileAvailable) return@select
+                    searchWorkspace = null
+                    captureTab()
+                    when (result) {
+                        is BrowserWorkspaceSearchTarget.ExistingTab -> tabs.firstOrNull { it.id == result.tabId }
+                            ?.let { activeTabId = it.id }
+                        is BrowserWorkspaceSearchTarget.Favorite -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
+                        is BrowserWorkspaceSearchTarget.Recent -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
+                        is BrowserWorkspaceSearchTarget.OfflinePage -> startReiVexPane(this@DownloadBrowserActivity,
+                            OfflinePagesActivity.intent(this@DownloadBrowserActivity, workspace, result.pageId))
+                    }
+                },
+                onDismiss = { searchWorkspace = null },
+            )
+        }
         pageQrRequest?.let { request ->
             if (request.isCurrent(activeTabId, activeProfileId, mainFrameEpoch, browser.url,
                     !privateOpen && profileAvailable && !tab.home && !pageLoading &&
