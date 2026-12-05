@@ -225,6 +225,19 @@ test('explicit scan finds ordinary direct links including those below the fold w
   assert.equal(p.messages.some(m=>m.kind==='download'),false);
 });
 
+test('explicit direct file scan keeps package, image, office and archive links out of video routing',()=>{
+  const ordinary=['package.xapk','package.apkm','package.apks','report.docx','sheet.xlsx','poster.WEBP','backup.7z','backup.rar'];
+  const media=[['voice.aiff','audio'],['clip.avi','video']];
+  const names=[...ordinary.map(name=>[name,'file']),...media];
+  const urls=names.map(([name])=>'https://cdn.example/files/'+name+'?sig=fixture');
+  const p=page(playlist,{},null,{noVideo:true,links:urls.map(url=>({url}))});
+  p.win.__reiScanPlayers(true);
+  const formats=new Map(p.messages.map(x=>[x.url,x.format]));
+  for(let i=0;i<urls.length;i++)assert.equal(formats.get(urls[i]),names[i][1],urls[i]);
+  assert.equal(p.calls(),0);
+  assert.equal(p.messages.some(m=>m.kind==='download'),false);
+});
+
 test('explicit scan excludes navigation, hidden links, ads and media fragments',()=>{
   const urls=[
     {url:'https://site.example/watch?file=thing.zip'},

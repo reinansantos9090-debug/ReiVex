@@ -25,7 +25,7 @@ internal fun fileManagerOpenRoute(mime: String?, name: String): FileManagerOpenR
         in setOf("pdf", "epub", "txt", "md", "csv", "srt", "ass", "vtt", "log", "json", "xml", "html", "htm",
             "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf") -> FileLibraryCategory.DOCUMENTS
         in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "zst") -> FileLibraryCategory.OTHER
-        in setOf("apk", "apks", "xapk", "aab") -> FileLibraryCategory.APKS
+        in setOf("apk", "apks", "apkm", "xapk", "aab") -> FileLibraryCategory.APKS
         else -> null
     }
     val mimeCategory = if (!validMime) null else when {

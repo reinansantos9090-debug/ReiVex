@@ -69,7 +69,7 @@ internal object BrowserMediaCapture {
   const cleanMime=value=>String(value||'').split(';',1)[0].trim().toLowerCase();
   const supportedAudio=mime=>/^audio\/(?:mpeg|mp4|aac|ogg|opus|wav|x-wav|flac|webm)$/.test(mime);
   const audioTypes={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',
-    oga:'audio/ogg',opus:'audio/opus',wav:'audio/wav',flac:'audio/flac'};
+    oga:'audio/ogg',opus:'audio/opus',wav:'audio/wav',flac:'audio/flac',aif:'audio/aiff',aiff:'audio/aiff',wma:'audio/x-ms-wma'};
   const adElement=e=>{try{for(let n=e;n&&n.nodeType===1;n=n.parentElement){if(/(?:^|[\s_-])(ad|ads|advert|advertisement|banner|preroll)(?:${'$'}|[\s_-])/i.test((n.id||'')+' '+(typeof n.className==='string'?n.className:'')))return true;}return false;}catch(e){return true}};
   const renderedBox=e=>{try{
     for(let n=e;n&&n.nodeType===1;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return null;}
@@ -95,7 +95,7 @@ internal object BrowserMediaCapture {
     const path=new URL(raw,location.href).pathname.toLowerCase();
     if(path.endsWith('.m3u8'))return 'hls';
     if(path.endsWith('.mpd'))return 'dash';
-    if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts'].some(x=>path.endsWith(x)))return 'video';
+    if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts','.avi','.wmv','.flv','.3gp','.mpeg','.mpg'].some(x=>path.endsWith(x)))return 'video';
     return '';
   }catch(e){return ''}};
   const qualityFrom=(label,url)=>{const text=(/^(2160|1440|1080|720|480|360|240)$/.test(String(label||'').trim())?String(label).trim()+'p':String(label||''))+' '+String(url||'');
@@ -234,7 +234,7 @@ internal object BrowserMediaCapture {
       if(bytes>limit){reader.cancel().catch(()=>{});return;}text+=decoder.decode(part.value,{stream:true});}
     scanTextForSources(text+decoder.decode());
   }catch(e){}finally{try{if(reader)reader.releaseLock();}catch(e){}}};
-  const downloadableExtension=path=>/\.(?:zip|rar|7z|tar|gz|bz2|xz|pdf|epub|apk|iso|srt|ass|vtt|mp4|mkv|webm|mov|m4v|mp3|m4a|aac|ogg|oga|opus|wav|flac|m3u8|mpd)${'$'}/i.exec(path)?.[0]?.slice(1).toLowerCase();
+  const downloadableExtension=path=>/\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|txt|csv|md|apk|apks|apkm|xapk|aab|exe|msi|dmg|deb|rpm|jar|iso|srt|ass|ssa|vtt|ttml|png|jpe?g|webp|gif|avif|hei[cf]|bmp|svg|tiff?|ico|mp4|mkv|webm|mov|avi|wmv|flv|3gp|m4v|mpeg|mpg|mp3|m4a|aac|ogg|oga|opus|wav|flac|aiff?|wma|m3u8|mpd)${'$'}/i.exec(path)?.[0]?.slice(1).toLowerCase();
   const offerDownloadLink=(anchor,explicit,visibleOnly=false)=>{try{
     const url=new URL(anchor.getAttribute('href'),location.href);
     if(url.username||url.password||badUrl(url.href)||url.href.length>16384)return false;
@@ -247,7 +247,7 @@ internal object BrowserMediaCapture {
     if(!explicit&&!ext&&!documentMime)return false;
     if(adElement(anchor)||!((explicit||visibleOnly)?rect(anchor):renderedBox(anchor)))return false;
     const audioMime=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
-    const mimeHint=documentMime||audioMime;
+    const mimeHint = documentMime || audioMime;
     const format=mediaFormat(url.href)||(audioMime?'audio':'file');
     const key='anchor|'+url.href,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return false;
