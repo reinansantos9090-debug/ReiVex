@@ -611,3 +611,16 @@ permanecem visíveis. **Sair do foco** ou Voltar restaura os controles;
 uma navegação, erro, troca de guia/perfil ou vídeo em tela cheia também
 encerra o foco. Não grava preferência nem muda permissões, segurança
 ou navegação privada. Validar rolagem, teclado e acessibilidade no A15.
+
+### Regras salvas de nome
+
+Em **Downloads → Pasta padrão → Regras de nome**, é possível ordenar regras
+de prefixo, sufixo ou substituição literal. A primeira correspondente ao domínio
+exato, à extensão ou a ambos sugere um nome na revisão individual de um novo
+download HTTP(S). A sugestão precisa ser aceita; manter o nome atual ou
+editá-lo manualmente tem prioridade. Não muda nome de arquivos existentes
+nem baixa algo adicional. O motor ainda resolve colisões de nomes.
+
+A regra não se aplica a importações em lote, edição de tarefas e manifestos
+conhecidos. Ela guarda apenas os critérios de domínio/extensão e a operação,
+não URLs completas nem credenciais. A regra avulsa continua disponível.

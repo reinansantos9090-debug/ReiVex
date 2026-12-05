@@ -394,7 +394,9 @@ private fun DestinationSettings(onBack: () -> Unit) {
     var changing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showFolderRules by remember { mutableStateOf(false) }
+    var showNamingRules by remember { mutableStateOf(false) }
     if (showFolderRules) DownloadFolderRuleSettings(app, onDismiss = { showFolderRules = false })
+    if (showNamingRules) DownloadNamingRuleSettings(onDismiss = { showNamingRules = false })
 
     LaunchedEffect(app) {
         try {
@@ -459,6 +461,9 @@ private fun DestinationSettings(onBack: () -> Unit) {
         }
         OutlinedButton(enabled = !loading && !changing, onClick = { showFolderRules = true }) {
             Text("Regras de pasta")
+        }
+        OutlinedButton(onClick = { showNamingRules = true }) {
+            Text("Regras de nome")
         }
         if (value.isNotBlank()) TextButton(
             enabled = !loading && !changing,

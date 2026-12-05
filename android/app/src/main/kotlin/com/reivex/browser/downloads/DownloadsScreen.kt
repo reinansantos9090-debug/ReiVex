@@ -1843,6 +1843,28 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
     var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
+    var reviewedName by remember(editing?.id) { mutableStateOf(false) }
+    var namingRules by remember(editing?.id) { mutableStateOf(emptyList<DownloadNamingRules.Rule>()) }
+    var namingRulesUnavailable by remember(editing?.id) { mutableStateOf(false) }
+    LaunchedEffect(editing?.id, replaceWithInitialSource) {
+        if (editing != null || replaceWithInitialSource) return@LaunchedEffect
+        try {
+            namingRules = DownloadNamingRulePreferences.read(context)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            namingRulesUnavailable = true
+        }
+    }
+    val namingRuleUrl = url.trim()
+    val nameProposal = remember(namingRules, namingRuleUrl, name, reviewedName, editing?.id,
+        replaceWithInitialSource, hlsHint) {
+        DownloadNamingRules.suggest(
+            namingRules, namingRuleUrl, name.trim(),
+            newFileReview = editing == null && !replaceWithInitialSource && !hlsHint,
+            userChoseName = reviewedName,
+        )
+    }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
     var destinationManual by remember(editing?.id) { mutableStateOf(false) }
     var folderRules by remember(editing?.id) { mutableStateOf<DownloadFolderRules.Snapshot?>(null) }
@@ -2078,6 +2100,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             if (!busy && editing == null && name == original) {
                 name = proposed
                 nameTouched = true
+                reviewedName = true
             } else error = "O nome foi alterado. Abra a regra novamente para conferir."
         }, onDismiss = { renameRuleOriginal = null })
     }
@@ -2242,13 +2265,40 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     }
                     TextField(
                         value=name,
-                        onValueChange={name=it;nameTouched=true},
+                        onValueChange={name=it;nameTouched=true;reviewedName=true},
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit && editing==null,
                         singleLine=true,
                         textStyle=MaterialTheme.typography.bodyMedium,
                         colors=lines,
                     )
+                    if (namingRulesUnavailable) Text(
+                        "Não foi possível carregar as regras de nome.",
+                        color = muted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    nameProposal?.let { preview ->
+                        Text("Nome sugerido pela regra: ${preview.proposedFilename}", style = MaterialTheme.typography.bodySmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(enabled = canEdit, onClick = {
+                                if (!busy && !reviewedName && namingRuleUrl == url.trim() &&
+                                    preview.originalFilename == name.trim()) {
+                                    DownloadRenameRule.confirmedFilename(preview, explicitlyConfirmed = true,
+                                        eligibleNewItem = editing == null && !replaceWithInitialSource)?.let {
+                                        name = it
+                                        nameTouched = true
+                                        reviewedName = true
+                                    }
+                                }
+                            }) { Text("Usar sugestão") }
+                            TextButton(enabled = canEdit, onClick = {
+                                if (!busy && !reviewedName && namingRuleUrl == url.trim() &&
+                                    preview.originalFilename == name.trim()) {
+                                    nameTouched = true
+                                    reviewedName = true
+                                }
+                            }) { Text("Manter meu nome") }
+                        }
+                    }
                     Text(
                         if (effectiveDestination.isBlank()) "Destino: Downloads/ReiVex"
                         else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
