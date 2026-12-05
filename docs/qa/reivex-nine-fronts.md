@@ -64,7 +64,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D10** ~ limite de velocidade agregado por domínio exato para arquivos HTTP(S) diretos, combinado aos tetos global/individual, inclusive faixas e redirecionamentos. Ajustes entram em vigor quando as transferências ativas terminarem. Limite de conexões por domínio, HLS/DASH e teste físico pendentes.
 - **D11** cotas diária/mensal
 - **D12** ~ conferir limites por servidor nas conexões efetivas
-- **D13** ~ verificação manual existente; automatizar checksum quando houver referência confiável
+- **D13** ~ verificação manual e automática antes de publicar: hash informado pelo usuário, Digest legado e SHA-256 RFC 9530 aplicável a downloads HTTP diretos; ensaio físico pendente
 - **D14** importação SFV ✓ Ferramentas → Integridade → Verificar lista SFV; lê a pasta selecionada, verifica CRC32 sem modificar arquivos e exibe resultado individual. Teste físico do seletor pendente.
 - **D15** renomeação por regras
 - **D16** armazenamento por site/extensão/tamanho
@@ -195,3 +195,15 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - Filtrar/selecionar e adicionar como lote apenas após confirmação explícita. Cancelar não grava nada. Descartar resultado se guia, página ou perfil mudar durante a captura.
 - Usar as políticas de origem e de duplicação existentes, sem canais novos de execução de JavaScript nativo. Não coletar imagens de sessão privada para a fila normal sem avaliação do contrato de privacidade.
 - [AndroidX ProxyController](https://developer.android.com/reference/androidx/webkit/ProxyController): a configuração pública se aplica a todos os WebViews do app, não a cada perfil/guia. Não usar um toggle global para fingir proxy individual em perfis simultâneos. O cliente HTTP dos downloads tem contrato e configuração separados.
+
+### Verificação HTTP do arquivo inteiro (D13)
+
+O ReiVex compara o SHA-256 fornecido na resposta inicial HTTP direta conforme
+[RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html), antes de publicar o
+arquivo. `Repr-Digest` pode declarar o arquivo inteiro numa resposta parcial que
+comece no byte zero; `Content-Digest` só vale se a resposta trouxer o arquivo
+inteiro. Compatibilidade legada para respostas inteiras e hash explícito do
+usuário continuam. O app não busca hashes à parte e não confunde hash de trecho
+com hash do arquivo. O digest informado pelo servidor não autentica por si só a
+origem. Esta mudança não adiciona verificação de peças nem de mídias adaptativas.
+No A15 conferir arquivo direto conhecido, divergência e retomada.

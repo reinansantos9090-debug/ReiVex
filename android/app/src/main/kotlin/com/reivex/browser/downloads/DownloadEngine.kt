@@ -306,7 +306,17 @@ class DownloadEngine(private val context: Context) {
                 if(knownFreeBytes!=null && (required>Long.MAX_VALUE-reserve || knownFreeBytes<required+reserve))
                     throw DownloadStorageFailure(IOException("Espaço insuficiente para baixar o arquivo"))
             }
-            val serverHash=if(resume==0L && (code==200 || range?.end?.plus(1)==range?.total)) serverHash(connection) else null
+            val responseForDigest = connection
+            val digestHeaders by lazy(LazyThreadSafetyMode.NONE) { responseForDigest.headerFields }
+            fun digestField(name: String): List<String> =
+                digestHeaders.entries.filter { it.key.equals(name, ignoreCase = true) }.flatMap { it.value }
+            val serverHash = DownloadHttpDigestPolicy.select(
+                resume, code, responseForDigest.getHeaderField("Content-Range"),
+                responseForDigest.getHeaderField("Content-Encoding"), contentType,
+                reprDigest = { digestField("Repr-Digest") },
+                contentDigest = { digestField("Content-Digest") },
+                legacy = { serverHash(responseForDigest) },
+            )
             val disposition=connection.getHeaderField("Content-Disposition")
             val resolvedUrl=connection.url.toString()
             val responseFileName=DownloadResourceIdentity.bestName(disposition,resolvedUrl,contentType)
