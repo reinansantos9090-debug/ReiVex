@@ -904,6 +904,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         var browsingLibrary by remember { mutableStateOf<BrowserLibrarySection?>(null) }
         var showSettings by remember {mutableStateOf(false)}
+        var showSiteAdExceptions by remember(activeProfileId) { mutableStateOf(false) }
         var showAppearance by remember {mutableStateOf(false)}
         var showAddressBarPlacement by remember(activeProfileId) { mutableStateOf(false) }
         var showPageFind by remember { mutableStateOf(false) }
@@ -921,6 +922,17 @@ class DownloadBrowserActivity: ComponentActivity() {
         var protectionReady by remember {mutableStateOf(false)}
         var protectionError by remember {mutableStateOf("")}
         var rememberedMode by remember {mutableStateOf(BrowserAdBlock.mode)}
+        val siteAdExceptionPreferences = remember(activeProfileId) {
+            val name = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) BROWSER_NAVIGATION_PREFS
+                else "reivex.browser_profile_session.$activeProfileId"
+            applicationContext.getSharedPreferences(name, MODE_PRIVATE)
+        }
+        var siteAdExceptions by remember(activeProfileId) {
+            mutableStateOf(BrowserSiteAdExceptionPolicy.canonicalize(
+                siteAdExceptionPreferences.getStringSet(BrowserSiteAdExceptionPolicy.PREF, emptySet()).orEmpty(),
+            ))
+        }
+        SideEffect { BrowserAdBlock.updateSiteExceptions(activeProfileId, siteAdExceptions) }
         var address by remember { mutableStateOf(if(tab.home)"" else tab.url) }
         var homeSearch by remember(tab.id) { mutableStateOf("") }
         val startPageStore = remember(activeProfileId) { BrowserStartPageStore(applicationContext, activeProfileId) }
@@ -1265,6 +1277,10 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         val darkeningApplied = remember(tab.id) { java.util.concurrent.atomic.AtomicReference<BrowserPageDarkening.Mode?>(null) }
+        val adFilterProfileId = activeProfileId
+        val adFilterMainPage = remember(tab.id, activeProfileId) {
+            java.util.concurrent.atomic.AtomicReference(tab.url)
+        }
         val browser=remember {
             SelectionSearchWebView(this).apply {
                 BrowserPageDarkening.apply(this, pageDarkening)
@@ -1371,7 +1387,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                 webViewClient=object: WebViewClient() {
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         val load = activeBlockToken.get()
-                        if (!request.isForMainFrame && BrowserAdBlock.blocked(request, tab.url)) {
+                        if (!request.isForMainFrame && BrowserAdBlock.blocked(
+                                request, adFilterMainPage.get(), profileId = adFilterProfileId,
+                            )) {
                             blockCounter.record(load, blocked = true)
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
@@ -1418,6 +1436,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        adFilterMainPage.set(url)
                         offlineBatchCredentialTabs.remove(tab.id)
                         offlineBatchReadyTabs.remove(tab.id)
                         pageQrRequest = null
@@ -2164,6 +2183,35 @@ class DownloadBrowserActivity: ComponentActivity() {
                 )
             }
         }
+        fun eligibleSiteAdOrigin(): String? {
+            if (tab.home || privateOpen || !profileAvailable || pageLoading || mainFrameFailed ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || tab.id !in committedNormalTabs) return null
+            return BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())
+        }
+        if (showSiteAdExceptions && !privateOpen && profileAvailable) {
+            val exceptionProfile = activeProfileId
+            BrowserSiteAdExceptionSettings(
+                currentOrigin = eligibleSiteAdOrigin(),
+                exceptions = siteAdExceptions,
+                onChange = change@{ origin, enabled ->
+                    if (privateOpen || !profileAvailable || activeProfileId != exceptionProfile ||
+                        BrowserPrivacyPolicy.secureOrigin(origin) != origin) return@change
+                    if (enabled && eligibleSiteAdOrigin() != origin) return@change
+                    val next = BrowserSiteAdExceptionPolicy.change(siteAdExceptions, origin, enabled)
+                    if (enabled && origin !in next) {
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "Limite de exceções deste perfil atingido.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        siteAdExceptions = next
+                        siteAdExceptionPreferences.edit()
+                            .putStringSet(BrowserSiteAdExceptionPolicy.PREF, HashSet(next))
+                            .apply()
+                        BrowserAdBlock.updateSiteExceptions(exceptionProfile, next)
+                    }
+                },
+                onClose = { showSiteAdExceptions = false },
+            )
+        }
         val currentSiteOrigin = siteDisplaySelection?.takeIf { selected ->
             !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
                 activeTabId == tab.id && currentBrowserWebView === browser && tab.id in committedNormalTabs &&
@@ -2728,6 +2776,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 onClick = { menu = false; showAddressBarPlacement = true },
                             )
                             DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Filtros de anúncios deste site") },
+                                onClick = { menu = false; showSiteAdExceptions = true },
+                            )
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
                             if (!privateOpen && profileAvailable) DropdownMenuItem(

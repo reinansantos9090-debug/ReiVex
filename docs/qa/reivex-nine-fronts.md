@@ -46,7 +46,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **P11** ~ conferir proteção para abrir aplicativos externos automaticamente
 - **P12** ocultação seletiva de elementos
 - **P13** estatísticas de anúncios e rastreadores
-- **P14** ~ bloqueador existente; confirmar exceções por domínio
+- **P14** ✓ exceções do filtro de rede para origens HTTPS exatas, no perfil normal atual; não altera filtros visuais, navegação, janelas adicionais nem modo privado. Sem metadados de origem e tipo reconhecidos no WebView, os filtros permanecem ativos. Verificação no Galaxy A15 pendente.
 - **P15** avisos verificáveis para endereços suspeitos
 - **P16** compatibilidade do WebView com controles de WebRTC
 
