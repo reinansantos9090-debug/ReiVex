@@ -35,7 +35,10 @@ import com.reivex.browser.ui.preferences.ReiVexLauncherIcons
 /** Appearance controls shared by the app entry points. */
 @Composable
 internal fun AppAppearanceSettings(onBack: () -> Unit) {
-    SettingsNavLayout("Aparência e Tema", onBack) { AppAppearanceControls() }
+    SettingsNavLayout("Aparência", onBack) {
+        SettingsSectionLabel("Personalização")
+        AppAppearanceControls()
+    }
 }
 
 @Composable
