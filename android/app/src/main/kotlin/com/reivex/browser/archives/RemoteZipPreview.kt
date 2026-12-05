@@ -53,7 +53,7 @@ internal suspend fun previewRemoteZip(
     url: HttpUrl,
     client: Call.Factory = RemoteZipNetwork.client,
 ): List<ArchivePreviewRow> = withRemoteZipRequests(url, client) { request ->
-    RemoteZipChannel(request::previewRange).use { ArchiveIndex.read(it, request::checkActive) }
+    RemoteZipChannel(request::previewRange).use { ArchiveIndex.read(it, request.checkActive) }
 }
 
 internal class RemoteZipIndexed internal constructor(
@@ -71,7 +71,7 @@ internal suspend fun indexRemoteZipForExport(
     client: Call.Factory = RemoteZipNetwork.client,
 ): RemoteZipIndexed = withRemoteZipRequests(url, client) { request ->
     RemoteZipChannel(request::previewRange).use { channel ->
-        val index = ArchiveIndex.readIndexed(channel, request::checkActive)
+        val index = ArchiveIndex.readIndexed(channel, request.checkActive)
         val counts = index.rows.groupingBy {
             Normalizer.normalize(it.rawName.removeSuffix("/"), Normalizer.Form.NFC).lowercase(Locale.ROOT)
         }.eachCount()
@@ -104,12 +104,12 @@ internal suspend fun extractRemoteZipMember(
             val variable = request.previewRange(ZipRange(headerEnd, local.dataOffset), preview.representation).data
             RemoteZipMemberPolicy.validateName(entry, local, variable)
             if (entry.compressedSize == 0L) {
-                RemoteZipMemberPolicy.verifyPayload(entry, ByteArray(0).inputStream(), output, request::checkActive)
+                RemoteZipMemberPolicy.verifyPayload(entry, ByteArray(0).inputStream(), output, request.checkActive)
             } else {
                 request.run(ZipRange(local.dataOffset, local.dataOffset + entry.compressedSize), preview.representation) { response ->
                     val payload = validateRange(response, ZipRange(local.dataOffset, local.dataOffset + entry.compressedSize),
                         preview.representation, RemoteZipMemberPolicy.MAX_COMPRESSED)
-                    RemoteZipMemberPolicy.verifyPayload(entry, payload.stream, output, request::checkActive)
+                    RemoteZipMemberPolicy.verifyPayload(entry, payload.stream, output, request.checkActive)
                 }
             }
         }

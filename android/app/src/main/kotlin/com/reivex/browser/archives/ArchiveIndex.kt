@@ -110,7 +110,7 @@ internal object ArchiveIndex {
                 val attrs = directory.u32(position + 38)
                 val mode = if (origin == 3 || origin == 19) ((attrs ushr 16).toInt() and 0xf000) else 0
                 val rawName = ByteArray(nameBytes)
-                directory.duplicate().position(nameAt).get(rawName)
+                directory.duplicate().apply { position(nameAt) }.get(rawName)
                 rawMembers += ArchiveMemberIndex(
                     offset = directory.u32(position + 42), boundary = dirOffset,
                     flags = directory.u16(position + 8), method = directory.u16(position + 10),
