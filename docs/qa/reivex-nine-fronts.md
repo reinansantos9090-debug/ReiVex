@@ -72,7 +72,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D18** download da versão mais recente por regra explícita em origem autorizada
 - **D19** exportar registros/links
 - **D20** backup/reimportação completos sem credenciais expostas
-- **D21** desfazer remoção de registro
+- **D21** ✓ desfazer a remoção de um registro concluído por 30 segundos no perfil em que foi removido. O arquivo e a fila não mudam; revalidação rejeita conflitos de identidade. Teste físico pendente.
 - **D22** duplicar tarefa e configurações ~ ação para downloads HTTP diretos sem parâmetros nem sessão; cópia pausada, com nome novo, sem credenciais ou progresso. Mantém fila, prioridade, conexões, limite e checksum. Teste físico da ação pendente.
 - **D23** sons e vibrações por resultado
 - **D24** gráfico de velocidade por transferência ✓ no menu do download, medições recentes em memória, sem sondagem adicional

@@ -310,6 +310,8 @@ onBack: (() -> Unit)? = null) {
     var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
     var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }
+    var recordUndoBusy by remember { mutableStateOf(false) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
@@ -345,7 +347,22 @@ onBack: (() -> Unit)? = null) {
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) preferenceRevision++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                preferenceRevision++
+                scope.launch {
+                    val currentScope = withContext(Dispatchers.IO) {
+                        BrowserProfileRepository(context.applicationContext).selectedId()
+                    }
+                    val currentUndo = recordUndo
+                    if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
+                        recordUndo = null
+                    } else if (currentUndo == null) {
+                        recordUndo = withContext(Dispatchers.IO) {
+                            store.latestCompletedRecordUndo(currentScope)
+                        }
+                    }
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -376,21 +393,30 @@ onBack: (() -> Unit)? = null) {
             catch (_: Exception) { error="Não foi possível acessar os downloads. Abra o app normalmente e tente novamente." }
         }
     }
+    LaunchedEffect(recordUndo?.token) {
+        val undo = recordUndo ?: return@LaunchedEffect
+        delay((undo.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L))
+        if (recordUndo?.token == undo.token) recordUndo = null
+    }
     fun action(item: DownloadItem,command: String) {
         val app = context.applicationContext
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
+                var undo: CompletedDownloadRecordUndo? = null
                 // The bottom bar stays visible: complete a confirmed change and its
                 // scheduler update even if the user switches destinations immediately.
                 withContext(NonCancellable + Dispatchers.IO) {
                     when (command) {
-                        "forget" -> store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
+                        "forget" -> if (item.state == "COMPLETE") {
+                            undo = store.hideCompletedRecord(item, BrowserProfileRepository(app).selectedId())
+                        } else store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
                         "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
                         else -> store.control(item.id,command)
                     }
                     if (command == "resume" || command == "restart") DownloadScheduling.schedule(app)
                     DownloadSnapshots.refresh(app)
                 }
+                if (command == "forget") recordUndo = undo
             } catch (wait: DownloadRetryWait) {
                 error = wait.message.orEmpty()
             } catch (cancelled: CancellationException) {
@@ -398,11 +424,34 @@ onBack: (() -> Unit)? = null) {
             } catch (_: Exception) { error="Não foi possível executar esta ação. Aguarde o salvamento ou tente novamente." }
         }
     }
+    fun restoreRemovedRecord() {
+        val ticket = recordUndo ?: return
+        if (recordUndoBusy) return
+        recordUndoBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val currentScope = BrowserProfileRepository(context.applicationContext).selectedId()
+                    store.undoCompletedRecord(ticket, currentScope)
+                    DownloadSnapshots.refresh(context)
+                }
+                recordUndo = null
+                error = "Registro restaurado. O arquivo permaneceu na pasta original."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                recordUndo = null
+                error = "Não foi possível desfazer. O prazo expirou, o perfil mudou ou o registro já foi alterado."
+            } finally {
+                recordUndoBusy = false
+            }
+        }
+    }
     val summary = remember(items) { summarizeDownloads(items) }
     if (removeRecord != null) AlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
-        text = { Text("O arquivo concluído não será apagado.") },
+        text = { Text("O arquivo concluído será mantido. O registro poderá ser restaurado por 30 segundos neste mesmo perfil.") },
         confirmButton = { TextButton(onClick = {
             removeRecord?.let { action(it, "forget") }
             removeRecord = null
@@ -842,6 +891,17 @@ onBack: (() -> Unit)? = null) {
             },
         )
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        recordUndo?.let { undo ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Registro removido. O arquivo foi mantido.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(enabled = !recordUndoBusy && undo.expiresAtMillis > System.currentTimeMillis(),
+                    onClick = ::restoreRemovedRecord) { Text("Desfazer") }
+            }
+        }
         if (!initialized && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             OptionalDownloadRefresh(
@@ -1322,6 +1382,7 @@ private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queue
 @Composable
 internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolean = true) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val store = remember(context) { DownloadStore(context) }
     val scope = rememberCoroutineScope()
     val snapshots by DownloadSnapshots.items.collectAsStateWithLifecycle()
@@ -1342,6 +1403,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var customVideoSort by rememberSaveable { mutableStateOf<CompletedFilesSort?>(null) }
     val videoPreferences = remember(context) { VideoLibraryPreferences(context) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -1351,6 +1413,23 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
+                val currentScope = withContext(Dispatchers.IO) {
+                    BrowserProfileRepository(context.applicationContext).selectedId()
+                }
+                val currentUndo = recordUndo
+                if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
+                    recordUndo = null
+                } else if (currentUndo == null) {
+                    recordUndo = withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(currentScope) }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
     val currentSort = if (category == FileLibraryCategory.VIDEOS) {
         customVideoSort ?: when (videoPreferences.defaultSortOrder) {
@@ -1395,6 +1474,11 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         } catch (_: Exception) {
             loadFailed = true
         }
+    }
+    LaunchedEffect(recordUndo?.token) {
+        val undo = recordUndo ?: return@LaunchedEffect
+        delay((undo.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L))
+        if (recordUndo?.token == undo.token) recordUndo = null
     }
 
     val entries = remember(snapshots) {
@@ -1669,9 +1753,42 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         }
                     }
                     if (!initialized && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    message?.let {
-                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    message?.let { text ->
+                        Text(text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    recordUndo?.let { undo ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("O arquivo foi mantido.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(
+                                    enabled = busyId == null && undo.expiresAtMillis > System.currentTimeMillis(),
+                                    onClick = {
+                                        if (busyId != null) return@TextButton
+                                        busyId = undo.id
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    val currentScope = BrowserProfileRepository(context.applicationContext).selectedId()
+                                                    store.undoCompletedRecord(undo, currentScope)
+                                                    DownloadSnapshots.items.value = store.all()
+                                                }
+                                                recordUndo = null
+                                                refresh++
+                                                message = "Registro restaurado. O arquivo permaneceu na pasta original."
+                                                isError = false
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                recordUndo = null
+                                                message = "Não foi possível desfazer. O prazo expirou, o perfil mudou ou o registro já foi alterado."
+                                                isError = true
+                                            } finally {
+                                                busyId = null
+                                            }
+                                        }
+                                    },
+                                ) { Text("Desfazer") }
+                        }
                     }
                 }
             }
@@ -1797,19 +1914,22 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         AlertDialog(
             onDismissRequest = { confirmRemovalId = null },
             title = { Text("Remover do histórico?") },
-            text = { Text("O arquivo deixará de aparecer no ReiVex, mas não será apagado da pasta onde foi salvo.") },
+            text = { Text("O arquivo continuará na pasta onde foi salvo. Você poderá restaurar o registro por 30 segundos, desde que permaneça no mesmo perfil e não surja outro registro para o mesmo arquivo.") },
             confirmButton = { TextButton(onClick = {
                 confirmRemovalId = null
+                var undo: CompletedDownloadRecordUndo? = null
                 perform(file, "Não foi possível remover o registro do arquivo.") {
                     withContext(Dispatchers.IO) {
-                        val current = store.get(file.item.id)
-                        if (current != null) {
-                            check(current.state == "COMPLETE")
-                            store.forget(current.id)
-                        }
+                        val current = checkNotNull(store.get(file.item.id)) { "O registro já foi removido." }
+                        check(current.state == "COMPLETE")
+                        undo = store.hideCompletedRecord(
+                            current, BrowserProfileRepository(context.applicationContext).selectedId(),
+                        )
                         DownloadSnapshots.items.value = store.all()
                     }
-                    message = "Registro removido. O arquivo foi mantido."
+                    recordUndo = checkNotNull(undo)
+                    message = null
+                    isError = false
                 }
             }) { Text("Remover registro") } },
             dismissButton = { TextButton(onClick = { confirmRemovalId = null }) { Text("Cancelar") } },
