@@ -47,6 +47,23 @@ class DownloadRangesAndroidEntryTest {
         }
     }
 
+    @Test fun sparseCheckpointIgnoresDifferentEntityAndOutOfBoundsBeforeReadingStorage() {
+        val saved = JSONObject()
+        val digest = "a".repeat(64)
+        val tag = "\"fixture\""
+        SparseHttpCheckpoint(20L, 5L, digest, tag).apply {
+            record(8, byteArrayOf(1, 2, 3, 4), 2, 2)
+            store(saved)
+        }
+        val map = saved.getJSONObject(SPARSE_HTTP_CHECKPOINT)
+        var reads = 0
+        val mustNotRead: (Long, ByteArray, Int, Int) -> Int = { _, _, _, _ -> reads++; -1 }
+        assertTrue(SparseHttpCheckpoint.restore(map, 20, 5, digest, "\"changed\"", 2, 20, mustNotRead).isEmpty())
+        assertTrue(SparseHttpCheckpoint.restore(map, 20, 6, digest, tag, 2, 20, mustNotRead).isEmpty())
+        assertTrue(SparseHttpCheckpoint.restore(map, 20, 5, digest, tag, 2, 9, mustNotRead).isEmpty())
+        assertEquals(0, reads)
+    }
+
     @Test fun resumedProgressiveDownloadSkipsOnlySparsePartsWithMatchingDigests() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val id = UUID.randomUUID().toString()

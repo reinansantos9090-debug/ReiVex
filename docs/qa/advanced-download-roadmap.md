@@ -74,3 +74,21 @@ Referências técnicas: [semântica de faixas e condicionais HTTP (RFC 9110)](ht
   param no próximo trecho já sincronizado ou reservado; teste um salto
   para uma região já em download e confirme que a leitura não trava
   quando o intervalo anterior finalmente chega.
+
+## Retomada de trechos fora de ordem
+
+O motor pode conservar até 12 partes esparsas já sincronizadas na
+reprodução progressiva HTTP. Na tentativa seguinte, exige resposta
+`206`, mesma versão com ETag forte, mesmo tamanho, mesma origem efetiva
+reconhecida e mesma geração. O aplicativo lê novamente as partes do
+arquivo parcial e recalcula seus SHA-256 antes de liberar acesso ou
+deixar de solicitá-las. Se uma parte foi modificada, ela volta para a
+fila de intervalos. Tamanho de arquivo pré-alocado não é evidência de
+dados corretos. O plano normal continua para incompatibilidades; este
+recurso não mistura espelhos, não cobre transferências não progressivas
+e não promete aproveitar todos os dados em qualquer servidor.
+
+Teste local: uma parte esparsa válida é reaproveitada e uma parte
+adulterada é baixada novamente; a saída inteira é conferida byte a
+byte. Repetir no Galaxy A15 com armazenamento SAF/MediaStore e
+encerramento do processo ou troca de rede.
