@@ -365,6 +365,7 @@ class DownloadEngine(private val context: Context) {
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
                         allowMediaHttpDowngrade=!metalinkTransfer,
+                        inspectionGeneration = item.generation,
                         progressiveBlockBytes=(if (pacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L)

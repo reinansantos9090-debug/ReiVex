@@ -464,3 +464,17 @@ com rolagem própria não são alteradas.
 
 No Galaxy A15, testar zoom, páginas longas, páginas sem rolagem e
 a transição entre rolagem automática e esses atalhos.
+
+### Detalhes das partes e conexões
+
+No menu de um download em andamento, pausado ou na fila, abra
+**Partes e conexões**. O limite configurado não é a contagem de
+conexões TCP. A tela mostra respostas HTTP de faixa validadas que
+passaram a ser observadas após sua abertura. Sem uma amostra, aparece
+“sem medição”. O mapa gravado só é mostrado para checkpoints
+progressivos associados à geração atual da tarefa; filas antigas ou
+outros tipos de download podem não ter um mapa.
+
+A tela não abre novas conexões nem relê arquivos. Ao sair, a observação
+ao vivo é descartada. No Galaxy A15, verificar um download segmentado,
+um direto, pausar/retomar e recomeçar a tarefa.

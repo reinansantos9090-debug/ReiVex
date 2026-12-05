@@ -313,6 +313,7 @@ onBack: (() -> Unit)? = null) {
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
+    var segmentDetailsTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -561,6 +562,10 @@ onBack: (() -> Unit)? = null) {
     val showCategoryFilter = remember(presentation, preferenceRevision) { presentation.showCategoryFilter }
     val showAgeFilter = remember(presentation, preferenceRevision) { presentation.showAgeFilter }
     val speedInBits = remember(presentation, preferenceRevision) { presentation.speedInBits }
+    segmentDetailsTarget?.takeIf { isActive }?.let { id ->
+        val selected = items.firstOrNull { it.id == id }
+        if (selected != null) DownloadSegmentDetailsDialog(selected, onDismiss = { segmentDetailsTarget = null })
+    }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
         AlertDialog(
@@ -938,6 +943,8 @@ onBack: (() -> Unit)? = null) {
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") },
                                             onClick = { menu = false; speedChartTarget = item.id })
+                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                            onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") },

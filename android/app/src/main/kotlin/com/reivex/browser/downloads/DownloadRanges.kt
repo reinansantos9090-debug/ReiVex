@@ -62,6 +62,7 @@ internal object DownloadRanges {
         progressiveSession: ProgressiveDownloadSession? = null,
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
+        inspectionGeneration: Long? = null,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -76,6 +77,9 @@ internal object DownloadRanges {
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            beginInspection = inspectionGeneration?.let { generation ->
+                { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
+            },
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
             write = { out.write(it) },
@@ -237,6 +241,7 @@ internal object DownloadRanges {
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
+        private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
     ) {
         var position = start
             private set
@@ -253,6 +258,7 @@ internal object DownloadRanges {
                 redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound = browserProfileBound,
             )
+            var inspected: DownloadRangeInspection.Reading? = null
             try {
                 val status = connection.responseCode
                 if (status in setOf(401, 403, 404, 410)) throw Refused(status)
@@ -267,6 +273,7 @@ internal object DownloadRanges {
                 if (connection.getHeaderField("Content-Encoding")?.let { it != "identity" } == true)
                     throw IOException("Representação comprimida")
 
+                inspected = beginInspection?.invoke(offset, end + 1)
                 val bytes = ByteArray((end - offset + 1).toInt())
                 var read = 0
                 connection.inputStream.use { input ->
@@ -282,7 +289,7 @@ internal object DownloadRanges {
                 }
                 return Part(offset, bytes)
             } finally {
-                connection.disconnect()
+                try { connection.disconnect() } finally { DownloadRangeInspection.end(inspected) }
             }
         }
 
