@@ -40,7 +40,8 @@ internal const val FTPS_MAX_LISTING_BYTES = 256 * 1024
 internal const val FTPS_MAX_LISTING_RECORDS = 1500
 
 internal fun ftpsLiteralName(value: String): Boolean =
-    value.isNotBlank() && !value.startsWith('-') && value !in setOf(".", "..") && value.toByteArray(Charsets.UTF_8).size <= 240 &&
+    value.isNotBlank() && value == value.trim() && !value.startsWith('-') &&
+        value !in setOf(".", "..") && value.toByteArray(Charsets.UTF_8).size <= 240 &&
         value.none { it.isISOControl() || it.category == CharCategory.FORMAT || it in "/\\[]:<>\"|?*" }
 
 internal fun ftpsCredential(value: String): Boolean =

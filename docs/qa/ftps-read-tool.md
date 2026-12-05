@@ -2,8 +2,8 @@
 
 O ReiVex oferece navegação e cópia de um arquivo escolhido em servidor
 FTP com TLS explícito (`AUTH TLS`), sem dependência de rede adicional.
-Use um endereço `ftps://` com nome DNS ou IP reconhecido pelo certificado
-do servidor, pasta inicial e credenciais fora do endereço.
+Informe o nome DNS ou IP reconhecido pelo certificado, a porta,
+a pasta inicial e as credenciais em campos separados.
 
 O controle é autenticado por TLS antes de enviar usuário ou senha.
 O canal de dados também usa TLS (`PBSZ 0`, `PROT P`) e a mesma
