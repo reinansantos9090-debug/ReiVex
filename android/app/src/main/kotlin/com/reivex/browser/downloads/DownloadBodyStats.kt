@@ -19,8 +19,8 @@ internal object DownloadBodyStats {
                     DownloadBodyByteFile(File(dir, "download-body-bytes-v1"))
                 }
 
-                override fun read(): Map<Long, Long> = disk.read()
-                override fun write(days: Map<Long, Long>) = disk.write(days)
+                override fun read(): DownloadBodyByteSnapshot = disk.read()
+                override fun write(snapshot: DownloadBodyByteSnapshot) = disk.write(snapshot)
             },
             System::currentTimeMillis,
         ).also { history = it }
