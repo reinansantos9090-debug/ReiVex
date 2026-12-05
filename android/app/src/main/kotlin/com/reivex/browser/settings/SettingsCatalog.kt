@@ -6,6 +6,7 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
     VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos, biblioteca de vídeos, miniaturas locais.",
         "retomar continuar último ponto retomada posição reprodução orientação rotação tela cheia modo imersivo bloquear bloqueio controles ocultar margem inferior legendas zoom ampliar aproximar picture-in-picture picture in picture pip miniplayer gestos velocidade proporção autoplay áudio trilhas enquadramento resolução brilho volume avanço retrocesso miniatura miniaturas thumbnail thumbnails ordenação ordenar nome recentes tamanho cache miniaturas locais limpar continuar assistindo restaurar padrões"),
+    PASSWORD_GENERATOR("Gerador de senha", "Crie uma senha local sem salvá-la.", "senha aleatória credenciais caracteres gerar"),
     SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom sessão e visualização"),
     NOTIFICATIONS("Notificações", "Permissão e categorias de notificação no Android.", "permitir avisos"),
     ACTIVITY("Atividades", "Histórico de downloads e do navegador.", "eventos registro"),
@@ -53,7 +54,7 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     )),
     BROWSER("Navegador", "Perfis • Visualização • Privacidade • Bloqueio de anúncios", listOf(
         section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
-        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY),
+        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.PASSWORD_GENERATOR),
     )),
     TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
         section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),

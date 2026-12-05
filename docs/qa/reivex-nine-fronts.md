@@ -35,8 +35,8 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 - **P01** controles por site e perfil (JavaScript, imagens, cookies, desktop)
 - **P02** senhas, preenchimento automático e biometria
-- **P03** gerador seguro de senhas
-- **P04** limpeza seletiva por domínio
+- **P03** ✓ gerador local, cópia por toque com marca sensível, sem armazenamento
+- **P04** ✓ limpeza por domínio com confirmação do perfil; somente WebViews com DELETE_BROWSING_DATA, sem fallback global
 - **P05** limpeza ao sair quando habilitada
 - **P06** ✓ ação opcional de link limpo: mantém assinatura conhecida, parâmetros úteis, fragmento e compartilhamento original
 - **P07** ~ tratamento de cookies de terceiros existente; conferir ajuste por perfil

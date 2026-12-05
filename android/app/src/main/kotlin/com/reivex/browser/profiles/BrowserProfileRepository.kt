@@ -63,6 +63,18 @@ internal class BrowserProfileRepository(context: Context) {
         ?.takeIf { id -> id == DEFAULT_BROWSER_PROFILE_ID || profiles().any { it.id == id } }
         ?: DEFAULT_BROWSER_PROFILE_ID
 
+    /** Resolves the saved selection without silently substituting the default on invalid metadata. */
+    @Synchronized
+    fun selectedProfileOrNull(): BrowserProfile? {
+        val selected = prefs.getString(SELECTED_ID, DEFAULT_BROWSER_PROFILE_ID)
+            ?: return BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")
+        return if (selected == DEFAULT_BROWSER_PROFILE_ID) {
+            BrowserProfile(DEFAULT_BROWSER_PROFILE_ID, "Padrão")
+        } else {
+            profiles().firstOrNull { it.id == selected }
+        }
+    }
+
     @Synchronized
     fun create(labelInput: String): BrowserProfile? {
         val label = cleanProfileLabel(labelInput) ?: return null
