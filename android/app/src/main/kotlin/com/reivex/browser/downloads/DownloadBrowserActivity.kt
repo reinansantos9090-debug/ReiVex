@@ -144,6 +144,10 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var profileUnavailableReason by mutableStateOf("")
     private var profileCatalogRevision by mutableIntStateOf(0)
     private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
+    // A Service Worker can finish after its pane is closed. Its callback is
+    // process-global and provides no tab identity, so skip media observation
+    // for the remainder of this Activity once a second pane has opened.
+    private val splitUsedServiceWorkers = java.util.concurrent.atomic.AtomicBoolean(false)
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
     private var customSearchTemplate by mutableStateOf<String?>(null)
     private var customSearchEnabled by mutableStateOf(false)
@@ -1010,6 +1014,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var splitRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserSplitRequest?>(null) }
+        var splitAddressPrompt by remember(tab.id, activeProfileId) {
+            mutableStateOf<Pair<BrowserSplitSession, Int>?>(null)
+        }
+        fun closeSplit() {
+            splitAddressPrompt = null
+            splitRequest = null
+        }
         var pageCaptureJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
         var pageCaptureRun by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageCapture?>(null) }
         fun stopPageCapture() {
@@ -1441,7 +1453,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun shouldInterceptRequest(
                                 request:WebResourceRequest,
                             ):WebResourceResponse? {
-                                rememberMediaRequest(request)
+                                if (!splitUsedServiceWorkers.get()) rememberMediaRequest(request)
                                 return null
                             }
                         },
@@ -2029,6 +2041,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun captureTab() {
+            closeSplit()
             if (pageCaptureJob?.isActive == true) stopPageCapture()
             translationController.beforeNavigate()
             if(captureTabPreview && browser.width>0 && browser.height>0 && !tab.home)runCatching {
@@ -2055,6 +2068,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
                 translationUi.visible -> translationController.close()
                 showMedia -> showMedia=false
+                splitRequest != null -> closeSplit()
                 browser.canGoBack() -> navigate {
                     val history = browser.copyBackForwardList()
                     history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
@@ -2064,6 +2078,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
                 else -> finish()
             }
+        }
+        LaunchedEffect(tab.home, pageFocus, fullscreen.active, showSettings, showAppearance, browsingLibrary) {
+            if (tab.home || pageFocus || fullscreen.active || showSettings || showAppearance || browsingLibrary != null)
+                closeSplit()
         }
         if (showAppearance) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -2643,7 +2661,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             return PageCaptureDocument(activeProfileId, tab.id, mainFrameEpoch, url, browser)
         }
         fun pageCaptureAllowed(): Boolean = offlineCaptureReady() && error.isBlank() && !manuallyStopped &&
-            !pageCaptureBlocked && (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
+            splitRequest == null && !pageCaptureBlocked &&
+            (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
         fun pageCaptureForeground(): Boolean = pageCaptureAllowed() && !menu &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
             browser.hasWindowFocus() && browser.isAttachedToWindow && browser.isShown
@@ -2991,6 +3010,34 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onClose = { showAddressBarPlacement = false },
             )
         }
+        fun splitSessionCurrent(session: BrowserSplitSession): Boolean =
+            session.isCurrent(activeProfileId, activeTabId, currentBrowserWebView,
+                !tab.home && !privateOpen && profileAvailable && !isFinishing && !isDestroyed) &&
+                profileRepository.selectedProfileOrNull()?.id == session.profileId
+
+        fun splitCanOpen(): Boolean =
+            offlineCaptureReady() && error.isBlank() && !pageFocus && !fullscreen.active &&
+                pendingOffer == null && pageCaptureJob == null &&
+                profileRepository.selectedProfileOrNull()?.id == activeProfileId &&
+                (activeProfileId == DEFAULT_BROWSER_PROFILE_ID || supportsNamedProfiles())
+
+        splitAddressPrompt?.let { (owner, epoch) ->
+            if (splitSessionCurrent(owner) && epoch == mainFrameEpoch && splitCanOpen()) {
+                BrowserSplitAddressDialog(onDismiss = { splitAddressPrompt = null }) { address ->
+                    splitAddressPrompt = null
+                    if (splitSessionCurrent(owner) && epoch == mainFrameEpoch && splitCanOpen()) {
+                        splitUsedServiceWorkers.set(true)
+                        splitRequest = BrowserSplitRequest(owner, address)
+                    }
+                }
+            }
+        }
+        LaunchedEffect(mainFrameEpoch) {
+            if (splitAddressPrompt?.second != mainFrameEpoch) splitAddressPrompt = null
+        }
+        val activeSplit = splitRequest?.takeIf {
+            splitSessionCurrent(it.session) && !pageFocus && !fullscreen.active
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             // Move the existing chrome, not the WebView or a second address field.
             val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
@@ -3329,6 +3376,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
                                     onClick = { menu = false; printCurrentPage() },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(if (activeSplit == null) "Abrir tela dividida" else "Fechar tela dividida") },
+                                    enabled = activeSplit != null || splitCanOpen(),
+                                    onClick = {
+                                        menu = false
+                                        if (activeSplit != null) closeSplit()
+                                        else if (splitCanOpen()) {
+                                            splitAddressPrompt = BrowserSplitSession(activeProfileId, tab.id, browser) to mainFrameEpoch
+                                        }
+                                    },
+                                )
                                 if (Build.VERSION.SDK_INT >= 26) DropdownMenuItem(
                                     text = { Text(if (pageCaptureJob?.isActive == true)
                                         "Capturando a página…" else "Salvar página inteira em PNG") },
@@ -3608,7 +3666,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                     },
                     modifier = Modifier.weight(1f),
                 ) else Box(Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(factory={browser},modifier=Modifier.fillMaxSize())
+                    BrowserSplitViewport(
+                        modifier = Modifier.fillMaxSize(),
+                        secondary = activeSplit?.let { split ->
+                            {
+                                BrowserSplitPanel(
+                                    request = split,
+                                    preferences = BrowserSplitPreferences(blockThirdPartyCookies, defaultDesktop, mobileUA,
+                                        desktopUA, pageTextScale, siteDisplayPreferences, siteImagePreferences,
+                                        siteTextScalePreferences, pageDarkening),
+                                    sessionCurrent = { splitSessionCurrent(split.session) },
+                                    bindProfile = bind@{ secondary ->
+                                        if (!splitSessionCurrent(split.session)) return@bind null
+                                        val name = if (split.session.profileId == DEFAULT_BROWSER_PROFILE_ID) null
+                                            else profileRepository.profile(split.session.profileId)?.webViewName
+                                                ?: return@bind null
+                                        bindBrowserSplitProfile(browser, secondary, name)
+                                    },
+                                    onClose = ::closeSplit,
+                                )
+                            }
+                        },
+                    ) {
+                        Column(Modifier.fillMaxSize()) {
+                            if (activeSplit != null) Text(
+                                "Painel principal",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            AndroidView(factory = { browser }, modifier = Modifier.weight(1f).fillMaxWidth())
+                        }
+                    }
                     if (pageFocus) Button(
                         onClick = { pageFocus = false },
                         modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
