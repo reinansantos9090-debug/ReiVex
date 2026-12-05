@@ -529,6 +529,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     internal fun claimPending(
         id: String, now: Long, planned: DownloadQueueAdmission? = null, liveClock: (() -> Long)? = null,
+        canAdmit: (JSONObject) -> Boolean = { true },
     ): DownloadItem? = queueGroups.withState { groups ->
         var claimed = false
         val item = mutate(id) {
@@ -537,7 +538,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val planStillValid = planned == null || (planned.id == id && planned.groupId == groupId &&
                 ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
             val admittedAt = liveClock?.invoke() ?: now
-            if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt)) {
+            if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt) && canAdmit(it)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }

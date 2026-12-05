@@ -102,7 +102,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         DownloadSnapshots.items.value=current
                         val now = System.currentTimeMillis()
                         val groupById = groups.associateBy { it.id }
-                        if(current.none { groupById[it.queueGroupId].allowsQueueStart(now) &&
+                        val eligibleUnderTarget = current.filteredForHttpTarget(downloadTrafficBudgetStatus(context, now))
+                        if(eligibleUnderTarget.none { groupById[it.queueGroupId].allowsQueueStart(now) &&
                             downloadQueueEligible(it.json, now) })break
                         // Release the worker rather than polling while any opt-in transfer
                         // requirement is unmet. Durable scheduling retries when conditions change.
@@ -113,7 +114,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val limit=(preferences.getPreference("downloads.parallel","2").toIntOrNull() ?: 2)
                         .coerceIn(1, MAX_QUEUE_SIMULTANEOUS)
                     val queueTime = System.currentTimeMillis()
-                    val plannedAdmissions = chooseDownloadQueueAdmissions(jobs, groups, activeQueueIds, limit, queueTime)
+                    val trafficBudget = downloadTrafficBudgetStatus(context, queueTime)
+                    val admissible = jobs.filteredForHttpTarget(trafficBudget)
+                    val plannedAdmissions = chooseDownloadQueueAdmissions(admissible, groups, activeQueueIds, limit, queueTime)
                     val thermalAdmission = thermalDownloadAdmission(
                         enabled = advancedRequirements.enabled(AdvancedDownloadFlag.DEFER_THERMAL),
                         sdk = Build.VERSION.SDK_INT, hasCandidate = plannedAdmissions.isNotEmpty(), hasActive = active.isNotEmpty(),
@@ -146,8 +149,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
                     if (active.isEmpty()) {
                         val groupById = groups.associateBy { it.id }
-                        if (jobs.none { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
-                                downloadQueueEligible(it.json, queueTime) }) break
+                        if (admissible.none { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
+                                downloadQueueEligible(it.json, queueTime) }) {
+                            if (trafficBudget.deferUntil != null && jobs.any {
+                                    it.isSubjectToHttpTarget() && groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
+                                        downloadQueueEligible(it.json, queueTime)
+                                }) onProgress("Meta de downloads HTTP atingida")
+                            // The UTC wake is scheduled separately. Do not return WorkManager.retry
+                            // simply because otherwise eligible jobs are waiting on their target.
+                            break
+                        }
                     }
                     guards.update(active.isNotEmpty())
                     DownloadSnapshots.items.value=jobs
@@ -159,7 +170,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val groupById = store.downloadQueues().associateBy { it.id }
             val now = System.currentTimeMillis()
-            waitingForRequirement || store.all().any {
+            waitingForRequirement || store.all().filteredForHttpTarget(downloadTrafficBudgetStatus(context, now)).any {
                 groupById[it.queueGroupId].allowsQueueStart(now) && downloadQueueEligible(it.json, now)
             }
         } finally {
@@ -185,7 +196,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
-            var item=store.claimPending(id, System.currentTimeMillis(), planned, liveClock = System::currentTimeMillis) ?: return
+            val claimNow = System.currentTimeMillis()
+            val claimBudget = downloadTrafficBudgetStatus(context, claimNow)
+            var item=store.claimPending(id, claimNow, planned, liveClock = System::currentTimeMillis,
+                canAdmit = { row -> claimBudget.deferUntil == null || !DownloadItem(row).isSubjectToHttpTarget() },
+            ) ?: return
             val prefs=ReiVexPreferences(context)
             val elapsed = { android.os.SystemClock.elapsedRealtime() }
             val pacerFactory=DownloadDomainRatePacerFactory(
