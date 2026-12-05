@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -1102,31 +1103,29 @@ private val FileLibraryCategory.icon: ImageVector
     }
 
 @Composable
-private fun FileLibraryCategoryGrid(
+private fun FileLibraryCategoryList(
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        FileLibraryCategory.entries.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                pair.forEach { category ->
-                    Surface(
-                        onClick = { onSelect(category) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
-                    ) {
-                        Column(
-                            Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(category.icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
-                            Text(category.label, style = MaterialTheme.typography.titleMedium)
-                            Text(category.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FileLibraryCategory.entries.forEach { category ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 68.dp)
+                    .clickable(role = Role.Button, onClick = { onSelect(category) })
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(category.icon, contentDescription = null, modifier = Modifier.size(28.dp),
+                    tint = colors.onSurface)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(category.label, style = MaterialTheme.typography.titleMedium)
+                    Text(category.description, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
                 }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                    modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
         }
     }
@@ -1439,24 +1438,41 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     }
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VexScreenHeader(
-            title = category?.label ?: "Arquivos",
-            onBack = if (!showGrid || onBack != null) ::goBack else null,
-            actions = {
-                if (showGrid) IconButton(onClick = { fileManagerOpen = true }) {
+        if (showGrid) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null) IconButton(onClick = ::goBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+                }
+                Text("Arquivos",
+                    modifier = Modifier.weight(1f)
+                        .padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
+                        .semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                )
+                IconButton(onClick = { fileManagerOpen = true }) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
                 }
-                if (showGrid) IconButton(onClick = { searchAll = true }) {
+                IconButton(onClick = { searchAll = true }) {
                     Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
                 }
-                if (category != null && category != FileLibraryCategory.VIDEOS &&
-                    category in libraryToolCategories && categoryEntries.isNotEmpty()) {
-                    IconButton(onClick = { viewerFileId = null; viewerCategory = category.name }) {
-                        Icon(category.icon, contentDescription = "Biblioteca de ${category.label.lowercase(Locale.ROOT)}")
+            }
+        } else {
+            VexScreenHeader(
+                title = category?.label ?: "Arquivos",
+                onBack = ::goBack,
+                actions = {
+                    if (category != null && category != FileLibraryCategory.VIDEOS &&
+                        category in libraryToolCategories && categoryEntries.isNotEmpty()) {
+                        IconButton(onClick = { viewerFileId = null; viewerCategory = category.name }) {
+                            Icon(category.icon, contentDescription = "Biblioteca de ${category.label.lowercase(Locale.ROOT)}")
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
         LazyColumn(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -1522,7 +1538,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
                 )
             } else if (initialized && showGrid) item(key = "categories") {
-                FileLibraryCategoryGrid { categoryName = it.name; nameQuery = "" }
+                FileLibraryCategoryList { categoryName = it.name; nameQuery = "" }
             } else if (initialized && visible.isEmpty() && visibleActiveVideos.isEmpty()) item(key = "empty") {
                 val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
