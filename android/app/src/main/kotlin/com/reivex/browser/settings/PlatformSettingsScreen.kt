@@ -287,6 +287,8 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
     var notification by remember { mutableStateOf(smart.showsNotification()) }
     var all by remember { mutableStateOf(smart.acceptsAllLinks()) }
     var excluded by remember { mutableStateOf(smart.excludedExtensions()) }
+    var editExtensions by rememberSaveable { mutableStateOf(false) }
+    var draftExtensions by rememberSaveable { mutableStateOf("") }
     var denied by remember { mutableStateOf(false) }
     var openPages by remember { mutableStateOf(smart.opensBrowser()) }
     var skipEditor by remember { mutableStateOf(smart.skipsEditor()) }
@@ -358,17 +360,15 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsSectionLabel("Extensões")
-        OutlinedTextField(
-            value = excluded,
-            onValueChange = {
-                excluded = it.take(256)
-                smart.setExcludedExtensions(excluded)
+        ListItem(
+            headlineContent = { Text("Extensões ignoradas") },
+            supportingContent = { Text(excluded.ifBlank { "Nenhuma" }) },
+            trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
+                draftExtensions = excluded
+                editExtensions = true
             },
-            enabled = enabled,
-            label = { Text("Extensões ignoradas") },
-            supportingText = { Text("Exemplo: jpg, png, apk") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         )
 
         SettingsSectionLabel("Séries e episódios")
@@ -377,6 +377,28 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
         )
     }
+    if (editExtensions) AlertDialog(
+        onDismissRequest = { editExtensions = false },
+        title = { Text("Extensões ignoradas") },
+        text = {
+            OutlinedTextField(
+                value = draftExtensions,
+                onValueChange = { draftExtensions = it.take(256) },
+                label = { Text("Extensões") },
+                supportingText = { Text("Exemplo: jpg, png, apk") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                excluded = draftExtensions
+                smart.setExcludedExtensions(excluded)
+                editExtensions = false
+            }) { Text("Salvar") }
+        },
+        dismissButton = { TextButton(onClick = { editExtensions = false }) { Text("Cancelar") } },
+    )
 }
 
 @Composable
@@ -650,18 +672,30 @@ private fun AboutSettings(onBack: () -> Unit) {
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
-    SettingsPageLayout("Sobre o ReiVex", onBack) {
-        SettingsSectionLabel("ReiVex", "Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showPrivacy) { showPrivacy = false }
+    SettingsPageLayout(if (showPrivacy) "Privacidade e tratamento de dados" else "Sobre",
+        onBack = { if (showPrivacy) showPrivacy = false else onBack() }) {
+        if (!showPrivacy) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("ReiVex", style = MaterialTheme.typography.headlineMedium)
+            Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }) { Text("Versões oficiais") }
+        SettingsFlatRow(Icons.Filled.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
+        SettingsFlatRow(Icons.Filled.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
+        SettingsFlatRow(Icons.Filled.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
+        SettingsFlatRow(Icons.Filled.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
         failure?.let { SettingsMessage(it, error = true) }
+        } else {
         SettingsSectionLabel("Como o ReiVex trata os dados")
         SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
         SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
         SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
         SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
         SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
+        }
     }
 }
