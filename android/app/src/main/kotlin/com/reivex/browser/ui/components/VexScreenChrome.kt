@@ -17,6 +17,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,8 +29,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.theme.ReiVexTokens
 
+// Only the settings hierarchy opts into the monochrome controls.
+internal val LocalVexMonochromeSettings = staticCompositionLocalOf { false }
+
 @Composable
-internal fun vexSectionAccent(): Color = if (MaterialTheme.colorScheme.background == Color.Black)
+internal fun vexSectionAccent(): Color = if (LocalVexMonochromeSettings.current)
+    MaterialTheme.colorScheme.primary
+else if (MaterialTheme.colorScheme.background == Color.Black)
     ReiVexTokens.Colors.sectionAccent else ReiVexTokens.Colors.lightSectionAccent
 
 /** Bounded toolbar with a natural multi-line layout at expanded font sizes. */
@@ -65,7 +71,8 @@ internal fun VexScreenHeader(
 internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = vexSectionAccent(), modifier = Modifier.semantics { heading() })
+            color = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.onSurfaceVariant else vexSectionAccent(),
+            modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -82,7 +89,7 @@ internal fun VexToggle(
     Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedTrackColor = vexSectionAccent(),
-            checkedThumbColor = Color.White,
+            checkedThumbColor = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.background else Color.White,
             checkedBorderColor = Color.Transparent,
         ))
 }
