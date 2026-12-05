@@ -321,3 +321,16 @@ não oferece expressão regular e não fica rodando em segundo plano.
 A extensão permanece, incluindo extensões compostas como `.tar.gz`.
 Testar no A15 aplicar/cancelar, conflito de nomes e atualização do nome
 enquanto o servidor responde.
+
+### Visualização em árvore das guias
+
+Em **Guias → Opções → Visualização em árvore**, links abertos
+explicitamente pelo menu de uma página aparecem abaixo da guia de origem,
+inclusive quando abertos em segundo plano. A árvore normal não usa o
+histórico, não lê referrers e não sobrevive ao encerramento do navegador.
+Quando a origem é fechada, a guia derivada continua aberta. A grade ainda
+é o padrão; buscas, filtros, guias fixadas, grupos e o modo privado mantêm
+sua apresentação anterior. A árvore não altera a ordem de fundo.
+
+No Galaxy A15, abrir dois links pelo menu, conferir as duas relações,
+fechar a origem e testar seleção, busca, fixação e retorno à grade.

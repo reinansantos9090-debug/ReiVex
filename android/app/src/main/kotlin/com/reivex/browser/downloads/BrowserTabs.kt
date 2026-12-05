@@ -42,7 +42,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Only the selected tab owns a live WebView; inactive tabs retain history and a small RAM-only preview. */
-internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String> = emptyMap(),val id:String=java.util.UUID.randomUUID().toString()) {
+internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String> = emptyMap(),val id:String=java.util.UUID.randomUUID().toString(), val openerId: String? = null) {
     var title by mutableStateOf("Nova guia")
     var url by mutableStateOf(initialUrl)
     var home by mutableStateOf(initialUrl.isBlank())
@@ -67,6 +67,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
     onSavedSessions: (() -> Unit)? = null,
     onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
+    treeEnabled: Boolean = false,
+    onToggleTree: (() -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     var query by remember { mutableStateOf("") }
@@ -80,7 +82,20 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
             normalTabMatchesQuery(it.title, it.url, query) }
         .sortedWith(compareBy<BrowserTab>({ !it.placement.pinned }, { groupOrder[it.placement.groupId] ?: Int.MAX_VALUE }))
     val hasPins = organized && tabs.any { it.placement.pinned }
-    val reorderAvailable = organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
+    val treeLayout = if (organized && treeEnabled && tabs.size <= BrowserTabTreePolicy.MAX_VISIBLE_TABS) {
+        BrowserTabTreePolicy.arrange(
+            tabs.map(BrowserTab::id),
+            tabs.associate { it.id to it.openerId },
+            filtered = query.isNotBlank() || filter != null,
+            hasPinnedOrGroupedTabs = hasPins || tabs.any { it.placement.groupId != null },
+        ).takeIf { it.treeApplied && it.entries.size == tabs.size }
+    } else null
+    val treeEntries = treeLayout?.entries?.associateBy { it.tabId }.orEmpty()
+    val displayedTabs = treeLayout?.entries?.let { entries ->
+        val byId = tabs.associateBy(BrowserTab::id)
+        entries.map { byId.getValue(it.tabId) }
+    } ?: visibleTabs
+    val reorderAvailable = treeLayout == null && organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
         tabs.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
         privateMode = privateMode,
         query = query,
@@ -98,7 +113,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
-    val flatOrder = query.isBlank() && filter == null && tabs.none { it.placement.groupId != null }
+    val flatOrder = treeLayout == null && query.isBlank() && filter == null && tabs.none { it.placement.groupId != null }
     fun requestBatch(plan: BrowserTabBatchPlan) {
         if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
     }
@@ -147,6 +162,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                         if (!privateMode && onSavedSessions != null) DropdownMenuItem(
                             text = { Text("Sessões de guias") },
                             onClick = { menu = false; onSavedSessions() },
+                        )
+                        if (organized && onToggleTree != null) DropdownMenuItem(
+                            text = { Text(if (treeEnabled) "Visualização em grade" else "Visualização em árvore") },
+                            onClick = { menu = false; onToggleTree() },
                         )
                         if (organized && onSaveGroup != null) DropdownMenuItem(
                             text = { Text("Novo grupo") }, enabled = organizationGroups.size < MAX_BROWSER_TAB_GROUPS,
@@ -204,12 +223,18 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     }
                 }
             }
-            LazyVerticalGrid(columns=GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
+            if (organized && treeEnabled && treeLayout == null && tabs.isNotEmpty()) {
+                Text("A árvore fica disponível sem busca, filtro, grupos ou guias fixadas.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            LazyVerticalGrid(columns=if (treeLayout != null) GridCells.Fixed(1) else GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
                 horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp),
                 modifier = Modifier.onGloballyPositioned { coordinates ->
                     reorderGridBounds = coordinates.boundsInRoot()
                 }) {
-                items(visibleTabs,key={it.id}) {tab ->
+                items(displayedTabs,key={it.id}) {tab ->
+                    val treeEntry = treeEntries[tab.id]
                     var actions by remember(tab.id) { mutableStateOf(false) }
                     var chooseGroup by remember(tab.id) { mutableStateOf(false) }
                     val group = organizationGroups.firstOrNull { it.id == tab.placement.groupId }
@@ -248,7 +273,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     }
                     Card(
                         onClick={onSelect(tab)},
-                        modifier=Modifier.fillMaxWidth().aspectRatio(0.78f)
+                        modifier=Modifier.fillMaxWidth()
+                            .then(if (treeLayout == null) Modifier.aspectRatio(0.78f)
+                                else Modifier.padding(start = (treeEntry?.depth ?: 0).times(14).dp))
                             .offset {
                                 val reorderOffset = if (tab.id == draggingTabId) reorderDragDelta else Offset.Zero
                                 IntOffset((dragOffset + reorderOffset.x).roundToInt(), reorderOffset.y.roundToInt())
@@ -270,11 +297,16 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                     ) {
-                        Column(Modifier.fillMaxSize().padding(10.dp)) {
+                        Column((if (treeLayout == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(10.dp)) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment=Alignment.CenterVertically,
                             ) {
+                                if ((treeEntry?.depth ?: 0) > 0) {
+                                    Icon(Icons.Filled.SubdirectoryArrowRight, "Guia derivada, nível ${treeEntry?.depth}",
+                                        modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 val favicon = tab.favicon
                                 if (favicon != null && !tab.home) Image(favicon.asImageBitmap(), null, Modifier.size(16.dp))
                                 else Icon(
@@ -396,7 +428,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
                                 }
                             }
-                            Box(
+                            if (treeLayout == null) Box(
                                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.background)
                                     .then(if (reorderAvailable) closeSwipe else Modifier),

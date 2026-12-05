@@ -154,7 +154,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         headers: Map<String, String> = emptyMap(),
         desktop: Boolean = defaultDesktop,
         desktopOverride: Boolean? = null,
-    ): BrowserTab = BrowserTab(url, headers).apply {
+        openerId: String? = null,
+    ): BrowserTab = BrowserTab(url, headers, openerId = openerId).apply {
         desktopMode = desktop
         desktopModeOverride = desktopOverride
     }
@@ -173,12 +174,13 @@ class DownloadBrowserActivity: ComponentActivity() {
         headers: Map<String, String> = emptyMap(),
         desktop: Boolean = defaultDesktop,
         desktopOverride: Boolean? = null,
+        openerId: String? = null,
     ): Boolean {
         if (tabs.size >= MAX_NORMAL_BROWSER_TABS) {
             Toast.makeText(this, "Limite de guias abertas. Feche uma guia para continuar.", Toast.LENGTH_SHORT).show()
             return false
         }
-        val tab = createNormalTab(url, headers, desktop, desktopOverride)
+        val tab = createNormalTab(url, headers, desktop, desktopOverride, openerId)
         tabs.add(tab)
         activeTabId = tab.id
         return true
@@ -469,6 +471,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
+        var tabTreeEnabled by remember(activeProfileId) { mutableStateOf(false) }
         var savedSessionsOpen by remember { mutableStateOf(false) }
         val offlineScope = rememberCoroutineScope()
         val offlineLibrary = rememberLauncherForActivityResult(remember { OfflinePageRefreshContract() }) { selection ->
@@ -507,8 +510,9 @@ class DownloadBrowserActivity: ComponentActivity() {
             url: String = browserHomeUrl.orEmpty(),
             desktop: Boolean = defaultDesktop,
             desktopOverride: Boolean? = null,
+            openerId: String? = null,
         ): Boolean {
-            if (!addNormalTab(url, desktop = desktop, desktopOverride = desktopOverride)) return false
+            if (!addNormalTab(url, desktop = desktop, desktopOverride = desktopOverride, openerId = openerId)) return false
             overview = false
             return true
         }
@@ -638,6 +642,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             onCloseBatch = ::closeBatch,
             onReorder = ::reorderOverview,
+            treeEnabled = tabTreeEnabled,
+            onToggleTree = { tabTreeEnabled = !tabTreeEnabled },
             onSavedSessions = { savedSessionsOpen = true },
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
@@ -647,7 +653,10 @@ class DownloadBrowserActivity: ComponentActivity() {
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
             key(tab.id, tab.permissionRevision) {
                 Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
-                    onOpenLinkTab = { newTab(it) }, onReopenTab = ::reopenLatest,
+                    onOpenLinkTab = { newTab(it) },
+                    onOpenChildTab = { url ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id) newTab(url, openerId = tab.id)
+                    }, onReopenTab = ::reopenLatest,
                     onOpenOffline = { pageId ->
                         if (profileAvailable && !privateOpen) {
                             offlineLibrary.launch(OfflinePageRefreshContract.Open(activeProfileId, pageId))
@@ -681,7 +690,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     )
 
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
-        onOpenLinkTab:(String)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
+        onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
@@ -1734,7 +1743,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             text = {
                 Column {
                     Text(activeLink, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    TextButton(onClick = { linkActions = null; captureTab(); onOpenLinkTab(activeLink) }, colors = browserActionColors) { Text("Abrir em nova guia") }
+                    TextButton(onClick = child@{
+                        if (activeLink != linkActions || !profileAvailable || privateOpen ||
+                            activeTabId != tab.id || currentBrowserWebView !== browser) return@child
+                        linkActions = null
+                        captureTab()
+                        onOpenChildTab(activeLink)
+                    }, colors = browserActionColors) { Text("Abrir em nova guia") }
                     val deferred = BrowserTabOpenPolicy.backgroundLink(
                         activeLink, linkContext(), privateMode = privateOpen, userGesture = true,
                     )
@@ -1748,7 +1763,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ) ?: return@background
                             linkActions = null
                             // The browser creates a WebView only for activeTabId; don't change it.
-                            tabs.add(createNormalTab(address))
+                            tabs.add(createNormalTab(address, openerId = tab.id))
                             Toast.makeText(this@DownloadBrowserActivity, "Link aberto em segundo plano.", Toast.LENGTH_SHORT).show()
                         },
                         colors = browserActionColors,
