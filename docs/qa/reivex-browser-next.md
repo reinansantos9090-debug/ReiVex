@@ -334,3 +334,15 @@ sua apresentação anterior. A árvore não altera a ordem de fundo.
 
 No Galaxy A15, abrir dois links pelo menu, conferir as duas relações,
 fechar a origem e testar seleção, busca, fixação e retorno à grade.
+
+### Pastas locais favoritas
+
+Em **Arquivos → Pastas e arquivos**, toque na estrela e salve a pasta
+selecionada pelo Android. O atalho só abre pastas locais já autorizadas,
+sem pedir uma nova permissão nem alterar a pasta padrão de downloads.
+Uma pasta indisponível permanece na lista até ser removida pelo usuário.
+Salvar subpastas visitadas apenas pela navegação interna ou pastas
+remotas não faz parte desta versão.
+
+No Galaxy A15, conferir reabertura, cancelamento, mudança do nome mostrado
+pelo provedor e revogação da permissão antes de abrir.

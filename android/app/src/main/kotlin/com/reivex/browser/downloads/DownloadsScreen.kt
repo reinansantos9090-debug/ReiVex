@@ -61,6 +61,7 @@ import com.reivex.browser.archives.ArchivePreviewDialog
 import com.reivex.browser.archives.canPreviewArchive
 import com.reivex.browser.subtitles.SubtitleSidecarDialog
 import com.reivex.browser.R
+import com.reivex.browser.filehub.LocalFolderFavoritesSection
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
 import com.reivex.browser.torrent.TorrentQueue
@@ -2299,6 +2300,7 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var showFavoriteFolders by remember { mutableStateOf(false) }
 
     LaunchedEffect(preferences) {
         try {
@@ -2331,7 +2333,11 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Pastas e arquivos", onBack = onBack)
+        VexScreenHeader("Pastas e arquivos", onBack = onBack) {
+            IconButton(onClick = { showFavoriteFolders = true }, enabled = loaded && !selecting) {
+                Icon(Icons.Filled.Star, contentDescription = "Pastas favoritas")
+            }
+        }
         message?.let {
             Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         }
@@ -2341,4 +2347,22 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
             FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
         }
     }
+    if (showFavoriteFolders) AlertDialog(
+        onDismissRequest = { showFavoriteFolders = false },
+        title = { Text("Pastas favoritas") },
+        text = {
+            LocalFolderFavoritesSection(
+                currentFolder = tree,
+                onOpenFolder = { favorite ->
+                    if (loaded && !selecting) {
+                        tree = favorite
+                        message = null
+                        showFavoriteFolders = false
+                    }
+                },
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = { TextButton(onClick = { showFavoriteFolders = false }) { Text("Fechar") } },
+    )
 }
