@@ -70,8 +70,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
     treeEnabled: Boolean = false,
     onToggleTree: (() -> Unit)? = null,
+    overviewLayout: BrowserTabOverviewLayout = BrowserTabOverviewLayout.GRID,
+    onOverviewLayoutChange: ((BrowserTabOverviewLayout) -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
+    val compactLayout = !privateMode && overviewLayout == BrowserTabOverviewLayout.COMPACT
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<String?>(null) }
     var filterOpen by remember { mutableStateOf(false) }
@@ -168,8 +171,17 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             text = { Text("Salvar guias offline") },
                             onClick = { menu = false; onSaveOfflineBatch() },
                         )
+                        if (!privateMode && onOverviewLayoutChange != null) DropdownMenuItem(
+                            text = { Text(if (compactLayout) "Visualização em grade" else "Visualização compacta") },
+                            onClick = {
+                                menu = false
+                                onOverviewLayoutChange(
+                                    if (compactLayout) BrowserTabOverviewLayout.GRID else BrowserTabOverviewLayout.COMPACT,
+                                )
+                            },
+                        )
                         if (organized && onToggleTree != null) DropdownMenuItem(
-                            text = { Text(if (treeEnabled) "Visualização em grade" else "Visualização em árvore") },
+                            text = { Text(if (treeEnabled) "Desativar árvore" else "Visualização em árvore") },
                             onClick = { menu = false; onToggleTree() },
                         )
                         if (organized && onSaveGroup != null) DropdownMenuItem(
@@ -233,7 +245,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.bodySmall)
             }
-            LazyVerticalGrid(columns=if (treeLayout != null) GridCells.Fixed(1) else GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
+            LazyVerticalGrid(columns=if (treeLayout != null || compactLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
                 horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp),
                 modifier = Modifier.onGloballyPositioned { coordinates ->
                     reorderGridBounds = coordinates.boundsInRoot()
@@ -279,7 +291,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     Card(
                         onClick={onSelect(tab)},
                         modifier=Modifier.fillMaxWidth()
-                            .then(if (treeLayout == null) Modifier.aspectRatio(0.78f)
+                            .then(if (treeLayout == null && !compactLayout) Modifier.aspectRatio(0.78f)
                                 else Modifier.padding(start = (treeEntry?.depth ?: 0).times(14).dp))
                             .offset {
                                 val reorderOffset = if (tab.id == draggingTabId) reorderDragDelta else Offset.Zero
@@ -302,7 +314,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                     ) {
-                        Column((if (treeLayout == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(10.dp)) {
+                        Column(
+                            (if (treeLayout == null && !compactLayout) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                                .then(if (compactLayout && reorderAvailable) closeSwipe else Modifier)
+                                .padding(10.dp),
+                        ) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment=Alignment.CenterVertically,
@@ -330,7 +346,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 )
                                 if (reorderAvailable) {
                                     Box(
-                                        Modifier.size(36.dp)
+                                        Modifier.size(if (compactLayout) 48.dp else 36.dp)
                                             .onGloballyPositioned { handleCoordinates = it }
                                             .pointerInput(tab.id, reorderAvailable) {
                                                 detectDragGesturesAfterLongPress(
@@ -383,7 +399,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 }
                                 if (organized) {
                                     Box {
-                                        IconButton(onClick = { actions = true }, modifier = Modifier.size(36.dp)) {
+                                        IconButton(onClick = { actions = true }, modifier = Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
                                             Icon(if (tab.placement.pinned) Icons.Filled.PushPin else Icons.Filled.MoreVert,
                                                 "Opções de ${tab.title}", modifier = Modifier.size(18.dp))
                                         }
@@ -429,11 +445,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                 onClick = { actions = false; onClose(tab) })
                                         }
                                     }
-                                } else IconButton(onClick={onClose(tab)}, modifier=Modifier.size(36.dp)) {
+                                } else IconButton(onClick={onClose(tab)}, modifier=Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
                                     Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
                                 }
                             }
-                            if (treeLayout == null) Box(
+                            if (treeLayout == null && !compactLayout) Box(
                                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.background)
                                     .then(if (reorderAvailable) closeSwipe else Modifier),

@@ -492,6 +492,12 @@ class DownloadBrowserActivity: ComponentActivity() {
     @Composable private fun BrowserShell() {
         var overview by remember {mutableStateOf(false)}
         var tabTreeEnabled by remember(activeProfileId) { mutableStateOf(false) }
+        var tabOverviewLayout by remember(activeProfileId, privateOpen) {
+            mutableStateOf(BrowserTabOverviewLayoutPolicy.decode(
+                BrowserTabOverviewLayoutPolicy.preferenceKey(activeProfileId, privateOpen)
+                    ?.let { runCatching { profileSessionPreferences.getString(it, null) }.getOrNull() },
+            ))
+        }
         var savedSessionsOpen by remember { mutableStateOf(false) }
         var offlineBatchReview by remember(activeProfileId) { mutableStateOf<List<OfflineBatchPolicy.Entry>?>(null) }
         var offlineBatchResult by remember { mutableStateOf<String?>(null) }
@@ -727,6 +733,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             onReorder = ::reorderOverview,
             treeEnabled = tabTreeEnabled,
             onToggleTree = { tabTreeEnabled = !tabTreeEnabled },
+            overviewLayout = BrowserTabOverviewLayoutPolicy.forSession(tabOverviewLayout, privateOpen),
+            onOverviewLayoutChange = { layout ->
+                val key = BrowserTabOverviewLayoutPolicy.preferenceKey(activeProfileId, privateOpen)
+                if (key != null && profileAvailable) {
+                    tabOverviewLayout = layout
+                    profileSessionPreferences.edit()
+                        .putString(key, BrowserTabOverviewLayoutPolicy.encode(layout))
+                        .apply()
+                }
+            },
             onSavedSessions = { savedSessionsOpen = true },
             onSaveOfflineBatch = {
                 if (!privateOpen && profileAvailable && !savingOfflinePage) {
@@ -750,6 +766,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             newTab(url, desktop, override, openerId = tab.id)
                         }
                     }, onReopenTab = ::reopenLatest,
+                    captureTabPreview = tabOverviewLayout == BrowserTabOverviewLayout.GRID,
                     onSwitchAdjacentTab = { target ->
                         if (!privateOpen && profileAvailable && activeTabId == tab.id &&
                             tabs.any { it.id == target }) activeTabId = target
@@ -819,7 +836,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
         onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,
         onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,
-        onSwitchAdjacentTab:(String)->Unit,onOpenOffline:(String?)->Unit) {
+        onSwitchAdjacentTab:(String)->Unit,onOpenOffline:(String?)->Unit,
+        captureTabPreview: Boolean) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
@@ -1854,7 +1872,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun captureTab() {
             translationController.beforeNavigate()
-            if(browser.width>0 && browser.height>0 && !tab.home)runCatching {
+            if(captureTabPreview && browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
                 val canvas=android.graphics.Canvas(bitmap)
                 canvas.scale(240f/browser.width,420f/browser.height)

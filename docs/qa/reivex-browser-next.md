@@ -335,6 +335,21 @@ sua apresentação anterior. A árvore não altera a ordem de fundo.
 No Galaxy A15, abrir dois links pelo menu, conferir as duas relações,
 fechar a origem e testar seleção, busca, fixação e retorno à grade.
 
+### Lista compacta de guias
+
+Em **Guias → Opções → Visualização compacta**, a visão normal passa a uma
+lista de linhas com título, domínio, favicon quando disponível e as mesmas
+ações de seleção, fechar, fixar e agrupar. A lista não cria novas prévias; a
+grade original continua sendo o padrão. A escolha é salva no perfil normal
+ativo. A árvore continua independente e mantém seus controles; busca, filtros,
+fixadas e grupos conservam os comportamentos já existentes. A visão privada
+continua com um único cartão neutro e não lê nem grava essa preferência.
+
+No Galaxy A15, alternar grade/lista, reiniciar e trocar perfis, procurar e
+filtrar guias, fechar por botão e deslize, fixar/desafixar, mover entre grupos,
+reordenar quando disponível e confirmar que as prévias e dados privados não
+aparecem na lista compacta.
+
 ### Pastas locais favoritas
 
 Em **Arquivos → Pastas e arquivos**, toque na estrela e salve a pasta
