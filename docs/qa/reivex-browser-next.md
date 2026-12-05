@@ -241,3 +241,18 @@ pastas, múltiplos arquivos e opção manual de trackers não estão nesta
 entrega. Testes físicos: provedores com tamanho indisponível, cancelar
 durante leitura longa, gerar e reimportar o metainfo, exportar via SAF e
 compartilhar o magnet sem iniciar transferência.
+
+### Exportar downloads selecionados em CSV
+
+Abra **Downloads → três pontos → Exportar downloads em CSV**. A seleção
+começa vazia e usa a lista exibida, respeitando os filtros correntes.
+Confirme os registros e depois escolha o destino no seletor do Android.
+O CSV inclui nome, estado e tamanho conhecido, limitado a 1.000 linhas
+e 1 MiB. Se necessário, refine a busca antes de selecionar.
+
+Não usa os segredos da fila nem inclui links nos registros atuais:
+a origem e a autorização desses links não estão registradas com
+precisão suficiente para exportá-los. Não grava diretórios do aparelho
+e neutraliza valores que poderiam ser interpretados como fórmulas pela
+planilha. Testar no Galaxy A15 a seleção com filtros, cancelar o
+seletor, importar o CSV em uma planilha e escolher o destino.

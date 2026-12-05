@@ -315,6 +315,31 @@ onBack: (() -> Unit)? = null) {
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var exportSelection by remember(isActive) { mutableStateOf<List<DownloadRecordExportCandidate>?>(null) }
+    var exportPending by remember(isActive) { mutableStateOf<DownloadRecordExportPreview?>(null) }
+    var exportingHistory by remember { mutableStateOf(false) }
+    val historyDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val pending = exportPending
+        exportPending = null
+        if (uri?.scheme != "content" || pending == null || !isActive) {
+            exportingHistory = false
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri, "w")
+                        ?: throw java.io.IOException("CSV destination unavailable")
+                    output.use { it.write(DownloadRecordExport.csvUtf8(pending)) }
+                }
+                android.widget.Toast.makeText(context, "CSV salvo no local escolhido.", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível salvar o CSV."
+            } finally {
+                exportingHistory = false
+            }
+        }
+    }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -622,6 +647,33 @@ onBack: (() -> Unit)? = null) {
         }
         return
     }
+    exportSelection?.takeIf { isActive }?.let { candidates ->
+        val choices = remember(candidates) { candidates.mapIndexed { index, item ->
+            DownloadExportChoice(index.toString(), item.filename, item.status.label, canIncludeLink = false)
+        } }
+        DownloadExportSelectionDialog(choices, DownloadRecordExport.MAX_ROWS,
+            onReview = { selected, _ ->
+                // History cannot prove normal/no-auth provenance. Never read the sealed source,
+                // cookies or headers just to prepare this metadata-only export.
+                val preview = DownloadRecordExport.preview(candidates,
+                    selected.mapNotNull(String::toIntOrNull).toSet(), includeLinks = false)
+                if (preview.canExport && preview.omittedCount == 0 && !exportingHistory) {
+                    exportSelection = null
+                    exportPending = preview
+                    exportingHistory = true
+                    runCatching { historyDestination.launch("reivex-downloads.csv") }.onFailure {
+                        exportPending = null
+                        exportingHistory = false
+                        error = "Não foi possível abrir o local de salvamento do CSV."
+                    }
+                } else {
+                    exportSelection = null
+                    error = "A seleção não pôde ser exportada inteira. Escolha menos downloads."
+                }
+            },
+            onDismiss = { exportSelection = null },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
@@ -649,6 +701,21 @@ onBack: (() -> Unit)? = null) {
                     onOpenSettings?.let { open ->
                         DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
                     }
+                    DropdownMenuItem(
+                        text = { Text("Exportar downloads em CSV") },
+                        enabled = visible.isNotEmpty() && !exportingHistory,
+                        onClick = {
+                            queueMenu = false
+                            exportSelection = visible.take(DownloadRecordExport.MAX_ROWS).map { item ->
+                                DownloadRecordExportCandidate(
+                                    filename = DownloadRecordExport.safeFilename(item.name),
+                                    status = DownloadRecordExportStatus.entries.firstOrNull { it.name == item.state }
+                                        ?: DownloadRecordExportStatus.UNKNOWN,
+                                    knownBytes = item.total.takeIf { it >= 0L },
+                                )
+                            }
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Torrents") },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
