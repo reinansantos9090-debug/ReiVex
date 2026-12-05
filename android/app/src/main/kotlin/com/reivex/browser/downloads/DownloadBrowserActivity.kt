@@ -1237,6 +1237,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }, colors = browserActionColors) { Text("Revisar download do link") }
                     TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }, colors = browserActionColors) { Text("Copiar link") }
                     TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }, colors = browserActionColors) { Text("Compartilhar link") }
+                    val cleanLink = BrowserSharePrivacy.stripTrackingParameters(activeLink)
+                    if (cleanLink != activeLink) TextButton(
+                        onClick = { linkActions = null; shareWebAddress(cleanLink) }, colors = browserActionColors,
+                    ) { Text("Compartilhar link limpo") }
                 }
             },
             confirmButton = { TextButton(onClick = { linkActions = null }, colors = browserActionColors) { Text("Fechar") } },
@@ -1573,6 +1577,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     DropdownMenuItem(text={Text("Compartilhar página")},onClick={
                                         menu=false
                                         shareWebAddress(url)
+                                    })
+                                    val cleanLink = BrowserSharePrivacy.stripTrackingParameters(url)
+                                    if (cleanLink != url) DropdownMenuItem(text={Text("Compartilhar link limpo")},onClick={
+                                        menu=false
+                                        shareWebAddress(cleanLink)
                                     })
                                 }
                             }
