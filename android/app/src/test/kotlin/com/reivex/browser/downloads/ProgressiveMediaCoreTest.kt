@@ -37,7 +37,7 @@ class ProgressiveMediaCoreTest {
 
         assertEquals(listOf(ProgressiveByteRange(0L, 32L), ProgressiveByteRange(40L, 48L)), available.ranges)
         assertEquals(32L, available.contiguousPrefix)
-        assertEquals(ProgressiveByteRange(32L, 40L), available.firstGap(32L, 100L, 8L))
+        assertEquals(ProgressiveByteRange(32L, 40L), available.firstGap(32L, 100L, 16L))
         assertEquals(8L, available.availableBytes - available.contiguousPrefix)
         assertFalse(available.isComplete(100L))
         assertNull(available.rangeAt(32L))
@@ -56,6 +56,21 @@ class ProgressiveMediaCoreTest {
         session.publishCommitted(ProgressiveByteRange(50L, 60L), 100L)
         session.requestUrgent(60L, 20)
         assertEquals(ProgressiveByteRange(60L, 70L), session.reserveUrgent(10L))
+    }
+
+    @Test fun sparseSeekAndSequentialRequestsStopAtNextConfirmedOrReservedBytes() {
+        val session = session()
+        session.publishCommitted(ProgressiveByteRange(0L, 15L), 100L)
+        session.publishCommitted(ProgressiveByteRange(35L, 50L), 100L)
+        session.requestUrgent(62L, 10)
+        assertEquals(ProgressiveByteRange(62L, 72L), session.reserveUrgent(30L))
+        session.requestUrgent(51L, 35)
+        assertEquals(ProgressiveByteRange(51L, 62L), session.reserveUrgent(30L))
+        assertEquals(ProgressiveByteRange(15L, 35L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(50L, 51L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(72L, 90L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(90L, 100L), session.reserveSequential(100L, 40L))
+        assertNull(session.reserveSequential(100L, 40L))
     }
 
     @Test fun readWaitDistinguishesAvailableBytesGapsSuccessfulEofPauseAndTimeout() {

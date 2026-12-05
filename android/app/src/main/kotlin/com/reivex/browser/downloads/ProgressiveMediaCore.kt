@@ -68,7 +68,9 @@ internal class ProgressiveRangeSet private constructor(private val values: List<
         var cursor = from
         for (range in values) {
             if (range.endExclusive <= cursor) continue
-            if (range.start > cursor) break
+            if (range.start > cursor) return ProgressiveByteRange(
+                cursor, minOf(total, range.start, safeAdd(cursor, maximumBytes)),
+            )
             cursor = maxOf(cursor, range.endExclusive)
             if (cursor >= total) return null
         }
@@ -355,7 +357,9 @@ internal class ProgressiveDownloadSession(
             .sortedBy { it.start }
         for (interval in occupied) {
             if (interval.endExclusive <= start) continue
-            if (interval.start > start) break
+            if (interval.start > start) return ProgressiveByteRange(
+                start, minOf(requested.endExclusive, interval.start, safeAdd(start, maxBytes)),
+            )
             start = maxOf(start, interval.endExclusive)
             if (start >= requested.endExclusive) return null
         }
