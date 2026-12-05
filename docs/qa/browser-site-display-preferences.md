@@ -42,3 +42,19 @@ and never reads or saves site text rules.
    its value, with no reload when changing the control. Repeat in another
    normal profile and private browsing to verify isolation and unchanged
    private behavior.
+
+### Informações da conexão
+
+No menu da página atual, abra **Informações da conexão** em uma guia normal
+já carregada. HTTP deve aparecer como não criptografado. HTTPS deve mostrar
+somente a origem, o aviso de que criptografia não valida a confiabilidade do
+conteúdo e, quando o WebView fornecer, titular, emissor e datas do certificado.
+Nenhuma informação é copiada, compartilhada, registrada ou persistida. Teste
+também HTTPS sem certificado disponível, navegação/reload no mesmo URL,
+redirecionamento, troca de guia/perfil e falha: a tela deve fechar e exigir
+nova abertura após o documento atual confirmar. A sessão privada não oferece
+essa ação.
+
+No Galaxy A15, conferir leitura por TalkBack, URLs com porta não padrão,
+retorno ao menu e atualização após reload; não inferir segurança do conteúdo
+apenas por haver HTTPS.

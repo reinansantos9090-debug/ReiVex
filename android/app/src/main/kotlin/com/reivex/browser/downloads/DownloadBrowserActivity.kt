@@ -1000,6 +1000,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var connectionSheet by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf<BrowserConnectionSheet?>(null) }
         val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
         val activeBlockToken = remember(tab.id, activeProfileId) {
             java.util.concurrent.atomic.AtomicReference<BrowserBlockedLoadToken?>(null)
@@ -1144,6 +1145,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
             stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
+            connectionSheet = null
             pendingHttp = null
             if (!approvedHttp) httpsConfirmation.clear()
             translationController.beforeNavigate()
@@ -1516,6 +1518,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        connectionSheet = null
                         applySiteImagePreference(view, url)
                         if (!privateOpen && committedOrigin != BrowserPrivacyPolicy.secureOrigin(url) &&
                             view.settings.textZoom != pageTextScale) view.settings.textZoom = pageTextScale
@@ -1588,6 +1591,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
                         if (request.isForMainFrame) {
+                            connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
@@ -1595,6 +1599,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (request.isForMainFrame) {
+                            connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                         }
@@ -2370,6 +2375,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onClose = { siteDisplaySelection = null },
             )
         }
+        val currentConnectionSheet = connectionSheet?.takeIf { sheet ->
+            BrowserConnectionDetailsPolicy.canInspect(BrowserConnectionState(
+                normalProfile = !privateOpen && profileAvailable && activeProfileId.isNotBlank(),
+                visibleWebView = sheet.viewToken === browser && currentBrowserWebView === browser && browser.isShown && activeTabId == tab.id,
+                mainDocumentCommitted = !tab.home && !pageLoading && tab.id in committedNormalTabs,
+                failed = mainFrameFailed || error.isNotBlank(),
+                sameUrl = browser.url.orEmpty() == sheet.url && tab.url == sheet.url,
+                sameEpoch = mainFrameEpoch == sheet.epoch,
+            ))
+        }
+        currentConnectionSheet?.let { sheet ->
+            BrowserConnectionDetailsDialog(sheet.details) {
+                if (connectionSheet == sheet) connectionSheet = null
+            }
+        }
         if (popupSettings) {
             val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
             BrowserSitePopupSettings(
@@ -2947,6 +2967,40 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = {
                                         menu = false
                                         blockedRequestSnapshot = blockCounter.count(activeBlockToken.get())
+                                    },
+                                )
+                                val connectionUrl = browser.url.orEmpty()
+                                val connectionEligible = BrowserConnectionDetailsPolicy.origin(connectionUrl) != null
+                                if (!privateOpen) DropdownMenuItem(
+                                    text = { Text("Informações da conexão") },
+                                    enabled = connectionEligible && profileAvailable &&
+                                        !pageLoading && !mainFrameFailed && error.isBlank() &&
+                                        currentBrowserWebView === browser && browser.isShown &&
+                                        activeTabId == tab.id && tab.id in committedNormalTabs &&
+                                        tab.url == connectionUrl,
+                                    onClick = {
+                                        menu = false
+                                        if (!privateOpen && connectionEligible && profileAvailable &&
+                                            !pageLoading && !mainFrameFailed && error.isBlank() &&
+                                            currentBrowserWebView === browser && browser.isShown &&
+                                            activeTabId == tab.id && tab.id in committedNormalTabs &&
+                                            tab.url == connectionUrl && browser.url == connectionUrl) {
+                                            val url = connectionUrl
+                                            val certificate = if (BrowserPrivacyPolicy.secureOrigin(url) != null)
+                                                runCatching { browser.certificate }.getOrNull() else null
+                                            fun date(value: java.util.Date?): String? = value?.let {
+                                                java.text.DateFormat.getDateTimeInstance().format(it)
+                                            }
+                                            val facts = certificate?.let { cert -> BrowserCertificateFacts(
+                                                subject = runCatching { cert.issuedTo?.dName }.getOrNull(),
+                                                issuer = runCatching { cert.issuedBy?.dName }.getOrNull(),
+                                                validFrom = runCatching { date(cert.validNotBeforeDate) }.getOrNull(),
+                                                validUntil = runCatching { date(cert.validNotAfterDate) }.getOrNull(),
+                                            ) }
+                                            BrowserConnectionDetailsPolicy.inspect(url, facts)?.let { details ->
+                                                connectionSheet = BrowserConnectionSheet(url, mainFrameEpoch, browser, details)
+                                            }
+                                        }
                                     },
                                 )
                                 if (browserDownloadsEnabled && BrowserPrivacyPolicy.secureOrigin(tab.url) != null) DropdownMenuItem(
