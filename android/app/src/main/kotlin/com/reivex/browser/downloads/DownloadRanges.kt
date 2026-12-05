@@ -65,6 +65,7 @@ internal object DownloadRanges {
         allowMediaHttpDowngrade: Boolean = true,
         followRedirects: Boolean = true,
         savedSparse: org.json.JSONObject? = null,
+        space: DownloadSpaceGuard? = null,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
@@ -91,7 +92,12 @@ internal object DownloadRanges {
                 restored.forEach { add(it.range) }
             }, total)
         }
-        if (preallocate) runCatching { out.setLength(total) }
+        if (preallocate) try {
+            out.setLength(total)
+        } catch (error: DownloadStorageFailure) {
+            if (isConfirmedStorageCapacityFailure(error)) throw error
+            // Some seekable providers can write but do not support preallocation.
+        }
         out.seek(start)
         if (savedSparse != null) store.mutate(id) {
             if (ledger == null) it.remove(SPARSE_HTTP_CHECKPOINT)
@@ -117,7 +123,10 @@ internal object DownloadRanges {
             },
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
-            write = { out.write(it) },
+            write = {
+                space?.beforeWrite(it.size)
+                out.write(it)
+            },
             sync = out::sync,
             publish = { position, bytes, time ->
                 val speed = bytes * 1000 / (android.os.SystemClock.elapsedRealtime() - time).coerceAtLeast(1)
@@ -131,7 +140,11 @@ internal object DownloadRanges {
                 if (progressiveSession == null)
                     DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
             },
-            writeAt = { offset, bytes -> out.seek(offset); out.write(bytes) },
+            writeAt = { offset, bytes ->
+                space?.beforeWrite(bytes.size)
+                out.seek(offset)
+                out.write(bytes)
+            },
             onSparseCommit = ledger?.let { current -> { part, before, after ->
                 current.record(part.offset, part.bytes, before, after)
             } },

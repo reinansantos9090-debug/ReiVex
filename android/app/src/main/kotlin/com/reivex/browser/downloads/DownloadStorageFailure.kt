@@ -21,13 +21,26 @@ internal inline fun <T> withDownloadStorageAccess(block: () -> T): T = try {
     throw error
 }
 
-internal fun isDownloadStorageFailure(error: Throwable, phase: DownloadFailureMessage.Phase): Boolean {
+internal class DownloadInsufficientSpace : IOException("Espaço insuficiente para baixar o arquivo")
+
+internal fun isConfirmedStorageCapacityFailure(error: Throwable): Boolean {
     var current: Throwable? = error
     var remaining = 12
     while (current != null && remaining-- > 0) {
-        if (current is DownloadStorageFailure) return true
+        if (current is DownloadInsufficientSpace) return true
         val message = current.message.orEmpty().lowercase()
-        if (listOf("enospc", "no space left", "disk quota", "storage full", "volume not mounted").any(message::contains))
+        if (listOf("enospc", "no space left", "disk quota", "storage full").any(message::contains)) return true
+        current = current.cause
+    }
+    return false
+}
+
+internal fun isDownloadStorageFailure(error: Throwable, phase: DownloadFailureMessage.Phase): Boolean {
+    if (isConfirmedStorageCapacityFailure(error)) return true
+    var current: Throwable? = error
+    var remaining = 12
+    while (current != null && remaining-- > 0) {
+        if (current is DownloadStorageFailure || current.message.orEmpty().contains("volume not mounted", ignoreCase = true))
             return true
         current = current.cause
     }
@@ -37,4 +50,42 @@ internal fun isDownloadStorageFailure(error: Throwable, phase: DownloadFailureMe
         DownloadFailureMessage.Phase.DESTINATION,
         DownloadFailureMessage.Phase.FINISHING,
     )
+}
+
+
+/** A bounded free-space check for a known local volume. SAF stays on actual write errors. */
+internal class DownloadSpaceGuard(
+    private val elapsed: () -> Long,
+    private val available: () -> Long?,
+    private val reserveBytes: Long = 16L * 1024 * 1024,
+) {
+    private var observedAt: Long? = null
+    private var estimatedFree: Long? = null
+
+    fun preflight(pendingBytes: Long) {
+        refresh(elapsed())
+        checkFree(pendingBytes.coerceAtLeast(0L))
+    }
+
+    fun beforeWrite(bytes: Int) {
+        if (bytes <= 0) return
+        val now = elapsed()
+        val age = observedAt?.let { now - it }
+        if (age == null || age !in 0L until 2000L || (age >= 250L && !hasSpace(bytes.toLong()))) refresh(now)
+        checkFree(bytes.toLong())
+        estimatedFree = estimatedFree?.minus(bytes)
+    }
+
+    private fun refresh(now: Long) {
+        estimatedFree = available()?.takeIf { it >= 0 }
+        observedAt = now
+    }
+
+    private fun hasSpace(bytes: Long): Boolean = estimatedFree?.let {
+        it >= reserveBytes && it - reserveBytes >= bytes
+    } ?: true
+
+    private fun checkFree(bytes: Long) {
+        if (!hasSpace(bytes)) throw DownloadStorageFailure(DownloadInsufficientSpace())
+    }
 }

@@ -338,23 +338,19 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     verifyAndSave(id,target)
                 return
             }
-            if(total>0) {
-                // Probe only a volume we can identify. A SAF provider may point
-                // at a removable/cloud volume, so its capacity is determined by
-                // the actual write and wrapped as a recoverable storage fault.
-                val knownFreeBytes=runCatching {
-                    when {
-                        !target.isPublic -> StatFs(store.directory.path).availableBytes
-                        target.uri?.authority==MediaStore.AUTHORITY -> StatFs(
-                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path,
-                        ).availableBytes
-                        else -> null
-                    }
-                }.getOrNull()
-                val required=(total-resume).coerceAtLeast(0L)
-                val reserve=16L*1024*1024
-                if(knownFreeBytes!=null && (required>Long.MAX_VALUE-reserve || knownFreeBytes<required+reserve))
-                    throw DownloadStorageFailure(IOException("Espaço insuficiente para baixar o arquivo"))
+            // Only a known local volume supports preventive checks. SAF can
+            // point at another volume or cloud and must report actual write errors.
+            val volumePath = when {
+                !target.isPublic -> store.directory.path
+                target.uri?.authority == MediaStore.AUTHORITY &&
+                    target.uri?.pathSegments?.firstOrNull() == "external_primary" ->
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
+                else -> null
+            }
+            val space = volumePath?.let { path ->
+                DownloadSpaceGuard(elapsed, { runCatching { StatFs(path).availableBytes }.getOrNull() }).also {
+                    it.preflight(if (total > 0) (total - resume).coerceAtLeast(0L) else 0L)
+                }
             }
             val responseForDigest = connection
             val digestHeaders by lazy(LazyThreadSafetyMode.NONE) { responseForDigest.headerFields }
@@ -454,6 +450,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         allowMediaHttpDowngrade=!ordinaryOnly,
                         followRedirects=!webDavTransfer,
                         savedSparse=reusableSparse,
+                        space=space,
                         inspectionGeneration = item.generation,
                         progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
@@ -469,6 +466,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). $hint", refused.status)
                 }
                 catch(error: IOException) {
+                    if (isDownloadStorageFailure(error, DownloadFailureMessage.Phase.TRANSFER)) throw error
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
                     val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
@@ -561,6 +559,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             }
                         }
                         if(total>=0 && count+read>total) throw PermanentFailure("O servidor enviou mais dados que o tamanho informado")
+                        space?.beforeWrite(read)
                         output.write(buffer,0,read); count+=read
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-committedAt>=1000) {

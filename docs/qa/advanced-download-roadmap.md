@@ -148,3 +148,15 @@ ou do fuso recalculam a fila; não se usa permissão de alarme exato.
 Uma ativação atrasada fora da janela não inicia downloads até a próxima
 janela elegível. Testar dias úteis, janela que cruza meia-noite,
 mudança de fuso, espera de servidor sobreposta e relógio de verão.
+
+### Espaço no meio da transferência
+
+O motor HTTP verifica o espaço antes de gravar em volumes locais que
+consegue identificar e repete a leitura em cadência limitada durante a
+transferência. A verificação também vale quando o servidor não informa
+o tamanho. Providers SAF e volumes indeterminados não recebem uma
+estimativa de outro disco; suas falhas reais de escrita são tratadas
+como falhas de armazenamento. Um problema de armazenamento não é
+tratado como incompatibilidade de conexões HTTP, nem invalida faixas
+já sincronizadas. Testar no aparelho destino removível e outro app
+ocupando espaço durante uma transferência.
