@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Build
 import android.Manifest
 import android.widget.Toast
+import android.print.PrintManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
@@ -1411,6 +1412,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             if (pendingOffer == null) resetImageReview()
         }
+        fun printCurrentPage() {
+            val page = browser.url.orEmpty()
+            if (privateOpen || tab.home || pageLoading || currentBrowserWebView !== browser ||
+                tab.url != page || !BrowserReaderPolicy.isHttpDocument(page)) {
+                Toast.makeText(this@DownloadBrowserActivity, "Aguarde uma página carregada para imprimir.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val printManager = getSystemService(PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(this@DownloadBrowserActivity, "A impressão não está disponível neste dispositivo.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val jobName = "Página do ReiVex"
+            runCatching { printManager.print(jobName, browser.createPrintDocumentAdapter(jobName), null) }.onFailure {
+                Toast.makeText(this@DownloadBrowserActivity, "Não foi possível abrir a impressão da página.", Toast.LENGTH_LONG).show()
+            }
+        }
+
         fun startReader() {
             val pageUrl = browser.url.orEmpty()
             val eligible = !privateOpen && !tab.home && !pageLoading &&
@@ -1565,6 +1584,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
                                     onClick = { menu = false; startReader() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Imprimir ou salvar PDF") },
+                                    enabled = !pageLoading && currentBrowserWebView === browser &&
+                                        BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
+                                    onClick = { menu = false; printCurrentPage() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(if (savingOfflinePage) "Salvando para ler offline…" else "Salvar para ler offline") },

@@ -173,6 +173,7 @@ internal fun BrowserReaderDialog(
                         TextButton(onClick = onSave, enabled = !saving) {
                             Text(if (saving) "Salvando…" else "Salvar artigo offline")
                         }
+                        BrowserReaderSpeechControls(document)
                     }
                     IconButton(onClick = onClose) {
                         Icon(Icons.Filled.Close, contentDescription = "Fechar modo de leitura")
