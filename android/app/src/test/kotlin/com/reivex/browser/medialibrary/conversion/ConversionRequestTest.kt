@@ -23,6 +23,22 @@ class ConversionRequestTest {
         assertTrue(audio.removesVideo)
     }
 
+    @Test fun losslessContainerCopyValidatesWithoutTranscodeOrClip() {
+        for (mode in listOf(ConversionMode.COPY_MP4, ConversionMode.COPY_MKV)) {
+            val request = ConversionRequest(mode, 0L, null, videoBitrateBps = 0)
+            assertTrue(mode.lossless)
+            assertNull(request.validationError())
+            assertFalse(request.requestsVideoReencode)
+            assertFalse(request.removesVideo)
+            assertNotNull(request.copy(startMs = 1_000L).validationError())
+            assertNotNull(request.copy(endMs = 5_000L).validationError())
+        }
+        assertEquals("video/mp4", ConversionMode.COPY_MP4.mime)
+        assertEquals("mp4", ConversionMode.COPY_MP4.extension)
+        assertEquals("video/x-matroska", ConversionMode.COPY_MKV.mime)
+        assertEquals("mkv", ConversionMode.COPY_MKV.extension)
+    }
+
     @Test fun progressIsBoundedAndLifecycleStatesAreDistinct() {
         assertEquals(0, ConversionProgress(0).percent)
         assertEquals(100, ConversionProgress(100).percent)
