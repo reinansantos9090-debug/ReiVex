@@ -587,3 +587,17 @@ arquivos; registros do mesmo arquivo não contam como cópias. O resultado
 distingue alterações/indisponibilidade, registros do mesmo arquivo e
 limites atingidos. Não é uma afirmação sobre arquivos fora da amostra.
 Validar com arquivos locais e cancelamento no Galaxy A15.
+
+### Refinamento da busca local do navegador
+
+O menu **Buscar neste navegador** já pesquisava dados locais. Agora separa
+resultados por guias abertas, favoritos, histórico recente e páginas offline,
+remove duplicados dentro da mesma categoria e apresenta até 40 resultados.
+Os dados de armazenamento são lidos por consulta aberta, não a cada tecla.
+A busca offline usa títulos e endereços armazenados, não o corpo das páginas.
+
+A ação revalida a sessão e o resultado antes de abrir: guia existente,
+navegação no próprio navegador ou cópia offline pelo ID. Nenhuma consulta
+é enviada à internet; abrir um link normal ainda pode carregar o site.
+A sessão privada continua fora da busca. Conferir teclado, troca de perfil
+e abertura das quatro categorias no Galaxy A15.

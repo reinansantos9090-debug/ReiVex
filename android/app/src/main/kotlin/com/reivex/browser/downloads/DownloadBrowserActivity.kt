@@ -3506,30 +3506,79 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         searchWorkspace?.takeIf { it == activeProfileId && !privateOpen && profileAvailable }?.let { workspace ->
-            val offlineMatches by produceState<List<WorkspaceOfflineSearchInput>?>(null, workspace) {
-                value = withContext(Dispatchers.IO) {
-                    runCatching {
-                        browserOfflineStore(applicationContext, workspace).list()
-                            .map { WorkspaceOfflineSearchInput(it.id, it.title, it.site) }
-                    }.getOrDefault(emptyList())
-                }
-            }
-            BrowserWorkspaceSearchDialog(
+            val session = remember(workspace) { BrowserWorkspaceSearchSession(workspace) }
+            fun stillInWorkspace() = searchWorkspace == workspace && profileAvailable && activeTabId == tab.id &&
+                session.isCurrent(activeProfileId, profileRepository.selectedProfileOrNull()?.id, privateOpen)
+            BrowserWorkspaceResultsDialog(
+                session = session,
                 tabs = tabs.filterNot { it.home }.map { WorkspaceTabSearchInput(it.id, it.title, it.url) },
-                favorites = favorites.map { WorkspaceLinkSearchInput(it.title, it.url) },
-                recents = recents.map { WorkspaceLinkSearchInput(it.title, it.url) },
-                offlinePages = offlineMatches.orEmpty(), offlineLoading = offlineMatches == null, privateMode = false,
-                onSelect = select@{ result ->
-                    if (workspace != activeProfileId || privateOpen || !profileAvailable) return@select
-                    searchWorkspace = null
-                    captureTab()
+                readSources = load@{
+                    if (!stillInWorkspace()) return@load null
+                    val sources = withContext(Dispatchers.IO) {
+                        try {
+                            BrowserWorkspaceSearchSession.Sources(
+                                workspace,
+                                startPageStore.favorites().take(BrowserWorkspaceSearch.MAX_SOURCE_ITEMS)
+                                    .map { WorkspaceLinkSearchInput(it.title, it.url) },
+                                startPageStore.recents().take(BrowserWorkspaceSearch.MAX_SOURCE_ITEMS)
+                                    .map { WorkspaceLinkSearchInput(it.title, it.url) },
+                                browserOfflineStore(applicationContext, workspace).list()
+                                    .map { WorkspaceOfflineSearchInput(it.id, it.title, it.sourceUrl ?: it.site) },
+                            )
+                        } catch (_: java.io.IOException) {
+                            null
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                    }
+                    sources.takeIf { stillInWorkspace() }
+                },
+                onSelect = select@{ result, shownTab ->
+                    if (!stillInWorkspace()) return@select false
+                    val valid = withContext(Dispatchers.IO) {
+                        when (result) {
+                            is BrowserWorkspaceSearchTarget.ExistingTab -> true
+                            is BrowserWorkspaceSearchTarget.Favorite -> startPageStore.favorites().any {
+                                BrowserWorkspaceSearchSession.webAddress(it.url) == result.url
+                            }
+                            is BrowserWorkspaceSearchTarget.Recent -> startPageStore.recents().any {
+                                BrowserWorkspaceSearchSession.webAddress(it.url) == result.url
+                            }
+                            is BrowserWorkspaceSearchTarget.OfflinePage -> try {
+                                browserOfflineStore(applicationContext, workspace).file(result.pageId) != null
+                            } catch (_: SecurityException) {
+                                false
+                            }
+                        }
+                    }
+                    if (!valid || !stillInWorkspace() ||
+                        !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    ) return@select false
                     when (result) {
-                        is BrowserWorkspaceSearchTarget.ExistingTab -> tabs.firstOrNull { it.id == result.tabId }
-                            ?.let { activeTabId = it.id }
-                        is BrowserWorkspaceSearchTarget.Favorite -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
-                        is BrowserWorkspaceSearchTarget.Recent -> validatedBrowserPage(result.url)?.let(onOpenLinkTab)
+                        is BrowserWorkspaceSearchTarget.ExistingTab -> {
+                            val current = tabs.firstOrNull { it.id == result.tabId && !it.home }
+                            if (current == null || shownTab?.id != current.id || shownTab.url != current.url) {
+                                return@select false
+                            }
+                            if (activeTabId != current.id) {
+                                captureTab()
+                                activeTabId = current.id
+                            }
+                        }
+                        is BrowserWorkspaceSearchTarget.Favorite -> {
+                            val address = BrowserWorkspaceSearchSession.webAddress(result.url) ?: return@select false
+                            captureTab()
+                            onOpenLinkTab(address)
+                        }
+                        is BrowserWorkspaceSearchTarget.Recent -> {
+                            val address = BrowserWorkspaceSearchSession.webAddress(result.url) ?: return@select false
+                            captureTab()
+                            onOpenLinkTab(address)
+                        }
                         is BrowserWorkspaceSearchTarget.OfflinePage -> onOpenOffline(result.pageId)
                     }
+                    searchWorkspace = null
+                    true
                 },
                 onDismiss = { searchWorkspace = null },
             )
