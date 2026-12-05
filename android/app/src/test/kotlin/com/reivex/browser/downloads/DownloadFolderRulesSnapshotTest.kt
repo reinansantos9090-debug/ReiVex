@@ -24,9 +24,15 @@ class DownloadFolderRulesSnapshotTest {
 
     @Test fun orderedMatchKeepsDestinationAndPriorityTogether() {
         val alternate = "content://com.android.externalstorage.documents/tree/primary%3AOther"
-        val preferred = requireNotNull(DownloadFolderRules.entry("first", "example.test", "mp4", 1, null, savedTree))
-        val high = requireNotNull(DownloadFolderRules.entry("next", "example.test", "mp4", 1, null, alternate,
-            DownloadDestinationRulePolicy.Priority.HIGH))
+        fun entry(id: String, tree: String, priority: DownloadDestinationRulePolicy.Priority? = null) =
+            DownloadFolderRules.Entry(
+                DownloadDestinationRulePolicy.Rule(id, "example.test", "mp4", 1, null,
+                    DownloadDestinationRulePolicy.Destination(id, DownloadDestinationRulePolicy.DestinationKind.SAF_TREE),
+                    priority),
+                tree,
+            )
+        val preferred = entry("first", savedTree)
+        val high = entry("next", alternate, DownloadDestinationRulePolicy.Priority.HIGH)
         val snapshot = DownloadFolderRules.Snapshot(listOf(preferred, high), setOf(savedTree, alternate))
         val url = "https://example.test/file.mp4"
         assertEquals(DownloadFolderRules.Suggestion(savedTree, null), snapshot.suggest(url, "file.mp4", 1L))
