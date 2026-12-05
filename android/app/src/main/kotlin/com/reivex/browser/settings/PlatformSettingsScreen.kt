@@ -202,7 +202,10 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     if (query.isBlank()) {
                         Spacer(Modifier.height(8.dp))
                         SettingsGroup.entries.forEach { item ->
-                            SettingsCategoryRow(item.icon(), item.label, item.preview) { failure = null; group = item }
+                            SettingsCategoryRow(item.icon(), item.label, item.preview) {
+                                failure = null
+                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT) else group = item
+                            }
                         }
                     } else {
                         val results = findSettingsTargets(query)
@@ -215,11 +218,12 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     val page = SettingsGroup.valueOf(route.removePrefix("group:"))
                     SettingsNavLayout(page.label, onBack = ::back) {
                         failure?.let { SettingsMessage(it, error = true) }
-                        page.sections.forEach { section ->
+                        page.sections.forEachIndexed { index, section ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
                             SettingsSectionLabel(section.title)
                             section.targets.forEach { item ->
-                                if (item == SettingsTarget.APPEARANCE) AppAppearanceControls()
-                                else SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
+                                SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
                             }
                         }
                     }
@@ -322,13 +326,37 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             else onChange()
         }
         if (denied) SettingsMessage("Notificações não permitidas. A detecção dentro do ReiVex continua disponível.")
-        SmartSwitch("Sugerir qualquer link HTTP ou HTTPS", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
+        SmartSwitch("Sugerir qualquer link", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
             all = it
             smart.setAllLinks(it)
             onChange()
         }
-        SettingsSectionLabel("Séries e episódios")
-        SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsSectionLabel("Ações automáticas")
+        SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
+            openPages = it; smart.setOpenBrowser(it); onChange()
+        }
+        SmartSwitch("Pular editor de download", "Adiciona arquivos HTTPS reconhecidos com as opções padrão. Links com acesso especial continuam no editor.", skipEditor, enabled) {
+            skipEditor = it; smart.setSkipEditor(it); onChange()
+        }
+        SmartSwitch("Revisar links repetidos", "Abre o editor para decidir. Desligado, mantém a entrada existente sem reiniciar nem sobrescrever.", reviewDuplicates, enabled && skipEditor) {
+            reviewDuplicates = it; smart.setReviewDuplicates(it)
+        }
+        SmartSwitch("Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
+            autoStart = it; smart.setAutoStart(it)
+        }
+        SmartSwitch("Renomear arquivos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
+            renameDistinct = it; smart.setRenameDistinct(it)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsSectionLabel("Avisos")
+        SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
+            vibrate = it; smart.setVibration(it)
+        }
+        SmartSwitch("Silenciar avisos extras", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
+            quiet = it; smart.setQuietStatus(it)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsSectionLabel("Extensões")
         OutlinedTextField(
             value = excluded,
@@ -342,28 +370,9 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        SettingsSectionLabel("Ao tocar numa sugestão")
-        SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
-            openPages = it; smart.setOpenBrowser(it); onChange()
-        }
-        SmartSwitch("Pular editor de download", "Adiciona arquivos HTTPS reconhecidos com as opções padrão. Links com acesso especial continuam no editor.", skipEditor, enabled) {
-            skipEditor = it; smart.setSkipEditor(it); onChange()
-        }
-        SmartSwitch("Revisar links repetidos", "Abre o editor para decidir. Desligado, mantém a entrada existente sem reiniciar nem sobrescrever.", reviewDuplicates, enabled && skipEditor) {
-            reviewDuplicates = it; smart.setReviewDuplicates(it)
-        }
-        SmartSwitch("Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
-            autoStart = it; smart.setAutoStart(it)
-        }
-        SmartSwitch("Renomear arquivos de tamanhos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
-            renameDistinct = it; smart.setRenameDistinct(it)
-        }
-        SmartSwitch("Silenciar avisos extras da fila", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
-            quiet = it; smart.setQuietStatus(it)
-        }
-        SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
-            vibrate = it; smart.setVibration(it)
-        }
+
+        SettingsSectionLabel("Séries e episódios")
+        SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
         if (Build.VERSION.SDK_INT >= 29) SettingsMessage(
             "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
         )
@@ -373,8 +382,8 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
 @Composable
 private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyLarge) },
+        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
         trailingContent = {
             SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = title })
