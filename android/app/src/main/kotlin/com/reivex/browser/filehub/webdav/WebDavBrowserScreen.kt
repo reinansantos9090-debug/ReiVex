@@ -1,0 +1,354 @@
+package com.reivex.browser.filehub.webdav
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.Locale
+import com.reivex.browser.ui.components.VexScreenHeader
+
+/** The route has no saved account state and never interacts with DownloadStore. */
+@Composable
+fun WebDavBrowserScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var directoryUrl by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var session by remember { mutableStateOf<WebDavBrowserSession?>(null) }
+    var currentDirectory by remember { mutableStateOf<WebDavDirectory?>(null) }
+    var entries by remember { mutableStateOf<List<WebDavEntry>>(emptyList()) }
+    var selected by remember { mutableStateOf<WebDavEntry?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var leaveConfirm by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(session) {
+        onDispose { session?.close() }
+    }
+
+    val saveDocument = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val activeSession = session
+        val reviewedFile = selected
+        if (uri == null) {
+            selected = null
+        } else if (activeSession == null || reviewedFile == null) {
+            error = "A conexão WebDAV expirou. Conecte-se novamente."
+        } else {
+            val handoff = activeSession.reviewForDownload(reviewedFile)
+            if (handoff == null) {
+                error = "Não foi possível validar novamente esse arquivo. Atualize a pasta."
+                selected = null
+            } else {
+                busy = true
+                error = null
+                status = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            val output = context.contentResolver.openOutputStream(uri, "wt")
+                                ?: return@withContext WebDavTransferResult.Failure(
+                                    WebDavTransferFailure.INVALID_RESPONSE
+                                )
+                            output.use { activeSession.downloadTo(handoff, it) }
+                        } catch (_: IOException) {
+                            WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
+                        } catch (_: SecurityException) {
+                            WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
+                        }
+                    }
+                    busy = false
+                    selected = null
+                    when (result) {
+                        is WebDavTransferResult.Success ->
+                            status = "Salvo no destino escolhido (" + result.bytesWritten + " bytes)."
+                        is WebDavTransferResult.Failure ->
+                            error = transferFailureMessage(result.reason)
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadDirectory(target: WebDavDirectory, onSuccess: (List<WebDavEntry>) -> Unit = {}) {
+        val active = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { active.list(target) }
+            busy = false
+            when (result) {
+                is WebDavListing.Success -> {
+                    currentDirectory = target
+                    entries = result.entries
+                    onSuccess(result.entries)
+                }
+                is WebDavListing.Failure -> error = listingFailureMessage(result.reason)
+            }
+        }
+    }
+
+    fun connect() {
+        if (busy) return
+        error = null
+        status = null
+        val useCredentials = username.isNotBlank() || password.isNotEmpty()
+        if (useCredentials && (username.isBlank() || password.isEmpty())) {
+            error = "Informe usuário e senha ou deixe os dois campos vazios."
+            return
+        }
+        busy = true
+        scope.launch {
+            val created = try {
+                val credentials = if (useCredentials) WebDavCredentials(username, password) else null
+                WebDavBrowserSession(directoryUrl, credentials)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            username = ""
+            password = ""
+            if (created == null) {
+                busy = false
+                error = "Informe o endereço HTTPS da pasta WebDAV, sem senha no endereço."
+                return@launch
+            }
+            val root = created.root
+            session = created
+            currentDirectory = root
+            try {
+                when (val result = withContext(Dispatchers.IO) { created.list(root) }) {
+                    is WebDavListing.Success -> { entries = result.entries; error = null }
+                    is WebDavListing.Failure -> {
+                        created.close()
+                        session = null
+                        currentDirectory = null
+                        error = listingFailureMessage(result.reason)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                created.close()
+                throw cancelled
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun leaveBrowser() {
+        session?.close()
+        session = null
+        currentDirectory = null
+        entries = emptyList()
+        selected = null
+        onBack()
+    }
+
+    fun navigateParent() {
+        val active = session ?: return
+        val current = currentDirectory ?: return
+        active.parent(current)?.let { loadDirectory(it) } ?: leaveBrowser()
+    }
+
+    BackHandler(enabled = true) {
+        if (busy) leaveConfirm = true
+        else if (selected != null) selected = null
+        else if (session == null) onBack()
+        else navigateParent()
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        VexScreenHeader("WebDAV", if (session == null) "Conectar pasta HTTPS" else "Pasta remota",
+            onBack = { if (busy) leaveConfirm = true else leaveBrowser() })
+        if (session == null) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text("Conecte-se apenas a uma pasta HTTPS informada por você. O app não procura servidores.")
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = directoryUrl,
+                onValueChange = { directoryUrl = it.take(4096) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Endereço HTTPS da pasta") },
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it.take(512) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Usuário (opcional)") },
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it.take(2048) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Senha (opcional)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation()
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = ::connect, enabled = !busy) { Text("Conectar") }
+            }
+        } else {
+            val current = currentDirectory
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = ::navigateParent, enabled = !busy &&
+                    current != null && session?.parent(current) != null) {
+                    Text("Pasta acima")
+                }
+                OutlinedButton(onClick = {
+                    currentDirectory?.let { loadDirectory(it) }
+                }, enabled = !busy && current != null) {
+                    Text("Atualizar")
+                }
+            }
+            Text(current?.address.orEmpty(), modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider()
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(entries, key = { it.address }) { entry ->
+                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.Icon(
+                                if (entry.isCollection) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+                                contentDescription = null
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.displayName)
+                                Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes))
+                            }
+                            TextButton(enabled = !busy, onClick = {
+                                if (entry.isCollection) {
+                                    val target = session?.open(entry)
+                                    target?.let { loadDirectory(it) }
+                                } else {
+                                    selected = entry
+                                }
+                            }) {
+                                Text(if (entry.isCollection) "Abrir" else "Revisar")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (busy) {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator()
+                Text("Aguarde…")
+            }
+        }
+        error?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
+        status?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
+    }
+
+    if (leaveConfirm) AlertDialog(
+        onDismissRequest = { leaveConfirm = false },
+        title = { Text("Sair do WebDAV?") },
+        text = { Text("A conexão será encerrada. Se estiver salvando um arquivo, a cópia pode ficar incompleta.") },
+        confirmButton = { TextButton(onClick = { leaveConfirm = false; leaveBrowser() }) { Text("Sair") } },
+        dismissButton = { TextButton(onClick = { leaveConfirm = false }) { Text("Continuar") } },
+    )
+    selected?.takeUnless { busy || leaveConfirm }?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) selected = null },
+            title = { Text("Revisar download") },
+            text = {
+                Text(
+                    entry.displayName + "\n" + sizeLabel(entry.sizeBytes) +
+                        "\n\nO arquivo será salvo diretamente no local que você escolher. " +
+                        "Ele não entra na fila de Downloads e a senha não é armazenada."
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    saveDocument.launch(safeSuggestedName(entry.displayName))
+                }) { Text("Escolher destino") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+private fun safeSuggestedName(name: String): String =
+    name.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
+        .joinToString("")
+        .take(180)
+        .trim()
+        .takeUnless { it.isBlank() || it == "." || it == ".." }
+        ?: "download"
+
+private fun sizeLabel(size: Long?): String =
+    size?.let { String.format(Locale.getDefault(), "%,d bytes", it) } ?: "Tamanho desconhecido"
+
+private fun listingFailureMessage(reason: WebDavFailure): String = when (reason) {
+    WebDavFailure.CONNECTION_FAILED -> "Não foi possível conectar ao servidor."
+    WebDavFailure.REDIRECT_REFUSED -> "O servidor pediu redirecionamento. A conexão foi interrompida."
+    WebDavFailure.SERVER_REJECTED -> "O servidor recusou a listagem desta pasta."
+    WebDavFailure.RESPONSE_TOO_LARGE -> "A resposta do servidor excedeu o limite de segurança."
+    WebDavFailure.INVALID_RESPONSE -> "O servidor retornou uma listagem inválida."
+    WebDavFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "A pasta está fora do diretório autorizado."
+}
+
+private fun transferFailureMessage(reason: WebDavTransferFailure): String = when (reason) {
+    WebDavTransferFailure.CONNECTION_FAILED ->
+        "A transferência não terminou. O documento escolhido pode conter um arquivo parcial."
+    WebDavTransferFailure.REDIRECT_REFUSED ->
+        "O servidor pediu redirecionamento. Nenhuma credencial foi enviada a outro endereço."
+    WebDavTransferFailure.SERVER_REJECTED -> "O servidor recusou o download."
+    WebDavTransferFailure.SIZE_CHANGED ->
+        "O tamanho mudou desde a revisão. O documento escolhido pode estar incompleto."
+    WebDavTransferFailure.INVALID_RESPONSE -> "A resposta do servidor não pôde ser salva."
+    WebDavTransferFailure.INVALID_OR_USED_REVIEW -> "A revisão expirou. Revise o arquivo novamente."
+    WebDavTransferFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "O arquivo está fora do diretório autorizado."
+}

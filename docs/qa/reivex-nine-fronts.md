@@ -59,7 +59,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D05** ✓ importar Metalink v3/v4 revisando cada arquivo e SHA-256; usa origem principal sem fallback
 - **D06** FTP/FTPS
 - **D07** SFTP com host key validada
-- **D08** WebDAV
+- **D08** WebDAV ~ navegação HTTPS e cópia direta via seletor, sem credenciais persistentes; fila, retomada e envio ao servidor ainda não implementados
 - **D09** filas independentes ✓ filas nomeadas, suspensão de novos inícios e movimentação sem perder progresso; limites globais preservados
 - **D10** limites de velocidade/conexões por domínio
 - **D11** cotas diária/mensal
