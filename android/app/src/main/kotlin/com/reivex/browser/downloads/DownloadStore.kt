@@ -446,6 +446,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)
+    internal fun setDownloadQueueScheduling(id: String, parallelLimit: Int, highPriority: Boolean) =
+        queueGroups.updateScheduling(id, parallelLimit, highPriority)
+
     internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
         queueGroups.create(name, held = true, registeringPackage = true)
     internal fun finishPackageQueueRegistration(id: String, release: Boolean): Boolean =
@@ -522,11 +525,14 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
-    internal fun claimPending(id: String, now: Long): DownloadItem? = queueGroups.withState { groups ->
+    internal fun claimPending(id: String, now: Long, planned: DownloadQueueAdmission? = null): DownloadItem? = queueGroups.withState { groups ->
         var claimed = false
         val item = mutate(id) {
-            val held = groups.any { group -> group.id == it.downloadQueueGroupId() && group.held }
-            if (!held && downloadQueueEligible(it, now)) {
+            val groupId = it.downloadQueueGroupId()
+            val group = groups.firstOrNull { group -> group.id == groupId }
+            val planStillValid = planned == null || (planned.id == id && planned.groupId == groupId &&
+                ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
+            if (planStillValid && group?.held != true && downloadQueueEligible(it, now)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }

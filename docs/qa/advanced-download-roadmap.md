@@ -110,3 +110,14 @@ o destino. Não move arquivos físicos. Mantém progresso, pausas,
 agendamentos e esperas do servidor. A alteração é atômica: se um item
 começar a baixar antes da confirmação ou uma fila deixar de existir,
 nada é movido e a seleção precisa ser atualizada.
+
+## Limite e prioridade por fila
+
+Na fila selecionada, **Limite e prioridade da fila** permite herdar o
+limite global ou usar um teto local de 1 a 4 transferências. A prioridade
+alta afeta somente a ordem dos novos inícios; dentro da mesma prioridade
+da fila continuam valendo a prioridade individual e a antiguidade.
+Nenhuma alteração cancela um download. A fila suspensa, a espera do
+servidor e as regras de rede continuam valendo. Se uma tarefa mudar de
+fila antes da admissão, reavalie no próximo ciclo; não use a decisão
+antiga para furar o limite da fila de destino.

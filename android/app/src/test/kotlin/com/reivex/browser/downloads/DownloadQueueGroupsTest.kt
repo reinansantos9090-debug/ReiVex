@@ -75,6 +75,42 @@ class DownloadQueueGroupsTest {
         assertNull(store.claimPending(waiting, Long.MAX_VALUE))
     }
 
+    @Test fun queueLimitAndPriorityPersistAndStaleAdmissionsCannotBypassUpdatedSettings() {
+        val store = DownloadStore(app)
+        val high = store.createDownloadQueue("Prioridade")
+        val low = store.createDownloadQueue("Regular")
+        val held = store.createDownloadQueue("Retida", held = true)
+        val high1 = seed()
+        val high2 = seed()
+        val low1 = seed()
+        val held1 = seed()
+        store.assignDownloadQueue(high1, high.id)
+        store.assignDownloadQueue(high2, high.id)
+        store.assignDownloadQueue(low1, low.id)
+        store.assignDownloadQueue(held1, held.id)
+        store.setDownloadQueueScheduling(high.id, 1, highPriority = true)
+
+        val refreshed = DownloadStore(app)
+        val groups = refreshed.downloadQueues()
+        assertEquals(1, groups.single { it.id == high.id }.parallelLimit)
+        assertTrue(groups.single { it.id == high.id }.highPriority)
+        val candidates = chooseDownloadQueueAdmissions(
+            listOf(low1, held1, high1, high2).map { checkNotNull(refreshed.get(it)) },
+            groups, emptyMap(), 2, 10L,
+        )
+        assertEquals(listOf(high1, low1), candidates.map { it.id })
+        assertEquals("DOWNLOADING", refreshed.claimPending(high1, 10L, candidates.first())?.state)
+        assertNull(refreshed.claimPending(high2, 10L, DownloadQueueAdmission(high2, high.id, activeBefore = 1)))
+        refreshed.assignDownloadQueue(low1, high.id)
+        assertNull(refreshed.claimPending(low1, 10L, candidates.last()))
+        val whileActive = chooseDownloadQueueAdmissions(
+            listOf(high1, high2, low1, held1).map { checkNotNull(refreshed.get(it)) },
+            groups, mapOf(high1 to high.id), 3, 12L,
+        )
+        assertTrue(whileActive.isEmpty())
+        assertEquals("QUEUED", refreshed.get(high2)?.state)
+    }
+
     @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
         val store = DownloadStore(app)
         val oldId = seed()

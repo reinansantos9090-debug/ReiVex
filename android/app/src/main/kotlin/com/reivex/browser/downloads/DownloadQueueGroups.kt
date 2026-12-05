@@ -16,7 +16,43 @@ internal fun canMoveDownloadInBatch(state: String): Boolean = when (state) {
     else -> false
 }
 
-internal data class DownloadQueueGroup(val id: String, val name: String, val held: Boolean = false)
+internal const val MAX_QUEUE_SIMULTANEOUS = 4
+internal data class DownloadQueueGroup(
+    val id: String,
+    val name: String,
+    val held: Boolean = false,
+    val parallelLimit: Int = 0,
+    val highPriority: Boolean = false,
+)
+
+internal data class DownloadQueueAdmission(val id: String, val groupId: String, val activeBefore: Int)
+
+internal fun chooseDownloadQueueAdmissions(
+    jobs: List<DownloadItem>, groups: List<DownloadQueueGroup>, active: Map<String, String>,
+    globalLimit: Int, now: Long,
+): List<DownloadQueueAdmission> {
+    val slots = (globalLimit - active.size).coerceAtLeast(0)
+    if (slots == 0) return emptyList()
+    val groupById = groups.associateBy { it.id }
+    val activeGroups = active.toMutableMap()
+    for (job in jobs) if (activeGroups.containsKey(job.id)) activeGroups[job.id] = job.queueGroupId
+    val counts = activeGroups.values.groupingBy { it }.eachCount().toMutableMap()
+    val eligible = jobs.asSequence().filter {
+        it.id !in active && groupById[it.queueGroupId]?.held != true && downloadQueueEligible(it.json, now)
+    }.sortedWith(compareByDescending<DownloadItem> { groupById[it.queueGroupId]?.highPriority == true }
+        .thenByDescending { it.json.optInt("priority") }.thenBy { it.json.optLong("created") })
+    return buildList {
+        for (item in eligible) {
+            val groupId = item.queueGroupId
+            val parallel = groupById[groupId]?.parallelLimit ?: 0
+            val before = counts.getOrDefault(groupId, 0)
+            if (parallel > 0 && before >= parallel) continue
+            add(DownloadQueueAdmission(item.id, groupId, before))
+            counts[groupId] = before + 1
+            if (size >= slots) break
+        }
+    }
+}
 
 internal fun JSONObject.downloadQueueGroupId(): String =
     optString(DOWNLOAD_QUEUE_GROUP_ID).takeIf(String::isNotBlank) ?: DEFAULT_DOWNLOAD_QUEUE_GROUP_ID
@@ -61,6 +97,13 @@ internal class DownloadQueueGroups(context: Context) {
         require(groups.any { it.id == id }) { "Fila não encontrada." }
         if (!held) requireNotRegistering(id)
         save(groups.map { if (it.id == id) it.copy(held = held) else it })
+    }
+
+    fun updateScheduling(id: String, parallelLimit: Int, highPriority: Boolean) = withState { groups ->
+        require(parallelLimit in 0..MAX_QUEUE_SIMULTANEOUS) { "Limite de fila inválido." }
+        require(groups.any { it.id == id }) { "Fila não encontrada." }
+        requireNotRegistering(id)
+        save(groups.map { if (it.id == id) it.copy(parallelLimit = parallelLimit, highPriority = highPriority) else it })
     }
 
     fun requireNotRegistering(id: String) = synchronized(lock) {
@@ -109,7 +152,8 @@ internal class DownloadQueueGroups(context: Context) {
             require(id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID || groupId.matches(id)) { "Identificador de fila inválido." }
             require(name.length in 1..MAX_NAME_LENGTH && name.isNotBlank()) { "Nome de fila inválido." }
             DownloadQueueGroup(id, if (id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) defaultGroup.name else name,
-                item.optBoolean("held"))
+                item.optBoolean("held"), item.optInt("parallelLimit").coerceIn(0, MAX_QUEUE_SIMULTANEOUS),
+                item.optBoolean("highPriority"))
         }
         require(groups.map { it.id }.distinct().size == groups.size) { "Existem filas duplicadas." }
         val normalized = if (groups.any { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }) groups
@@ -122,7 +166,8 @@ internal class DownloadQueueGroups(context: Context) {
     private fun save(groups: List<DownloadQueueGroup>) {
         val payload = JSONArray()
         groups.forEach { group ->
-            payload.put(JSONObject().put("id", group.id).put("name", group.name).put("held", group.held))
+            payload.put(JSONObject().put("id", group.id).put("name", group.name).put("held", group.held)
+                .put("parallelLimit", group.parallelLimit).put("highPriority", group.highPriority))
         }
         val raw = payload.toString()
         require(raw.length <= MAX_SERIALIZED_CHARS) { "As preferências de filas ultrapassam o limite." }

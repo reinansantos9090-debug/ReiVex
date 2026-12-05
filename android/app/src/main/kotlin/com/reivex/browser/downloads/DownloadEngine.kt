@@ -33,18 +33,21 @@ class DownloadEngine internal constructor(private val context: Context, private 
             var waitingForRequirement=false
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
+                val activeQueueIds = mutableMapOf<String, String>()
                 val preferences=ReiVexPreferences(context)
                 var domainRateBatch = DownloadDomainRateBatch(null)
                 var hostConnections: DownloadHostConnections? = null
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
+                    activeQueueIds.keys.retainAll(active.keys)
                     if (active.isEmpty()) {
                         domainRateBatch = domainRateBatch.atIdle(preferences.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, ""))
                         val cap = parseDownloadHostConnectionLimit(preferences.getPreference(DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0"))
                         hostConnections = cap.takeIf { it > 0 }?.let { DownloadHostConnections(it) }
                     }
                     val jobs=store.all()
-                    val heldQueues = store.heldDownloadQueueIds()
+                    val groups = store.downloadQueues()
+                    val heldQueues = groups.filter { it.held }.mapTo(hashSetOf()) { it.id }
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
                     val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
                     val backgroundCapEnabled = preferences.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED,"false") == "true"
@@ -89,16 +92,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         waitingForRequirement=true
                         break
                     }
-                    val limit=(ReiVexPreferences(context).getPreference("downloads.parallel","2").toIntOrNull() ?: 2).coerceIn(1,4)
+                    val limit=(preferences.getPreference("downloads.parallel","2").toIntOrNull() ?: 2)
+                        .coerceIn(1, MAX_QUEUE_SIMULTANEOUS)
                     val queueTime = System.currentTimeMillis()
-                    jobs.filter {
-                        it.id !in active && it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
+                    for (planned in chooseDownloadQueueAdmissions(jobs, groups, activeQueueIds, limit, queueTime)) {
+                        val itemDomainBatch = domainRateBatch
+                        val itemHostConnections = hostConnections
+                        activeQueueIds[planned.id] = planned.groupId
+                        active[planned.id]=launch { transfer(planned, itemDomainBatch, itemHostConnections) }
                     }
-                        .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
-                            val itemDomainBatch = domainRateBatch
-                            val itemHostConnections = hostConnections
-                            active[item.id]=launch { transfer(item.id, itemDomainBatch, itemHostConnections) }
-                        }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
@@ -126,7 +128,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             } finally {guards.close();runner.unlock()}
         }
     }
-    private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
+    private suspend fun transfer(planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch, hostConnections: DownloadHostConnections?) {
+        val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
         var connection: HttpURLConnection?=null
         var httpResponse: DownloadHttpResponse? = null
@@ -135,7 +138,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
-            var item=store.claimPending(id, System.currentTimeMillis()) ?: return
+            var item=store.claimPending(id, System.currentTimeMillis(), planned) ?: return
             val prefs=ReiVexPreferences(context)
             val elapsed = { android.os.SystemClock.elapsedRealtime() }
             val pacerFactory=DownloadDomainRatePacerFactory(

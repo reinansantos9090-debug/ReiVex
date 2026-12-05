@@ -226,6 +226,7 @@ internal fun TransferCenterScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showQueues by remember { mutableStateOf(false) }
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
+    var editQueueScheduling by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var queueToDelete by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
     var batchMoveOpen by remember { mutableStateOf(false) }
@@ -450,6 +451,9 @@ internal fun TransferCenterScreen(
                             }
                         }
                         selectedQueue?.let { group ->
+                            TextButton(enabled = queueControlsEnabled, onClick = { editQueueScheduling = group }) {
+                                Text("Limite e prioridade da fila")
+                            }
                             TextButton(enabled = queueControlsEnabled, onClick = {
                                 executeQueue(requestWake = group.held) {
                                     store.setDownloadQueueHeld(group.id, !group.held)
@@ -523,6 +527,33 @@ internal fun TransferCenterScreen(
             },
             dismissButton = { TextButton(onClick = { editQueueName = null }) { Text("Cancelar") } },
         )
+    }
+    editQueueScheduling?.let { group ->
+        var limit by remember(group.id) { mutableIntStateOf(group.parallelLimit) }
+        var high by remember(group.id) { mutableStateOf(group.highPriority) }
+        AlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Downloads simultâneos nesta fila")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        (0..MAX_QUEUE_SIMULTANEOUS).forEach { count ->
+                            FilterChip(selected = limit == count, onClick = { limit = count },
+                                label = { Text(if (count == 0) "Usar global" else count.toString()) })
+                        }
+                    }
+                    FilterChip(selected = high, onClick = { high = !high },
+                        label = { Text("Prioridade alta") })
+                    Text("Aplica-se só aos próximos inícios. Não aumenta o limite global nem interrompe downloads ativos.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = queueControlsEnabled, onClick = {
+                    editQueueScheduling = null
+                    executeQueue(requestWake = !group.held) { store.setDownloadQueueScheduling(group.id, limit, high) }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { editQueueScheduling = null }) { Text("Cancelar") } })
     }
     queueToDelete?.let { group ->
         AlertDialog(
