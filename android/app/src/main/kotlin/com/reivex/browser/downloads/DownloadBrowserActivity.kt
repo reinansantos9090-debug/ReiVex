@@ -686,6 +686,12 @@ class DownloadBrowserActivity: ComponentActivity() {
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
+        var editToolbar by remember(activeProfileId) { mutableStateOf(false) }
+        var toolbarLayout by remember(activeProfileId) {
+            mutableStateOf(BrowserToolbarCustomization.decode(runCatching {
+                profileSessionPreferences.getString(BrowserToolbarCustomization.STORAGE_KEY, null)
+            }.getOrNull()))
+        }
         var searchWorkspace by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var showRecentlyClosed by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         var showProfileDialog by remember { mutableStateOf(false) }
@@ -2099,6 +2105,69 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun canRetainOfflineSource(url: String): Boolean =
             offlineCaptureReady() && tab.headers.isEmpty() && !hasObservedExportCredential(url)
 
+        fun toolbarBack() {
+            if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
+            else navigate {
+                val history = browser.copyBackForwardList()
+                history.getItemAtIndex(history.currentIndex - 1)?.url?.let { applySiteDisplayPreference(browser, it) }
+                browser.goBack()
+            }
+        }
+        fun toolbarForward() = navigate {
+            val history = browser.copyBackForwardList()
+            history.getItemAtIndex(history.currentIndex + 1)?.url?.let { applySiteDisplayPreference(browser, it) }
+            browser.goForward()
+        }
+        fun toolbarHome() {
+            captureTab()
+            val home = browserHomeUrl
+            if (!tab.home && tab.url != home) onOpenLinkTab(home.orEmpty())
+        }
+        fun toolbarTabs() { captureTab(); onTabs() }
+        fun toolbarPrimary() {
+            if (tab.home) {
+                startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
+            } else if (pageLoading) {
+                manuallyStopped = true
+                committedNormalTabs.remove(tab.id)
+                browser.stopLoading()
+                pageLoading = false
+                progress = 0
+            } else {
+                error = ""
+                navigate {
+                    applySiteDisplayPreference(browser, browser.url.orEmpty())
+                    browser.reload()
+                }
+            }
+        }
+        if (editToolbar && !privateOpen && profileAvailable) {
+            val actions = BrowserToolbarCustomization.Action.entries
+            BrowserToolbarEditDialog(
+                actions.map { action ->
+                    val label = when (action) {
+                        BrowserToolbarCustomization.Action.BACK -> "Voltar"
+                        BrowserToolbarCustomization.Action.FORWARD -> "Avançar"
+                        BrowserToolbarCustomization.Action.HOME -> "Início"
+                        BrowserToolbarCustomization.Action.TABS -> "Guias"
+                        BrowserToolbarCustomization.Action.PRIMARY -> "Atualizar, parar ou Downloads"
+                    }
+                    BrowserToolbarEditEntry(action.id, label, action.mandatory)
+                },
+                initialOrder = toolbarLayout.visible.map { it.id },
+                defaultOrder = BrowserToolbarCustomization.reset().visible.map { it.id },
+                onSave = { order ->
+                    editToolbar = false
+                    if (!privateOpen && profileAvailable) {
+                        toolbarLayout = BrowserToolbarCustomization.layout(order.mapNotNull { id -> actions.firstOrNull { it.id == id } })
+                        profileSessionPreferences.edit().putString(BrowserToolbarCustomization.STORAGE_KEY,
+                            BrowserToolbarCustomization.encode(toolbarLayout)).apply()
+                    }
+                },
+                onDismiss = { editToolbar = false },
+            )
+        }
+
         fun autoScrollContext() = BrowserAutoScroll.Context(
             tabId = activeTabId,
             profileId = activeProfileId,
@@ -2369,6 +2438,35 @@ class DownloadBrowserActivity: ComponentActivity() {
                             })
                             HorizontalDivider()
                             BrowserMenuLabel("Preferências")
+                            if (!privateOpen && profileAvailable) {
+                                DropdownMenuItem(text = { Text("Personalizar barra inferior") }, onClick = {
+                                    menu = false
+                                    editToolbar = true
+                                })
+                                toolbarLayout.hidden.forEach { action ->
+                                    when (action) {
+                                        BrowserToolbarCustomization.Action.FORWARD -> DropdownMenuItem(
+                                            text = { Text("Avançar página") }, enabled = forwardAvailable && !tab.home,
+                                            onClick = { menu = false; toolbarForward() },
+                                        )
+                                        BrowserToolbarCustomization.Action.HOME -> DropdownMenuItem(
+                                            text = { Text("Início do navegador") }, onClick = { menu = false; toolbarHome() },
+                                        )
+                                        BrowserToolbarCustomization.Action.TABS -> DropdownMenuItem(
+                                            text = { Text("Abrir guias") }, onClick = { menu = false; toolbarTabs() },
+                                        )
+                                        BrowserToolbarCustomization.Action.PRIMARY -> DropdownMenuItem(
+                                            text = { Text(when {
+                                                tab.home -> "Downloads"
+                                                pageLoading -> "Parar carregamento"
+                                                else -> "Atualizar página"
+                                            }) },
+                                            onClick = { menu = false; toolbarPrimary() },
+                                        )
+                                        BrowserToolbarCustomization.Action.BACK -> Unit
+                                    }
+                                }
+                            }
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
                             if (!privateOpen && profileAvailable) DropdownMenuItem(
                                 text = { Text("Posição da barra de endereço") },
@@ -2685,46 +2783,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                     tabCount = tabs.size,
                     home = tab.home,
                     loading = pageLoading,
-                    onBack = {
-                        if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
-                        else navigate {
-                            val history = browser.copyBackForwardList()
-                            history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
-                                applySiteDisplayPreference(browser, it)
-                            }
-                            browser.goBack()
-                        }
-                    },
-                    onForward = { navigate {
-                        val history = browser.copyBackForwardList()
-                        history.getItemAtIndex(history.currentIndex + 1)?.url?.let {
-                            applySiteDisplayPreference(browser, it)
-                        }
-                        browser.goForward()
-                    } },
-                    onHome = {
-                        captureTab()
-                        val home = browserHomeUrl
-                        if (!tab.home && tab.url != home) onOpenLinkTab(home.orEmpty())
-                    },
-                    onTabs = { captureTab(); onTabs() },
-                    onAction = {
-                        if (tab.home) {
-                            startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
-                        } else if (pageLoading) {
-                            manuallyStopped = true
-                            committedNormalTabs.remove(tab.id)
-                            browser.stopLoading()
-                            pageLoading = false
-                            progress = 0
-                        } else {
-                            error = ""
-                            navigate {
-                                applySiteDisplayPreference(browser, browser.url.orEmpty())
-                                browser.reload()
-                            }
-                        }
-                    },
+                    onBack = ::toolbarBack,
+                    onForward = ::toolbarForward,
+                    onHome = ::toolbarHome,
+                    onTabs = ::toolbarTabs,
+                    onAction = ::toolbarPrimary,
+                    layout = toolbarLayout,
                 )
             }
         }

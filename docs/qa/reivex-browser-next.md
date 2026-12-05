@@ -297,3 +297,13 @@ Não usa CSS/JavaScript injetado, não oferece intensidade e não aplica a
 opção à sessão privada. No Galaxy A15, comparar uma página clara sem
 tema próprio, outra com tema próprio, a sessão privada e a troca de
 perfil. A referência oficial está em [AndroidX WebSettingsCompat](https://developer.android.com/reference/androidx/webkit/WebSettingsCompat).
+
+### Personalizar a barra inferior
+
+No navegador normal, abra o menu e escolha **Personalizar barra inferior**.
+Você pode ocultar e reorganizar as ações opcionais e restaurar o padrão.
+**Voltar** permanece na barra; ações ocultas ficam no menu, incluindo
+Guias e a ação que alterna entre Atualizar, Parar e Downloads.
+A ordem fica no perfil atual. A barra privada permanece com a organização
+original. No Galaxy A15, verificar a ordem e a acessibilidade em janela
+estreita e após reabrir ou trocar de perfil.
