@@ -75,7 +75,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D21** desfazer remoção de registro
 - **D22** duplicar tarefa e configurações
 - **D23** sons e vibrações por resultado
-- **D24** gráfico de velocidade por transferência
+- **D24** gráfico de velocidade por transferência ✓ no menu do download, medições recentes em memória, sem sondagem adicional
 - **D25** informações de conexões e segmentos
 
 ## 4. Download Inteligente

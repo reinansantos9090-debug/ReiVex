@@ -11,3 +11,11 @@ Entrar por **Configurações → Downloads → Configurações avançadas**. A t
 ## Validação em aparelho físico, pendente
 
 No Galaxy A15, mantenha uma transferência ativa, pause ou cancele e confira tela, bateria e Wi‑Fi. Teste com um MP4/TS autorizado, um HLS pequeno, legendas VTT/SRT vinculadas a um vídeo, e um arquivo grande com faixas confirmadas. Confira que o redirecionamento entre hosts não recebe credenciais do endereço original, use seletor de arquivos, alterne os manipuladores no Android e verifique agenda, filtros, contagem e retomada sem perda do prefixo. Desative o bloqueio de anúncios para confirmar que a lista importada deixa de interferir, e reative para validar a lista.
+
+### Gráfico de velocidade por download
+
+O menu de uma transferência na aba Downloads abre o gráfico. Ele reúne
+até 60 medições dos últimos cinco minutos enquanto o diálogo está aberto,
+sem consultar a rede nem gravar histórico. Pausas e velocidades não medidas
+ficam como lacunas, e o gráfico respeita a preferência de bits ou bytes por
+segundo. Fechar o diálogo descarta as amostras.

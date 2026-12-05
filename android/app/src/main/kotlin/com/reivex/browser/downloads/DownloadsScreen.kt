@@ -302,6 +302,7 @@ onBack: (() -> Unit)? = null) {
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var archiveTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -496,6 +497,25 @@ onBack: (() -> Unit)? = null) {
     val showCategoryFilter = remember(presentation, preferenceRevision) { presentation.showCategoryFilter }
     val showAgeFilter = remember(presentation, preferenceRevision) { presentation.showAgeFilter }
     val speedInBits = remember(presentation, preferenceRevision) { presentation.speedInBits }
+    speedChartTarget?.takeIf { isActive }?.let { id ->
+        val live = items.firstOrNull { it.id == id }
+        AlertDialog(
+            onDismissRequest = { speedChartTarget = null },
+            title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
+            text = {
+                if (live != null) TransferSpeedChart(
+                    transferId = id,
+                    // The queue also writes zero when claiming a job, before measuring traffic.
+                    measuredBytesPerSecond = (live.json.opt("speed") as? Number)?.toLong()
+                        ?.takeIf { live.state == "DOWNLOADING" && it > 0L },
+                    downloadedBytes = live.bytes,
+                    paused = live.state == "PAUSED",
+                    bitsPerSecond = speedInBits,
+                ) else Text("O registro não está mais disponível.")
+            },
+            confirmButton = { TextButton(onClick = { speedChartTarget = null }) { Text("Fechar") } },
+        )
+    }
     val showEta = remember(presentation, preferenceRevision) { presentation.showEstimatedTime }
     val showParts = remember(presentation, preferenceRevision) { presentation.showPlaylistPartProgress }
     val showProgressAtBottom = remember(presentation, preferenceRevision) { presentation.showProgressAtBottom }
@@ -778,6 +798,10 @@ onBack: (() -> Unit)? = null) {
                             Box {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                    if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
+                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") },
+                                            onClick = { menu = false; speedChartTarget = item.id })
+                                    }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") },
                                             onClick = { menu = false; pickEarliest(item) })
