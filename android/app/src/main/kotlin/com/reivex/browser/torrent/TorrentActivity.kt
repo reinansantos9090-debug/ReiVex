@@ -432,7 +432,8 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         )
     }
     val indexed = incoming?.takeIf { it.scheme.equals("torrent", true) }?.let { nuvioTorrentReference(it.toString()) }
-    val link = indexed?.magnet ?: incoming?.takeIf { it.scheme.equals("magnet", true) }?.toString() ?: pendingMagnet
+    val link = indexed?.magnet ?: incoming?.takeIf { it.scheme.equals("magnet", true) }?.toString()
+        ?: pendingMagnet?.takeIf { incoming == null && pendingFile == null }
     val document = documentUri(incoming, pendingFile)
     val review = requestedMagnetReview?.takeIf { it.magnet == link && it.memberIndex == indexed?.memberIndex }
     fun dismissMagnet() {
@@ -567,4 +568,5 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     }
 }
 
-private fun documentUri(incoming: Uri?, pending: Uri?): Uri? = incoming?.takeIf { it.scheme == "content" } ?: pending
+private fun documentUri(incoming: Uri?, pending: Uri?): Uri? =
+    if (incoming == null) pending else incoming.takeIf { it.scheme == "content" }
