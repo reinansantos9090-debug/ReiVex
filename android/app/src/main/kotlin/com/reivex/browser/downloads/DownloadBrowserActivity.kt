@@ -128,6 +128,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var customSearchTemplate by mutableStateOf<String?>(null)
     private var customSearchEnabled by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
+    private var siteDisplayPreferences by mutableStateOf<Set<String>>(emptySet())
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
     private var profileSettingsRequested by mutableStateOf(false)
@@ -138,15 +139,36 @@ class DownloadBrowserActivity: ComponentActivity() {
         pageTextScale = browserTextScale(runCatching { profileSessionPreferences.getString(BROWSER_TEXT_SCALE, null) }.getOrNull())
     }
 
-    private fun createNormalTab(url: String, headers: Map<String,String> = emptyMap(), desktop: Boolean = defaultDesktop): BrowserTab =
-        BrowserTab(url, headers).apply { desktopMode = desktop }
+    private fun createNormalTab(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        desktop: Boolean = defaultDesktop,
+        desktopOverride: Boolean? = null,
+    ): BrowserTab = BrowserTab(url, headers).apply {
+        desktopMode = desktop
+        desktopModeOverride = desktopOverride
+    }
 
-    private fun addNormalTab(url: String, headers: Map<String, String> = emptyMap(), desktop: Boolean = defaultDesktop): Boolean {
+    private fun saveSiteDisplayMode(origin: String, mode: BrowserSiteDisplayMode): Boolean {
+        if (privateOpen || !profileAvailable || BrowserPrivacyPolicy.secureOrigin(origin) != origin) return false
+        val updated = BrowserSitePreferences.set(siteDisplayPreferences, origin, mode)
+        if (updated == siteDisplayPreferences && mode != BrowserSitePreferences.forOrigin(siteDisplayPreferences, origin)) return false
+        siteDisplayPreferences = updated
+        profileSessionPreferences.edit().putStringSet(BrowserSitePreferences.PREF, updated).apply()
+        return true
+    }
+
+    private fun addNormalTab(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        desktop: Boolean = defaultDesktop,
+        desktopOverride: Boolean? = null,
+    ): Boolean {
         if (tabs.size >= MAX_NORMAL_BROWSER_TABS) {
             Toast.makeText(this, "Limite de guias abertas. Feche uma guia para continuar.", Toast.LENGTH_SHORT).show()
             return false
         }
-        val tab = createNormalTab(url, headers, desktop)
+        val tab = createNormalTab(url, headers, desktop, desktopOverride)
         tabs.add(tab)
         activeTabId = tab.id
         return true
@@ -281,6 +303,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         loadPagePreferences()
         browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
+        siteDisplayPreferences = BrowserSitePreferences.canonicalize(
+            profileSessionPreferences.getStringSet(BrowserSitePreferences.PREF, emptySet()).orEmpty(),
+        )
         val savedProfileId = savedInstanceState?.getString("browser.profile_id")
         val savedProfileMatches = savedProfileId == activeProfileId ||
             (savedProfileId == null && activeProfileId == DEFAULT_BROWSER_PROFILE_ID)
@@ -299,8 +324,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             minOf(restored.size, MAX_NORMAL_BROWSER_TABS),
         )
         tabGroups.addAll(organization.groups)
-        restoreNormalBrowserTabs(restored, desktopFlags).forEachIndexed { index, saved ->
-            tabs.add(createNormalTab(saved.address, desktop = saved.desktop).apply {
+        restoreNormalBrowserTabs(restored, desktopFlags, defaultDesktop).forEachIndexed { index, saved ->
+            tabs.add(createNormalTab(saved.address, desktop = saved.desktop, desktopOverride = saved.desktopOverride).apply {
                 placement = organization.placementAt(index)
                 if (saved.address.isNotBlank()) title = BrowserAdBlock.host(saved.address)
             })
@@ -372,7 +397,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val window = tabs.drop(start).take(MAX_NORMAL_BROWSER_TABS)
         val addresses = window.map { tab ->
             val address = if (tab.home) "" else BrowserPrivacyPolicy.restorableAddress(tab.url, tab.headers.isNotEmpty()).orEmpty()
-            BrowserNormalTabState(address, tab.desktopMode)
+            BrowserNormalTabState(address, tab.desktopMode, tab.desktopModeOverride)
         }
         return Triple(addresses, selected - start, BrowserTabOrganization(tabGroups.toList(), window.map { it.placement }))
     }
@@ -406,8 +431,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                     .putInt("normal_tab_selected", selected).apply()
             }
         }
-        fun newTab(url: String = browserHomeUrl.orEmpty(), desktop: Boolean = defaultDesktop): Boolean {
-            if (!addNormalTab(url, desktop = desktop)) return false
+        fun newTab(
+            url: String = browserHomeUrl.orEmpty(),
+            desktop: Boolean = defaultDesktop,
+            desktopOverride: Boolean? = null,
+        ): Boolean {
+            if (!addNormalTab(url, desktop = desktop, desktopOverride = desktopOverride)) return false
             overview = false
             return true
         }
@@ -415,12 +444,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
             if (!tab.home && committed) {
-                recentlyClosed.record(tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode)
+                recentlyClosed.record(
+                    tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
+                )
                 canReopenTab = recentlyClosed.hasEntries
             }
         }
         fun reopenLatest() {
-            recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop) }
+            recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop, it.desktopOverride) }
             canReopenTab = recentlyClosed.hasEntries
         }
         if (!profileAvailable && activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
@@ -511,6 +542,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var linkActions by remember { mutableStateOf<String?>(null) }
         val mobileUA = remember { BrowserNavigationUxPolicy.mobileUserAgent(WebSettings.getDefaultUserAgent(this)) }
         val desktopUA = remember(mobileUA) { BrowserNavigationUxPolicy.desktopUserAgent(mobileUA) }
+        var siteDisplaySelection by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var privacyNotice by remember { mutableStateOf(false) }
         var popupSettings by remember { mutableStateOf(false) }
         val privateSupported = remember { supportsPrivateBrowser() }
@@ -688,8 +720,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             action()
         }
         fun httpsScope(view: WebView) = BrowserHttpsFirstConfirmation.Scope(view, tab.id, activeProfileId, mainFrameEpoch)
-        fun loadNormalPage(view: WebView, url: String) {
-            view.loadUrl(BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen))
+        fun applySiteDisplayPreference(view: WebView, url: String) {
+            if (privateOpen) return
+            val mode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, url)
+            val desktop = BrowserSitePreferences.resolve(mode, defaultDesktop, tab.desktopModeOverride)
+            tab.desktopMode = desktop
+            val agent = if (desktop) desktopUA ?: mobileUA else mobileUA
+            // Change the agent only as part of an explicit app navigation. Mutating it
+            // in a commit/redirect callback can make WebView restart an in-flight load.
+            if (view.settings.userAgentString != agent) {
+                if (pageLoading) view.stopLoading()
+                view.settings.userAgentString = agent
+            }
+            if (view.settings.loadWithOverviewMode != desktop) view.settings.loadWithOverviewMode = desktop
+        }
+        fun loadNormalPage(view: WebView, url: String, headers: Map<String, String> = emptyMap()) {
+            val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
+            applySiteDisplayPreference(view, target)
+            if (headers.isEmpty()) view.loadUrl(target) else view.loadUrl(target, headers)
         }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
@@ -962,7 +1010,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     url, request.method, true, request.isRedirect, true, false,
                                 )) {
                                     is BrowserHttpsFirstPolicy.Decision.UpgradeToHttps -> {
-                                        navigate { view.loadUrl(decision.url) }
+                                        navigate { loadNormalPage(view, decision.url) }
                                         return true
                                     }
                                     is BrowserHttpsFirstPolicy.Decision.ConfirmHttpRedirect -> {
@@ -981,6 +1029,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         pageQrRequest = null
+                        siteDisplaySelection = null
                         trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
                         pendingHttp = null
@@ -1147,7 +1196,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     allowed = sourceOrigin != null && sourceOrigin in popupSites &&
                                         BrowserPrivacyPolicy.secureOrigin(target) != null,
                                 )
-                                if (permitted) navigate { view.loadUrl(target,mapOf("Referer" to sourcePage)) }
+                                if (permitted) navigate {
+                                    applySiteDisplayPreference(view, target)
+                                    view.loadUrl(target, mapOf("Referer" to sourcePage))
+                                }
                                 closePopup(); return true
                             }
                         }
@@ -1207,7 +1259,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
             } finally {
                 protectionReady=true
-                if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
+                if (tab.saved.isEmpty || runCatching {
+                        applySiteDisplayPreference(browser, tab.url)
+                        browser.restoreState(tab.saved)
+                    }.getOrNull() == null) {
                     if(tab.url.isNotBlank()) {
                         val destination=validatedBrowserPage(tab.url)
                         if(destination!=null) {tab.home=false;navigate { loadNormalPage(browser, destination) }}
@@ -1245,7 +1300,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                     android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
                 } finally {
                     protectionReady=true
-                    if(!tab.home && browser.url!=null) navigate { browser.reload() }
+                    if(!tab.home && browser.url!=null) navigate {
+                        applySiteDisplayPreference(browser, browser.url.orEmpty())
+                        browser.reload()
+                    }
                 }
             }
         }
@@ -1342,7 +1400,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
                 translationUi.visible -> translationController.close()
                 showMedia -> showMedia=false
-                browser.canGoBack() -> navigate { browser.goBack() }
+                browser.canGoBack() -> navigate {
+                    val history = browser.copyBackForwardList()
+                    history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
+                        applySiteDisplayPreference(browser, it)
+                    }
+                    browser.goBack()
+                }
                 else -> finish()
             }
         }
@@ -1519,7 +1583,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                     if (activeTabId == tab.id && currentBrowserWebView === browser &&
                         browser.isShown && httpsFirstEnabled && profileAvailable && !privateOpen) {
                         val authorized = httpsConfirmation.approve(pending, httpsScope(browser), android.os.SystemClock.elapsedRealtime())
-                        if (authorized != null) navigate(approvedHttp = true) { browser.loadUrl(authorized) }
+                        if (authorized != null) navigate(approvedHttp = true) {
+                            applySiteDisplayPreference(browser, authorized)
+                            browser.loadUrl(authorized)
+                        }
                         else cancel()
                     } else cancel()
                 }, colors = browserActionColors) { Text("Continuar em HTTP") } },
@@ -1591,6 +1658,44 @@ class DownloadBrowserActivity: ComponentActivity() {
                     dismissButton = { TextButton(onClick = { showDetectionRules = false }, colors = browserActionColors) { Text("Cancelar") } },
                 )
             }
+        }
+        val currentSiteOrigin = siteDisplaySelection?.takeIf { selected ->
+            !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
+                activeTabId == tab.id && currentBrowserWebView === browser && tab.id in committedNormalTabs &&
+                BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) == selected
+        }
+        if (currentSiteOrigin != null) {
+            BrowserSiteDisplaySettings(
+                origin = currentSiteOrigin,
+                selectedMode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, currentSiteOrigin),
+                tabOverride = tab.desktopModeOverride,
+                desktopAvailable = desktopUA != null,
+                onModeChange = change@{ mode ->
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@change
+                    if (mode != BrowserSiteDisplayMode.DESKTOP || desktopUA != null) {
+                        if (!saveSiteDisplayMode(currentSiteOrigin, mode)) {
+                            Toast.makeText(this@DownloadBrowserActivity,
+                                "Não foi possível salvar a preferência deste site.", Toast.LENGTH_SHORT).show()
+                        } else if (tab.desktopModeOverride == null) {
+                            browser.url?.takeIf { BrowserPrivacyPolicy.secureOrigin(it) == currentSiteOrigin }?.let { currentUrl ->
+                                navigate { loadNormalPage(browser, currentUrl) }
+                            }
+                        }
+                    }
+                },
+                onClearTabOverride = clear@{
+                    if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
+                        currentBrowserWebView !== browser ||
+                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@clear
+                    tab.desktopModeOverride = null
+                    browser.url?.takeIf { BrowserPrivacyPolicy.secureOrigin(it) == currentSiteOrigin }?.let { currentUrl ->
+                        navigate { loadNormalPage(browser, currentUrl) }
+                    }
+                },
+                onClose = { siteDisplaySelection = null },
+            )
         }
         if (popupSettings) {
             val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
@@ -1874,6 +1979,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     enabled = !pageLoading && currentBrowserWebView === browser && tab.id in committedNormalTabs,
                                     onClick = { menu = false; showDetectionRules = true },
                                 )
+                                BrowserPrivacyPolicy.secureOrigin(tab.url)?.let { site ->
+                                    DropdownMenuItem(
+                                        text = { Text("Versão deste site") },
+                                        enabled = !pageLoading && !mainFrameFailed && !privateOpen && profileAvailable &&
+                                            currentBrowserWebView === browser && tab.id in committedNormalTabs &&
+                                            BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) == site,
+                                        onClick = {
+                                            menu = false
+                                            siteDisplaySelection = site
+                                        },
+                                    )
+                                }
                                 if (detectionAllowed(tab.url)) DropdownMenuItem(
                                     text = { Text("Selecionar imagens") },
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
@@ -1966,12 +2083,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                             if (desktopUA != null) DropdownMenuItem(
                                 text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
+                                enabled = !pageLoading,
                                 onClick={
                                     menu=false
                                     val wasLoading = pageLoading
-                                    tab.desktopMode = !tab.desktopMode
-                                    browser.settings.loadWithOverviewMode = tab.desktopMode
-                                    browser.settings.userAgentString = if (tab.desktopMode) desktopUA else mobileUA
+                                    tab.desktopModeOverride = !tab.desktopMode
+                                    applySiteDisplayPreference(browser, browser.url.orEmpty())
                                     if (!tab.home && !wasLoading && browser.url != null) navigate { browser.reload() }
                                 },
                             )
@@ -2101,9 +2218,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                     loading = pageLoading,
                     onBack = {
                         if (tab.home) { tab.home = false; address = tab.url; browser.onResume() }
-                        else navigate { browser.goBack() }
+                        else navigate {
+                            val history = browser.copyBackForwardList()
+                            history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
+                                applySiteDisplayPreference(browser, it)
+                            }
+                            browser.goBack()
+                        }
                     },
-                    onForward = { navigate { browser.goForward() } },
+                    onForward = { navigate {
+                        val history = browser.copyBackForwardList()
+                        history.getItemAtIndex(history.currentIndex + 1)?.url?.let {
+                            applySiteDisplayPreference(browser, it)
+                        }
+                        browser.goForward()
+                    } },
                     onHome = {
                         captureTab()
                         val home = browserHomeUrl
@@ -2121,7 +2250,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             progress = 0
                         } else {
                             error = ""
-                            navigate { browser.reload() }
+                            navigate {
+                                applySiteDisplayPreference(browser, browser.url.orEmpty())
+                                browser.reload()
+                            }
                         }
                     },
                 )

@@ -40,6 +40,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var url by mutableStateOf(initialUrl)
     var home by mutableStateOf(initialUrl.isBlank())
     var desktopMode by mutableStateOf(false)
+    /** Explicit per-tab choice wins over a site rule; null follows site/profile mode. */
+    var desktopModeOverride by mutableStateOf<Boolean?>(null)
     var placement by mutableStateOf(BrowserTabPlacement())
     var preview by mutableStateOf<Bitmap?>(null)
     var favicon by mutableStateOf<Bitmap?>(null)
