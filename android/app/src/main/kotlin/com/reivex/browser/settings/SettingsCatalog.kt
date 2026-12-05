@@ -1,38 +1,38 @@
 package com.reivex.browser.settings
 
 internal enum class SettingsTarget(val title: String, val description: String, private val keywords: String = "") {
-    APPEARANCE("Aparência do aplicativo", "Tema, idioma e ícone do aplicativo.", "preto amoled escuro claro idioma português acesso rápido"),
-    QUICK_TILES("Atalhos no painel do Android", "Configure os blocos de acesso rápido do ReiVex.", "ícones atalhos configurações rápidas"),
-    DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso, nomes de arquivos, mídias e atualização.", "velocidade tamanho cartões lista"),
-    VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos, biblioteca de vídeos, miniaturas locais.",
-        "retomar continuar último ponto retomada posição reprodução orientação rotação tela cheia modo imersivo bloquear bloqueio controles ocultar margem inferior legendas zoom ampliar aproximar picture-in-picture picture in picture pip miniplayer gestos velocidade proporção autoplay áudio trilhas enquadramento resolução brilho volume avanço retrocesso miniatura miniaturas thumbnail thumbnails ordenação ordenar nome recentes tamanho cache miniaturas locais limpar continuar assistindo restaurar padrões"),
+    APPEARANCE("Aparência", "Tema, idioma e ícone", "Aparência do aplicativo Tema, idioma e ícone do aplicativo. aparência do aplicativo preto amoled escuro claro idioma português acesso rápido"),
+    QUICK_TILES("Atalhos do Android", "Acesso rápido", "Atalhos no painel do Android Configure os blocos de acesso rápido do ReiVex. atalhos no painel do android ícones atalhos configurações rápidas"),
+    DOWNLOAD_DISPLAY("Exibição de downloads", "Filtros, progresso e lista", "Exibição de downloads Filtros, progresso, nomes de arquivos, mídias e atualização. nomes de arquivos mídias atualização velocidade tamanho cartões lista"),
+    VIDEO_PLAYER("Player de vídeo", "Reprodução, gestos e biblioteca",
+        "Player de vídeo Reprodução, gestos, biblioteca de vídeos, miniaturas locais. miniaturas locais retomar continuar último ponto retomada posição reprodução orientação rotação tela cheia modo imersivo bloquear bloqueio controles ocultar margem inferior legendas zoom ampliar aproximar picture-in-picture picture in picture pip miniplayer gestos velocidade proporção autoplay áudio trilhas enquadramento resolução brilho volume avanço retrocesso miniatura miniaturas thumbnail thumbnails ordenação ordenar nome recentes tamanho cache miniaturas locais limpar continuar assistindo restaurar padrões"),
     PASSWORD_GENERATOR("Gerador de senha", "Crie uma senha local sem salvá-la.", "senha aleatória credenciais caracteres gerar"),
-    SITE_DISPLAY("Visualização de sites", "Versão para computador e tamanho do texto.", "desktop fonte zoom sessão e visualização"),
-    NOTIFICATIONS("Notificações", "Permissão e categorias de notificação no Android.", "permitir avisos"),
-    ACTIVITY("Atividades", "Histórico de downloads e do navegador.", "eventos registro"),
-    TORRENT("Configurações de torrent", "Importação, monitoramento, conexões, descoberta, criptografia e portas.", "torrent adição remoção automática transmissão transporte dht pex lsd semeadura rastreadores sequencial"),
-    TORRENT_SEARCH("Buscar torrents", "Consulte o provedor Torznab que você configurar.", "jackett prowlarr magnet"),
-    QUEUE("Fila e transferências", "Downloads simultâneos, conexões avançadas e novas tentativas.", "partes http tamanho mínimo para dividir buffer intervalo"),
-    NETWORK("Rede e limites", "Restrições de rede e velocidade total.", "wifi wi-fi vpn dados móveis carregamento bateria velocidade limite segundo plano background download"),
-    STATS("Estatísticas dos downloads", "Volume registrado e conclusões por período.", "histórico gráfico"),
-    SMART("Download inteligente", "Detecção de links, episódios, extensões e ação da sugestão.", "séries área de transferência links copiados ao tocar"),
-    FEEDS("Fontes RSS / Atom", "Atualizações periódicas, regras e itens de mídia.", "rss atom filtros anexos"),
-    LINK_AUTH("Autenticação por link", "URL, usuário, senha, cookies e Referer.", "credenciais endereço"),
-    FOLDER("Pasta padrão", "Escolha onde guardar novos downloads.", "diretório destino armazenamento"),
-    ADVANCED("Configurações avançadas", "Arquivos e filtros, energia, vídeos, rede HTTP, guias e links.", "tela cpu wifi wi-fi converter ts para mp4 legendas divisão agendamento"),
-    PROFILES("Perfis do navegador", "Separe sessões, histórico e preferências.", "perfil cookies isolamento"),
-    ADS("Bloqueio de anúncios", "Nível de proteção e listas de filtros.", "desativado equilibrado agressivo publicidade adblock"),
+    SITE_DISPLAY("Visualização de sites", "Modo desktop e tamanho do texto", "Visualização de sites Versão para computador e tamanho do texto. versão para computador desktop fonte zoom sessão e visualização"),
+    NOTIFICATIONS("Notificações", "Permissões e avisos", "Notificações Permissão e categorias de notificação no Android. categorias de notificação no Android permitir avisos"),
+    ACTIVITY("Atividades", "Histórico do aplicativo", "Atividades Histórico de downloads e do navegador. downloads navegador eventos registro"),
+    TORRENT("Configurações de torrent", "Conexões e preferências", "Configurações de torrent Importação, monitoramento, conexões, descoberta, criptografia e portas. importação monitoramento descoberta criptografia portas torrent adição remoção automática transmissão transporte dht pex lsd semeadura rastreadores sequencial"),
+    TORRENT_SEARCH("Buscar torrents", "Provedor de pesquisa", "Buscar torrents Consulte o provedor Torznab que você configurar. torznab jackett prowlarr magnet"),
+    QUEUE("Fila e conexões", "Downloads simultâneos e partes", "Fila e transferências Downloads simultâneos, conexões avançadas e novas tentativas. fila e transferências novas tentativas partes http tamanho mínimo para dividir buffer intervalo"),
+    NETWORK("Rede e limites", "Velocidade e restrições", "Rede e limites Restrições de rede e velocidade total. rede velocidade total wifi wi-fi vpn dados móveis carregamento bateria velocidade limite segundo plano background download"),
+    STATS("Estatísticas", "Histórico de transferências", "Estatísticas dos downloads Volume registrado e conclusões por período. estatísticas dos downloads volume registrado conclusões histórico gráfico"),
+    SMART("Download inteligente", "Detecção automática de links", "Download inteligente Detecção de links, episódios, extensões e ação da sugestão. episódios extensões ação da sugestão séries área de transferência links copiados ao tocar"),
+    FEEDS("RSS / Atom", "Fontes e atualizações", "Fontes RSS / Atom Atualizações periódicas, regras e itens de mídia. fontes rss atom atualizações periódicas regras itens de mídia rss atom filtros anexos"),
+    LINK_AUTH("Autenticação", "Cookies e credenciais", "Autenticação por link URL, usuário, senha, cookies e Referer. autenticação por link url usuário senha referer credenciais endereço"),
+    FOLDER("Pasta padrão", "Destino dos downloads", "Pasta padrão Escolha onde guardar novos downloads. guardar novos downloads diretório destino armazenamento"),
+    ADVANCED("Avançado", "Opções adicionais", "Configurações avançadas Arquivos e filtros, energia, vídeos, rede HTTP, guias e links. configurações avançadas arquivos filtros energia vídeos rede HTTP guias links tela cpu wifi wi-fi converter ts para mp4 legendas divisão agendamento"),
+    PROFILES("Perfis", "Sessões e preferências", "Perfis do navegador Separe sessões, histórico e preferências. perfis do navegador histórico perfil cookies isolamento"),
+    ADS("Bloqueio de anúncios", "Proteção e filtros", "Bloqueio de anúncios Nível de proteção e listas de filtros. nível de proteção listas de filtros desativado equilibrado agressivo publicidade adblock"),
     HTTPS_FIRST("Priorizar HTTPS", "Prefira conexões criptografadas no perfil atual do navegador.", "http conexão insegura segurança certificado ssl tls"),
-    PRIVACY("Privacidade do navegador", "Cookies, armazenamento dos sites e cache do WebView.", "dados limpar android"),
-    FAVORITES_BACKUP("Backup de favoritos", "Exporte ou restaure os sites favoritos.", "importar bookmark"),
-    BATCH("Downloads em lote", "Cole uma lista de links ou abra um arquivo TXT.", "importar múltiplas urls"),
-    LINK_CHECK("Checar link", "Verifique um endereço HTTP ou HTTPS.", "resposta tamanho retomada faixa"),
-    INTEGRITY("Integridade e verificação", "Confira um arquivo e compare com um valor de referência.", "hash checksum sha256 validação"),
-    SCHEDULE("Downloads agendados", "Consulte e gerencie os downloads programados.", "fila horários calendário"),
-    DEVICES("Entre dispositivos", "Envie arquivos e links pela rede local e consulte o histórico.", "wifi wi-fi transferência qr pareamento"),
-    SPACE("Espaço do ReiVex", "Aplicativo, dados locais, cache e downloads.", "espaço volume armazenamento arquivos ícones navegador"),
-    CLEANUP("Limpar itens locais", "Remova os ícones de sites guardados neste aparelho.", "limpeza cache armazenamento"),
-    TRANSFER_BACKUP("Backup da transferência", "Exporte ou restaure as preferências de download.", "conexões partes limites tentativas exportar importar"),
+    PRIVACY("Privacidade", "Cookies, cache e dados dos sites", "Privacidade do navegador Cookies, armazenamento dos sites e cache do WebView. privacidade do navegador armazenamento webview dados limpar android"),
+    FAVORITES_BACKUP("Backup de favoritos", "Exportar e restaurar favoritos", "Backup de favoritos Exporte ou restaure os sites favoritos. sites favoritos importar bookmark"),
+    BATCH("Downloads em lote", "Importar vários links", "Downloads em lote Cole uma lista de links ou abra um arquivo TXT. lista de links arquivo TXT importar múltiplas urls"),
+    LINK_CHECK("Checar link", "Verificar disponibilidade", "Checar link Verifique um endereço HTTP ou HTTPS. HTTP HTTPS resposta tamanho retomada faixa"),
+    INTEGRITY("Integridade", "Verificação de arquivos", "Integridade e verificação Confira um arquivo e compare com um valor de referência. integridade e verificação valor de referência hash checksum sha256 validação"),
+    SCHEDULE("Agendamento", "Downloads programados", "Downloads agendados Consulte e gerencie os downloads programados. downloads agendados fila horários calendário"),
+    DEVICES("Entre dispositivos", "Transferências pela rede local", "Entre dispositivos Envie arquivos e links pela rede local e consulte o histórico. envie arquivos links histórico wifi wi-fi transferência qr pareamento"),
+    SPACE("Espaço do ReiVex", "Aplicativo, dados e cache", "Espaço do ReiVex Aplicativo, dados locais, cache e downloads. downloads espaço volume armazenamento arquivos ícones navegador"),
+    CLEANUP("Limpeza", "Limpar itens locais", "Limpar itens locais Remova os ícones de sites guardados neste aparelho. ícones de sites guardados limpeza cache armazenamento"),
+    TRANSFER_BACKUP("Backup da transferência", "Preferências de downloads", "Backup da transferência Exporte ou restaure as preferências de download. exporte restaure preferências conexões partes limites tentativas exportar importar"),
     ABOUT("Sobre o ReiVex", "Versão, licenças, créditos e avisos.", "compilação código termos privacidade"),
     ;
 
@@ -42,31 +42,30 @@ internal enum class SettingsTarget(val title: String, val description: String, p
 internal data class SettingsSection(val title: String, val targets: List<SettingsTarget>)
 
 internal enum class SettingsGroup(val label: String, val preview: String, val sections: List<SettingsSection>) {
-    GENERAL("Geral e Aparência", "Tema • Idioma • Exibição • Notificações", listOf(
-        section("Aparência e Tema", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
-        section("Exibição e Interface", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.VIDEO_PLAYER),
-        section("Notificações e Histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
+    GENERAL("Geral", "Aparência, idioma e notificações", listOf(
+        section("Personalização", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
+        section("Exibição", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.VIDEO_PLAYER),
+        section("Notificações e histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
     )),
-    DOWNLOADS("Downloads e Torrents", "Fila • Conexões • Torrents • Download inteligente", listOf(
+    DOWNLOADS("Downloads", "Fila, conexões e torrents", listOf(
+        section("Transferências", SettingsTarget.QUEUE, SettingsTarget.NETWORK, SettingsTarget.STATS),
+        section("Automação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
         section("Torrents", SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
-        section("Fila e Conexões", SettingsTarget.QUEUE, SettingsTarget.NETWORK, SettingsTarget.STATS),
-        section("Regras, RSS e Autenticação", SettingsTarget.SMART, SettingsTarget.FEEDS, SettingsTarget.LINK_AUTH),
-        section("Avançado e Pastas", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
+        section("Outros", SettingsTarget.FOLDER, SettingsTarget.ADVANCED),
     )),
-    BROWSER("Navegador", "Perfis • Visualização • Privacidade • Bloqueio de anúncios", listOf(
-        section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
-        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
+    BROWSER("Navegador", "Perfis, privacidade e bloqueios", listOf(
+        section("Navegação", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
+        section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
     )),
-    TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
-        section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
-        section("Agendamento e Envio", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
+    TOOLS("Ferramentas", "Verificação, agendamento e envio", listOf(
+        section("Downloads e arquivos", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
+        section("Automação e rede", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
     )),
-    STORAGE("Armazenamento e Backup", "Espaço • Limpeza • Backups", listOf(
-        section("Uso de Espaço", SettingsTarget.SPACE),
-        section("Limpeza e Restauração", SettingsTarget.CLEANUP, SettingsTarget.TRANSFER_BACKUP),
-        section("Favoritos", SettingsTarget.FAVORITES_BACKUP),
+    STORAGE("Armazenamento", "Espaço, limpeza e backup", listOf(
+        section("Armazenamento local", SettingsTarget.SPACE, SettingsTarget.CLEANUP),
+        section("Backup e restauração", SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
     )),
-    ABOUT("Sobre o Aplicativo", "Versão • Licenças • Créditos", listOf(section("Informações do App", SettingsTarget.ABOUT))),
+    ABOUT("Sobre", "Versão, licenças e créditos", listOf(section("Informações", SettingsTarget.ABOUT))),
 }
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())

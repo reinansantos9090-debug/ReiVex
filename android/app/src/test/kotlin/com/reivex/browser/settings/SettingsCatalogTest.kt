@@ -7,8 +7,8 @@ import org.junit.Test
 
 class SettingsCatalogTest {
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
-        assertEquals(listOf("Geral e Aparência", "Downloads e Torrents", "Navegador", "Ferramentas e Rede",
-            "Armazenamento e Backup", "Sobre o Aplicativo"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
+            "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
         assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
         assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })
@@ -18,6 +18,8 @@ class SettingsCatalogTest {
         val storageTargets = SettingsGroup.STORAGE.sections.flatMap(SettingsSection::targets)
         assertFalse(SettingsTarget.SITE_DISPLAY in generalTargets)
         assertTrue(SettingsTarget.SITE_DISPLAY in browserTargets)
+        assertTrue(SettingsTarget.HTTPS_FIRST in browserTargets)
+        assertTrue(SettingsTarget.PASSWORD_GENERATOR in browserTargets)
         assertFalse(SettingsTarget.FAVORITES_BACKUP in browserTargets)
         assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
     }
