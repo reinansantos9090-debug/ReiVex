@@ -66,6 +66,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onDeleteGroup: ((BrowserTabGroup) -> Unit)? = null,
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
     onSavedSessions: (() -> Unit)? = null,
+    onSaveOfflineBatch: (() -> Unit)? = null,
     onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
     treeEnabled: Boolean = false,
     onToggleTree: (() -> Unit)? = null,
@@ -162,6 +163,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                         if (!privateMode && onSavedSessions != null) DropdownMenuItem(
                             text = { Text("Sessões de guias") },
                             onClick = { menu = false; onSavedSessions() },
+                        )
+                        if (!privateMode && onSaveOfflineBatch != null) DropdownMenuItem(
+                            text = { Text("Salvar guias offline") },
+                            onClick = { menu = false; onSaveOfflineBatch() },
                         )
                         if (organized && onToggleTree != null) DropdownMenuItem(
                             text = { Text(if (treeEnabled) "Visualização em grade" else "Visualização em árvore") },

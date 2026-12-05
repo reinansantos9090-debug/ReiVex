@@ -70,6 +70,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.reivex.browser.offline.OfflineBatchPolicy
+import com.reivex.browser.offline.OfflineBatchReview
+import com.reivex.browser.offline.OfflineBatchRun
+import com.reivex.browser.offline.OfflineBatchScreen
 import com.reivex.browser.offline.OfflineLimitException
 import com.reivex.browser.offline.OfflinePageRefreshContract
 import com.reivex.browser.offline.OfflinePageVersionPolicy
@@ -117,6 +121,10 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val recentlyClosed = ClosedNormalBrowserTabs()
     // The tab overview disposes the WebView before a tab is closed.
     private val committedNormalTabs = mutableSetOf<String>()
+    // A disposed WebView clears observed request headers. Retain only the exclusion bit per tab.
+    private val offlineBatchCredentialTabs = mutableSetOf<String>()
+    private val offlineBatchReadyTabs = mutableSetOf<String>()
+    private var offlineBatch by mutableStateOf<OfflineBatchRun?>(null)
     private var canReopenTab by mutableStateOf(false)
     private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private val profileRepository by lazy { BrowserProfileRepository(applicationContext) }
@@ -374,6 +382,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        offlineBatch?.cancel()
         super.onNewIntent(intent)
         val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
@@ -473,6 +482,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         var overview by remember {mutableStateOf(false)}
         var tabTreeEnabled by remember(activeProfileId) { mutableStateOf(false) }
         var savedSessionsOpen by remember { mutableStateOf(false) }
+        var offlineBatchReview by remember(activeProfileId) { mutableStateOf<List<OfflineBatchPolicy.Entry>?>(null) }
+        var offlineBatchResult by remember { mutableStateOf<String?>(null) }
         val offlineScope = rememberCoroutineScope()
         val offlineLibrary = rememberLauncherForActivityResult(remember { OfflinePageRefreshContract() }) { selection ->
             if (selection != null && selection.workspace == activeProfileId && !privateOpen && profileAvailable) {
@@ -516,9 +527,15 @@ class DownloadBrowserActivity: ComponentActivity() {
             overview = false
             return true
         }
-        LaunchedEffect(incomingGeneration) { overview = false; savedSessionsOpen = false }
+        LaunchedEffect(incomingGeneration) {
+            overview = false
+            savedSessionsOpen = false
+            offlineBatchReview = null
+        }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
+            offlineBatchCredentialTabs.remove(tab.id)
+            offlineBatchReadyTabs.remove(tab.id)
             if (!tab.home && committed) {
                 recentlyClosed.record(
                     tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
@@ -579,6 +596,54 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onClose = { privateOpen = false },
             )
             return
+        }
+        offlineBatchResult?.let { result ->
+            AlertDialog(
+                onDismissRequest = { offlineBatchResult = null },
+                title = { Text("Páginas offline") },
+                text = { Text(result) },
+                confirmButton = { TextButton(onClick = { offlineBatchResult = null }) { Text("Fechar") } },
+            )
+        }
+        offlineBatch?.let { run ->
+            OfflineBatchScreen(
+                run,
+                isSessionCurrent = {
+                    !privateOpen && profileAvailable && activeProfileId == run.plan.profile &&
+                        profileRepository.selectedProfileOrNull()?.id == run.plan.profile &&
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                },
+                isTabCurrent = { entry ->
+                    OfflineBatchPolicy.stillOpen(run.plan, entry, activeProfileId, eligibleOfflineBatchTabs(entry.tabId))
+                },
+                bindProfile = { view ->
+                    runCatching {
+                        if (run.plan.profile == DEFAULT_BROWSER_PROFILE_ID) true
+                        else {
+                            val name = requireNotNull(profileRepository.profile(run.plan.profile)?.webViewName)
+                            WebViewCompat.setProfile(view, name)
+                            WebViewCompat.getProfile(view).name == name
+                        }
+                    }.getOrDefault(false)
+                },
+                onFinished = { result ->
+                    if (offlineBatch === run) {
+                        offlineBatch = null
+                        offlineBatchResult = result
+                    }
+                },
+            )
+            return
+        }
+        offlineBatchReview?.takeIf { overview }?.let { entries ->
+            OfflineBatchReview(entries, onDismiss = { offlineBatchReview = null }) { selected ->
+                val plan = OfflineBatchPolicy.confirm(activeProfileId, entries, selected)
+                offlineBatchReview = null
+                if (plan != null && !privateOpen && profileAvailable && !savingOfflinePage &&
+                    profileRepository.selectedProfileOrNull()?.id == plan.profile &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ) offlineBatch = OfflineBatchRun(plan)
+            }
         }
         if (overview && savedSessionsOpen) {
             var sessions by remember(activeProfileId) {
@@ -645,6 +710,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             treeEnabled = tabTreeEnabled,
             onToggleTree = { tabTreeEnabled = !tabTreeEnabled },
             onSavedSessions = { savedSessionsOpen = true },
+            onSaveOfflineBatch = {
+                if (!privateOpen && profileAvailable && !savingOfflinePage) {
+                    offlineBatchReview = eligibleOfflineBatchTabs()
+                }
+            },
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
                 tabGroups.removeAll { it.id == group.id }
@@ -674,6 +744,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
     }
+    private fun eligibleOfflineBatchTabs(tabId: String? = null): List<OfflineBatchPolicy.Entry> =
+        OfflineBatchPolicy.eligible(tabs.filter { tabId == null || it.id == tabId }.map { tab ->
+            OfflineBatchPolicy.Tab(
+                tab.id, tab.title, tab.url,
+                committed = !tab.home && tab.id in committedNormalTabs && tab.id in offlineBatchReadyTabs,
+                sensitive = tab.headers.isNotEmpty() || tab.id in offlineBatchCredentialTabs ||
+                    hasObservedExportCredential(tab.url),
+            )
+        }, normalProfile = !privateOpen && profileAvailable)
+
     private fun hasObservedExportCredential(url: String): Boolean =
         mediaRequests[mediaRequestKey(url)]?.second?.keys.orEmpty().any { name ->
             name.equals("Authorization", true) || name.equals("Cookie", true) ||
@@ -1296,6 +1376,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        offlineBatchCredentialTabs.remove(tab.id)
+                        offlineBatchReadyTabs.remove(tab.id)
                         pageQrRequest = null
                         siteDisplaySelection = null
                         blockedRequestSnapshot = null
@@ -1602,6 +1684,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             fullscreen.hide()
             // A same-document URL change can be newer than the tracked page.
             if (browser.url?.let { it != tab.url } == true) committedNormalTabs.remove(tab.id)
+            if (!tab.home && !pageLoading && !mainFrameFailed && !manuallyStopped &&
+                browser.url == tab.url && tab.id in committedNormalTabs
+            ) offlineBatchReadyTabs.add(tab.id)
+            else offlineBatchReadyTabs.remove(tab.id)
+            if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
             tab.saved=Bundle();browser.saveState(tab.saved)
             tab.scrollX=browser.scrollX;tab.scrollY=browser.scrollY
             popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
@@ -3455,13 +3542,18 @@ class DownloadBrowserActivity: ComponentActivity() {
             providerEstimatedSize=providerEstimatedSize?.takeIf {it>0},
         )
     }
-    override fun onPause() { web?.onPause(); super.onPause() }
+    override fun onPause() {
+        offlineBatch?.cancel()
+        web?.onPause()
+        super.onPause()
+    }
     override fun onResume() {
         super.onResume()
         loadPagePreferences()
         web?.onResume()
     }
     override fun onDestroy() {
+        offlineBatch?.cancel()
         activeServiceWorkerController?.let { controller ->
             runCatching { controller.setServiceWorkerClient(null) }
         }

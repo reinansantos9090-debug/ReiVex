@@ -7,6 +7,7 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal fun browserOfflineStore(context: Context, workspace: String) =
@@ -18,31 +19,39 @@ internal suspend fun saveBrowserOfflinePage(
     workspace: String,
     allowRefreshSource: Boolean,
     revisionParentId: String? = null,
+    archiveTimeoutMillis: Long? = null,
+    onArchiveAccepted: (() -> Unit)? = null,
     captureStillCurrent: (() -> Boolean)? = null,
 ): OfflinePage {
     val url = web.url ?: throw IOException("No loaded page")
     val site = offlineSite(url) ?: throw IOException("Unsupported page")
     val title = web.title.orEmpty()
     val store = browserOfflineStore(web.context.applicationContext, workspace)
-    val temp = withContext(Dispatchers.IO) { store.reserve() }
+    var reserved: File? = null
     try {
-        if (web.url != url || captureStillCurrent?.invoke() == false) {
+        val temp = withContext(Dispatchers.IO) { store.reserve().also { reserved = it } }
+        if (captureStillCurrent?.invoke() == false || web.url != url) {
             throw IOException("Page changed before capture")
         }
-        val result = suspendCancellableCoroutine<String?> { continuation ->
-            web.saveWebArchive(temp.absolutePath, false) { saved ->
-                if (continuation.isActive) continuation.resume(saved) else temp.delete()
+        val archive: suspend () -> String? = {
+            suspendCancellableCoroutine { continuation ->
+                web.saveWebArchive(temp.absolutePath, false) { saved ->
+                    if (continuation.isActive) continuation.resume(saved) else temp.delete()
+                }
             }
         }
-        if (result != temp.absolutePath || web.url != url || captureStillCurrent?.invoke() == false) {
+        val result = if (archiveTimeoutMillis == null) archive()
+            else withTimeoutOrNull(archiveTimeoutMillis) { archive() }
+        if (captureStillCurrent?.invoke() == false || result != temp.absolutePath || web.url != url) {
             throw IOException("Page changed or was not saved")
         }
+        onArchiveAccepted?.invoke()
         return withContext(Dispatchers.IO) {
             store.commitBrowserCapture(temp, title, site,
                 url.takeIf { allowRefreshSource }, false, revisionParentId)
         }
     } finally {
-        temp.delete()
+        reserved?.delete()
     }
 }
 

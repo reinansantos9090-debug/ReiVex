@@ -523,3 +523,21 @@ precedência de uma resposta HTTP observada e não supera o bloqueio de páginas
 intermediárias. EPUB observado numa resposta elegível usa o fluxo existente de
 arquivos, junto com PDF e ZIP. A captura não faz requisições extras, não muda a
 sessão privada e não confirma downloads automaticamente.
+
+### Salvar guias offline em lote
+
+Em **Guias → Salvar guias offline**, o modo normal permite revisar e selecionar
+até três guias do perfil atual que já carregaram endereços HTTPS compatíveis.
+Após confirmação, o ReiVex reabre os endereços visivelmente, um por vez, numa
+WebView temporária; não captura o estado das guias inativas nem salva as guias
+temporárias na sessão. As guias originais permanecem na lista. Os cookies do
+perfil podem ser usados no carregamento; não é uma navegação anônima.
+
+A captura não executa JavaScript, aceita apenas a página confirmada e não
+inclui endereços com parâmetros, fragmentos, credenciais ou cabeçalhos
+privados conhecidos. A página precisa iniciar, confirmar e terminar no mesmo
+endereço. Redirecionamento, troca de perfil, saída da tela ou cancelamento
+interrompem o lote. A cota offline existente vale para cada cópia; o resultado
+separa páginas salvas, ignoradas, com falha e limitadas pela cota. Uma cópia
+confirmada antes do cancelamento é preservada. Páginas dinâmicas podem ficar
+incompletas; validar seleção, captura e cancelamento no Galaxy A15.
