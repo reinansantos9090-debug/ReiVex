@@ -440,8 +440,10 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
 
     private fun routeSharedDownload(intent: Intent): Boolean {
-        if (intent.action != Intent.ACTION_SEND ||
-            !DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED)) return false
+        if (intent.action != Intent.ACTION_SEND || !BrowserShareRoute.preferDownload(
+                intent.component?.className,
+                DownloadAdvancedPreferences(this).enabled(AdvancedDownloadFlag.PREFER_SHARED),
+            )) return false
         val target = Intent(intent).apply {
             component = android.content.ComponentName(this@DownloadBrowserActivity, DownloadsActivity::class.java)
             selector = null

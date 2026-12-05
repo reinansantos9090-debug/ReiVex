@@ -49,7 +49,7 @@ private val advancedGroups = listOf(
     ),
     "Guias e entrada de links" to listOf(
         AdvancedControl(AdvancedDownloadFlag.SHOW_COUNT, "Mostrar contagem nas guias", "Exibe a quantidade de downloads ao lado do filtro."),
-        AdvancedControl(AdvancedDownloadFlag.PREFER_SHARED, "Revisar links compartilhados no gerenciador", "Prioriza Downloads do ReiVex ao receber um link compartilhado no navegador; não inicia sozinho."),
+        AdvancedControl(AdvancedDownloadFlag.PREFER_SHARED, "Revisar links compartilhados no gerenciador", "Prioriza Downloads ao receber um link sem escolher ReiVex Browser; não inicia sozinho."),
         AdvancedControl(AdvancedDownloadFlag.DISABLE_APP_URLS, "Desativar abertura de URLs em Downloads", "Retira o gerenciador da lista de abertura de links HTTP/HTTPS do Android."),
         AdvancedControl(AdvancedDownloadFlag.DISABLE_BROWSER_URLS, "Desativar abertura de URLs no navegador", "Retira o navegador integrado da lista de abertura de links HTTP/HTTPS do Android."),
     ),

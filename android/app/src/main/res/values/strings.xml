@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">ReiVex</string>
+    <string name="browser_share_label" translatable="false">ReiVex Browser</string>
     <string name="qs_tile_downloads">Downloads ReiVex</string>
     <string name="qs_tile_downloads_description">Abra o gerenciador de downloads do ReiVex.</string>
     <string name="qs_tile_browser">Navegador ReiVex</string>
