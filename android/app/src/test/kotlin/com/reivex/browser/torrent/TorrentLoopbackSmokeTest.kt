@@ -32,7 +32,7 @@ import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED, SELECTED_DESCRIPTOR }
+    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED, SELECTED_DESCRIPTOR, SELECTED_MAGNET }
 
     @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(Input.DESCRIPTOR)
 
@@ -44,10 +44,13 @@ class TorrentLoopbackSmokeTest {
 
     @Test fun downloadsAndReturnsOnlySelectedFilesFromALocalMultiFileTorrent() = download(Input.SELECTED_DESCRIPTOR)
 
+    @Test fun inspectsMagnetWithoutPayloadThenDownloadsOnlyTheReviewedMember() = download(Input.SELECTED_MAGNET)
+
     private fun download(input: Input) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
-        val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET
-        val selective = input == Input.SELECTED_DESCRIPTOR
+        val selectedMagnet = input == Input.SELECTED_MAGNET
+        val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET || selectedMagnet
+        val selective = input == Input.SELECTED_DESCRIPTOR || selectedMagnet
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
@@ -151,7 +154,22 @@ class TorrentLoopbackSmokeTest {
                     }
                     val output = File(root, "received")
                     val metadata = File(root, "metadata")
-                    val manifest = TorrentNativeRunner.descriptorManifest(bytes)
+                    val manifest = if (selectedMagnet) {
+                        val temp = File(root, "preview").apply { mkdir() }
+                        val preview = withTimeout(48_000) {
+                            TorrentNativeRunner.inspectMagnet(
+                                requireNotNull(torrentMagnetInput(source.readText())), temp, TorrentOptions(dht = false),
+                                startSession = { session, params ->
+                                    params.getSettings().listenInterfaces("127.0.0.1:0")
+                                    session.start(params)
+                                },
+                            )
+                        }
+                        assertEquals(0L, checkNotNull(seeder.find(torrent)).status().totalPayloadUpload())
+                        assertTrue(temp.walkTopDown().none { it.isFile && it.length() > 0L })
+                        assertEquals(TorrentNativeRunner.descriptorManifest(bytes).files, preview.files)
+                        preview
+                    } else TorrentNativeRunner.descriptorManifest(bytes)
                     val selected = if (selective) manifest.files.single { it.path.endsWith("selected.bin") } else null
                     val omittedMember = if (selective) manifest.files.single { it.path.endsWith("omitted.bin") } else null
                     var learned = emptySet<TorrentIdentity>()
@@ -165,6 +183,7 @@ class TorrentLoopbackSmokeTest {
                             onMetadata = { learned = it },
                             selectedFiles = selected?.let { setOf(it.index) },
                             highPriorityFiles = selected?.let { setOf(it.index) }.orEmpty(),
+                            expectedMagnetRevision = manifest.descriptorRevision.takeIf { selectedMagnet },
                         ) {}
                     }
                     assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)

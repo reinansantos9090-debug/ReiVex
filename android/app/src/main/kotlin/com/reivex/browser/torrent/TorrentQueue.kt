@@ -1,7 +1,9 @@
 package com.reivex.browser.torrent
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Constraints
@@ -35,6 +37,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val magnetPreviewLock = Mutex()
+
 internal class TorrentDuplicateException : IOException("Este torrent já está na fila.")
 
 internal enum class TorrentPhase { QUEUED, DOWNLOADING, PAUSED, READY, SAVED, ERROR }
@@ -42,9 +46,10 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
     val total:Long=0L, val rate:Int=0, val error:String="", val identities: Set<TorrentIdentity> = emptySet(),
     val seedPending: Boolean = false, val seedBytes: Long = 0, val seedMillis: Long = 0,
     val seedingNow: Boolean = false, val uploadRate: Int = 0,
-    /** Null means the original all-files behavior; an explicit set is persisted for descriptor torrents. */
+    /** Null keeps the original all-files behavior. */
     val selectedFiles: Set<Int>? = null,
-    val highPriorityFiles: Set<Int> = emptySet())
+    val highPriorityFiles: Set<Int> = emptySet(),
+    val magnetManifestRevision: String? = null)
 
 internal val TorrentJob.canInspectLocalPieces: Boolean
     get() = (phase == TorrentPhase.PAUSED || phase == TorrentPhase.ERROR) && !seedPending && !seedingNow
@@ -96,7 +101,8 @@ internal class TorrentQueue(
             TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,
                 obj.optString("error"), identities, obj.optBoolean("seedPending"),
                 obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0),
-                selectedFiles = selected, highPriorityFiles = high)
+                selectedFiles = selected, highPriorityFiles = high,
+                magnetManifestRevision = obj.optString("magnetManifestRevision").takeUnless { obj.isNull("magnetManifestRevision") })
         }
     }.getOrDefault(emptyList())
 
@@ -107,6 +113,7 @@ internal class TorrentQueue(
                 .put("infoHashes", JSONArray(it.identities.map(TorrentIdentity::storedValue)))
                 .put("seedPending", it.seedPending).put("seedBytes", it.seedBytes).put("seedMillis", it.seedMillis)
                 .put("selectedFiles", it.selectedFiles?.let { selected -> JSONArray(selected.sorted()) })
+                .put("magnetManifestRevision", it.magnetManifestRevision)
                 .put("highPriorityFiles", it.highPriorityFiles.takeIf { high -> high.isNotEmpty() }?.let { high -> JSONArray(high.sorted()) })
         })
         val edit = prefs.edit().putString("jobs", list.toString())
@@ -248,10 +255,60 @@ internal class TorrentQueue(
 
     private fun checkAdding() = check(readOptions().mayDownload) { "O download de torrents está desativado." }
 
-    suspend fun enqueueMagnet(raw: String) = withContext(Dispatchers.IO) {
+    /** Explicit, cancellable lookup for a user who has confirmed a P2P metadata connection. */
+    suspend fun inspectMagnet(raw: String): TorrentManifest = withContext(Dispatchers.IO) {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
         checkAdding()
-        val input= requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
-        add("magnet", input.identities) { it.writeText(input.source) }
+        val input = requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
+        if (!magnetPreviewLock.tryLock()) throw IOException("Já há uma busca de arquivos de torrent em andamento.")
+        var temporary: File? = null
+        try {
+            val policy = ReiVexPreferences(app)
+            suspend fun requireAllowedNetwork() {
+                checkAdding()
+                if (policy.getPreference("downloads.wifi_only", "false") == "true") {
+                    val connectivity = app.getSystemService(ConnectivityManager::class.java)
+                    if (connectivity?.activeNetwork == null || connectivity.isActiveNetworkMetered)
+                        throw IOException("Conecte-se a uma rede sem limite de dados para buscar a lista.")
+                }
+                if (policy.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true" &&
+                    app.getSystemService(BatteryManager::class.java)?.isCharging != true)
+                    throw IOException("Conecte o carregador para buscar a lista.")
+            }
+            requireAllowedNetwork()
+            val preview = Files.createTempDirectory(app.cacheDir.toPath(), "torrent-metadata-").toFile()
+            temporary = preview
+            TorrentNativeRunner.inspectMagnet(
+                input, preview, readOptions(),
+                startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
+                onPoll = ::requireAllowedNetwork,
+            )
+        } catch (error: LinkageError) {
+            throw IOException("O motor nativo não está disponível neste aparelho.", error)
+        } finally {
+            try { temporary?.deleteRecursively() } finally { magnetPreviewLock.unlock() }
+        }
+    }
+
+    suspend fun enqueueMagnet(
+        raw: String,
+        selectedFiles: Set<Int>? = null,
+        expectedManifest: TorrentManifest? = null,
+        highPriorityFiles: Set<Int> = emptySet(),
+    ) = withContext(Dispatchers.IO) {
+        checkAdding()
+        val input = requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
+        if (selectedFiles == null) {
+            require(expectedManifest == null && highPriorityFiles.isEmpty())
+            add("magnet", input.identities) { it.writeText(input.source) }
+        } else {
+            val reviewed = reviewTorrentMagnetSelection(input,
+                expectedManifest ?: throw TorrentMagnetSelectionChanged(), selectedFiles, highPriorityFiles)
+            add("magnet", reviewed.identities, selectedFiles = reviewed.indices,
+                highPriorityFiles = reviewed.highPriority, magnetManifestRevision = reviewed.revision) {
+                it.writeText(input.source)
+            }
+        }
     }
 
     /** Preflight a local descriptor without opening a session or contacting peers. */
@@ -340,7 +397,8 @@ internal class TorrentQueue(
 
     private suspend fun add(
         mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null,
-        selectedFiles: Set<Int>? = null, highPriorityFiles: Set<Int> = emptySet(), copy: (File) -> Unit,
+        selectedFiles: Set<Int>? = null, highPriorityFiles: Set<Int> = emptySet(),
+        magnetManifestRevision: String? = null, copy: (File) -> Unit,
     ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
@@ -365,7 +423,8 @@ internal class TorrentQueue(
                 copy(File(dir,"source"))
                 File(dir,"mode").writeText(mode)
                 saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED,
-                    identities = identities, selectedFiles = selectedFiles, highPriorityFiles = highPriorityFiles)) + current, durable = true)
+                    identities = identities, selectedFiles = selectedFiles, highPriorityFiles = highPriorityFiles,
+                    magnetManifestRevision = magnetManifestRevision)) + current, durable = true)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e
@@ -551,13 +610,15 @@ internal class TorrentQueue(
         }
         if (!started) return false
         val dir=folder(id)
+        val initial = records.value.firstOrNull { it.id == id } ?: return false
         ProgressiveTorrentRegistry.beginTransfer(id)
         return try {
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
                     File(dir,"metadata"),readOptions(),
-                    selectedFiles = records.value.firstOrNull { it.id == id }?.selectedFiles,
-                    highPriorityFiles = records.value.firstOrNull { it.id == id }?.highPriorityFiles.orEmpty(),
+                    selectedFiles = initial.selectedFiles,
+                    highPriorityFiles = initial.highPriorityFiles,
+                    expectedMagnetRevision = initial.magnetManifestRevision,
                     userTrackerOverridesFor = { overridesForIdentities(it) },
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                     pool = engine,
@@ -626,6 +687,10 @@ internal class TorrentQueue(
                 change(id) { if (it.phase==TorrentPhase.DOWNLOADING) it.copy(phase=TorrentPhase.QUEUED,rate=0) else it }
             }
             throw cancelled
+        } catch (mismatch: TorrentMagnetSelectionChanged) {
+            change(id) { if (it.phase == TorrentPhase.DOWNLOADING)
+                it.copy(phase = TorrentPhase.ERROR, rate = 0, error = mismatch.message.orEmpty()) else it }
+            false
         } catch (_: Exception) {
             change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
                 it.copy(phase=TorrentPhase.ERROR,rate=0,error="Confira o arquivo, a conexão e se há pares disponíveis.") else it }
@@ -674,6 +739,7 @@ internal class TorrentQueue(
                             File(dir,"metadata"), options,
                             selectedFiles = initial.selectedFiles,
                             highPriorityFiles = initial.highPriorityFiles,
+                            expectedMagnetRevision = initial.magnetManifestRevision,
                             userTrackerOverridesFor = { overridesForIdentities(it) },
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
