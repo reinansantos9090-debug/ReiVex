@@ -45,6 +45,8 @@ internal data class BrowserSplitPreferences(
     val siteImagesDisabled: Set<String>,
     val siteTextZoom: Set<String>,
     val darkening: BrowserPageDarkening.Mode,
+    val siteJavaScriptBlocked: Set<String> = emptySet(),
+    val siteThirdPartyBlocked: Set<String> = emptySet(),
 )
 
 /** Owns only the secondary renderer. Site/profile integrations enter through its scoped preferences. */
@@ -56,6 +58,7 @@ internal class BrowserSplitWebView(
     preferences: BrowserSplitPreferences,
 ) {
     private var preferences = preferences
+    private val siteControls = BrowserSiteControlPolicy()
     private var view: WebView? = null
     private var cookieManager: CookieManager? = null
     private val requestsAllowed = AtomicBoolean(false)
@@ -147,8 +150,11 @@ internal class BrowserSplitWebView(
         check(sessionCurrent())
         preferences = next
         val manager = requireNotNull(cookieManager)
-        manager.setAcceptThirdPartyCookies(browser, BrowserThirdPartyCookies.pageAcceptance(next.blockThirdPartyCookies))
-        check(manager.acceptThirdPartyCookies(browser) == BrowserThirdPartyCookies.pageAcceptance(next.blockThirdPartyCookies))
+        val accept = siteControls.acceptsThirdPartyCookies(next.blockThirdPartyCookies)
+        if (!accept || !loading) {
+            manager.setAcceptThirdPartyCookies(browser, accept)
+            check(manager.acceptThirdPartyCookies(browser) == accept)
+        }
         BrowserPageDarkening.apply(browser, next.darkening)
         applySiteDisplay(browser, currentPage.get(), committedAddress == currentPage.get())
     }
@@ -351,6 +357,11 @@ internal class BrowserSplitWebView(
 
     private fun applySiteDisplay(view: WebView, url: String, committed: Boolean, setAgent: Boolean = false) {
         val p = preferences
+        cookieManager?.let { manager ->
+            siteControls.forMainFrame(url, true, BrowserSiteControlPreferences(
+                p.siteJavaScriptBlocked, p.siteImagesDisabled, p.siteThirdPartyBlocked,
+            ), p.blockThirdPartyCookies)?.restrict(view, manager)
+        }
         view.settings.apply {
             // WebView may restart an in-progress request if the user agent
             // changes. Apply it only before explicit load or refresh.
@@ -362,7 +373,6 @@ internal class BrowserSplitWebView(
                 if (userAgentString != agent) userAgentString = agent
                 loadWithOverviewMode = desktop
             }
-            loadsImagesAutomatically = !BrowserSitePreferences.imagesDisabled(p.siteImagesDisabled, url)
             textZoom = if (committed) BrowserSitePreferences.textScaleForOrigin(p.siteTextZoom, url, p.defaultTextZoom)
                 else p.defaultTextZoom
         }

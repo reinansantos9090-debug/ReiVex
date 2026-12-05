@@ -46,6 +46,10 @@ internal fun BrowserAppearanceSettings(
     val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SettingsHeader("Visualização de sites", onBack = onBack)
+        Text(
+            "Para JavaScript, imagens e cookies de terceiros por site, abra uma página HTTPS no navegador e use Controles deste site no menu.",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
         Column(
             Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
