@@ -21,7 +21,7 @@ class DownloadHttpTimeoutStoreTest {
         override fun decrypt(text: String) = text.removePrefix("test:")
     }
 
-    @Test fun persistedEditAndResetPreservePartialCooldownAndCopySettings() = runBlocking {
+    @Test fun persistedEditAndResetPreservePartialCooldownAndCopySettings() = runBlocking<Unit> {
         val store = DownloadStore(context, codec)
         val initial = store.enqueue("https://example.org/asset.bin", "asset.bin", "", "", "SHA-256", emptyMap(),
             initialPaused = true, recordQueueActivity = false)
@@ -61,7 +61,7 @@ class DownloadHttpTimeoutStoreTest {
         assertEquals(overrides, DownloadHttpTimeoutOverrides.readFrom(requireNotNull(reopened.get(copy.id)).json))
     }
 
-    @Test fun refusesAdaptiveAndLegacyMetalinkAndStaleGeneration() = runBlocking {
+    @Test fun refusesAdaptiveAndLegacyMetalinkAndStaleGeneration() = runBlocking<Unit> {
         val store = DownloadStore(context, codec)
         val source = "https://example.org/metalink-file.bin"
         val mirror = store.enqueue(source, "metalink-file.bin", "", "a".repeat(64), "SHA-256", emptyMap(),
