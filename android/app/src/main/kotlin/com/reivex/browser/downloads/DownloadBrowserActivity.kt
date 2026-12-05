@@ -300,6 +300,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pendingOffer by mutableStateOf<BrowserDownloadOffer?>(null)
     private var offerError by mutableStateOf("")
     private var web: WebView?=null
+    private var browserActionMode by mutableStateOf<android.view.ActionMode?>(null)
     private var webTabId: String = ""
     internal val browserWorkspaceKey: String get() = activeProfileId
     internal val currentBrowserWebView: WebView? get() =
@@ -1009,6 +1010,12 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var pageCaptureJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
+        var pageCaptureRun by remember(tab.id, activeProfileId) { mutableStateOf<BrowserPageCapture?>(null) }
+        fun stopPageCapture() {
+            pageCaptureRun?.restore()
+            pageCaptureJob?.cancel()
+        }
         var historySheet by remember(tab.id, activeProfileId) { mutableStateOf<BrowserTabHistorySheetState?>(null) }
         var connectionSheet by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf<BrowserConnectionSheet?>(null) }
         val blockCounter = remember(tab.id, activeProfileId) { BrowserBlockedRequestCounter(maxTrackedTabs = 1) }
@@ -1143,6 +1150,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             translationController.retryAvailability()
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+            stopPageCapture()
             stopAutoScroll(BrowserAutoScroll.StopReason.LIFECYCLE_PAUSED)
             pendingHttp = null
             httpsConfirmation.clear()
@@ -1154,6 +1162,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
+            stopPageCapture()
             stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
             historySheet = null
             connectionSheet = null
@@ -1527,6 +1536,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
+                        if (isReload || url != tab.url) stopPageCapture()
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         historySheet = null
@@ -1548,6 +1558,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         activeBlockToken.set(blockCounter.beginLoad(tab.id.takeIf { normalLoad }))
                         trackSmartRequests.set(detectionAllowed(url))
                         mainFrameEpoch++
+                        stopPageCapture()
                         pendingHttp = null
                         httpsConfirmation.onPageStarted(url, httpsScope(view), android.os.SystemClock.elapsedRealtime())
                         translationController.onMainFrameNavigation()
@@ -1935,6 +1946,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            val originalScroll = pageCaptureRun?.originalScrollForTab(tab.url)
+            stopPageCapture()
             browser.requestSelectedTextSearch = null
             browser.onUserTouchStart = null
             stopAutoScroll(BrowserAutoScroll.StopReason.DISPOSED)
@@ -1954,7 +1967,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             else offlineBatchReadyTabs.remove(tab.id)
             if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
             tab.saved=Bundle();browser.saveState(tab.saved)
-            tab.scrollX=browser.scrollX;tab.scrollY=browser.scrollY
+            tab.scrollX = originalScroll?.first ?: browser.scrollX
+            tab.scrollY = originalScroll?.second ?: browser.scrollY
             popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
             browser.onPause();browser.stopLoading()
             (browser.parent as? android.view.ViewGroup)?.removeView(browser)
@@ -2015,6 +2029,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun captureTab() {
+            if (pageCaptureJob?.isActive == true) stopPageCapture()
             translationController.beforeNavigate()
             if(captureTabPreview && browser.width>0 && browser.height>0 && !tab.home)runCatching {
                 val bitmap=Bitmap.createBitmap(240,420,Bitmap.Config.RGB_565)
@@ -2025,6 +2040,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         BackHandler {
             when {
+                pageCaptureJob?.isActive == true -> stopPageCapture()
                 fullscreen.active -> fullscreen.hide()
                 pageFocus -> pageFocus = false
                 showPageFind -> closePageFind()
@@ -2606,6 +2622,86 @@ class DownloadBrowserActivity: ComponentActivity() {
             !tab.home && !privateOpen && profileAvailable && !pageLoading && !mainFrameFailed &&
                 currentBrowserWebView === browser && tab.id in committedNormalTabs
 
+        var pageCaptureRequest by remember(tab.id, activeProfileId) { mutableStateOf<PageCaptureDocument?>(null) }
+        val pageCaptureBlocked by rememberUpdatedState(
+            pageFocus || fullscreen.active || keyboardVisible || addressFocused || showPageFind || showAutoScroll ||
+                autoScrollRunning || autoScrollPending != null || pendingOffer != null ||
+                showMedia || imageGallery != null || mediaPackageRequest != null || siteDownloadRequest != null ||
+                mediaPermission != null || locationConsent != null || pendingHttp != null ||
+                showProfileDialog || editToolbar || readerDocument != null || showSettings ||
+                browsingLibrary != null || showAppearance || linkActions != null || translationUi.visible ||
+                browserActionMode != null || privacyNotice || showWebViewDiagnostics || popupSettings ||
+                siteDisplaySelection != null || showDetectionRules || showSiteAdExceptions ||
+                historySheet != null || connectionSheet != null || blockedRequestSnapshot != null ||
+                pageQrRequest != null || pinSiteRequest != null || showRecentlyClosed || searchWorkspace != null,
+        )
+        fun pageCaptureDocument(): PageCaptureDocument? {
+            val url = browser.url ?: return null
+            if (isFinishing || isDestroyed || tab.home || privateOpen || !profileAvailable ||
+                activeTabId != tab.id || currentBrowserWebView !== browser || url != tab.url ||
+                !BrowserReaderPolicy.isHttpDocument(url)) return null
+            return PageCaptureDocument(activeProfileId, tab.id, mainFrameEpoch, url, browser)
+        }
+        fun pageCaptureAllowed(): Boolean = offlineCaptureReady() && error.isBlank() && !manuallyStopped &&
+            !pageCaptureBlocked && (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
+        fun pageCaptureForeground(): Boolean = pageCaptureAllowed() && !menu &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            browser.hasWindowFocus() && browser.isAttachedToWindow && browser.isShown
+        val pageCapturePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+            val request = pageCaptureRequest
+            pageCaptureRequest = null
+            if (uri == null || request == null || Build.VERSION.SDK_INT < 26) return@rememberLauncherForActivityResult
+            pageCaptureJob = scope.launch {
+                val destination = BrowserPagePngDestination(applicationContext, uri)
+                var bitmap: Bitmap? = null
+                try {
+                    if (!destination.verifyNew())
+                        throw BrowserPageCaptureAbort("Escolha um novo documento PNG em um destino compatível.")
+                    val resumed = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                        while (request.matches(pageCaptureDocument()) && !pageCaptureForeground())
+                            kotlinx.coroutines.delay(25)
+                        true
+                    } == true
+                    if (!resumed || !request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página mudou ou saiu da tela antes da captura.")
+                    val operation = BrowserPageCapture(browser, window,
+                        sameDocument = { request.matches(pageCaptureDocument()) },
+                        canCapture = ::pageCaptureForeground,
+                    )
+                    pageCaptureRun = operation
+                    val image = operation.capture()
+                    bitmap = image
+                    if (!request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página mudou antes de salvar a captura.")
+                    if (!destination.save(image))
+                        throw BrowserPageCaptureAbort("Não foi possível gravar o PNG neste destino.")
+                    if (!request.matches(pageCaptureDocument()) || !pageCaptureForeground())
+                        throw BrowserPageCaptureAbort("A página saiu da tela antes de concluir a gravação.")
+                    destination.acceptSaved()
+                    Toast.makeText(this@DownloadBrowserActivity, "Página salva em PNG.", Toast.LENGTH_SHORT).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (aborted: BrowserPageCaptureAbort) {
+                    Toast.makeText(this@DownloadBrowserActivity, aborted.message, Toast.LENGTH_LONG).show()
+                } catch (_: OutOfMemoryError) {
+                    Toast.makeText(this@DownloadBrowserActivity, "Memória insuficiente para capturar a página inteira.", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this@DownloadBrowserActivity, "Não foi possível capturar ou salvar a página.", Toast.LENGTH_LONG).show()
+                } finally {
+                    bitmap?.recycle()
+                    pageCaptureRun = null
+                    val cleanupComplete = withContext(kotlinx.coroutines.NonCancellable) { destination.discard() }
+                    pageCaptureJob = null
+                    if (!cleanupComplete) Toast.makeText(applicationContext,
+                        "Pode ter restado um PNG incompleto na pasta escolhida. O destino não permitiu removê-lo.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        LaunchedEffect(pageCaptureBlocked, menu, mainFrameEpoch, activeTabId, activeProfileId) {
+            if ((pageCaptureBlocked || menu) && pageCaptureRun != null) stopPageCapture()
+        }
+
         fun webHistorySnapshot(): Pair<Int, List<BrowserTabHistoryItem>> {
             val history = browser.copyBackForwardList()
             val current = history.currentIndex
@@ -2762,6 +2858,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         SideEffect {
             browser.onUserTouchStart = {
+                if (pageCaptureJob?.isActive == true) stopPageCapture()
                 if (autoScrollRunning || autoScrollPending != null) stopAutoScroll(BrowserAutoScroll.StopReason.USER_TOUCH)
             }
         }
@@ -3231,6 +3328,27 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
                                     onClick = { menu = false; printCurrentPage() },
+                                )
+                                if (Build.VERSION.SDK_INT >= 26) DropdownMenuItem(
+                                    text = { Text(if (pageCaptureJob?.isActive == true)
+                                        "Capturando a página…" else "Salvar página inteira em PNG") },
+                                    enabled = pageCaptureAllowed() && pageCaptureJob == null &&
+                                        pageCaptureRequest == null && pageCaptureDocument() != null,
+                                    onClick = {
+                                        val request = pageCaptureDocument()
+                                        menu = false
+                                        if (request != null && pageCaptureAllowed() &&
+                                            pageCaptureRequest == null && pageCaptureJob == null) {
+                                            pageCaptureRequest = request
+                                            try {
+                                                pageCapturePicker.launch("Página-ReiVex.png")
+                                            } catch (_: Exception) {
+                                                pageCaptureRequest = null
+                                                Toast.makeText(this@DownloadBrowserActivity,
+                                                    "Não foi possível abrir o seletor de destino.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(when {
@@ -4402,6 +4520,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         offlineBatch?.cancel()
         web?.onPause()
         super.onPause()
+    }
+    override fun onActionModeStarted(mode: android.view.ActionMode) {
+        super.onActionModeStarted(mode)
+        browserActionMode = mode
+    }
+    override fun onActionModeFinished(mode: android.view.ActionMode) {
+        if (browserActionMode === mode) browserActionMode = null
+        super.onActionModeFinished(mode)
     }
     override fun onResume() {
         super.onResume()

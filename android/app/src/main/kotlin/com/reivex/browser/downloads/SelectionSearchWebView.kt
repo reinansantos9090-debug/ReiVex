@@ -23,6 +23,10 @@ internal class SelectionSearchWebView(context: Context) : WebView(context) {
     fun maxViewScrollY(): Int =
         (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(scrollY.coerceAtLeast(0))
 
+    /** WebView reports range and extent in the same native scroll units. */
+    fun pageCaptureHeight(): Int? =
+        computeVerticalScrollRange().takeIf { it > 0 && computeVerticalScrollExtent() == height }
+
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
         if (type != ActionMode.TYPE_FLOATING || requestSelectedTextSearch == null) {
             return super.startActionMode(callback, type)

@@ -737,3 +737,26 @@ normais, login incorporado e sessão privada.
 O seletor não oferece entradas HTTP diretas quando HTTPS prioritário estiver ativo.
 O histórico continua sob controle do WebView; redirecionamentos da navegação
 histórica não equivalem a uma nova navegação pela barra de endereço.
+
+
+### Salvar página inteira em PNG
+
+No menu de uma guia normal visível, selecione **Salvar página inteira em
+PNG** e escolha um arquivo novo pelo seletor do Android. Requer Android 8.0+
+e um provedor que permita confirmar que o documento está vazio. A ação
+não captura o modo privado, janela protegida, teclado, barras e menus. Não
+usa rede própria nem altera a impressão/PDF. A posição original é restaurada
+quando a mesma página permanece ativa.
+
+O app une fatias verticais e compara uma faixa de sobreposição. Se a página,
+a geometria, a posição ou uma emenda mudar, cancela em vez de publicar uma
+imagem cortada. A verificação não detecta toda animação ou carregamento
+tardio. Páginas que excederem o limite de memória, fatias ou tempo também
+são recusadas. Se o provedor impedir remover uma gravação incompleta, o
+aplicativo informa que pode ter ficado um arquivo incompleto.
+
+No Galaxy A15, usar uma página própria com bandas de cores e rodapé.
+Verificar início, fim, última fatia parcial e restauração da rolagem.
+Testar cancelamento no seletor, troca de guia/perfil, rotação, saída do app,
+página que cresce, modo privado, destino que não permita escrita e o PDF
+existente. Estes passos ainda não foram testados no aparelho.

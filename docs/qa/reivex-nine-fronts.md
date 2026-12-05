@@ -15,7 +15,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **B07** #43 modo de leitura
 - **B08** tradução de páginas completas ~ tradução local por idioma no documento ativo e ação de desfazer; extração limitada de texto, sem quadros externos nem formulários; verificação física pendente
 - **B09** ✓ leitura dos artigos renderizados no modo de leitura com voz Android local
-- **B10** captura de página inteira
+- **B10** ✓ salvar a página inteira em PNG no navegador normal, Android 8.0+; captura vertical com limites, via seletor do Android. Validação física pendente.
 - **B11** ✓ abrir impressão do Android para imprimir ou salvar PDF, conforme destinos disponíveis
 - **B12** exportar artigo para EPUB
 - **B13** tela dividida
