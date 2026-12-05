@@ -69,20 +69,46 @@ internal object BrowserMediaPackagePolicy {
         }
     }
 
+    internal enum class SizeFilter(val label: String) {
+        ALL("Qualquer tamanho"), KNOWN("Tamanho conhecido"), UNKNOWN("Tamanho desconhecido");
+
+        fun accepts(bytes: Long?) = when (this) {
+            ALL -> true
+            KNOWN -> bytes != null
+            UNKNOWN -> bytes == null
+        }
+    }
+
+    internal enum class SortOrder(val label: String) {
+        DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"), SIZE_DESCENDING("Maior tamanho primeiro");
+    }
+
     fun visible(
         candidates: List<Candidate>,
         filter: Filter,
         nameQuery: String,
+        sizeFilter: SizeFilter = SizeFilter.ALL,
+        sortOrder: SortOrder = SortOrder.DETECTED,
         displayName: (Candidate) -> String? = { DownloadResourceIdentity.bestName(null, it.url, null) },
     ): List<Candidate> {
         val query = nameQuery.trim()
-        return candidates.filter { item ->
-            filter.accepts(item.format) && (query.isEmpty() ||
-                displayName(item)?.contains(query, ignoreCase = true) == true)
+        val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL && query.isEmpty()) {
+            candidates
+        } else {
+            candidates.filter { item ->
+                filter.accepts(item.format) && sizeFilter.accepts(item.knownBytes) &&
+                    (query.isEmpty() || displayName(item)?.contains(query, ignoreCase = true) == true)
+            }
+        }
+        return when (sortOrder) {
+            SortOrder.DETECTED -> filtered
+            SortOrder.NAME -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), displayName))
+            // Preserve the detection order for ties and put unreported sizes last.
+            SortOrder.SIZE_DESCENDING -> filtered.sortedByDescending(Candidate::knownBytes)
         }
     }
 
-    /** Invert only visible rows; retain selections hidden by search or a format filter. */
+    /** Invert only the visible rows; retain selections hidden by search, format or size. */
     fun invertVisible(selected: Set<String>, visible: List<Candidate>): Set<String> =
         selected.toMutableSet().apply {
             visible.forEach { if (!remove(it.url)) add(it.url) }

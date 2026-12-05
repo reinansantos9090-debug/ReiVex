@@ -9,11 +9,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BrowserMediaPackageDialog(
     review: BrowserMediaPackagePolicy.Review,
@@ -30,14 +34,20 @@ internal fun BrowserMediaPackageDialog(
     }
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
+    var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
+    var sortOrder by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SortOrder.DETECTED) }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
     // all candidate URLs on every keystroke or issue a network request.
     val names = remember(reviewId) { mutableMapOf<String, String?>() }
-    fun displayName(candidate: BrowserMediaPackagePolicy.Candidate): String? =
-        names.getOrPut(candidate.url) { DownloadResourceIdentity.bestName(null, candidate.url, null) }
-    val visible = remember(review, filter, nameQuery) {
-        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, ::displayName)
+    fun displayName(candidate: BrowserMediaPackagePolicy.Candidate): String? {
+        if (!names.containsKey(candidate.url)) {
+            names[candidate.url] = DownloadResourceIdentity.bestName(null, candidate.url, null)
+        }
+        return names[candidate.url]
+    }
+    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder) {
+        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter, sortOrder, ::displayName)
     }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
@@ -73,16 +83,32 @@ internal fun BrowserMediaPackageDialog(
                         onValueChange = { nameQuery = it.take(120) },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("Buscar pelo nome") })
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box {
-                            TextButton(onClick = { filterMenu = true }) { Text(filter.label) }
+                            TextButton(onClick = { filterMenu = true }) { Text("Filtrar e ordenar") }
                             DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                                PackageMenuHeading("Tipo de arquivo")
                                 BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
-                                    DropdownMenuItem(text = { Text(type.label) }, onClick = {
+                                    PackageMenuOption(type.label, filter == type) {
                                         filter = type
                                         filterMenu = false
-                                    })
+                                    }
+                                }
+                                HorizontalDivider()
+                                PackageMenuHeading("Tamanho")
+                                BrowserMediaPackagePolicy.SizeFilter.entries.forEach { size ->
+                                    PackageMenuOption(size.label, sizeFilter == size) {
+                                        sizeFilter = size
+                                        filterMenu = false
+                                    }
+                                }
+                                HorizontalDivider()
+                                PackageMenuHeading("Ordenar por")
+                                BrowserMediaPackagePolicy.SortOrder.entries.forEach { order ->
+                                    PackageMenuOption(order.label, sortOrder == order) {
+                                        sortOrder = order
+                                        filterMenu = false
+                                    }
                                 }
                             }
                         }
@@ -134,5 +160,28 @@ internal fun BrowserMediaPackageDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+
+@Composable
+private fun PackageMenuHeading(label: String) {
+    Text(
+        label,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        style = MaterialTheme.typography.labelMedium,
+    )
+}
+
+@Composable
+private fun PackageMenuOption(label: String, active: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        onClick = onClick,
+        leadingIcon = { RadioButton(selected = active, onClick = null) },
+        modifier = Modifier.semantics {
+            selected = active
+            role = Role.RadioButton
+        },
     )
 }
