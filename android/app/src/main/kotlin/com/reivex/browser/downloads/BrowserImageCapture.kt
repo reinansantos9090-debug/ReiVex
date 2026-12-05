@@ -51,6 +51,10 @@ internal object BrowserImageCapture {
         val width: Int?,
         val height: Int?,
         val thumbnail: String? = null,
+        val imageToken: String = url,
+        val variantGroup: String? = null,
+        val descriptorType: String? = null,
+        val descriptorValue: Double? = null,
     )
 
     data class Result(val page: String, val candidates: List<Candidate>)
@@ -84,20 +88,57 @@ internal object BrowserImageCapture {
             val row = rows.optJSONObject(index) ?: continue
             val url = canonicalHttpUrl(row.optString("url")) ?: continue
             val variant = row.optBoolean("responsive", false)
+            val descriptorType = row.optString("descriptorType").takeIf { it == "w" || it == "x" }
+            val descriptorValue = row.optDouble("descriptorValue", Double.NaN)
+                .takeIf { descriptorType != null && it.isFinite() && it > 0.0 && it <= 1_000_000.0 }
+            val imageToken = row.optString("imageToken").takeIf { it.isNotBlank() && it.length <= 32 } ?: url
+            val variantGroup = row.optString("variantGroup").takeIf {
+                descriptorValue != null && it.isNotBlank() && it.length <= 64
+            }
             val width = row.optInt("width", 0).takeIf { it in 1..100_000 && !variant }
             val height = row.optInt("height", 0).takeIf { it in 1..100_000 && !variant }
             val mime = cleanImageMime(row.optString("mime").takeIf { it.isNotBlank() })
             val label = row.optString("label").filterNot(Char::isISOControl).take(MAX_LABEL_LENGTH)
             val key = url
             val thumbnail = row.optString("preview").takeIf { !variant && it.length in 12..5000 }
-            val candidate = Candidate(url, label, variant, mime, width, height, thumbnail)
+            val candidate = Candidate(
+                url, label, variant, mime, width, height, thumbnail,
+                imageToken, variantGroup, descriptorType.takeIf { variantGroup != null },
+                descriptorValue.takeIf { variantGroup != null },
+            )
             val previous = out[key]
-            // Prefer the currently rendered source when the same URL also occurs in srcset.
+            // Preserve the loaded preview, but retain a srcset descriptor for the same URL.
             if (previous == null || (previous.responsiveVariant && !variant)) out[key] = candidate
+            else if (!previous.responsiveVariant && variant && variantGroup != null &&
+                previous.imageToken == imageToken) {
+                out[key] = previous.copy(
+                    variantGroup = variantGroup,
+                    descriptorType = descriptorType,
+                    descriptorValue = descriptorValue,
+                )
+            }
             if (out.size >= MAX_IMAGES + MAX_VARIANTS) break
         }
         Result(expectedPage, out.values.toList())
     }.getOrNull()
+
+    internal fun bestDeclaredPerImage(candidates: List<Candidate>, limit: Int = 20): List<Candidate> {
+        if (limit <= 0) return emptyList()
+        return candidates.groupBy { it.imageToken }.values.mapNotNull { image ->
+            val groups = image.mapNotNull { it.variantGroup }.distinct()
+            val groupRows = if (groups.size == 1) image.filter {
+                it.variantGroup == groups.single() &&
+                    (it.descriptorType == "w" || it.descriptorType == "x") &&
+                    it.descriptorValue?.isFinite() == true && it.descriptorValue > 0.0
+            } else emptyList()
+            // A responsive set must have one descriptor kind; w and x are different units.
+            val kinds = groupRows.mapNotNull { it.descriptorType }.distinct()
+            val declared = if (groups.size == 1 && kinds.size == 1) {
+                groupRows.maxByOrNull { it.descriptorValue!! }
+            } else null
+            declared ?: image.firstOrNull { !it.responsiveVariant }
+        }.distinctBy { it.url }.take(limit.coerceAtMost(20))
+    }
 
     internal fun canonicalHttpUrl(raw: String): String? = runCatching {
         if (raw.isBlank() || raw.length > MAX_URL_LENGTH) return null
@@ -163,26 +204,76 @@ internal object BrowserImageCapture {
         return value.length <= 5000 ? value : '';
       } catch (_) { return ''; } // Cross-origin canvas is intentionally unreadable.
     };
-    const add = (raw, img, responsive, mime) => {
+    const add = (raw, img, responsive, mime, imageToken, variantGroup, descriptorType, descriptorValue) => {
       const url = safeUrl(raw);
-      if (!url) return;
+      if (!url || output.length >= MAX_VARIANTS) return;
       const index = seen.get(url);
-      if (index !== undefined && (responsive || !output[index].responsive)) return;
-      if (index === undefined && output.length >= MAX_VARIANTS) return;
+      if (index !== undefined) {
+        const existing = output[index];
+        // Keep the loaded preview/dimensions, while retaining declared srcset metadata.
+        if (responsive && variantGroup && !existing.responsive && existing.imageToken === imageToken) {
+          existing.variantGroup = variantGroup;
+          existing.descriptorType = descriptorType;
+          existing.descriptorValue = descriptorValue;
+        }
+        return;
+      }
       const label = String(img.alt || img.getAttribute('aria-label') || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_LABEL);
       const item = {
         url, label, responsive: !!responsive, mime: String(mime || '').slice(0, 80),
         width: responsive ? 0 : img.naturalWidth, height: responsive ? 0 : img.naturalHeight,
-        preview: responsive ? '' : makePreview(img)
+        preview: responsive ? '' : makePreview(img), imageToken,
+        variantGroup: responsive ? variantGroup : '',
+        descriptorType: responsive ? descriptorType : '',
+        descriptorValue: responsive ? descriptorValue : 0
       };
-      if (index === undefined) { seen.set(url, output.length); output.push(item); }
-      else output[index] = item;
+      seen.set(url, output.length); output.push(item);
     };
-    const addSrcset = (srcset, img, mime) => {
-      // srcset is metadata already present in the DOM; no candidate is requested here.
-      String(srcset || '').split(',').slice(0, 16).forEach(part => {
+    const parseSrcset = srcset => {
+      const raw = String(srcset || '').trim();
+      if (!raw) return null;
+      const rows = raw.split(',');
+      if (!rows.length || rows.length > 16) return null;
+      const parsed = new Map();
+      let kind = '';
+      for (const part of rows) {
+        const match = part.trim().match(/^(\S+)(?:\s+(\S+))?$/);
+        if (!match || !match[2]) return null;
+        const d = match[2].match(/^(\d+)w$/) || match[2].match(/^(\d+(?:\.\d+)?)x$/);
+        if (!d) return null;
+        const next = match[2].endsWith('w') ? 'w' : 'x';
+        const value = Number(d[1]), url = safeUrl(match[1]);
+        if (!url || !Number.isFinite(value) || value <= 0 || value > 1000000 || (kind && kind !== next)) return null;
+        kind = next;
+        const previous = parsed.get(url);
+        if (previous && previous.value !== value) return null;
+        if (!previous) parsed.set(url, {url, kind, value});
+      }
+      return parsed.size ? {kind, rows:Array.from(parsed.values())} : null;
+    };
+    const activePictureSource = (picture, current) => {
+      if (!picture || !current) return null;
+      const matches = [];
+      for (const source of Array.from(picture.querySelectorAll('source')).slice(0, 12)) {
+        const media = source.getAttribute('media') || '';
+        if (media && !matchMedia(media).matches) continue;
+        const raw = source.getAttribute('srcset') || '';
+        const containsCurrent = raw.split(',').slice(0, 16).some(part =>
+          safeUrl(part.trim().split(/\s+/, 1)[0]) === current);
+        if (containsCurrent) matches.push({
+          set:parseSrcset(raw), source, type:source.getAttribute('type') || ''
+        });
+      }
+      // If a matching <source> is invalid or ambiguous, do not borrow the IMG fallback set.
+      if (matches.length === 1 && matches[0].set) return matches[0];
+      return matches.length ? {ambiguous:true} : null;
+    };
+    // Retain ordinary manual review of declared variants, even when a set
+    // cannot safely be used for automatic ranking (art direction, descriptors).
+    const addManualSources = (raw, img, mime, imageToken) => {
+      String(raw || '').split(',').slice(0, 16).forEach(part => {
         const token = part.trim().split(/\s+/, 1)[0];
-        if (token) add(token, img, true, mime);
+        if (token) add(token, img, true, mime, imageToken, '', '', 0);
       });
     };
     let accepted = 0;
@@ -192,14 +283,27 @@ internal object BrowserImageCapture {
       if (!visible(img)) continue;
       accepted++;
       const picture = img.closest('picture');
-      const current = img.currentSrc || img.src;
-      if (current) add(current, img, false, '');
-      addSrcset(img.getAttribute('srcset'), img, '');
-      if (picture) {
-        for (const source of Array.from(picture.querySelectorAll('source')).slice(0, 12)) {
-          addSrcset(source.getAttribute('srcset'), img, source.getAttribute('type') || '');
-        }
+      const imageToken = 'img:' + i;
+      const current = safeUrl(img.currentSrc || img.src);
+      if (current) add(current, img, false, '', imageToken, '', '', 0);
+      // Read only the one srcset containing currentSrc. If none matches, retain
+      // the already-loaded image and do not infer a quality level.
+      const sourceChoice = activePictureSource(picture, current);
+      let activeSet = sourceChoice && sourceChoice.set;
+      let mime = sourceChoice ? sourceChoice.type || '' : '';
+      if (!sourceChoice) {
+        const imageSet = parseSrcset(img.getAttribute('srcset'));
+        if (imageSet && current && imageSet.rows.some(row => row.url === current)) activeSet = imageSet;
+        mime = '';
       }
+      if (activeSet) {
+        const group = imageToken + ':srcset';
+        activeSet.rows.forEach(row =>
+          add(row.url, img, true, mime, imageToken, group, row.kind, row.value));
+      }
+      addManualSources(img.getAttribute('srcset'), img, '', imageToken);
+      if (picture) for (const source of Array.from(picture.querySelectorAll('source')).slice(0, 12))
+        addManualSources(source.getAttribute('srcset'), img, source.getAttribute('type') || '', imageToken);
     }
     return JSON.stringify({page, images:output});
   } catch (_) { return JSON.stringify({page:location.href, images:[]}); }
@@ -270,6 +374,17 @@ internal fun BrowserImagesDialog(
                             Text(if (largeOnly) "Ver todos os tamanhos" else "Só imagens grandes")
                         }
                     }
+                    Row {
+                        TextButton(onClick = {
+                            // Reveal selections made across the entire page, including
+                            // variants whose true dimensions are not yet measured.
+                            formatOnly = null
+                            largeOnly = false
+                            selected = BrowserImageCapture.bestDeclaredPerImage(candidates, 20)
+                                .map { it.url }.toSet()
+                        }) { Text("Maior resolução declarada") }
+                    }
+                    Text("A qualidade é indicada pelo site e não foi verificada.", style = MaterialTheme.typography.bodySmall)
                     Text("${selected.size} selecionadas · até 20 por vez", style = MaterialTheme.typography.bodySmall)
                     if (filtered.isEmpty()) Text("Nenhuma imagem com esses filtros.")
 
@@ -305,6 +420,11 @@ internal fun BrowserImagesDialog(
                                     )
                                     val details = buildList {
                                         add(if (item.responsiveVariant) "Variante responsiva" else "Imagem carregada")
+                                        if (item.descriptorValue != null && item.descriptorType != null)
+                                            add("Resolução declarada: ${item.descriptorValue}${item.descriptorType}")
+                                        else add(if (item.responsiveVariant)
+                                            "Qualidade indicada pelo site; não verificada"
+                                        else "Imagem carregada; resolução não confirmada")
                                         add(if (item.width != null && item.height != null)
                                             "${item.width} × ${item.height} px" else "Dimensões desconhecidas")
                                         add(item.mimeType ?: "Tipo MIME desconhecido")

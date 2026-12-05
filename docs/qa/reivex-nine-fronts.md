@@ -82,7 +82,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 
 - **I01** ✓ galeria com prévias quando o WebView libera os pixels e revisão de até 20 itens
 - **I02** ~ filtro por formato e pixels implementado; tamanho em bytes fica desconhecido, não há sondagem extra
-- **I03** melhor resolução disponível
+- **I03** melhor resolução declarada ✓ atalho agrupa variantes comparáveis, sem consultas novas ou download automático
 - **I04** ✓ variantes responsivas declaradas e imagens carregadas ao rolar, com nova captura manual
 - **I05** pacotes de downloads
 - **I06** ~ detecção de arquivos por tipo já existe; conferir PDF/EPUB

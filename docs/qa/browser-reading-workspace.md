@@ -133,3 +133,12 @@
 - No aparelho: teste dois perfis, pasta de destino local e provedor de
   arquivos, cancelamento do seletor, atualização de favoritos durante a
   prévia e uma exportação lida pelo navegador de sua preferência.
+
+### Seleção da maior imagem declarada
+
+O atalho da galeria sugere até 20 arquivos por revisão usando apenas a
+variante que o site anuncia no conjunto ativo. Larguras e densidades
+são comparadas separadamente; um conjunto ambíguo volta à imagem
+já carregada. As variantes manuais continuam disponíveis. O atalho
+não faz requisições nem confirma downloads, e o tamanho real não é
+garantido pelo descritor do site.
