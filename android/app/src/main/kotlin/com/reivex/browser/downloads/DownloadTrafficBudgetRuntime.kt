@@ -18,11 +18,9 @@ internal fun httpTargetBytes(raw: String?): Long =
     raw?.toLongOrNull()?.takeIf { it in 0..MAX_HTTP_TARGET_MIB }?.times(BYTES_PER_MIB) ?: 0L
 
 internal fun downloadTrafficBudgetTargets(context: Context): DownloadTrafficBudgetTargets {
-    val prefs = ReiVexPreferences(context)
-    return DownloadTrafficBudgetTargets(
-        dayBytes = httpTargetBytes(prefs.getPreference(DOWNLOAD_HTTP_TARGET_DAY_MIB)),
-        monthBytes = httpTargetBytes(prefs.getPreference(DOWNLOAD_HTTP_TARGET_MONTH_MIB)),
-    )
+    val prefs = DownloadAdvancedPreferences(context).store
+    fun value(key: String): Long = httpTargetBytes(runCatching { prefs.getString(key, "0") }.getOrNull())
+    return DownloadTrafficBudgetTargets(value(DOWNLOAD_HTTP_TARGET_DAY_MIB), value(DOWNLOAD_HTTP_TARGET_MONTH_MIB))
 }
 
 internal fun downloadTrafficBudgetStatus(

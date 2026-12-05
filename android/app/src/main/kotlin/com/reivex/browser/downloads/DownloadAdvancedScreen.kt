@@ -13,11 +13,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.SettingsSectionLabel
@@ -70,6 +72,12 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
     var hostCount by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf("") }
     var delayText by remember { mutableStateOf("") }
+    var dailyTarget by remember { mutableStateOf("0") }
+    var monthlyTarget by remember { mutableStateOf("0") }
+    val trafficTargets = remember(revision) { downloadTrafficBudgetTargets(context) }
+    val trafficStatus by produceState(DownloadTrafficBudgetStatus(), revision, menu) {
+        if (trafficTargets.enabled) value = withContext(Dispatchers.IO) { downloadTrafficBudgetStatus(context, System.currentTimeMillis(), trafficTargets) }
+    }
     var busy by remember { mutableStateOf(false) }
     fun task(failure: String, action: suspend () -> Unit) {
         if (busy) return
@@ -160,6 +168,21 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
             }
             advancedGroups.forEach { (group, controls) ->
                 item(key = group) { AdvancedHeading(group) }
+                if (group == "Transferência HTTP") item(key = "httpTarget") {
+                    val detail = when {
+                        !trafficTargets.enabled -> "Desativadas"
+                        trafficStatus.unavailable -> "Contagem indisponível; novos downloads não são adiados"
+                        trafficStatus.deferUntil != null -> "Meta atingida; novas transferências HTTP estão aguardando"
+                        else -> "Aplicadas somente a novas transferências HTTP"
+                    }
+                    AdvancedRow("Metas de tráfego HTTP (UTC)", detail) {
+                        if (!busy) {
+                            dailyTarget = (trafficTargets.dayBytes / 1_048_576L).toString()
+                            monthlyTarget = (trafficTargets.monthBytes / 1_048_576L).toString()
+                            menu = "traffic-target"
+                        }
+                    }
+                }
                 if (group == "Vídeos e legendas") item(key = "streamOutputFormat") {
                     val format = remember(revision) { prefs.streamOutputFormat }
                     AdvancedRow("Formato de saída das transmissões", "${format.name} · Novos downloads HLS e DASH") {
@@ -247,6 +270,41 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     withContext(Dispatchers.IO) { BrowserCustomHosts.clear(context) }; hostCount = 0
                 }
             }) { Text("Remover") } })
+        "traffic-target" -> AlertDialog(onDismissRequest = { menu = "" },
+            title = { Text("Metas de tráfego HTTP") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ao atingir uma meta, o ReiVex deixa de iniciar novos downloads medidos. Os que já começaram continuam e podem ultrapassar a meta. Não é um limite geral de internet e não abrange transmissões HLS/DASH já identificadas, torrents, SFTP ou FTPS.")
+                    Text("A contagem inclui bytes lidos novamente e vira ao início do dia ou do mês em UTC. Use 0 para desativar a meta.")
+                    trafficStatus.usage?.let { usage ->
+                        Text("Hoje: ${android.text.format.Formatter.formatFileSize(context, usage.todayBytes)} · Mês: ${android.text.format.Formatter.formatFileSize(context, usage.monthBytes)}")
+                        if (!usage.hasFullDayCoverage || !usage.hasFullMonthCoverage) Text("A contagem de um dos períodos ainda está parcial.")
+                    }
+                    OutlinedTextField(dailyTarget, { dailyTarget = it.filter { c -> c in '0'..'9' }.take(7) },
+                        label = { Text("Meta diária (MiB)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(monthlyTarget, { monthlyTarget = it.filter { c -> c in '0'..'9' }.take(7) },
+                        label = { Text("Meta mensal (MiB)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && (dailyTarget.toLongOrNull() ?: -1L) in 0..MAX_HTTP_TARGET_MIB &&
+                    (monthlyTarget.toLongOrNull() ?: -1L) in 0..MAX_HTTP_TARGET_MIB, onClick = {
+                    val day = dailyTarget.toLong().toString()
+                    val month = monthlyTarget.toLong().toString()
+                    menu = ""
+                    task("Não foi possível aplicar as metas de tráfego.") {
+                        withContext(Dispatchers.IO) {
+                            check(prefs.store.edit().putString(DOWNLOAD_HTTP_TARGET_DAY_MIB, day)
+                                .putString(DOWNLOAD_HTTP_TARGET_MONTH_MIB, month).commit())
+                        }
+                        revision++
+                        DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } })
         "delay" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Agendar novos links") },
             text = {
                 OutlinedTextField(delayText, { delayText = it.filter(Char::isDigit).take(4) }, singleLine = true,

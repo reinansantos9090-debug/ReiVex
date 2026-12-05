@@ -86,7 +86,7 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
             if (bytes == 0L) Text("Nenhuma leitura registrada no período.")
             else Text("${Formatter.formatFileSize(app, bytes)} lidos", style = MaterialTheme.typography.titleLarge)
         }
-        Text("Os dias viram à meia-noite UTC. O histórico começa com esta versão e guarda até 30 dias.",
+        Text("Os dias viram à meia-noite UTC. Esta tela mostra até 30 dias; o total mensal usa o período do calendário.",
             style = MaterialTheme.typography.bodySmall)
         VexSectionLabel("Dados do catálogo")
         Text("Dados locais do catálogo de downloads por link, agrupados pela data da inclusão. Não mede o tráfego de rede nem conta torrents ou registros removidos.")
