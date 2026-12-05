@@ -26,7 +26,6 @@ android {
     // default direct-load packaging (smaller installed storage footprint).
     // Android extracts these libraries at install time; codecs are unchanged.
     packaging {
-        resources.merges += "META-INF/LICENSE.txt"
         jniLibs {
             useLegacyPackaging = providers.gradleProperty("reivexCompactNativeApk")
                 .orNull == "true"
