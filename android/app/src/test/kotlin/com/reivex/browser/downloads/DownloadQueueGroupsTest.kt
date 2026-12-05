@@ -40,6 +40,19 @@ class DownloadQueueGroupsTest {
         return id
     }
 
+    @Test fun expandedQueueCapacityKeepsExistingIdsAndObservesWritesAcrossStores() {
+        val first = DownloadQueueGroups(app)
+        val second = DownloadQueueGroups(app)
+        val existing = first.create("Original", held = true)
+        assertTrue(second.all().single { it.id == existing.id }.held)
+        repeat(98) { first.create("Fila ${it + 1}") }
+        assertEquals(100, second.all().size)
+        assertThrows(IllegalArgumentException::class.java) { first.create("Excedente") }
+        second.setHeld(existing.id, false)
+        assertEquals("Original", first.all().single { it.id == existing.id }.name)
+        assertFalse(first.all().single { it.id == existing.id }.held)
+    }
+
     @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
         val store = DownloadStore(app)
         val oldId = seed()

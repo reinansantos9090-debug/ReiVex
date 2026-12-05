@@ -21,6 +21,11 @@ internal fun JSONObject.downloadQueueGroupId(): String =
 internal class DownloadQueueGroups(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("download_queue_groups_v1", Context.MODE_PRIVATE)
 
+    // The runner reads group holds often. Reuse a parsed snapshot only while
+    // its exact persisted JSON matches, including changes from another store.
+    private var cachedRaw: String? = null
+    private var cachedGroups = listOf(defaultGroup)
+
     fun all(): List<DownloadQueueGroup> = withState { it }
 
     fun <T> withState(block: (List<DownloadQueueGroup>) -> T): T = synchronized(lock) {
@@ -31,7 +36,7 @@ internal class DownloadQueueGroups(context: Context) {
         name: String, held: Boolean = false, registeringPackage: Boolean = false,
     ): DownloadQueueGroup = withState { groups ->
         require(!registeringPackage || held)
-        require(groups.size < MAX_GROUPS) { "Limite de filas atingido." }
+        require(groups.size < MAX_GROUPS) { "Limite de $MAX_GROUPS filas atingido." }
         val group = DownloadQueueGroup(UUID.randomUUID().toString(), validatedName(name, groups), held)
         save(groups + group)
         if (registeringPackage) check(packageRegistrations.add(group.id))
@@ -86,7 +91,8 @@ internal class DownloadQueueGroups(context: Context) {
 
     private fun read(): List<DownloadQueueGroup> {
         val raw = prefs.getString("groups", null) ?: return listOf(defaultGroup)
-        require(raw.length <= 12_000) { "As preferências de filas estão inválidas." }
+        if (raw == cachedRaw) return cachedGroups
+        require(raw.length <= MAX_SERIALIZED_CHARS) { "As preferências de filas estão inválidas." }
         val entries = JSONArray(raw)
         require(entries.length() in 1..MAX_GROUPS) { "Quantidade de filas inválida." }
         val groups = (0 until entries.length()).map { index ->
@@ -99,7 +105,11 @@ internal class DownloadQueueGroups(context: Context) {
                 item.optBoolean("held"))
         }
         require(groups.map { it.id }.distinct().size == groups.size) { "Existem filas duplicadas." }
-        return if (groups.any { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }) groups else listOf(defaultGroup) + groups
+        val normalized = if (groups.any { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }) groups
+            else listOf(defaultGroup) + groups
+        require(normalized.size <= MAX_GROUPS) { "Quantidade de filas inválida." }
+        cache(raw, normalized)
+        return cachedGroups
     }
 
     private fun save(groups: List<DownloadQueueGroup>) {
@@ -107,7 +117,15 @@ internal class DownloadQueueGroups(context: Context) {
         groups.forEach { group ->
             payload.put(JSONObject().put("id", group.id).put("name", group.name).put("held", group.held))
         }
-        check(prefs.edit().putString("groups", payload.toString()).commit()) { "Não foi possível salvar as filas." }
+        val raw = payload.toString()
+        require(raw.length <= MAX_SERIALIZED_CHARS) { "As preferências de filas ultrapassam o limite." }
+        check(prefs.edit().putString("groups", raw).commit()) { "Não foi possível salvar as filas." }
+        cache(raw, groups)
+    }
+
+    private fun cache(raw: String, groups: List<DownloadQueueGroup>) {
+        cachedGroups = java.util.Collections.unmodifiableList(ArrayList(groups))
+        cachedRaw = raw
     }
 
     private fun validatedName(value: String, peers: List<DownloadQueueGroup>): String {
@@ -121,7 +139,8 @@ internal class DownloadQueueGroups(context: Context) {
     }
 
     private companion object {
-        const val MAX_GROUPS = 25
+        const val MAX_GROUPS = 100
+        const val MAX_SERIALIZED_CHARS = 48_000
         const val MAX_NAME_LENGTH = 40
         val defaultGroup = DownloadQueueGroup(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, "Padrão")
         val groupId = Regex("[a-f0-9-]{36}")
