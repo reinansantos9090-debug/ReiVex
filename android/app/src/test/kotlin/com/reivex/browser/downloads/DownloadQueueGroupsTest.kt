@@ -112,6 +112,32 @@ class DownloadQueueGroupsTest {
         assertEquals("QUEUED", refreshed.get(high2)?.state)
     }
 
+    @Test fun weeklyWindowPersistsAndBlocksOnlyNewClaims() {
+        fun monday(hour: Int): Long = java.util.Calendar.getInstance().apply {
+            clear()
+            set(2026, java.util.Calendar.DECEMBER, 7, hour, 0)
+        }.timeInMillis
+        val before = monday(7)
+        val inside = monday(9)
+        val after = monday(13)
+        val store = DownloadStore(app)
+        val group = store.createDownloadQueue("Agendados")
+        val window = DownloadQueueWindow(1, 480, 720)
+        val first = seed()
+        val second = seed()
+        store.assignDownloadQueue(first, group.id)
+        store.assignDownloadQueue(second, group.id)
+        store.setDownloadQueueWindow(group.id, window)
+        val refreshed = DownloadStore(app)
+        assertEquals(window, refreshed.downloadQueues().single { it.id == group.id }.window)
+        assertNull(refreshed.claimPending(first, before))
+        assertEquals("DOWNLOADING", refreshed.claimPending(first, inside)?.state)
+        assertNull(refreshed.claimPending(second, after))
+        assertEquals("DOWNLOADING", refreshed.get(first)?.state)
+        refreshed.setDownloadQueueWindow(group.id, null)
+        assertEquals("DOWNLOADING", refreshed.claimPending(second, after)?.state)
+    }
+
     @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
         val store = DownloadStore(app)
         val oldId = seed()

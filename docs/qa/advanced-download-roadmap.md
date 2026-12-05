@@ -132,3 +132,19 @@ navegação, das cópias diretas WebDAV ou do motor separado de torrents.
 Uma tarefa ativa que começou numa fila removida mantém o limite dessa
 fila até a tentativa atual terminar. As novas tentativas usam a fila
 para onde o registro foi movido.
+
+## Janela semanal de início por fila
+
+Selecione uma fila no Centro de fila e abra **Janela semanal de início**.
+Escolha os dias e horários no relógio local. Quando o fim é menor que
+o início, a janela avança para o dia seguinte. A janela não pausa
+transferências já iniciadas, não cancela esperas do servidor e não
+substitui horários individuais ou requisitos de rede.
+
+Quando uma janela adia tarefas que já estão na fila, o Android agenda
+uma ativação agrupada por fila. O início é aproximado e depende de
+permissões, bateria, rede e escalonamento do Android. Mudanças do relógio
+ou do fuso recalculam a fila; não se usa permissão de alarme exato.
+Uma ativação atrasada fora da janela não inicia downloads até a próxima
+janela elegível. Testar dias úteis, janela que cruza meia-noite,
+mudança de fuso, espera de servidor sobreposta e relógio de verão.

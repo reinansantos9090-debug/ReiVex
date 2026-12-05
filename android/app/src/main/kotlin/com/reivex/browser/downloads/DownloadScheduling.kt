@@ -36,7 +36,7 @@ object DownloadScheduling {
             val zone = java.util.TimeZone.getDefault()
             val queueTimeCache = mutableMapOf<Pair<String, Long>, Long?>()
             for (item in store.all()) {
-                if (item.state !in DownloadState.pending) continue
+                if (item.state != "QUEUED" && item.state != "WAITING") continue
                 val group = groups[item.queueGroupId]
                 if (group?.held == true) continue
                 val at = downloadQueueNextAt(item.json)
