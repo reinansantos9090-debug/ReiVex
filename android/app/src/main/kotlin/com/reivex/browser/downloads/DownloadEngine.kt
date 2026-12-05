@@ -204,8 +204,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(dash) {
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput)) {
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -287,8 +286,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
-                if(DownloadAdaptiveTransfer(context,store).receiveDash(
-                    id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput))
+                if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput))
                     verifyAndSave(id,target)
                 return
             }
@@ -663,6 +661,17 @@ class DownloadEngine internal constructor(private val context: Context, private 
         )
     } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
+    private suspend fun receiveDash(
+        id:String,url:String,target:DownloadTransferFile,headers:Map<String,String>,
+        cookieProvider:DownloadCookieProvider,browserProfileBound:Boolean,outputFormat:StreamOutputFormat,
+    ):Boolean = try {
+        DownloadAdaptiveTransfer(context,store).receiveDash(
+            id,url,target,headers,cookieProvider,browserProfileBound,outputFormat,
+        )
+    } catch(error:IllegalArgumentException) {
+        throw PermanentFailure(error.message ?: "Transmissão DASH incompatível com o contêiner escolhido.")
+    }
+
     private fun isDownloading(id: String)=store.get(id)?.state=="DOWNLOADING"
 
     private fun publishProgressivePrefix(
