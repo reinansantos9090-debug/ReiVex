@@ -36,6 +36,7 @@ class SettingsCatalogTest {
         listOf("retomar", "orientação", "margem", "zoom", "picture-in-picture", "pip")
             .forEach { assertTrue("Player não encontrado para $it", SettingsTarget.VIDEO_PLAYER in findSettingsTargets(it)) }
         assertTrue(SettingsTarget.CLEANUP in findSettingsTargets("limpar itens locais"))
+        assertTrue(SettingsTarget.HTTPS_FIRST in findSettingsTargets("priorizar https"))
         assertFalse(findSettingsTargets("    ").isNotEmpty())
     }
 }

@@ -142,3 +142,18 @@ são comparadas separadamente; um conjunto ambíguo volta à imagem
 já carregada. As variantes manuais continuam disponíveis. O atalho
 não faz requisições nem confirma downloads, e o tamanho real não é
 garantido pelo descritor do site.
+
+### Preferência opcional de HTTPS no navegador normal
+
+No menu do navegador ou em Configurações → Navegador → Priorizar HTTPS, a
+preferência vem desligada e é salva somente no perfil selecionado. Testar
+endereço HTTP digitado (incluindo caminho e consulta codificados), link HTTP
+clicado e redirecionamento HTTPS → HTTP. Recusar não navega para o destino;
+a autorização vale somente para aquele endereço, guia e navegação. Trocar de
+perfil ou guia deve descartar o pedido, assim como fechar o navegador.
+
+Erros DNS, de rede e de certificado não autorizam retorno para HTTP. O modo
+privado mantém sua política HTTPS separada. A opção não é um firewall:
+o [contrato do WebViewClient](https://developer.android.com/reference/android/webkit/WebViewClient#shouldOverrideUrlLoading(android.webkit.WebView,%20android.webkit.WebResourceRequest))
+não entrega todos os fluxos ao aplicativo, incluindo POST. Histórico,
+restauração do WebView e sub-recursos não são migrados retroativamente.

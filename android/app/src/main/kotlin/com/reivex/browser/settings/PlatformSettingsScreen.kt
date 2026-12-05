@@ -103,7 +103,7 @@ private fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.LINK_AUTH, SettingsTarget.PASSWORD_GENERATOR -> Icons.Filled.Key
     SettingsTarget.FOLDER -> Icons.Filled.FolderOpen
     SettingsTarget.ADS -> Icons.Filled.Shield
-    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY -> Icons.Filled.Security
+    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY, SettingsTarget.HTTPS_FIRST -> Icons.Filled.Security
     SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Filled.Archive
     SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Filled.Storage
     SettingsTarget.FEEDS -> Icons.Filled.RssFeed
@@ -151,6 +151,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
             SettingsTarget.TORRENT -> launch(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
             SettingsTarget.PROFILES -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
+            SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
+                .putExtra(DownloadBrowserActivity.EXTRA_OPEN_HTTPS_SETTINGS, true))
             SettingsTarget.NOTIFICATIONS -> launch(
                 if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

@@ -127,6 +127,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
     private var profileSettingsRequested by mutableStateOf(false)
+    private var httpsSettingsRequested by mutableStateOf(false)
 
     private fun loadPagePreferences() {
         defaultDesktop = runCatching { profileSessionPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
@@ -257,6 +258,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         accept(intent)
         profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
         intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+        httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
+        intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
         activeProfileId = profileRepository.selectedId()
         val profileSupportsIsolation = supportsNamedProfiles()
         profileAvailable = profileRepository.ensureProfileOpen(activeProfileId)
@@ -320,6 +323,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
             privateOpen = false
             profileSettingsRequested = true
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)) {
+            intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
+            privateOpen = false
+            httpsSettingsRequested = true
         }
         if(requested.isNotBlank()) {
             privateOpen = false
@@ -588,6 +596,20 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
+        val httpsPrefs = remember(activeProfileId) { BrowserHttpsFirstPrefs(profileSessionPreferences) }
+        var httpsFirstEnabled by remember(activeProfileId) { mutableStateOf(httpsPrefs.enabled) }
+        var showHttpsSettings by remember(tab.id, activeProfileId) { mutableStateOf(false) }
+        val httpsConfirmation = remember(tab.id, activeProfileId) { BrowserHttpsFirstConfirmation() }
+        var pendingHttp by remember(httpsConfirmation) { mutableStateOf<BrowserHttpsFirstConfirmation.Pending?>(null) }
+        LaunchedEffect(httpsSettingsRequested) {
+            if (httpsSettingsRequested) {
+                showHttpsSettings = true
+                httpsSettingsRequested = false
+            }
+        }
+        DisposableEffect(httpsConfirmation) {
+            onDispose { httpsConfirmation.clear() }
+        }
         val translationController = remember(tab.id, activeProfileId) {
             BrowserTranslationController(
                 context = this@DownloadBrowserActivity,
@@ -609,7 +631,12 @@ class DownloadBrowserActivity: ComponentActivity() {
             onDispose { translationController.onExternalContextChanged() }
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+            httpsFirstEnabled = httpsPrefs.enabled
             translationController.retryAvailability()
+        }
+        androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+            pendingHttp = null
+            httpsConfirmation.clear()
         }
         LaunchedEffect(translationUi.translated) {
             if (translationUi.translated && translationUi.partial) {
@@ -617,10 +644,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                     "Parte do texto foi traduzida. Alguns trechos não estavam disponíveis.", Toast.LENGTH_SHORT).show()
             }
         }
-        fun navigate(action: () -> Unit) {
+        fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
+            pendingHttp = null
+            if (!approvedHttp) httpsConfirmation.clear()
             translationController.beforeNavigate()
             committedNormalTabs.remove(tab.id)
             action()
+        }
+        fun httpsScope(view: WebView) = BrowserHttpsFirstConfirmation.Scope(view, tab.id, activeProfileId, mainFrameEpoch)
+        fun loadNormalPage(view: WebView, url: String) {
+            view.loadUrl(BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen))
         }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
@@ -872,11 +905,34 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         if(request.url.scheme !in setOf("http","https")) { return true }
                         if(BrowserAdBlock.blocked(request,tab.url))return true
+                        if (request.isForMainFrame && httpsFirstEnabled && profileAvailable && !privateOpen) {
+                            if (currentBrowserWebView !== view || activeTabId != tab.id) return true
+                            val scope = httpsScope(view)
+                            val url = request.url.toString()
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (!httpsConfirmation.consumeCallback(url, request.method, true, scope, now)) {
+                                when (val decision = BrowserHttpsFirstPolicy.forWebViewRequest(
+                                    url, request.method, true, request.isRedirect, true, false,
+                                )) {
+                                    is BrowserHttpsFirstPolicy.Decision.UpgradeToHttps -> {
+                                        navigate { view.loadUrl(decision.url) }
+                                        return true
+                                    }
+                                    is BrowserHttpsFirstPolicy.Decision.ConfirmHttpRedirect -> {
+                                        pendingHttp = httpsConfirmation.requestRedirectConfirmation(decision.url, scope, now)
+                                        return true
+                                    }
+                                    BrowserHttpsFirstPolicy.Decision.PassThrough -> Unit
+                                }
+                            }
+                        }
                         if (request.isForMainFrame) committedNormalTabs.remove(tab.id)
                         return false
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         mainFrameEpoch++
+                        pendingHttp = null
+                        httpsConfirmation.onPageStarted(url, httpsScope(view), android.os.SystemClock.elapsedRealtime())
                         translationController.onMainFrameNavigation()
                         readerDocument = null
                         resetImageReview()
@@ -1072,7 +1128,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 homeSearch=""
                 tab.home=false
                 browser.onResume()
-                navigate { browser.loadUrl(destination) }
+                navigate { loadNormalPage(browser, destination) }
             }
         }
         LaunchedEffect(tab.id) {
@@ -1101,7 +1157,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if(tab.saved.isEmpty || runCatching {browser.restoreState(tab.saved)}.getOrNull()==null) {
                     if(tab.url.isNotBlank()) {
                         val destination=validatedBrowserPage(tab.url)
-                        if(destination!=null) {tab.home=false;navigate { browser.loadUrl(destination) }}
+                        if(destination!=null) {tab.home=false;navigate { loadNormalPage(browser, destination) }}
                         else error="Endereço inválido"
                     }
                 }
@@ -1264,7 +1320,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         address = destination
                         tab.home = false
                         browser.onResume()
-                        navigate { browser.loadUrl(destination) }
+                        navigate { loadNormalPage(browser, destination) }
                     }
                 },
                 onRemove = { link ->
@@ -1395,6 +1451,49 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }, colors = browserActionColors) { Text("Permitir desta vez") }
             },
             dismissButton = { TextButton(onClick = { mediaPermission = null; resolveMediaRequest(false, permission) }, colors = browserActionColors) { Text("Negar") } },
+        )
+        pendingHttp?.let { pending ->
+            val cancel = { pendingHttp = null; httpsConfirmation.clear() }
+            AlertDialog(
+                onDismissRequest = cancel,
+                title = { Text("Continuar sem HTTPS?") },
+                text = {
+                    val host = runCatching { java.net.URI(pending.url).host }.getOrNull().orEmpty()
+                    Text("O site redirecionou para $host por HTTP. A conexão não é criptografada. Não envie senhas nem dados pessoais.")
+                },
+                confirmButton = { TextButton(onClick = {
+                    if (activeTabId == tab.id && currentBrowserWebView === browser &&
+                        browser.isShown && httpsFirstEnabled && profileAvailable && !privateOpen) {
+                        val authorized = httpsConfirmation.approve(pending, httpsScope(browser), android.os.SystemClock.elapsedRealtime())
+                        if (authorized != null) navigate(approvedHttp = true) { browser.loadUrl(authorized) }
+                        else cancel()
+                    } else cancel()
+                }, colors = browserActionColors) { Text("Continuar em HTTP") } },
+                dismissButton = { TextButton(onClick = cancel, colors = browserActionColors) { Text("Voltar") } },
+            )
+        }
+        if (showHttpsSettings) AlertDialog(
+            onDismissRequest = { showHttpsSettings = false },
+            title = { Text("Priorizar HTTPS") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Neste perfil: ${currentProfile.label}. Tenta HTTPS ao abrir endereços HTTP e pede confirmação para redirecionamentos HTTP identificados.")
+                    Text("Não altera formulários ou a sessão privada, nem permite ignorar certificados inválidos.")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Priorizar HTTPS", Modifier.weight(1f))
+                        Switch(
+                            checked = httpsFirstEnabled,
+                            onCheckedChange = { enabled ->
+                                httpsPrefs.enabled = enabled
+                                httpsFirstEnabled = enabled
+                                pendingHttp = null
+                                httpsConfirmation.clear()
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHttpsSettings = false }, colors = browserActionColors) { Text("Fechar") } },
         )
         if (popupSettings) {
             val site = BrowserPrivacyPolicy.secureOrigin(tab.url).takeUnless { tab.home }
@@ -1556,7 +1655,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             tab.home = false
                             focusManager.clearFocus()
                             browser.onResume()
-                            navigate { browser.loadUrl(destination) }
+                            navigate { loadNormalPage(browser, destination) }
                         }
                     },
                     httpsLoaded = !tab.home && committedOrigin != null &&
@@ -1654,6 +1753,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             DropdownMenuItem(text={Text("Bloqueio de anúncios")},onClick={menu=false;showSettings=true})
                             DropdownMenuItem(text={Text("Mecanismo de pesquisa")},onClick={menu=false;chooseSearchEngine=true})
                             DropdownMenuItem(text={Text("Página inicial")},onClick={menu=false;chooseHome=true})
+                            DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
                                 menu=false;captureTab();onOpenLinkTab("")
@@ -1851,7 +1951,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             address = destination
                             tab.home = false
                             browser.onResume()
-                            navigate { browser.loadUrl(destination) }
+                            navigate { loadNormalPage(browser, destination) }
                         }
                     },
                     onToggleFavorite = { link ->
@@ -2250,6 +2350,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     companion object {
         internal const val EXTRA_OPEN_PROFILE_SETTINGS = "profile.settings.open"
+        internal const val EXTRA_OPEN_HTTPS_SETTINGS = "browser.https.settings.open"
         fun isVideoLink(url: String): Boolean {
             val path=Uri.parse(url).path.orEmpty().lowercase()
             return listOf(".mp4",".mkv",".webm",".m4v",".mov",".avi",".ts",".m2ts",".flv",".wmv",".3gp",".m3u8",".mpd").any {path.endsWith(it)}

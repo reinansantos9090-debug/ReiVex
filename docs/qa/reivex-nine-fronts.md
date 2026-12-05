@@ -40,7 +40,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **P05** limpeza ao sair quando habilitada
 - **P06** ✓ ação opcional de link limpo: mantém assinatura conhecida, parâmetros úteis, fragmento e compartilhamento original
 - **P07** ~ tratamento de cookies de terceiros existente; conferir ajuste por perfil
-- **P08** HTTPS prioritário com aviso antes de HTTP
+- **P08** HTTPS prioritário com aviso antes de HTTP ~ preferência opcional por perfil normal; reescreve endereços explícitos e GETs de quadro principal interceptados; redirecionamento HTTP exige confirmação. Histórico, POST e navegações internas do WebView não são uma garantia universal; validação física pendente.
 - **P09** DNS seguro na API disponível
 - **P10** proxy autenticado conforme suporte real
 - **P11** ~ conferir proteção para abrir aplicativos externos automaticamente

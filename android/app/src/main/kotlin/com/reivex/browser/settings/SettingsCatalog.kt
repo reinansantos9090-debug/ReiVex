@@ -22,6 +22,7 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     ADVANCED("Configurações avançadas", "Arquivos e filtros, energia, vídeos, rede HTTP, guias e links.", "tela cpu wifi wi-fi converter ts para mp4 legendas divisão agendamento"),
     PROFILES("Perfis do navegador", "Separe sessões, histórico e preferências.", "perfil cookies isolamento"),
     ADS("Bloqueio de anúncios", "Nível de proteção e listas de filtros.", "desativado equilibrado agressivo publicidade adblock"),
+    HTTPS_FIRST("Priorizar HTTPS", "Prefira conexões criptografadas no perfil atual do navegador.", "http conexão insegura segurança certificado ssl tls"),
     PRIVACY("Privacidade do navegador", "Cookies, armazenamento dos sites e cache do WebView.", "dados limpar android"),
     FAVORITES_BACKUP("Backup de favoritos", "Exporte ou restaure os sites favoritos.", "importar bookmark"),
     BATCH("Downloads em lote", "Cole uma lista de links ou abra um arquivo TXT.", "importar múltiplas urls"),
@@ -54,7 +55,7 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     )),
     BROWSER("Navegador", "Perfis • Visualização • Privacidade • Bloqueio de anúncios", listOf(
         section("Sessão e Visualização", SettingsTarget.PROFILES, SettingsTarget.SITE_DISPLAY),
-        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.PASSWORD_GENERATOR),
+        section("Privacidade e Bloqueio", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
     )),
     TOOLS("Ferramentas e Rede", "Lotes • Verificação • Agendamento • Entre dispositivos", listOf(
         section("Verificação e Links", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
