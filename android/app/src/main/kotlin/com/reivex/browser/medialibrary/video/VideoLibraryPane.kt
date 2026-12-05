@@ -103,8 +103,8 @@ import com.reivex.browser.downloads.ProgressiveReadUnsupportedException
 import com.reivex.browser.downloads.ProgressiveUnavailableReason
 import com.reivex.browser.downloads.localProgressiveUnavailableMessage
 import com.reivex.browser.torrent.TorrentQueue
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
@@ -233,6 +233,10 @@ internal fun LocalVideoPlayer(
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (stalledMediaUri != null && mediaItem?.localConfiguration?.uri != stalledMediaUri) {
+                        stalledMediaUri = null
+                        errorCallback.value(null)
+                    }
                     playingItemCallback.value(mediaItem)
                 }
 
@@ -252,23 +256,51 @@ internal fun LocalVideoPlayer(
         val stalled = stalledMediaUri ?: return@LaunchedEffect
         if (stalled.authority != "${context.packageName}.downloads") return@LaunchedEffect
         val id = stalled.pathSegments.firstOrNull() ?: return@LaunchedEffect
-        if (id == "torrent") {
+        val recovery = if (id == "torrent") {
             val torrent = stalled.pathSegments.getOrNull(1) ?: return@LaunchedEffect
             val jobs = TorrentQueue.get(context).jobs
             val baseline = jobs.value.firstOrNull { it.id == torrent }?.downloaded ?: 0L
-            jobs.drop(1).first { list -> list.any {
-                it.id == torrent && (it.downloaded > baseline || it.phase.name in setOf("READY", "SAVED"))
-            } }
+            val ready = setOf("READY", "SAVED")
+            val terminal = setOf("ERROR")
+            jobs.map { list ->
+                val job = list.firstOrNull { it.id == torrent }
+                progressiveReadRecovery(
+                    itemExists = job != null,
+                    state = job?.phase?.name.orEmpty(),
+                    bytes = job?.downloaded ?: 0L,
+                    baselineBytes = baseline,
+                    readyStates = ready,
+                    terminalStates = terminal,
+                )
+            }.first { it != ProgressiveReadRecovery.WAIT }
         } else {
             val baseline = DownloadSnapshots.items.value.firstOrNull { it.id == id }?.bytes ?: 0L
-            DownloadSnapshots.items.drop(1).first { list -> list.any {
-                it.id == id && (it.bytes > baseline || it.state == "COMPLETE")
-            } }
+            val ready = setOf("COMPLETE")
+            val terminal = setOf("ERROR", "CORRUPT", "CANCELLED")
+            DownloadSnapshots.items.map { list ->
+                val item = list.firstOrNull { it.id == id }
+                progressiveReadRecovery(
+                    itemExists = item != null,
+                    state = item?.state.orEmpty(),
+                    bytes = item?.bytes ?: 0L,
+                    baselineBytes = baseline,
+                    readyStates = ready,
+                    terminalStates = terminal,
+                )
+            }.first { it != ProgressiveReadRecovery.WAIT }
         }
-        if (player.currentMediaItem?.localConfiguration?.uri == stalled && player.playerError != null) {
+        if (stalledMediaUri != stalled) return@LaunchedEffect
+        val canResume = player.currentMediaItem?.localConfiguration?.uri == stalled && player.playerError != null
+        if (canResume) {
             stalledMediaUri = null
-            errorCallback.value(null)
-            player.prepare()
+            if (recovery == ProgressiveReadRecovery.RETRY) {
+                errorCallback.value(null)
+                player.prepare()
+            } else {
+                errorCallback.value(localProgressiveUnavailableMessage(ProgressiveUnavailableReason.FAILED))
+            }
+        } else {
+            stalledMediaUri = null
         }
     }
     val playlistAllowlist = remember(playlist, subtitleConfigurations) {
@@ -476,7 +508,7 @@ internal fun LocalVideoPlayer(
         }
     }
     fun savePosition() {
-        val videoUri = player.currentMediaItem?.localConfiguration?.uri ?: currentState.value.uri
+        val videoUri = videoProgressTargetUri(player.currentMediaItem?.localConfiguration?.uri, currentState.value.uri)
         if (!LocalVideoCatalog.isLocalReadableUri(videoUri)) return
         val total = player.duration
         when (val update = videoProgressUpdate(total, player.currentPosition, player.playbackState == Player.STATE_ENDED)) {
@@ -743,7 +775,7 @@ internal fun LocalVideoPlayer(
                             },
                             onRestart = {
                                 player.seekTo(0L)
-                                progress.clearPosition(current.uri)
+                                progress.clearPosition(videoProgressTargetUri(player.currentMediaItem?.localConfiguration?.uri, current.uri))
                                 feedback = "00:00"
                                 touchControls()
                             },
@@ -781,6 +813,7 @@ internal fun LocalVideoPlayer(
                                 if (pip?.enter() != true) onPipError()
                             },
                             onInformation = { informationDialogSignal++; moreVisible = false; touchControls() },
+                            onSettings = { moreVisible = false; onSettings(); touchControls() },
                         )
                     }
                 }
