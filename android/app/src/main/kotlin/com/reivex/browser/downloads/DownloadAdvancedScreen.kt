@@ -44,6 +44,7 @@ private val advancedGroups = listOf(
     ),
     "Transferência HTTP" to listOf(
         AdvancedControl(AdvancedDownloadFlag.RANGE_WINDOW, "Método de download antecipado", "Reabastece a fila de partes sem esperar toda a rodada. Mantém o número máximo de conexões e exige suporte a faixas."),
+        AdvancedControl(AdvancedDownloadFlag.BALANCE_HTTP_TAIL, "Equilibrar últimas partes HTTP", "Divide o fim de downloads HTTP em partes menores quando há conexões livres. Não se aplica à reprodução progressiva, ao método antecipado ou a downloads com limite de velocidade."),
         AdvancedControl(AdvancedDownloadFlag.OKHTTP, "Usar OkHttp nas transferências", "Aplica-se às novas requisições do motor HTTP e HLS. Não altera o motor do navegador."),
         AdvancedControl(AdvancedDownloadFlag.PREALLOCATE, "Reservar tamanho do arquivo antecipadamente", "Prepara a extensão do arquivo em HTTP segmentado quando o tamanho é conhecido. Não antecipa progresso."),
     ),

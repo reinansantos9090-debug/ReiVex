@@ -56,6 +56,7 @@ internal object DownloadRanges {
         partPreference: String = "1",
         preallocate: Boolean = false,
         rolling: Boolean = false,
+        balanceTail: Boolean = false,
         useOkHttp: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
@@ -107,7 +108,8 @@ internal object DownloadRanges {
                 android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
         }
         val wave: (Long) -> List<LongRange> = { position ->
-            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited)
+            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited,
+                balanceTail = balanceTail && !rolling)
         }
         if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections, wave)
         else receive(transfer, android.os.SystemClock::elapsedRealtime, wave)
