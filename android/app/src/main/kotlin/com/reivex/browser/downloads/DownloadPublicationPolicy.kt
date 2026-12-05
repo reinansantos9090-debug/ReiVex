@@ -1,0 +1,20 @@
+package com.reivex.browser.downloads
+
+/** A direct file is not a request to convert its container or transcode the downloaded bytes. */
+internal object DownloadPublicationPolicy {
+    fun managedVideo(playerCapture: Boolean, hls: Boolean, dash: Boolean): Boolean =
+        playerCapture || hls || dash
+
+    fun shouldRemux(managedVideo: Boolean, sourceExtension: String, convertTs: Boolean): Boolean =
+        managedVideo && sourceExtension in DownloadContainerDetector.convertibleExtensions &&
+            (sourceExtension !in setOf("ts", "m2ts") || convertTs)
+
+    fun canInferNewName(automaticName: Boolean, name: String): Boolean =
+        automaticName && DownloadFileKind.extension(name) in setOf("", "bin", "download", "dat")
+
+    fun namedHtmlAttachment(disposition: String?): Boolean {
+        if (!disposition.orEmpty().substringBefore(';').trim().equals("attachment", true)) return false
+        val name = DownloadResourceIdentity.disposition(disposition) ?: return false
+        return DownloadFileKind.extension(name) in setOf("html", "htm")
+    }
+}

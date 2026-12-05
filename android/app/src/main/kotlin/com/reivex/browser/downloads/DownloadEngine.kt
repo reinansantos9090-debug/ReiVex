@@ -18,8 +18,8 @@ import java.net.HttpURLConnection
 import java.security.MessageDigest
 
 /** Single transfer runner shared by UIDT and WorkManager; never two writers for a partial. */
-class DownloadEngine(private val context: Context) {
-    private val store=DownloadStore(context)
+class DownloadEngine internal constructor(private val context: Context, private val store: DownloadStore) {
+    constructor(context: Context) : this(context, DownloadStore(context))
     private val limiter=DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() }
     suspend fun run(onProgress: (String)->Unit, budgetMs: Long = Long.MAX_VALUE): Boolean = withContext(Dispatchers.IO) {
         runner.lock()
@@ -267,7 +267,10 @@ class DownloadEngine(private val context: Context) {
             }
             val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if(item.json.has("playerCapture") && contentType.startsWith("image/"))throw DownloadCaptureGuard.Rejected("A captura retornou uma imagem, não o episódio")
-            if(contentType in setOf("text/html","application/xhtml+xml")) throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
+            val disposition=connection.getHeaderField("Content-Disposition")
+            val htmlAttachment = DownloadPublicationPolicy.namedHtmlAttachment(disposition)
+            if(contentType in setOf("text/html","application/xhtml+xml") && !htmlAttachment)
+                throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
             if(!metalinkTransfer && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
@@ -317,8 +320,9 @@ class DownloadEngine(private val context: Context) {
                 contentDigest = { digestField("Content-Digest") },
                 legacy = { serverHash(responseForDigest) },
             )
-            val disposition=connection.getHeaderField("Content-Disposition")
             val resolvedUrl=connection.url.toString()
+            val responseResourceFingerprint = if (RangeFallbackCheckpoint.strong(newValidator) && total > 0L)
+                DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, resolvedUrl).toByteArray()) else null
             val responseFileName=DownloadResourceIdentity.resolvedName(disposition,resolvedUrl,sourceUrl,contentType)
             store.mutate(id) {
                 // Keep independently verified HTTP file identity so a bogus
@@ -332,9 +336,7 @@ class DownloadEngine(private val context: Context) {
                     it.put("mime",contentType)
                 } else it.remove("responseMime")
                 if(it.optBoolean("automaticName") && !it.has("playerCapture")) {
-                    val candidate=DownloadResourceIdentity.bestName(disposition,
-                        resolvedUrl,contentType)
-                        ?: DownloadResourceIdentity.bestName(null,sourceUrl,contentType)
+                    val candidate=responseFileName
                     if(!candidate.isNullOrBlank() && candidate.length<=200 &&
                         candidate.none { char -> char=='/' || char=='\\' || char.code<32 } &&
                         !DownloadIdentity.isGenericMediaName(candidate)) {
@@ -354,6 +356,7 @@ class DownloadEngine(private val context: Context) {
                 it.put("total",total).put("validator",newValidator ?: "")
                 if(contentType.startsWith("video/")) it.put("mime",contentType)
                 if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
+                if(responseResourceFingerprint!=null) it.put("rangeFallbackResource",responseResourceFingerprint)
                 if(serverHash!=null) it.put("serverHash",serverHash.first).put("serverHashType",serverHash.second)
             }
             item = store.get(id) ?: return
@@ -466,18 +469,17 @@ class DownloadEngine(private val context: Context) {
                                 store.mutate(id){it.put("adaptiveDash",true)}
                                 throw IOException("Manifesto DASH detectado; preparando MP4")
                             }
-                            if(prefix.startsWith("<!doctype html") || prefix.startsWith("<html") ||
-                                (store.get(id)?.mime?.startsWith("video/")==true && (prefix.startsWith("{") || prefix.startsWith("[")))) {
-                                throw PermanentFailure("O link retornou uma página ou mensagem de erro, não o vídeo")
+                            if((!htmlAttachment && (prefix.startsWith("<!doctype html") || prefix.startsWith("<html"))) ||
+                                (item.json.has("playerCapture") && (prefix.startsWith("{") || prefix.startsWith("[")))) {
+                                throw PermanentFailure("O link retornou uma página ou mensagem de erro, não o arquivo solicitado")
                             }
                         }
                         // A binary CDN response may be an actual MP4/TS/MKV.
                         // Identify the file by its first bytes while the transfer is
                         // already running; this adds NO network request or waiting.
-                        if(count==0L && read>=512) {
+                        if(count==0L && read>=512 && item.json.has("playerCapture")) {
                             val current=store.get(id)
-                            if(current!=null && (current.name.endsWith(".bin",true) ||
-                                current.mime.equals("application/octet-stream",true))) {
+                            if(current!=null && current.name.endsWith(".bin",true)) {
                                 val found=DownloadContainerDetector.sniff(buffer.copyOf(minOf(read,4096)))
                                 if(found!=null) {
                                     val corrected=DownloadContainerDetector.outputName(current.name,found.extension)
@@ -724,8 +726,13 @@ class DownloadEngine(private val context: Context) {
         // unsupported video remains in its real container, never a fake MP4.
         val beforePublication=store.get(id) ?: return
         val savedOriginal=beforePublication.json.optString("remuxSourceName")
+        val managedVideo = DownloadPublicationPolicy.managedVideo(
+            beforePublication.json.has("playerCapture"),
+            beforePublication.json.optBoolean("hls"),
+            beforePublication.json.optBoolean("adaptiveDash"),
+        )
         val originalName=savedOriginal.ifBlank {
-            if(beforePublication.mime.equals("video/mp2t",true) &&
+            if(managedVideo && beforePublication.mime.equals("video/mp2t",true) &&
                 !beforePublication.name.endsWith(".ts",true))
                 DownloadContainerDetector.outputName(beforePublication.name,"ts")
             else beforePublication.name
@@ -738,7 +745,9 @@ class DownloadEngine(private val context: Context) {
             }
         }.getOrDefault(byteArrayOf())
         val actualContainer=DownloadContainerDetector.sniff(header)
-        val correctedOrdinaryName=if(actualContainer==null) DownloadFileKind.recoveredName(
+        val correctedOrdinaryName=if(actualContainer==null &&
+            DownloadPublicationPolicy.canInferNewName(beforePublication.json.optBoolean("automaticName"), originalName)
+        ) DownloadFileKind.recoveredName(
             originalName,beforePublication.json.optString("responseFileName"),
             beforePublication.json.optString("responseMime"),header)
             else null
@@ -754,7 +763,8 @@ class DownloadEngine(private val context: Context) {
             throw PermanentFailure("A captura do player não contém vídeo reconhecido.")
         // A recognizable ftyp header alone does not make an arbitrary .bin
         // playable. Confirm a genuine video track before publishing as MP4.
-        if((originalExtension=="bin" || beforePublication.json.optBoolean("sourceWasOpaque")) && actualContainer?.extension=="mp4") {
+        if(managedVideo && (originalExtension=="bin" || beforePublication.json.optBoolean("sourceWasOpaque")) &&
+            actualContainer?.extension=="mp4") {
             val playable=runCatching {
                 val extractor=android.media.MediaExtractor()
                 try {
@@ -769,8 +779,9 @@ class DownloadEngine(private val context: Context) {
             if(!playable)
                 throw PermanentFailure("O arquivo .bin possui assinatura MP4, mas não contém vídeo reproduzível.")
         }
-        val sourceExtension=actualContainer?.extension ?: originalExtension
-        val sourceMime=actualContainer?.mime ?: correctedOrdinaryName?.let {
+        val trustedManagedContainer = actualContainer.takeIf { managedVideo }
+        val sourceExtension=trustedManagedContainer?.extension ?: originalExtension
+        val sourceMime=trustedManagedContainer?.mime ?: correctedOrdinaryName?.let {
             val ext=DownloadFileKind.extension(it)
             android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: when(ext) {
@@ -780,15 +791,16 @@ class DownloadEngine(private val context: Context) {
                     else -> null
                 }
         } ?: beforePublication.mime
-        val realSourceName=if(actualContainer!=null && originalExtension!=sourceExtension)
+        val realSourceName=if(trustedManagedContainer!=null && originalExtension!=sourceExtension)
             DownloadContainerDetector.outputName(verifiedOriginalName,sourceExtension)
             else verifiedOriginalName
         val advanced = DownloadAdvancedPreferences(context)
-        val needsRemux=sourceExtension in DownloadContainerDetector.convertibleExtensions &&
-            (sourceExtension !in setOf("ts", "m2ts") || advanced.enabled(AdvancedDownloadFlag.CONVERT_TS))
+        val needsRemux=DownloadPublicationPolicy.shouldRemux(managedVideo, sourceExtension,
+            advanced.enabled(AdvancedDownloadFlag.CONVERT_TS))
         // These expectations apply to EVERY conversion path, including the
         // Media3 fallback. Keep audio present and reject truncated timelines.
-        val sourceTracks=DownloadMp4Integrity.sourceTracks(context,target.readUri())
+        val sourceTracks=if (needsRemux || managedVideo && sourceExtension=="mp4")
+            DownloadMp4Integrity.sourceTracks(context,target.readUri()) else null
         val expectedDurationUs=beforePublication.json.optLong("hlsDurationUs").takeIf {it>0L}
             ?: sourceTracks?.durationUs?.takeIf {it>0L && sourceExtension!="ts"}
         val expectedAudio=sourceTracks?.hasAudio
@@ -892,9 +904,9 @@ class DownloadEngine(private val context: Context) {
                 !DownloadMp4Integrity.verify(context,target.readUri(),expectedAudio,expectedDurationUs,
                     normalizedStart=true))
                 throw PermanentFailure("O MP4 baixado falhou na verificação de vídeo, áudio ou duração. Não foi publicado como concluído.")
-            val outputName=if(didRemux || sourceExtension=="mp4")
+            val outputName=if(didRemux || managedVideo && sourceExtension=="mp4")
                 DownloadContainerDetector.outputName(realSourceName,"mp4") else realSourceName
-            val outputMime=if(didRemux || sourceExtension=="mp4") "video/mp4" else sourceMime
+            val outputMime=if(didRemux || managedVideo && sourceExtension=="mp4") "video/mp4" else sourceMime
             if(didRemux || outputName!=beforePublication.name || outputMime!=beforePublication.mime ||
                 savedOriginal.isNotBlank()) {
                 store.mutate(id) {
