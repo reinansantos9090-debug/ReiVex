@@ -640,7 +640,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 error !is RestrictedDownloadRedirect) || storageFailure
             val preferences = ReiVexPreferences(context)
             val itemConnections = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
-            val adaptedCap = if (!item.json.optBoolean("parallelDisabled")) adaptiveConnectionsAfterOverload(
+            val adaptedCap = if (!item.json.optBoolean("parallelDisabled") &&
+                !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash")
+            ) adaptiveConnectionsAfterOverload(
                 downloadConnectionCount(preferences.getPreference("downloads.connections", "4"), itemConnections),
                 item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP),
                 advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS), itemConnections, confirmedStatus,
