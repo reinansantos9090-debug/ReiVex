@@ -128,3 +128,7 @@ HLS/DASH consumidos pelo gerenciador. O limite é adicional ao global e
 ao individual; HTTP direto continua respeitando limites por domínio.
 Alterações não reiniciam transferências. Não controla a velocidade da
 navegação, das cópias diretas WebDAV ou do motor separado de torrents.
+
+Uma tarefa ativa que começou numa fila removida mantém o limite dessa
+fila até a tentativa atual terminar. As novas tentativas usam a fila
+para onde o registro foi movido.

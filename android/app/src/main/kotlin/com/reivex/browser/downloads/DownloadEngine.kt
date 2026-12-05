@@ -52,8 +52,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val queueRateIterator = queueRateLimiters.iterator()
                     while (queueRateIterator.hasNext()) {
                         val (id, rateLimiter) = queueRateIterator.next()
-                        rateLimiter.setLimit((queueRates[id] ?: 0) * 1024L)
-                        if (id !in queueRates && id !in activeQueueIds.values) queueRateIterator.remove()
+                        val rate = queueRates[id]
+                        if (rate != null) rateLimiter.setLimit(rate * 1024L)
+                        else if (id !in activeQueueIds.values) queueRateIterator.remove()
                     }
                     val heldQueues = groups.filter { it.held }.mapTo(hashSetOf()) { it.id }
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
