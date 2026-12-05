@@ -13,6 +13,10 @@ internal fun torrentIncomingIntent(intent: Intent): Uri? = runCatching {
     if (action == Intent.ACTION_VIEW && data?.scheme.equals("magnet", true)) {
         return@runCatching reviewableTorrentMagnet(data.toString(), false)?.let(Uri::parse)
     }
+    if (action == Intent.ACTION_VIEW && data?.scheme.equals("torrent", true) &&
+        (type == null || type.startsWith("video/"))) {
+        return@runCatching data?.takeIf { nuvioTorrentReference(it.toString()) != null }
+    }
     if (type == TORRENT_DOCUMENT_MIME && action == Intent.ACTION_VIEW) {
         return@runCatching data?.takeIf(::torrentContentUri)
     }

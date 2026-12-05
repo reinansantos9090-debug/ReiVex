@@ -104,6 +104,9 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var magnet by remember { mutableStateOf("") }
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
+    var requestedMagnetReview by remember { mutableStateOf<IndexedTorrentReference?>(null) }
+    var magnetManifest by remember { mutableStateOf<TorrentManifest?>(null) }
+    var magnetReviewError by remember { mutableStateOf<String?>(null) }
     var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
     val selectedFiles = remember { mutableStateSetOf<Int>() }
     val highPriorityFiles = remember { mutableStateSetOf<Int>() }
@@ -428,36 +431,81 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             }) { Text("Remover") } },
         )
     }
-    val link=incoming?.takeIf { it.scheme.equals("magnet",true) }?.toString() ?: pendingMagnet
-    val document=incoming?.takeIf { it.scheme=="content" } ?: pendingFile
+    val indexed = incoming?.takeIf { it.scheme.equals("torrent", true) }?.let { nuvioTorrentReference(it.toString()) }
+    val link = indexed?.magnet ?: incoming?.takeIf { it.scheme.equals("magnet", true) }?.toString() ?: pendingMagnet
+    val document = documentUri(incoming, pendingFile)
+    val review = requestedMagnetReview?.takeIf { it.magnet == link && it.memberIndex == indexed?.memberIndex }
+    fun dismissMagnet() {
+        requestedMagnetReview = null
+        magnetManifest = null
+        magnetReviewError = null
+        pendingMagnet = null
+        onDismiss()
+    }
+    LaunchedEffect(review, options.mayDownload) {
+        if (review == null || !options.mayDownload) return@LaunchedEffect
+        magnetManifest = null
+        magnetReviewError = null
+        selectedFiles.clear()
+        highPriorityFiles.clear()
+        try {
+            val checked = queue.inspectMagnet(review.magnet)
+            if (review.memberIndex != null && checked.files.none { it.index == review.memberIndex && it.length > 0L }) {
+                magnetReviewError = "O índice recebido não corresponde a um arquivo disponível neste torrent."
+            } else {
+                selectedFiles.addAll(checked.files.filter {
+                    it.length > 0L && (review.memberIndex == null || it.index == review.memberIndex)
+                }.map { it.index })
+                magnetManifest = checked
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            magnetReviewError = "Não foi possível obter a lista de arquivos pelos pares."
+        }
+    }
     if (!options.mayDownload && incoming != null) AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Downloads por torrent desativados") },
         text = { Text("Ative o suporte e o download nas configurações de torrent.") },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
     )
-    if (options.mayDownload && link!=null) {
-        fun dismiss() { pendingMagnet=null;pendingFile=null;onDismiss() }
-        AlertDialog(onDismissRequest=::dismiss,title={Text("Adicionar torrent?")},
-            text={Text("A transferência usa P2P. Ao confirmar, você permite que o motor se conecte aos participantes e possa enviar partes do arquivo.")},
-            dismissButton={TextButton(onClick=::dismiss){Text("Cancelar")}},
-            confirmButton={TextButton(enabled=!busy,onClick={
-                dismiss()
-                perform("Não foi possível adicionar. Confira o magnet ou o arquivo .torrent.") {
-                    queue.enqueueMagnet(link)
-                    magnet=""
+    if (options.mayDownload && link != null && review == null) {
+        AlertDialog(onDismissRequest = ::dismissMagnet, title = { Text("Revisar torrent") },
+            text = {
+                Text(if (indexed?.memberIndex != null)
+                    "O aplicativo enviou um arquivo específico. Busque os metadados P2P para conferir antes de baixar. Os pares podem ver seu endereço IP."
+                else "Busque os metadados P2P para escolher os arquivos. Os pares podem ver seu endereço IP. Se preferir baixar todos, isso pode também enviar partes aos pares.")
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = ::dismissMagnet) { Text("Cancelar") }
+                    if (indexed?.memberIndex == null) TextButton(enabled = !busy, onClick = {
+                        dismissMagnet()
+                        perform("Não foi possível adicionar. Confira o magnet.") {
+                            queue.enqueueMagnet(link)
+                            magnet = ""
+                        }
+                    }) { Text("Baixar todos") }
                 }
-            }){Text("Adicionar")}})
+            },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                requestedMagnetReview = IndexedTorrentReference(link, indexed?.memberIndex)
+            }) { Text("Buscar arquivos") } })
     }
-    if (options.mayDownload && document != null) {
-        val parsed = manifest
+    if (options.mayDownload && (document != null || review != null)) {
+        val parsed = if (review != null) magnetManifest else manifest
+        val loadError = if (review != null) magnetReviewError else reviewError
+        fun dismissReview() {
+            if (review != null) dismissMagnet() else { pendingFile = null; onDismiss() }
+        }
         AlertDialog(
-            onDismissRequest = { pendingFile = null; onDismiss() },
+            onDismissRequest = ::dismissReview,
             title = { Text(parsed?.title ?: "Revisar arquivos") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
-                        reviewError != null -> Text(reviewError!!, color = MaterialTheme.colorScheme.error)
+                        loadError != null -> Text(loadError, color = MaterialTheme.colorScheme.error)
                         parsed == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         else -> {
                             val selectedBytes = parsed.files.filter { it.index in selectedFiles }.sumOf { it.length }
@@ -498,18 +546,20 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { pendingFile = null; onDismiss() }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = ::dismissReview) { Text("Cancelar") } },
             confirmButton = {
                 TextButton(enabled = parsed != null && selectedFiles.isNotEmpty() &&
                     parsed.files.any { it.index in selectedFiles && it.length > 0L } && !busy, onClick = {
                     val chosen = selectedFiles.toSet()
                     val high = highPriorityFiles.filterTo(mutableSetOf()) { it in chosen }
-                    val revision = parsed?.descriptorRevision ?: return@TextButton
-                    perform("Não foi possível adicionar. Confira o arquivo .torrent.") {
-                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision,
-                            highPriorityFiles = high)
-                        pendingFile = null
-                        onDismiss()
+                    val checked = parsed ?: return@TextButton
+                    perform("Não foi possível adicionar o torrent com os arquivos escolhidos.") {
+                        if (review != null) queue.enqueueMagnet(review.magnet, selectedFiles = chosen,
+                            expectedManifest = checked, highPriorityFiles = high)
+                        else queue.enqueueDocument(checkNotNull(document), selectedFiles = chosen,
+                            expectedDescriptorRevision = checked.descriptorRevision, highPriorityFiles = high)
+                        magnet = ""
+                        dismissReview()
                     }
                 }) { Text("Baixar selecionados") }
             },
