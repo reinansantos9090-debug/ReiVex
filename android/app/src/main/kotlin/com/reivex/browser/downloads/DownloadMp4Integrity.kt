@@ -22,7 +22,7 @@ import kotlin.math.max
  * incomplete source while it is still being downloaded.
  */
 internal object DownloadMp4Integrity {
-    data class SourceTracks(val hasAudio: Boolean, val durationUs: Long?)
+    data class SourceTracks(val hasAudio: Boolean, val durationUs: Long?, val canUseSingleTrackFallback: Boolean)
 
     fun sourceTracks(context: Context, source: Uri): SourceTracks? {
         val extractor=MediaExtractor()
@@ -39,7 +39,9 @@ internal object DownloadMp4Integrity {
                     else null
                 }
             }.maxOrNull()
-            SourceTracks(mimes.any {it.startsWith("audio/")},duration)
+            val video=mimes.count { it.startsWith("video/") }
+            val audio=mimes.count { it.startsWith("audio/") }
+            SourceTracks(audio>0,duration,video==1 && audio<=1 && mimes.size==video+audio)
         } catch(_: Exception) {
             null
         } finally {

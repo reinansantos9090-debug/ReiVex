@@ -837,12 +837,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
             managedVideo,sourceExtension,advanced.enabled(AdvancedDownloadFlag.CONVERT_TS),
             adaptiveStream,outputFormat.extension,
         )
-        // A fallback encoder can remove alternate streams; do not use it on adaptive downloads.
-        val allowLegacyFallback=!adaptiveStream && outputFormat==StreamOutputFormat.MP4
         // These expectations apply to EVERY conversion path, including the
         // Media3 fallback. Keep audio present and reject truncated timelines.
         val sourceTracks=if (needsRemux || managedVideo && sourceExtension=="mp4")
             DownloadMp4Integrity.sourceTracks(context,target.readUri()) else null
+        // The legacy encoder can only keep one audio/video selection.
+        // Keep the source if we cannot prove this would preserve its tracks.
+        val allowLegacyFallback=!adaptiveStream && outputFormat==StreamOutputFormat.MP4 &&
+            sourceTracks?.canUseSingleTrackFallback==true
         val expectedDurationUs=beforePublication.json.optLong("hlsDurationUs").takeIf {it>0L}
             ?: sourceTracks?.durationUs?.takeIf {it>0L && sourceExtension!="ts"}
         val expectedAudio=sourceTracks?.hasAudio
