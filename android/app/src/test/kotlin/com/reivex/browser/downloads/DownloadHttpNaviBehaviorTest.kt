@@ -131,6 +131,7 @@ class DownloadHttpNaviBehaviorTest {
                 first.soTimeout=8_000
                 second.soTimeout=8_000
                 val received=java.util.Collections.synchronizedMap(mutableMapOf<String,String>())
+                val redirectHosts=java.util.Collections.synchronizedList(mutableListOf<String>())
                 fun request(socket:java.net.Socket):Map<String,String> {
                     val input=socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
                     input.readLine()
@@ -167,7 +168,8 @@ class DownloadHttpNaviBehaviorTest {
                     "Origin" to "https://example.com",
                     "X-Private-Session" to "secret",
                     "User-Agent" to "ReiVex-Test"
-                ),0,null,preferInitialRange=true).withDisconnect {
+                ),0,null,preferInitialRange=true,
+                    onRedirectHost = { host -> redirectHosts.add(host) }).withDisconnect {
                     assertEquals(200,it.responseCode)
                 }
                 firstWorker.join(8_000);secondWorker.join(8_000)
@@ -177,6 +179,7 @@ class DownloadHttpNaviBehaviorTest {
                 assertNull(received["origin"])
                 assertNull(received["x-private-session"])
                 assertEquals("ReiVex-Test",received["user-agent"])
+                assertEquals(listOf("127.0.0.1"), redirectHosts.toList())
             }
         }
     }

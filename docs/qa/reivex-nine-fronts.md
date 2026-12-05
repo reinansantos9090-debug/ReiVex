@@ -61,7 +61,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D07** SFTP com host key validada
 - **D08** WebDAV ~ navegação HTTPS e cópia direta via seletor, sem credenciais persistentes; fila, retomada e envio ao servidor ainda não implementados
 - **D09** filas independentes ✓ filas nomeadas, suspensão de novos inícios e movimentação sem perder progresso; limites globais preservados
-- **D10** limites de velocidade/conexões por domínio
+- **D10** ~ limite de velocidade agregado por domínio exato para arquivos HTTP(S) diretos, combinado aos tetos global/individual, inclusive faixas e redirecionamentos. Ajustes entram em vigor quando as transferências ativas terminarem. Limite de conexões por domínio, HLS/DASH e teste físico pendentes.
 - **D11** cotas diária/mensal
 - **D12** ~ conferir limites por servidor nas conexões efetivas
 - **D13** ~ verificação manual existente; automatizar checksum quando houver referência confiável

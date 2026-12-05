@@ -194,6 +194,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var pauseOnLowBattery by remember(page) { mutableStateOf(false) }
     var requireVpn by remember(page) { mutableStateOf(false) }
     var backgroundCapEnabled by remember(page) { mutableStateOf(false) }
+    var domainRules by remember(page) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var domainHostInput by remember(page) { mutableStateOf("") }
+    var domainRateInput by remember(page) { mutableStateOf("256") }
+    var domainRulesError by remember(page) { mutableStateOf<String?>(null) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
@@ -206,6 +210,11 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 pauseOnLowBattery = prefs.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY, "false") == "true"
                 requireVpn = prefs.getPreference(DOWNLOAD_REQUIRE_VPN, "false") == "true"
                 backgroundCapEnabled = prefs.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED, "false") == "true"
+                val rawDomainRules = prefs.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, "")
+                domainRules = DownloadDomainRatePolicy.parse(rawDomainRules).orEmpty()
+                if (DownloadDomainRatePolicy.parse(rawDomainRules) == null)
+                    domainRulesError = "As regras salvas não são válidas; a fila continua usando os limites total e por arquivo."
+                else domainRulesError = null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -251,6 +260,29 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 throw cancelled
             } catch (_: Exception) {
                 failure = "Não foi possível salvar a preferência."
+            } finally { saving = false }
+        }
+    }
+
+    fun saveDomainRules(next: Map<String, Int>) {
+        val encoded = DownloadDomainRatePolicy.encode(next)
+        if (encoded == null || loading || saving) {
+            domainRulesError = "Confira até ${DownloadDomainRatePolicy.MAX_RULES} domínios exatos e os limites disponíveis."
+            return
+        }
+        saving = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.setPreference(DOWNLOAD_DOMAIN_RATE_RULES, encoded)
+                }
+                domainRules = DownloadDomainRatePolicy.parse(encoded).orEmpty()
+                domainRulesError = null
+                failure = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                domainRulesError = "Não foi possível salvar o limite por domínio."
             } finally { saving = false }
         }
     }
@@ -310,6 +342,50 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
                     selected = backgroundSpeedOption
                 }
+                SettingsSectionLabel("Limite por domínio exato")
+                Text("Vale para o corpo de arquivos HTTP diretos. O limite total e o limite do arquivo ainda prevalecem. Em redirecionamentos, aplica os limites de todos os domínios atravessados; não altera as novas tentativas.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = domainHostInput,
+                    onValueChange = { domainHostInput = it.take(253) },
+                    label = { Text("Domínio exato") },
+                    supportingText = { Text("Ex.: downloads.example.org. Sem protocolo, caminho, porta ou curinga.") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                OutlinedTextField(
+                    value = domainRateInput,
+                    onValueChange = { domainRateInput = it.take(4).filter { char -> char in '0'..'9' } },
+                    label = { Text("Limite em KiB/s") },
+                    supportingText = { Text("Opções: ${downloadDomainRateChoicesKiB.joinToString(", ")} KiB/s") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                Button(onClick = {
+                    val host = DownloadDomainRatePolicy.canonicalHost(domainHostInput)
+                    val rate = domainRateInput.toIntOrNull()?.takeIf { it in downloadDomainRateChoicesKiB }
+                    if (host == null || rate == null) {
+                        domainRulesError = "Informe um domínio válido e um limite disponível."
+                    } else if (host !in domainRules && domainRules.size >= DownloadDomainRatePolicy.MAX_RULES) {
+                        domainRulesError = "Você já tem ${DownloadDomainRatePolicy.MAX_RULES} regras."
+                    } else {
+                        saveDomainRules(domainRules + (host to rate))
+                    }
+                }, enabled = enabled && domainHostInput.isNotBlank()) { Text("Adicionar ou atualizar") }
+                domainRulesError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (domainRules.isEmpty()) Text("Nenhum limite por domínio configurado.", style = MaterialTheme.typography.bodySmall)
+                domainRules.toSortedMap().forEach { (host, rate) ->
+                    ListItem(
+                        headlineContent = { Text(host) },
+                        supportingContent = { Text("Até $rate KiB/s quando este domínio participa do download direto") },
+                        trailingContent = {
+                            TextButton(onClick = { saveDomainRules(domainRules - host) }, enabled = enabled) { Text("Remover") }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                    )
+                }
+                Text("As regras são locais e não guardam URLs. Alterações entram em vigor quando não houver mais downloads ativos.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> {
                 SettingsSectionLabel("Fila de downloads")

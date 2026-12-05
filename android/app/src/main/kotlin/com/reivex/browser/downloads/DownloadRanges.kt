@@ -63,6 +63,7 @@ internal object DownloadRanges {
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
         inspectionGeneration: Long? = null,
+        pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
     ): Boolean = target.open().use { out ->
         out.setLength(start)
         if (preallocate) runCatching { out.setLength(total) }
@@ -77,6 +78,7 @@ internal object DownloadRanges {
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            pacerForHosts = pacerForHosts,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
@@ -242,6 +244,7 @@ internal object DownloadRanges {
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
         private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
+        private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
     ) {
         var position = start
             private set
@@ -253,11 +256,15 @@ internal object DownloadRanges {
             if (!isDownloading()) throw Paused()
             val offset = range.first
             val end = range.last
+            val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
             val connection = DownloadHttp.connect(
                 url, headers, offset, validator, end, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
                 redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound = browserProfileBound,
+                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
             )
+            responseHosts?.add(connection.url.host)
+            val bodyPacer = responseHosts?.let { pacerForHosts?.invoke(it) } ?: limiter
             var inspected: DownloadRangeInspection.Reading? = null
             try {
                 val status = connection.responseCode
@@ -280,9 +287,9 @@ internal object DownloadRanges {
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
-                        val count = input.read(bytes, read, limiter.readSize(bytes.size - read))
+                        val count = input.read(bytes, read, bodyPacer.readSize(bytes.size - read))
                         if (count < 0) throw IOException("Faixa incompleta")
-                        limiter.consume(count)
+                        bodyPacer.consume(count)
                         read += count
                     }
                     if (input.read() != -1) throw IOException("Faixa maior que o esperado")

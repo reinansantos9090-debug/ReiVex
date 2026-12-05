@@ -34,8 +34,12 @@ class DownloadEngine(private val context: Context) {
             coroutineScope {
                 val active=mutableMapOf<String,Job>()
                 val preferences=ReiVexPreferences(context)
+                var domainRateBatch = DownloadDomainRateBatch(null)
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     active.entries.removeAll { it.value.isCompleted }
+                    if (active.isEmpty()) {
+                        domainRateBatch = domainRateBatch.atIdle(preferences.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, ""))
+                    }
                     val jobs=store.all()
                     val heldQueues = store.heldDownloadQueueIds()
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
@@ -88,7 +92,8 @@ class DownloadEngine(private val context: Context) {
                         it.id !in active && it.queueGroupId !in heldQueues && downloadQueueEligible(it.json, queueTime)
                     }
                         .sortedWith(compareByDescending<DownloadItem> { it.json.optInt("priority") }.thenBy { it.json.optLong("created") }).take((limit-active.size).coerceAtLeast(0)).forEach { item ->
-                            active[item.id]=launch { transfer(item.id) }
+                            val itemDomainBatch = domainRateBatch
+                            active[item.id]=launch { transfer(item.id, itemDomainBatch) }
                         }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
@@ -117,7 +122,7 @@ class DownloadEngine(private val context: Context) {
             } finally {guards.close();runner.unlock()}
         }
     }
-    private suspend fun transfer(id: String) {
+    private suspend fun transfer(id: String, domainRateBatch: DownloadDomainRateBatch) {
         val advanced = DownloadAdvancedPreferences(context)
         val useOkHttp = advanced.enabled(AdvancedDownloadFlag.OKHTTP)
         var connection: HttpURLConnection?=null
@@ -127,7 +132,12 @@ class DownloadEngine(private val context: Context) {
         activeTransfers.add(id)
         try {
             var item=store.claimPending(id, System.currentTimeMillis()) ?: return
-            val pacer=downloadPacer(limiter,item.json.optInt(DOWNLOAD_ITEM_RATE)) { android.os.SystemClock.elapsedRealtime() }
+            val prefs=ReiVexPreferences(context)
+            val elapsed = { android.os.SystemClock.elapsedRealtime() }
+            val pacerFactory=DownloadDomainRatePacerFactory(
+                limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,
+            )
+            val pacer=pacerFactory.forHost(null)
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val sources = secret.optJSONArray("metalinkSources")
             val metalinkTransfer = sources != null
@@ -199,14 +209,18 @@ class DownloadEngine(private val context: Context) {
             if(item.total>=0 && resume==item.total && resume>0) {
                 verifyAndSave(id,target); return
             }
+            val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
             connection=DownloadHttp.connect(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connectionOverride),closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!metalinkTransfer && resume==0L),
                 allowMediaHttpDowngrade=!metalinkTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
-                browserProfileBound=browserProfileBound)
+                browserProfileBound=browserProfileBound,
+                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } })
             val code=connection.responseCode
             val actualHost=connection.url.host.orEmpty().take(255)
+            responseHosts?.add(actualHost)
+            val hostPacer=if (responseHosts == null) pacer else pacerFactory.forHosts(responseHosts)
             store.mutate(id) {
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
@@ -340,7 +354,6 @@ class DownloadEngine(private val context: Context) {
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val prefs=ReiVexPreferences(context)
             val connections=downloadConnectionCount(prefs.getPreference("downloads.connections","4"), connectionOverride)
             val useExistingParallelRanges = connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
@@ -358,7 +371,7 @@ class DownloadEngine(private val context: Context) {
                 connection.disconnect(); connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,pacer,expectedResource=knownResource,
+                        resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW), useOkHttp = useOkHttp,
@@ -366,9 +379,10 @@ class DownloadEngine(private val context: Context) {
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
                         allowMediaHttpDowngrade=!metalinkTransfer,
                         inspectionGeneration = item.generation,
-                        progressiveBlockBytes=(if (pacer.rateLimited) 1L else
+                        progressiveBlockBytes=(if (hostPacer.rateLimited) 1L else
                             (prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1")?.toLongOrNull()
-                                ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L)
+                                ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
+                        pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
@@ -419,9 +433,9 @@ class DownloadEngine(private val context: Context) {
                                 return
                             }
                         }
-                        val read=input.read(buffer, 0, pacer.readSize(buffer.size))
+                        val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))
                         if(read<0) break
-                        pacer.consume(read)
+                        hostPacer.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()

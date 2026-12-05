@@ -22,7 +22,8 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false,
         allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
-        browserProfileBound: Boolean = false): HttpURLConnection {
+        browserProfileBound: Boolean = false,
+        onRedirectHost: ((String) -> Unit)? = null): HttpURLConnection {
         require(method in setOf("GET","HEAD"))
         if(browserProfileBound && redirectCookieProvider==null)
             throw DownloadSessionUnavailableException()
@@ -85,6 +86,7 @@ object DownloadHttp {
                 val next=URL(target,location);validateUrl(next.toString())
                 if(!canFollowRedirect(target,next,allowMediaHttpDowngrade))
                     throw IOException("Redirecionamento HTTPS para HTTP não permitido")
+                onRedirectHost?.invoke(next.host)
                 // All first-party cookies, Authorization and nonstandard
                 // headers are automatically withheld when scheme/host changes.
                 // Do not send the original HTTPS Referer to an HTTP target.
