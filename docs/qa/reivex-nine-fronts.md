@@ -27,7 +27,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **B19** pesquisa de texto selecionado em outra guia
 - **B20** atalho de site na tela inicial Android
 - **B21** busca unificada: favoritos, histórico, guias e offline
-- **B22** ~ mecanismos predefinidos já existem; falta confirmar suporte personalizado
+- **B22** ✓ endereço HTTPS personalizado por perfil normal, com consulta codificada e escolha explícita
 - **B23** ~ backup existente; validar importação/exportação de favoritos HTML
 - **B24** pesquisa reversa de imagem com provedor selecionado
 
@@ -56,7 +56,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D02** ✓ limite com ReiVex em segundo plano, sem monitorar apps externos
 - **D03** ✓ perfis de velocidade, preservando configurações atuais
 - **D04** espelhos autenticados por hash/conteúdo
-- **D05** ~ Metalink reconhece tamanho em DownloadLinkMetadata; falta fila por arquivo e espelhos
+- **D05** ✓ importar Metalink v3/v4 revisando cada arquivo e SHA-256; usa origem principal sem fallback
 - **D06** FTP/FTPS
 - **D07** SFTP com host key validada
 - **D08** WebDAV
@@ -120,7 +120,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **A08** arquivos grandes e downloads antigos
 - **A09** lixeira/restauração
 - **A10** renomeação múltipla
-- **A11** editor de texto
+- **A11** ✓ editor UTF-8 via SAF até 512 KiB, com cópia separada e confirmação de descarte
 - **A12** = visualização de documentos/imagens já existe
 - **A13** ~ detalhes de APK existentes; conferir independência de instalação
 - **A14** acesso a SMB/NAS
@@ -132,8 +132,8 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **M01** ✓ ferramenta local com MP4 H.264/AAC e M4A AAC: outros formatos e qualidade avançada pendentes
 - **M02** ✓ extrair áudio para M4A para fonte compatível
 - **M03** ✓ recortar vídeo MP4 com início e fim configuráveis
-- **M04** compactar vídeo
-- **M05** qualidade/bitrate configuráveis
+- **M04** ✓ perfis de compressão com limite de resolução, sem aumentar vídeos menores
+- **M05** ✓ bitrate alvo ajustável no MP4; resultado depende do codificador do Android
 - **M06** editar metadados
 - **M07** incorporar capa em áudio
 - **M08** incorporar legendas

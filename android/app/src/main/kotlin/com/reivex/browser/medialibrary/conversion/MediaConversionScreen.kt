@@ -1,12 +1,15 @@
 package com.reivex.browser.medialibrary.conversion
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,12 +33,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +57,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Local SAF editor. Input codec support depends on Media3 and the device. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -57,11 +65,14 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
     var mode by remember { mutableStateOf(ConversionMode.MP4) }
     var start by remember { mutableStateOf("0") }
     var end by remember { mutableStateOf("") }
+    var preset by remember { mutableStateOf(CompressionPreset.BALANCED) }
+    var bitrateKbps by remember { mutableStateOf((preset.defaultBitrateBps / 1_000).toString()) }
     var state by remember { mutableStateOf<ConversionState>(ConversionState.Idle) }
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     fun request() = ConversionRequest(mode, (start.toLongOrNull() ?: -1L) * 1000,
-        end.takeIf(String::isNotBlank)?.let { (it.toLongOrNull() ?: -1L) * 1000 })
+        end.takeIf(String::isNotBlank)?.let { (it.toLongOrNull() ?: -1L) * 1000 },
+        preset, (bitrateKbps.toIntOrNull() ?: -1) * 1_000)
     suspend fun cleanExport(uri: Uri): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             if (android.provider.DocumentsContract.isDocumentUri(context, uri))
@@ -124,6 +135,26 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
         OutlinedTextField(end, { end = it.filter { ch -> ch in '0'..'9' }.take(9) }, label = { Text("Fim (segundos, opcional)") },
             enabled = job == null, modifier = Modifier.fillMaxWidth())
         Text("Deixe o fim em branco para converter até o final do arquivo.")
+        if (mode == ConversionMode.MP4) {
+            Text("Compactação de vídeo")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompressionPreset.entries.forEach { option ->
+                    androidx.compose.material3.FilterChip(
+                        selected = preset == option,
+                        onClick = { preset = option; bitrateKbps = (option.defaultBitrateBps / 1_000).toString() },
+                        label = { Text(option.label) }, enabled = job == null,
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = bitrateKbps,
+                onValueChange = { bitrateKbps = it.filter(Char::isDigit).take(4) },
+                label = { Text("Bitrate de vídeo (kbps)") },
+                supportingText = { Text("Alvo solicitado; o codificador pode limitar o valor suportado.") },
+                enabled = job == null, modifier = Modifier.fillMaxWidth(),
+            )
+            Text("O preset limita a resolução de saída. O bitrate é solicitado ao codificador durante uma nova codificação.")
+        }
         Button(onClick = {
             if (input == null) { open.launch(arrayOf("video/*", "audio/*")); return@Button }
             val request = request()
@@ -155,14 +186,21 @@ private suspend fun exportToSaf(
 ): String = withContext(Dispatchers.IO) {
     val temp = File(context.cacheDir, "reivex-conversion-${UUID.randomUUID()}.mp4")
     try {
+        // Resolve source dimensions off the UI thread before constructing the encoder effect.
+        val sourceHeightPx = if (request.requestsVideoReencode) sourceVideoHeight(context, source) else 0
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { continuation ->
                 val handler = Handler(Looper.getMainLooper())
                 val transformer = Transformer.Builder(context)
                     .setAudioMimeType(androidx.media3.common.MimeTypes.AUDIO_AAC)
                     .apply {
-                        if (request.mode == ConversionMode.MP4)
+                        if (request.requestsVideoReencode) {
                             setVideoMimeType(androidx.media3.common.MimeTypes.VIDEO_H264)
+                            setEncoderFactory(DefaultEncoderFactory.Builder(context)
+                                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder()
+                                    .setBitrate(request.videoBitrateBps).build())
+                                .build())
+                        }
                     }
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, result: ExportResult) {
@@ -178,7 +216,13 @@ private suspend fun exportToSaf(
                             request.endMs?.let { setEndPositionMs(it) }
                         }.build())
                     .build()
-                val edited = EditedMediaItem.Builder(item).setRemoveVideo(request.removesVideo).build()
+                val videoEffects = if (request.requestsVideoReencode) {
+                    listOf(Presentation.createForHeight(request.targetHeight(sourceHeightPx)))
+                } else emptyList()
+                val edited = EditedMediaItem.Builder(item)
+                    .setRemoveVideo(request.removesVideo)
+                    .setEffects(Effects(emptyList(), videoEffects))
+                    .build()
                 val poll = object : Runnable {
                     override fun run() {
                         if (!continuation.isActive) return
@@ -219,4 +263,18 @@ private suspend fun exportToSaf(
         }
         "Cópia da mídia"
     } finally { temp.delete() }
+}
+
+/** Reads source dimensions so resolution presets never upscale a smaller video. */
+private fun sourceVideoHeight(context: Context, uri: Uri): Int {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            ?.takeIf { it > 0 } ?: error("Não foi possível ler a resolução do vídeo.")
+        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+            ?.takeIf { it > 0 } ?: error("Não foi possível ler a resolução do vídeo.")
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        if (rotation == 90 || rotation == 270) width else height
+    } finally { retriever.release() }
 }

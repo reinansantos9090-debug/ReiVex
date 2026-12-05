@@ -1,0 +1,73 @@
+package com.reivex.browser.downloads
+
+/** A file is selectable only when the current queue can verify its full-file digest. */
+internal data class MetalinkImportRow(
+    val index: Int,
+    val file: MetalinkImportParser.File,
+    val disabledReason: String?,
+) {
+    val enabled: Boolean get() = disabledReason == null
+}
+
+internal data class MetalinkQueueCandidate(
+    val index: Int,
+    val name: String,
+    val url: String,
+    val declaredSize: Long,
+    val expectedHash: String,
+    val hashType: String,
+)
+
+internal data class MetalinkImportReview(
+    val rows: List<MetalinkImportRow>,
+    val selectedIndexes: Set<Int>,
+    val warnings: List<String>,
+) {
+    fun toggle(index: Int): MetalinkImportReview {
+        val row = rows.firstOrNull { it.index == index } ?: return this
+        if (!row.enabled) return this
+        val selected = if (index in selectedIndexes) selectedIndexes - index else selectedIndexes + index
+        return copy(selectedIndexes = selected)
+    }
+
+    fun selectedFiles(): List<MetalinkImportParser.File> =
+        rows.filter { it.enabled && it.index in selectedIndexes }.map { it.file }
+
+    fun selectedQueueCandidates(): List<MetalinkQueueCandidate> =
+        rows.filter { it.enabled && it.index in selectedIndexes }.map { row ->
+            val file = row.file
+            val digest = requireNotNull(file.digest)
+            MetalinkQueueCandidate(
+                index = row.index,
+                name = file.name,
+                url = file.sources.first().exactUrl,
+                declaredSize = file.size,
+                expectedHash = requireNotNull(normalizeExpectedDownloadDigest(digest.hex, digest.algorithm)),
+                hashType = "SHA-256",
+            )
+        }
+
+    companion object {
+        fun create(plan: MetalinkImportParser.Plan): MetalinkImportReview {
+            val rows = plan.files.mapIndexed { index, file ->
+                val reason = when {
+                    file.size < 0L -> "Tamanho inválido."
+                    file.name.isBlank() || file.name == "." || file.name == ".." ||
+                        file.name.length > 180 || file.name.any { it == '/' || it == '\\' || it.isISOControl() } ->
+                        "Nome de arquivo inválido."
+                    file.sources.isEmpty() -> "Não há endereço primário compatível."
+                    runCatching { DownloadHttp.validateUrl(file.sources.first().exactUrl) }.isFailure ->
+                        "O endereço primário não é um link HTTP/HTTPS válido."
+                    file.digest == null -> "Sem hash completo compatível; não é possível verificar o arquivo."
+                    canonicalDownloadHashAlgorithm(file.digest.algorithm) != "SHA-256" ->
+                        "SHA-512 não é aceito pelo verificador atual da fila."
+                    normalizeExpectedDownloadDigest(file.digest.hex, file.digest.algorithm) == null ->
+                        "O hash SHA-256 é inválido."
+                    else -> null
+                }
+                MetalinkImportRow(index, file, reason)
+            }
+            return MetalinkImportReview(rows, rows.filter { it.enabled }.map { it.index }.toSet(), plan.warnings)
+        }
+    }
+}

@@ -15,6 +15,40 @@ internal enum class BrowserSearchEngine(val id: String, val label: String, priva
     }
 }
 
+/** A user supplied search URL is data, never executable URL syntax. */
+internal object BrowserCustomSearchProvider {
+    const val QUERY_PLACEHOLDER = "{query}"
+    const val MAX_TEMPLATE_LENGTH = 2048
+    const val MAX_QUERY_LENGTH = 2048
+    const val MAX_RESULT_LENGTH = 4096
+
+    fun validate(template: String): String? {
+        if (template.isBlank() || template.length > MAX_TEMPLATE_LENGTH ||
+            template.any { it.isISOControl() || it.isWhitespace() } || '#' in template) return null
+        val queryAt = template.indexOf('?')
+        val at = template.indexOf(QUERY_PLACEHOLDER)
+        if (queryAt < 0 || at <= queryAt ||
+            template.indexOf(QUERY_PLACEHOLDER, at + QUERY_PLACEHOLDER.length) >= 0) return null
+        val fieldStart = maxOf(queryAt, template.lastIndexOf('&', at)) + 1
+        val valueStart = template.indexOf('=', fieldStart)
+        if (valueStart <= fieldStart || valueStart >= at) return null
+        val parsed = runCatching { URI(template.replace(QUERY_PLACEHOLDER, "reivex-query")) }.getOrNull()
+            ?: return null
+        if (!parsed.scheme.equals("https", true) || parsed.host.isNullOrBlank() ||
+            parsed.rawUserInfo != null || parsed.rawFragment != null ||
+            (parsed.port != -1 && parsed.port !in 1..65535) || parsed.rawQuery == null) return null
+        return template
+    }
+
+    fun search(template: String, query: String): String? {
+        if (query.length > MAX_QUERY_LENGTH || query.any { it.isISOControl() }) return null
+        val valid = validate(template) ?: return null
+        val result = valid.replace(QUERY_PLACEHOLDER, URLEncoder.encode(query, "UTF-8"))
+        return result.takeIf { it.length <= MAX_RESULT_LENGTH }
+    }
+
+}
+
 internal fun validatedBrowserPage(url: String): String? {
     val parsed = runCatching { URI(url) }.getOrNull() ?: return null
     return parsed.takeIf {
@@ -52,12 +86,18 @@ internal object BrowserAddress {
             (host.matches(ipv4) && host.split('.').all {it.toInt() in 0..255}) ||
             host.contains(':')
 
-    fun resolve(text:String, engine: BrowserSearchEngine = BrowserSearchEngine.GOOGLE):String? {
+    fun resolve(
+        text: String,
+        engine: BrowserSearchEngine = BrowserSearchEngine.GOOGLE,
+        customSearchTemplate: String? = null,
+    ): String? {
+        fun search(query: String): String? = if (customSearchTemplate == null) engine.search(query)
+            else BrowserCustomSearchProvider.search(customSearchTemplate, query)
         val raw=text.trim()
         if(raw.isBlank() || raw.any {it.isISOControl()} || forbidden.containsMatchIn(raw))return null
         val explicit=raw.startsWith("https://",true) || raw.startsWith("http://",true)
         if(raw.contains("://") && !explicit)return null
-        if(raw.any {it.isWhitespace()})return engine.search(raw)
+        if(raw.any {it.isWhitespace()})return search(raw)
 
         val prefix=if(explicit)raw.substringAfter("://") else raw
         val authority=prefix.substringBefore('/').substringBefore('?').substringBefore('#')
@@ -65,7 +105,7 @@ internal object BrowserAddress {
             .let {if(it.startsWith("["))it.substringBefore(']')+"]" else it.substringBefore(':')}
         if(host.isEmpty())return null
         val hostname=host.removePrefix("[").removeSuffix("]")
-        if(!isHost(hostname))return engine.search(prefix.trimEnd('/'))
+        if(!isHost(hostname))return search(prefix.trimEnd('/'))
 
         val scheme=if(!explicit && (hostname.equals("localhost",true) || hostname=="127.0.0.1")) "http://"
             else "https://"

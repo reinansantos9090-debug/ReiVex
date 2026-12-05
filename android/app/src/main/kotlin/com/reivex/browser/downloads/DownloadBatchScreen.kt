@@ -295,8 +295,28 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                     }
                     item {
                         Text(
-                            "Importar um arquivo substitui o texto acima. Nada será consultado ou baixado antes da confirmação.",
+                            "TXT substitui o texto acima; Metalink abre uma revisão separada. Nada será baixado antes da confirmação.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        MetalinkImportControl(
+                            enabled = !reading && !submitting && destinationReady,
+                            destination = destination,
+                            destinationLabel = if (destination.isBlank()) "Downloads/ReiVex" else folderName,
+                            onPickDestination = {
+                                try {
+                                    folderPicker.launch(selectedDownloadTree(app, destination))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    error = "O seletor de pastas do Android não está disponível."
+                                }
+                            },
+                            onBusy = { reading = it },
+                            onImported = { report ->
+                                result = report
+                                if (report.accepted > 0 && Build.VERSION.SDK_INT >= 33 &&
+                                    app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            },
+                            onError = { error = it },
                         )
                     }
                 }

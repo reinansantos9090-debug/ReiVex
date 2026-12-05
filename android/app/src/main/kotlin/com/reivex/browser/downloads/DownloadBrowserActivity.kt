@@ -114,6 +114,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var profileCatalogRevision by mutableIntStateOf(0)
     private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
     private var searchEngine by mutableStateOf(BrowserSearchEngine.GOOGLE)
+    private var customSearchTemplate by mutableStateOf<String?>(null)
+    private var customSearchEnabled by mutableStateOf(false)
     private var defaultDesktop by mutableStateOf(false)
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
@@ -257,6 +259,10 @@ class DownloadBrowserActivity: ComponentActivity() {
             else -> "O Android System WebView não conseguiu abrir o armazenamento deste perfil."
         }
         searchEngine = BrowserSearchEngine.fromId(profileSessionPreferences.getString("search_engine", null))
+        customSearchTemplate = profileSessionPreferences.getString("custom_search_template", null)
+            ?.let(BrowserCustomSearchProvider::validate)
+        customSearchEnabled = customSearchTemplate != null &&
+            profileSessionPreferences.getBoolean("custom_search_enabled", false)
         loadPagePreferences()
         browserHomeUrl = profileSessionPreferences.getString("browser_home_url", null)?.let(BrowserNavigationUxPolicy::homePage)
         popupSites = profileSessionPreferences.getStringSet("popup_sites", emptySet()).orEmpty().toSet()
@@ -1019,7 +1025,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun submitHomeSearch() {
             val query=homeSearch.trim()
             if(query.isBlank())return
-            val destination=BrowserAddress.resolve(query, searchEngine)
+            val destination=BrowserAddress.resolve(query, searchEngine, customSearchTemplate.takeIf { customSearchEnabled })
             if(destination==null)error="Endereço inválido"
             else {
                 error=""
@@ -1355,16 +1361,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
             )
         }
-        if (chooseSearchEngine) AlertDialog(
+        if (chooseSearchEngine) {
+            var draftTemplate by remember { mutableStateOf(customSearchTemplate.orEmpty()) }
+            val validatedTemplate = BrowserCustomSearchProvider.validate(draftTemplate.trim())
+            AlertDialog(
             onDismissRequest = { chooseSearchEngine = false },
             title = { Text("Mecanismo de pesquisa") },
             text = {
                 Column {
                     BrowserSearchEngine.entries.forEach { engine ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = engine == searchEngine, onClick = {
+                            RadioButton(selected = !customSearchEnabled && engine == searchEngine, onClick = {
                                 searchEngine = engine
-                                profileSessionPreferences.edit().putString("search_engine", engine.id).apply()
+                                customSearchEnabled = false
+                                profileSessionPreferences.edit().putString("search_engine", engine.id)
+                                    .putBoolean("custom_search_enabled", false).apply()
                                 chooseSearchEngine = false
                             }, colors = androidx.compose.material3.RadioButtonDefaults.colors(
                                 selectedColor = MaterialTheme.colorScheme.onSurface,
@@ -1372,10 +1383,32 @@ class DownloadBrowserActivity: ComponentActivity() {
                             Text(engine.label)
                         }
                     }
+                    Text(if (customSearchEnabled) "Personalizado · ativo neste perfil" else "Mecanismo personalizado",
+                        style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = draftTemplate,
+                        onValueChange = { draftTemplate = it.take(BrowserCustomSearchProvider.MAX_TEMPLATE_LENGTH) },
+                        label = { Text("Endereço HTTPS com {query}") },
+                        supportingText = { Text("Exemplo: https://busca.exemplo.com/?q={query}") },
+                        singleLine = true,
+                        isError = draftTemplate.isNotBlank() && validatedTemplate == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(enabled = validatedTemplate != null, onClick = {
+                        val template = validatedTemplate
+                        if (template != null) {
+                            profileSessionPreferences.edit().putString("custom_search_template", template)
+                                .putBoolean("custom_search_enabled", true).apply()
+                            customSearchTemplate = template
+                            customSearchEnabled = true
+                            chooseSearchEngine = false
+                        }
+                    }, colors = browserActionColors) { Text("Salvar e usar neste perfil") }
                 }
             },
             confirmButton = { TextButton(onClick = { chooseSearchEngine = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        }
         fun imageReviewIsCurrent(): Boolean {
             val request = imageGalleryRequest ?: return false
             return BrowserImageCapture.canReview(
@@ -1468,7 +1501,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     address = address,
                     onAddressChange = { address = it },
                     onGo = {
-                        val destination = BrowserAddress.resolve(address, searchEngine)
+                        val destination = BrowserAddress.resolve(address, searchEngine, customSearchTemplate.takeIf { customSearchEnabled })
                         if (destination == null) error = "Endereço inválido"
                         else {
                             error = ""

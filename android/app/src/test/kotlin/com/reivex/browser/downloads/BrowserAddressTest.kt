@@ -24,4 +24,37 @@ class BrowserAddressTest {
         assertNull(BrowserAddress.resolve("ftp://example.com"))
         assertNull(BrowserAddress.resolve(""))
     }
+    @Test fun customSearchRequiresOneSafeHttpsQueryPlaceholder() {
+        val template = "https://search.example/find?q={query}"
+        assertEquals(template, BrowserCustomSearchProvider.validate(template))
+        assertNull(BrowserCustomSearchProvider.validate("http://search.example/?q={query}"))
+        assertNull(BrowserCustomSearchProvider.validate("https://user:pass@search.example/?q={query}"))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/#frag?q={query}"))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/?q={query}&x={query}"))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/?q=%s"))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/{query}?q=x"))
+    }
+
+    @Test fun customSearchEncodesTermsAndRejectsOverlongValues() {
+        val template = "https://search.example/?q={query}"
+        assertEquals(
+            "https://search.example/?q=C%2B%2B+%26+Kotlin",
+            BrowserCustomSearchProvider.search(template, "C++ & Kotlin"),
+        )
+        assertNull(BrowserCustomSearchProvider.search(template, "x".repeat(2049)))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/?q={query}".repeat(100)))
+    }
+
+    @Test fun customSearchOnlyChangesSearchResolution() {
+        val template = "https://search.example/?q={query}"
+        assertEquals("https://search.example/?q=two+words",
+            BrowserAddress.resolve("two words", BrowserSearchEngine.BING, template))
+        assertEquals("https://existing.example/path",
+            BrowserAddress.resolve("https://existing.example/path", BrowserSearchEngine.BING, template))
+    }
+    @Test fun invalidCustomQueriesNeverSilentlyUseAnotherProvider() {
+        assertNull(BrowserAddress.resolve("x".repeat(2049), BrowserSearchEngine.GOOGLE, "https://search.example/?q={query}"))
+        assertNull(BrowserCustomSearchProvider.validate("https://search.example/?{query}=fixed"))
+        assertNull(BrowserCustomSearchProvider.validate("https://{query}.example/?q=fixed"))
+    }
 }
