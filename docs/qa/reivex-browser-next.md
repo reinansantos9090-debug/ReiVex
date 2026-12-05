@@ -760,3 +760,64 @@ Verificar início, fim, última fatia parcial e restauração da rolagem.
 Testar cancelamento no seletor, troca de guia/perfil, rotação, saída do app,
 página que cresce, modo privado, destino que não permita escrita e o PDF
 existente. Estes passos ainda não foram testados no aparelho.
+
+### Tela dividida de páginas HTTPS
+
+Pelo menu do navegador normal, abra **Tela dividida** e confirme um
+endereço HTTPS. A guia principal continua no lugar. O painel secundário
+tem endereço, rolagem, Voltar, Avançar e atualizar próprios. A disposição
+é empilhada em telas mais estreitas e lado a lado a partir de 700 dp.
+Fechar o painel preserva a guia principal. O painel não é salvo como guia
+ao mudar de sessão e não tem acesso à sessão privada.
+
+O painel secundário só abre páginas HTTPS com navegação principal GET.
+Pop-ups, downloads, permissões, preenchimento de senhas, tela cheia e
+envio de arquivos continuam na guia principal. Perfis nomeados exigem
+isolamento que o WebView consiga verificar. Os controles por site aptos
+a restringir o WebView também são aplicados ao painel secundário.
+
+### Senha do cofre em formulários compatíveis
+
+No navegador normal, abra um endereço HTTPS pelo navegador ou
+recarregue a página e use **Preencher senha do cofre**. Confirme a origem
+exibida e autentique-se pelo Android. Requer Android 11 ou posterior,
+bloqueio de tela seguro e um WebView com suporte ao recurso de
+[execução em mundo isolado](https://developer.android.com/reference/androidx/webkit/JavaScriptReplyProxy#executeJavaScript(java.lang.String,androidx.webkit.WebViewOutcomeReceiver)).
+Não há fallback em JavaScript da página, nem preenchimento no modo
+privado ou no segundo painel.
+
+Só são preenchidos dois campos visíveis e vazios, pertencentes ao mesmo
+formulário POST no documento principal e com destino HTTPS para a
+mesma origem, incluindo a porta. Troca de guia, perfil, página, formulário
+ou ação cancela. Não usa a área de transferência, não dispara eventos
+de digitação e não envia o formulário. Formulários gerenciados por
+frameworks que exijam eventos de input ou login por iframe podem não
+funcionar; o cofre manual continua disponível.
+
+### Controles deste site
+
+O menu de uma página HTTPS normal oferece **Controles deste site**,
+juntando preferências de visualização com JavaScript, carregamento
+automático de imagens e cookies de terceiros. As regras se limitam à
+origem exata e ao perfil atual; um bloqueio de cookies por perfil tem
+precedência. Não existe bloqueio de todos os cookies de primeira parte
+por domínio neste recurso.
+
+Os bloqueios são avaliados antes de carregamentos iniciados pelo app.
+Uma restrição aplicada a uma WebView não é relaxada nela durante
+navegação, redirecionamento ou recarga: depois de limpar uma regra,
+use **Abrir em nova guia** para recuperar o padrão. A API do WebView
+não intercepta antecipadamente todo POST, subframe ou navegação interna;
+os callbacks tardios não são garantia retroativa. Recursos já desenhados
+podem permanecer visíveis. Nenhuma regra é aplicada ao modo privado.
+
+### Verificação física das três frentes restante
+
+No Galaxy A15, confira os dois painéis e seu histórico, rotação e retomar;
+troque de guia e perfil durante navegação. Em páginas de teste próprias,
+confira autenticação Android, reprodução das duas rotas de formulário
+compatível/não compatível, troca de origem durante autenticação, e
+recarregamento com JavaScript ou imagens desativados. Teste um provedor
+de WebView sem a API de mundo isolado para confirmar a ausência da ação.
+Não use credenciais reais nesse ensaio. Nenhum resultado físico é
+inferido da compilação ou dos testes de política.
