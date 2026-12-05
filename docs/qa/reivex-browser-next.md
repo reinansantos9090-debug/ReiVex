@@ -45,13 +45,12 @@ precisam ser identificados separadamente.
 
 ### Primeiro recorte das configurações
 
-O índice de Configurações → Navegador agrupa visualização, filtros,
-privacidade/HTTPS e perfis/senhas. Grupos com um destino levam direto
-à tela existente. A busca desse índice se limita às configurações do
-navegador; a busca geral e os outros grupos continuam disponíveis.
-Os demais grupos do desenho só devem aparecer quando tiverem controles
-reais no contexto do navegador. O teste visual e de navegação Android
-continua separado do teste da lista de rotas.
+A PR #45 reorganizou Configurações na main. A PR de navegador mantém
+essa estrutura aprovada, incluindo as seções do navegador e as outras
+categorias. Dentro de Configurações → Navegador, a busca própria localiza
+somente as opções desse grupo. A busca geral e os outros grupos continuam
+disponíveis. O teste visual e de navegação Android continua separado do
+teste da lista de rotas.
 
 ### QR da página atual
 

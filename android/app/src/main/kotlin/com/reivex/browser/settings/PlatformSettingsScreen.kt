@@ -122,13 +122,12 @@ internal fun PlatformSettingsScreen(
 @Composable
 private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
     var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
-    var browserArea by rememberSaveable { mutableStateOf<BrowserSettingsArea?>(null) }
-    var browserSearchOpen by rememberSaveable { mutableStateOf(false) }
-    var browserQuery by rememberSaveable { mutableStateOf("") }
     var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
+    var browserSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var browserQuery by rememberSaveable { mutableStateOf("") }
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val holder = rememberSaveableStateHolder()
@@ -137,7 +136,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         failure = null
         when {
             target != null -> { target = previousTarget; previousTarget = null }
-            browserArea != null -> browserArea = null
             group == SettingsGroup.BROWSER && browserSearchOpen -> {
                 browserSearchOpen = false
                 browserQuery = ""
@@ -178,8 +176,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
-    val screen = target?.let { "item:${it.name}" } ?: browserArea?.let { "browser:${it.name}" }
-        ?: group?.let { "group:${it.name}" } ?: "root"
+    val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
     ReiVexPageTransition(screen, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
@@ -211,7 +208,10 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     if (query.isBlank()) {
                         Spacer(Modifier.height(8.dp))
                         SettingsGroup.entries.forEach { item ->
-                            SettingsCategoryRow(item.icon(), item.label, item.preview) { failure = null; group = item }
+                            SettingsCategoryRow(item.icon(), item.label, item.preview) {
+                                failure = null
+                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT) else group = item
+                            }
                         }
                     } else {
                         val results = findSettingsTargets(query)
@@ -220,18 +220,15 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
                     }
                 }
-                route == "group:${SettingsGroup.BROWSER.name}" -> SettingsNavLayout(
-                    "Configurações do navegador",
-                    onBack = ::back,
-                    compactHeader = true,
-                    headerActions = {
-                        if (!browserSearchOpen) IconButton(onClick = { browserSearchOpen = true }) {
+                route.startsWith("group:") -> {
+                    val page = SettingsGroup.valueOf(route.removePrefix("group:"))
+                    val isBrowser = page == SettingsGroup.BROWSER
+                    SettingsNavLayout(page.label, onBack = ::back, headerActions = {
+                        if (isBrowser && !browserSearchOpen) IconButton(onClick = { browserSearchOpen = true }) {
                             Icon(Icons.Filled.Search, contentDescription = "Buscar configurações do navegador")
                         }
-                    },
-                ) {
-                    if (browserSearchOpen) {
-                        OutlinedTextField(
+                    }) {
+                        if (isBrowser && browserSearchOpen) OutlinedTextField(
                             value = browserQuery,
                             onValueChange = { browserQuery = it.take(120); failure = null },
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -241,41 +238,18 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                                 TextButton(onClick = { browserQuery = ""; failure = null }) { Text("Limpar") }
                             }),
                         )
-                    }
-                    failure?.let { SettingsMessage(it, error = true) }
-                    if (browserQuery.isBlank()) {
-                        BrowserSettingsArea.entries.forEach { area ->
-                            SettingsFlatRow(area.section.targets.first().icon(), area.section.title, area.preview) {
-                                failure = null
-                                val only = area.section.targets.singleOrNull()
-                                if (only != null) open(only) else browserArea = area
-                            }
-                        }
-                    } else {
-                        val results = findBrowserSettingsTargets(browserQuery)
-                        if (results.isEmpty()) Text("Nenhuma configuração do navegador encontrada.",
-                            Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
-                    }
-                }
-                route.startsWith("browser:") -> {
-                    val area = BrowserSettingsArea.valueOf(route.removePrefix("browser:"))
-                    SettingsNavLayout(area.section.title, onBack = ::back) {
                         failure?.let { SettingsMessage(it, error = true) }
-                        area.section.targets.forEach { item ->
-                            SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
-                        }
-                    }
-                }
-                route.startsWith("group:") -> {
-                    val page = SettingsGroup.valueOf(route.removePrefix("group:"))
-                    SettingsNavLayout(page.label, onBack = ::back) {
-                        failure?.let { SettingsMessage(it, error = true) }
-                        page.sections.forEach { section ->
+                        if (isBrowser && browserQuery.isNotBlank()) {
+                            val results = findBrowserSettingsTargets(browserQuery)
+                            if (results.isEmpty()) Text("Nenhuma configuração do navegador encontrada.",
+                                Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
+                        } else page.sections.forEachIndexed { index, section ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
                             SettingsSectionLabel(section.title)
                             section.targets.forEach { item ->
-                                if (item == SettingsTarget.APPEARANCE) AppAppearanceControls()
-                                else SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
+                                SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
                             }
                         }
                     }
@@ -339,6 +313,8 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
     var notification by remember { mutableStateOf(smart.showsNotification()) }
     var all by remember { mutableStateOf(smart.acceptsAllLinks()) }
     var excluded by remember { mutableStateOf(smart.excludedExtensions()) }
+    var editExtensions by rememberSaveable { mutableStateOf(false) }
+    var draftExtensions by rememberSaveable { mutableStateOf("") }
     var denied by remember { mutableStateOf(false) }
     var openPages by remember { mutableStateOf(smart.opensBrowser()) }
     var skipEditor by remember { mutableStateOf(smart.skipsEditor()) }
@@ -378,27 +354,13 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             else onChange()
         }
         if (denied) SettingsMessage("Notificações não permitidas. A detecção dentro do ReiVex continua disponível.")
-        SmartSwitch("Sugerir qualquer link HTTP ou HTTPS", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
+        SmartSwitch("Sugerir qualquer link", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
             all = it
             smart.setAllLinks(it)
             onChange()
         }
-        SettingsSectionLabel("Séries e episódios")
-        SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
-        SettingsSectionLabel("Extensões")
-        OutlinedTextField(
-            value = excluded,
-            onValueChange = {
-                excluded = it.take(256)
-                smart.setExcludedExtensions(excluded)
-            },
-            enabled = enabled,
-            label = { Text("Extensões ignoradas") },
-            supportingText = { Text("Exemplo: jpg, png, apk") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-        )
-        SettingsSectionLabel("Ao tocar numa sugestão")
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsSectionLabel("Ações automáticas")
         SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
             openPages = it; smart.setOpenBrowser(it); onChange()
         }
@@ -411,26 +373,65 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         SmartSwitch("Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
             autoStart = it; smart.setAutoStart(it)
         }
-        SmartSwitch("Renomear arquivos de tamanhos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
+        SmartSwitch("Renomear arquivos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
             renameDistinct = it; smart.setRenameDistinct(it)
         }
-        SmartSwitch("Silenciar avisos extras da fila", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
-            quiet = it; smart.setQuietStatus(it)
-        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsSectionLabel("Avisos")
         SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
             vibrate = it; smart.setVibration(it)
         }
+        SmartSwitch("Silenciar avisos extras", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
+            quiet = it; smart.setQuietStatus(it)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsSectionLabel("Extensões")
+        ListItem(
+            headlineContent = { Text("Extensões ignoradas") },
+            supportingContent = { Text(excluded.ifBlank { "Nenhuma" }) },
+            trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
+                draftExtensions = excluded
+                editExtensions = true
+            },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+        )
+
+        SettingsSectionLabel("Séries e episódios")
+        SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
         if (Build.VERSION.SDK_INT >= 29) SettingsMessage(
             "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
         )
     }
+    if (editExtensions) AlertDialog(
+        onDismissRequest = { editExtensions = false },
+        title = { Text("Extensões ignoradas") },
+        text = {
+            OutlinedTextField(
+                value = draftExtensions,
+                onValueChange = { draftExtensions = it.take(256) },
+                label = { Text("Extensões") },
+                supportingText = { Text("Exemplo: jpg, png, apk") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                excluded = draftExtensions
+                smart.setExcludedExtensions(excluded)
+                editExtensions = false
+            }) { Text("Salvar") }
+        },
+        dismissButton = { TextButton(onClick = { editExtensions = false }) { Text("Cancelar") } },
+    )
 }
 
 @Composable
 private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyLarge) },
+        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
         trailingContent = {
             SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = title })
@@ -697,18 +698,30 @@ private fun AboutSettings(onBack: () -> Unit) {
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
-    SettingsPageLayout("Sobre o ReiVex", onBack) {
-        SettingsSectionLabel("ReiVex", "Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}")
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showPrivacy) { showPrivacy = false }
+    SettingsPageLayout(if (showPrivacy) "Privacidade e tratamento de dados" else "Sobre",
+        onBack = { if (showPrivacy) showPrivacy = false else onBack() }) {
+        if (!showPrivacy) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("ReiVex", style = MaterialTheme.typography.headlineMedium)
+            Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }) { Text("Licenças e créditos") }
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex") }) { Text("Repositório oficial") }
-        TextButton(onClick = { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }) { Text("Versões oficiais") }
+        SettingsFlatRow(Icons.Filled.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
+        SettingsFlatRow(Icons.Filled.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
+        SettingsFlatRow(Icons.Filled.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
+        SettingsFlatRow(Icons.Filled.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
         failure?.let { SettingsMessage(it, error = true) }
+        } else {
         SettingsSectionLabel("Como o ReiVex trata os dados")
         SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
         SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
         SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
         SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
         SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
+        }
     }
 }

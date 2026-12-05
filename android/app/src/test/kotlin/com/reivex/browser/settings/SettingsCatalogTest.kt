@@ -6,9 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsCatalogTest {
+    @Test fun browserSearchUsesOnlyExistingBrowserRoutes() {
+        assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
+        assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
+        assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
+        assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
+        assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
+    }
+
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
-        assertEquals(listOf("Geral e Aparência", "Downloads e Torrents", "Navegador", "Ferramentas e Rede",
-            "Armazenamento e Backup", "Sobre o Aplicativo"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
+            "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
         assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
         assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })
@@ -18,22 +26,10 @@ class SettingsCatalogTest {
         val storageTargets = SettingsGroup.STORAGE.sections.flatMap(SettingsSection::targets)
         assertFalse(SettingsTarget.SITE_DISPLAY in generalTargets)
         assertTrue(SettingsTarget.SITE_DISPLAY in browserTargets)
+        assertTrue(SettingsTarget.HTTPS_FIRST in browserTargets)
+        assertTrue(SettingsTarget.PASSWORD_GENERATOR in browserTargets)
         assertFalse(SettingsTarget.FAVORITES_BACKUP in browserTargets)
         assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
-    }
-
-    @Test fun browserIndexOnlyIncludesReachableBrowserRoutesAndSearchIsScoped() {
-        assertEquals(
-            listOf("Visualização de sites", "Bloqueio de conteúdo", "Privacidade e segurança", "Perfis e senhas"),
-            BrowserSettingsArea.entries.map { it.section.title },
-        )
-        assertEquals(SettingsGroup.BROWSER.sections, BrowserSettingsArea.entries.map { it.section })
-        assertTrue(BrowserSettingsArea.entries.all { it.section.targets.isNotEmpty() && it.preview.isNotBlank() })
-        assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
-        assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
-        assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
-        assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
-        assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
     }
 
     @Test fun searchPreservesLabelsAndTheUnambiguousFormerSectionAlias() {
