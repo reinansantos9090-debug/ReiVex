@@ -656,6 +656,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     onOpenLinkTab = { newTab(it) },
                     onOpenChildTab = { url ->
                         if (!privateOpen && profileAvailable && activeTabId == tab.id) newTab(url, openerId = tab.id)
+                    },
+                    onDuplicateTab = { url, desktop, override ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id) {
+                            newTab(url, desktop, override, openerId = tab.id)
+                        }
                     }, onReopenTab = ::reopenLatest,
                     onOpenOffline = { pageId ->
                         if (profileAvailable && !privateOpen) {
@@ -690,7 +695,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     )
 
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
-        onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
+        onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,
+        onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
@@ -1735,6 +1741,54 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
             return
         }
+        var duplicatePlan by remember(tab.id, activeProfileId) {
+            mutableStateOf<BrowserTabDuplicationPolicy.Plan?>(null)
+        }
+        fun duplicateContext() = BrowserTabDuplicationPolicy.Context(
+            activeTabId, activeProfileId, mainFrameEpoch, tabs.map(BrowserTab::id),
+            privateMode = privateOpen, profileAvailable = profileAvailable,
+        )
+        fun prepareDuplicate(): BrowserTabDuplicationPolicy.Plan? {
+            val blankHome = tab.home && tab.url.isEmpty()
+            if (!blankHome && (tab.home || pageLoading || mainFrameFailed ||
+                    tab.id !in committedNormalTabs || currentBrowserWebView !== browser ||
+                    browser.url != tab.url)) return null
+            return BrowserTabDuplicationPolicy.prepare(
+                BrowserTabDuplicationPolicy.Source(
+                    tab.id, activeProfileId, mainFrameEpoch, tab.url, blankHome, tab.headers.isNotEmpty(),
+                    tab.desktopMode, tab.desktopModeOverride,
+                ),
+                duplicateContext(),
+                explicitUserChoice = true,
+            )
+        }
+        fun duplicateUnavailable() {
+            Toast.makeText(this@DownloadBrowserActivity,
+                "Não foi possível duplicar esta guia. Confira o endereço e o limite de guias.",
+                Toast.LENGTH_SHORT).show()
+        }
+        duplicatePlan?.let { plan ->
+            AlertDialog(
+                onDismissRequest = { duplicatePlan = null },
+                title = { Text("Duplicar guia?") },
+                text = { Text("O endereço será aberto em uma nova guia do mesmo perfil, sem copiar o histórico da guia, os formulários ou os cabeçalhos originais.") },
+                confirmButton = { TextButton(onClick = {
+                    duplicatePlan = null
+                    val current = BrowserTabDuplicationPolicy.resolve(plan, duplicateContext(), explicitUserChoice = true)
+                    if (current == null || prepareDuplicate() != current) {
+                        duplicateUnavailable()
+                    } else {
+                        val target = when (val destination = current.destination) {
+                            BrowserTabDuplicationPolicy.Destination.BlankLocalHome -> ""
+                            is BrowserTabDuplicationPolicy.Destination.SecurePage -> destination.address
+                        }
+                        captureTab()
+                        onDuplicateTab(target, current.desktop, current.desktopOverride)
+                    }
+                }, colors = browserActionColors) { Text("Duplicar") } },
+                dismissButton = { TextButton(onClick = { duplicatePlan = null }, colors = browserActionColors) { Text("Cancelar") } },
+            )
+        }
         fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
         val activeLink = linkActions
         if (activeLink != null) AlertDialog(
@@ -2410,6 +2464,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                             BrowserMenuLabel("Navegação")
                             DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
                                 onClick={menu=false;captureTab();onNewTab()})
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Duplicar guia") },
+                                onClick = {
+                                    menu = false
+                                    duplicatePlan = prepareDuplicate()
+                                    if (duplicatePlan == null) duplicateUnavailable()
+                                },
+                            )
                             DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
                                 menu=false
                                 if (privateSupported) {

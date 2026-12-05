@@ -359,3 +359,16 @@ não consegue interpretar e campos ausentes não são simulados.
 No Galaxy A15, conferir MP4 com áudio, um arquivo somente áudio, um
 formato não suportado, permissão negada e cancelamento. O diálogo do
 player continua independente.
+
+### Duplicar guia normal
+
+Em **Menu do navegador → Duplicar guia**, confirme a abertura em
+uma nova guia do mesmo perfil. Isso abre apenas um endereço HTTPS
+aceito ou a tela inicial vazia. A guia original fica aberta, e o
+modo de visualização é mantido. Não copia histórico da guia,
+formulários ou cabeçalhos. A nova guia usa somente a sessão já
+existente no próprio perfil; não recebe autorização extra.
+
+Podem ser recusados endereços com parâmetros, fragmentos, sinais de
+credenciais ou com carregamento ainda em curso. No Galaxy A15,
+conferir a confirmação, o cancelamento, a guia original e o modo privado.
