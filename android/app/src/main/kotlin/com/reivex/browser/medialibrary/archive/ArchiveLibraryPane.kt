@@ -34,6 +34,9 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     var pendingFolderSource by remember { mutableStateOf<Uri?>(null) }
     var pendingGzipSource by remember { mutableStateOf<Uri?>(null) }
     var pendingTarSource by remember { mutableStateOf<Uri?>(null) }
+    var sevenReview by remember(selected) { mutableStateOf<SevenZArchiveReview?>(null) }
+    var sevenSelected by remember(selected) { mutableStateOf<Set<Int>>(emptySet()) }
+    var pendingSevenSelection by remember { mutableStateOf<SevenZSelection?>(null) }
     var selectedEntries by remember(selected) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingEntrySelection by remember { mutableStateOf<Pair<Uri, Set<String>>?>(null) }
 
@@ -51,6 +54,8 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 result = e.message ?: "A extração excedeu o tempo limite."
             } catch (e: GzipPartialOutputFailure) {
                 result = e.message ?: "A pasta incompleta não pôde ser removida. Confira o destino escolhido."
+            } catch (e: SevenZOutputFailure) {
+                result = e.message ?: "Confira a pasta de saída 7z."
             } catch (e: TarExtractionFailure) {
                 result = e.message ?: "Não foi possível concluir a extração TAR."
             } catch (e: FolderZipFailure) {
@@ -119,6 +124,14 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
             "Extração TAR concluída: $count itens em uma nova pasta. O original foi mantido."
         }
     }
+    val sevenDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val plan = pendingSevenSelection
+        pendingSevenSelection = null
+        if (tree != null && plan != null && plan.source == selected && plan.source in files) perform {
+            val count = SafeSevenZOperations.extract(context, plan.source, tree, plan.review, plan.indices)
+            "Extração 7z concluída: $count arquivo(s) em uma nova pasta. O original foi mantido."
+        }
+    }
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
         compressFiles = picked.distinct()
         if (compressFiles.isNotEmpty()) compressDestination.launch(null)
@@ -126,6 +139,19 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     LaunchedEffect(context, selected) {
         if (selected == null) return@LaunchedEffect
         name = withContext(Dispatchers.IO) { libraryFileName(context, selected) }
+        if (name.endsWith(".7z", true)) {
+            loading = true
+            try {
+                sevenReview = SafeSevenZOperations.list(context, selected)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                result = "Não foi possível ler o 7z. Confira se é compatível, não criptografado e de volume único."
+            } finally {
+                loading = false
+            }
+            return@LaunchedEffect
+        }
         if (!name.endsWith(".zip", true)) return@LaunchedEffect
         loading = true
         try {
@@ -156,6 +182,47 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
                 OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
                     Text("Selecionar pasta")
+                }
+            } else if (name.endsWith(".7z", true) && selected in files) {
+                val review = sevenReview
+                val members = review?.entries.orEmpty().filterNot { it.directory }
+                item {
+                    Text("Extração 7z", style = MaterialTheme.typography.titleLarge)
+                    Text("O ReiVex confere o tamanho e, quando disponível, o CRC antes de salvar em uma nova pasta. Arquivos com senha, volumes separados e pastas vazias não são extraídos.")
+                    Text("Limites: 256 MiB compactados, 256 MiB por arquivo e 1 GiB descompactado.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (members.isNotEmpty()) {
+                        OutlinedButton(enabled = task == null, onClick = {
+                            sevenSelected = if (sevenSelected.size == members.size) emptySet()
+                                else members.mapTo(mutableSetOf()) { it.index }
+                        }) {
+                            Text(if (sevenSelected.size == members.size) "Limpar seleção" else "Selecionar todos")
+                        }
+                        if (sevenSelected.isNotEmpty()) {
+                            Button(enabled = task == null, onClick = {
+                                if (selected != null && review != null) {
+                                    pendingSevenSelection = SevenZSelection(selected, review, sevenSelected)
+                                    sevenDestination.launch(null)
+                                }
+                            }) { Text("Extrair selecionados (${sevenSelected.size})") }
+                        }
+                    }
+                }
+                items(members, key = { "seven-" + it.index }) { entry ->
+                    Row {
+                        Checkbox(
+                            checked = entry.index in sevenSelected,
+                            enabled = task == null,
+                            onCheckedChange = {
+                                sevenSelected = if (it) sevenSelected + entry.index else sevenSelected - entry.index
+                            },
+                        )
+                        Column(Modifier.padding(top = 9.dp)) {
+                            Text(entry.name)
+                            Text(android.text.format.Formatter.formatFileSize(context, entry.size),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
                 item {
@@ -231,3 +298,9 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
         }
     }
 }
+
+private data class SevenZSelection(
+    val source: Uri,
+    val review: SevenZArchiveReview,
+    val indices: Set<Int>,
+)
