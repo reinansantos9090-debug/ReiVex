@@ -1,0 +1,35 @@
+package com.reivex.browser.torrent
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class TorrentExternalInputTest {
+    private val hash = "0123456789abcdef0123456789abcdef01234567"
+
+    @Test fun exactMagnetPreservesEscapedTrackersAndNames() {
+        val query = "?xt=urn:btih:$hash&dn=My%20own%20files&tr=udp%3A%2F%2Ftracker.example%3A80%2Fannounce"
+        assertEquals("magnet:$query", reviewableTorrentMagnet("MAGNET:$query", false))
+    }
+
+    @Test fun exactManualHashesUseExistingMagnetValidation() {
+        assertNull(reviewableTorrentMagnet(hash, false))
+        assertEquals("magnet:?xt=urn:btih:$hash", reviewableTorrentMagnet(hash.uppercase(), true))
+        assertNotNull(reviewableTorrentMagnet("A".repeat(32), true))
+        assertNotNull(reviewableTorrentMagnet("urn:btmh:1220" + "3".repeat(64), true))
+        assertNull(reviewableTorrentMagnet("3".repeat(64), true))
+    }
+
+    @Test fun neverGuessesTorrentFromHttpOrUnrelatedText() {
+        listOf(
+            "http://127.0.0.1:12345/play?hash=$hash",
+            "https://example.test/video/$hash",
+            "texto $hash",
+            "magnet:?xt=urn:btih:$hash\n",
+            "magnet:?xt=urn:btih:$hash&so=1",
+            "magnet:?xt=urn:btih:$hash&tr=file%3A%2F%2F%2Fexample",
+            "torrent://invalid?index=1",
+        ).forEach { assertNull(reviewableTorrentMagnet(it, true)) }
+    }
+}
