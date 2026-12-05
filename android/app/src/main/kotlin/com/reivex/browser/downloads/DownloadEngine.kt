@@ -219,7 +219,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             phase=DownloadFailureMessage.Phase.CONNECTION
             var resume=offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
-            val connections = downloadConnectionCount(prefs.getPreference("downloads.connections", "4"), connectionOverride)
+            val configuredConnections = downloadConnectionCount(prefs.getPreference("downloads.connections", "4"), connectionOverride)
+            val adaptiveConnections = advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS)
+            val connections = effectiveAdaptiveConnections(configuredConnections,
+                item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP), adaptiveConnections, connectionOverride)
             var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
@@ -471,6 +474,17 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
                             checkpoint.json.optString("validator"),newValidator)
+                    if (error is DownloadRetryableHttpFailure && adaptiveConnectionsAfterOverload(
+                            configuredConnections, checkpoint.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP),
+                            adaptiveConnections, connectionOverride, error.status,
+                        ) != null
+                    ) {
+                        // Let the normal Retry-After/backoff path lower the next attempt.
+                        // Do not permanently disable segmentation for temporary overload.
+                        if (!keep && !SparseHttpCheckpoint.canKeep(checkpoint.json))
+                            restart(id,target,progressiveSession)
+                        throw error
+                    }
                     // Explicit transient transport/server failures can retry our
                     // same-range plan; an invalid range must take the normal fallback.
                     if ((error is DownloadRetryableHttpFailure || error is java.net.SocketTimeoutException) &&
@@ -625,6 +639,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected &&
                 error !is RestrictedDownloadRedirect) || storageFailure
             val preferences = ReiVexPreferences(context)
+            val itemConnections = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
+            val adaptedCap = if (!item.json.optBoolean("parallelDisabled")) adaptiveConnectionsAfterOverload(
+                downloadConnectionCount(preferences.getPreference("downloads.connections", "4"), itemConnections),
+                item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP),
+                advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS), itemConnections, confirmedStatus,
+            ) else null
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
             val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
@@ -657,7 +677,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 .put("lastFailureKind", error.javaClass.simpleName.take(64))
                                 .put("lastFailurePhase", phase.name)
                                 .put("message", "A próxima fonte confirmada será tentada desde o início.")
-                            listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost")
+                            listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost", DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                                 .forEach(it::remove)
                         }
                     }
@@ -678,6 +698,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     it.optString("signature") != item.json.optString("signature")) return@mutate
                 val state = it.optString("state")
                 if (state == "PAUSED") {
+                    adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
                     if (serverDeadline > 0L || confirmedStatus == 429 || confirmedStatus == 503) {
                         it.put("lastHttpStatus",confirmedStatus).put("nextAttempt",nextAttempt)
                             .put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
@@ -685,6 +706,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     return@mutate
                 }
                 if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@mutate
+                adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                     .put("lastHttpStatus",confirmedStatus)

@@ -191,3 +191,14 @@ sem dados sensíveis**. O TXT só inclui categorias de estado/falha,
 HTTP conhecido e contadores. Não lê o pedido protegido e não contém
 URL, host, nome, ID, endereço local, cabeçalho, credenciais ou log bruto.
 O destino é escolhido manualmente no seletor do Android.
+
+### Redução adaptativa de conexões HTTP
+
+A opção **Reduzir conexões quando o servidor limitar**, desativada por
+padrão, reduz pela metade o teto de conexões de novas tentativas do
+mesmo download após HTTP 429 ou 503, até uma conexão. A espera
+do servidor (Retry-After) continua obrigatória. A quantidade escolhida
+manualmente para um arquivo tem precedência. Desativar a opção ignora
+o teto adaptativo, e trocar a origem limpa a recomendação anterior.
+Não faz sondagens extras, não acelera automaticamente servidores e
+não promete ganhos universais.

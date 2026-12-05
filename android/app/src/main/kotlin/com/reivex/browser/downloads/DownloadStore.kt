@@ -693,6 +693,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 it.put("restart",true).put("bytes",0).put("total",-1)
             }
             if(sourceChanged) {
+                it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as
