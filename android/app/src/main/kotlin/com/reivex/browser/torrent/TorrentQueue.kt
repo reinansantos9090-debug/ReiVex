@@ -44,6 +44,7 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
 internal class TorrentQueue(
     private val app: Context,
     private val scheduleWork: (suspend (String) -> Unit)? = null,
+    private val scheduleSeedWork: (suspend (String) -> Unit)? = null,
 ) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
     private val records = MutableStateFlow(loadJobs())
@@ -277,6 +278,33 @@ internal class TorrentQueue(
             change(id) { if (it.phase == TorrentPhase.QUEUED) it.copy(
                 phase = TorrentPhase.ERROR, error = "Não foi possível agendar. Toque em Retomar para tentar de novo.",
             ) else it }
+        }
+    }
+
+    /**
+     * Reconcile durable queue rows with WorkManager after process death. KEEP makes
+     * this safe when the original unique work already survived the process.
+     */
+    internal suspend fun recoverPendingWork() = withContext(Dispatchers.IO) {
+        val options = readOptions()
+        if (options.mayDownload) {
+            records.value.filter { it.phase in setOf(TorrentPhase.QUEUED, TorrentPhase.DOWNLOADING) }
+                .forEach { scheduleOrMarkError(it.id) }
+        }
+        if (options.enabled && options.seeding) {
+            records.value.filter { it.seedPending }.forEach { job ->
+                if (!options.allowsSeeding(job.seedBytes, job.seedMillis / 1000, job.total)) {
+                    taskLock(job.id).withLock { finishSeed(job.id) }
+                } else {
+                    try {
+                        scheduleSeedWork?.invoke(job.id) ?: schedule(job.id, seed = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        finishSeed(job.id, "Não foi possível agendar a semeadura.")
+                    }
+                }
+            }
         }
     }
 
