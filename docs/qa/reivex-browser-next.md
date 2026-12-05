@@ -478,3 +478,19 @@ outros tipos de download podem não ter um mapa.
 A tela não abre novas conexões nem relê arquivos. Ao sair, a observação
 ao vivo é descartada. No Galaxy A15, verificar um download segmentado,
 um direto, pausar/retomar e recomeçar a tarefa.
+
+### Regras de pasta para novos downloads
+
+Em **Configurações → Pasta padrão → Regras de pasta**, monte uma lista
+de regras com domínio exato, extensão e/ou tamanho confirmado. A
+primeira regra cujos critérios combinarem sugere uma pasta local
+já autorizada no formulário. Mostra o destino antes de enviar.
+Uma pasta escolhida manualmente, inclusive o destino padrão do
+aplicativo, prevalece. Downloads existentes não são movidos.
+
+Tamanho estimado não é usado; a regra se baseia no nome e link no
+momento de enviar pelo formulário. Não se aplica a fluxos que não
+usam esse formulário. Se a autorização da pasta sugerida acabar
+antes do envio, confira o novo destino e confirme novamente.
+No Galaxy A15, testar autorização revogada, precedência e mudança
+de nome após o servidor responder.

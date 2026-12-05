@@ -1844,6 +1844,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
+    var destinationManual by remember(editing?.id) { mutableStateOf(false) }
+    var folderRules by remember(editing?.id) { mutableStateOf<DownloadFolderRules.Snapshot?>(null) }
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
@@ -1854,6 +1856,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             try {
                 withContext(Dispatchers.IO) { persistDownloadTree(context, uri) }
                 destination = uri.toString()
+                destinationManual = true
                 destinationError = ""
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1867,7 +1870,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     LaunchedEffect(editing?.id) {
         if (editing == null) {
             try {
-                destination = ReiVexPreferences(context).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                if (!destinationManual) destination = ReiVexPreferences(context)
+                    .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                folderRules = DownloadFolderRules.read(context)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1876,11 +1881,6 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 destinationChecking = false
             }
         }
-    }
-    LaunchedEffect(destination) {
-        val selected = destination
-        val label = withContext(Dispatchers.IO) { downloadTreeName(context, selected) }
-        destinationName = label.orEmpty()
     }
     var hash by remember { mutableStateOf(editing?.json?.optString("expectedHash").orEmpty()) }
     var hashType by remember { mutableStateOf(editing?.json?.optString("hashType","SHA-256") ?: "SHA-256") }
@@ -1908,6 +1908,14 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     var sizeProbeUrl by remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
+    }
+    val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
+    val suggestedFolder = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
+        if (editing == null && !destinationManual) folderRules?.suggest(url.trim(), name.trim(), ruleSize) else null
+    }
+    val effectiveDestination = suggestedFolder ?: destination
+    LaunchedEffect(effectiveDestination) {
+        destinationName = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }.orEmpty()
     }
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
     var sizeLoading by remember { mutableStateOf(true) }
@@ -2050,11 +2058,18 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
             }
-            require(destination.isBlank() || selectedDownloadTree(context, destination) != null) {
+            val target = effectiveDestination
+            val targetAuthorized = target.isBlank() || selectedDownloadTree(context, target) != null
+            if (!targetAuthorized && suggestedFolder != null) {
+                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - suggestedFolder) }
+                error = "A pasta da regra perdeu acesso. Confira o destino antes de continuar."
+                return
+            }
+            require(targetAuthorized) {
                 "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
-            onSubmit(url.trim(),name.trim(),destination,hash.trim(),hashType,headers,!nameTouched,measured)
+            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
     }
     renameRuleOriginal?.let { original ->
@@ -2235,17 +2250,17 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         colors=lines,
                     )
                     Text(
-                        if (destination.isBlank()) "Destino: Downloads/ReiVex"
-                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}",
+                        if (effectiveDestination.isBlank()) "Destino: Downloads/ReiVex"
+                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = canEdit, onClick = {
-                            try { folderPicker.launch(selectedDownloadTree(context, destination)) }
+                            try { folderPicker.launch(selectedDownloadTree(context, effectiveDestination)) }
                             catch (_: ActivityNotFoundException) { destinationError = "O seletor de pastas do Android não está disponível." }
                         }) { Text("Escolher pasta") }
-                        if (destination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
-                            destination = ""; destinationError = ""
+                        if (effectiveDestination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
+                            destination = ""; destinationManual = true; destinationError = ""
                         }) { Text("Usar padrão") }
                     }
                     if (editing != null && destination != editing.json.optString("destination")) Text(

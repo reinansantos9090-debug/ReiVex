@@ -393,6 +393,8 @@ private fun DestinationSettings(onBack: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var changing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showFolderRules by remember { mutableStateOf(false) }
+    if (showFolderRules) DownloadFolderRuleSettings(app, onDismiss = { showFolderRules = false })
 
     LaunchedEffect(app) {
         try {
@@ -454,6 +456,9 @@ private fun DestinationSettings(onBack: () -> Unit) {
             Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
+        }
+        OutlinedButton(enabled = !loading && !changing, onClick = { showFolderRules = true }) {
+            Text("Regras de pasta")
         }
         if (value.isNotBlank()) TextButton(
             enabled = !loading && !changing,
