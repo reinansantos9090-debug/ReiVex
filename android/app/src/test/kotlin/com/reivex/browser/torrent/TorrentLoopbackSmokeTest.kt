@@ -164,6 +164,7 @@ class TorrentLoopbackSmokeTest {
                             },
                             onMetadata = { learned = it },
                             selectedFiles = selected?.let { setOf(it.index) },
+                            highPriorityFiles = selected?.let { setOf(it.index) }.orEmpty(),
                         ) {}
                     }
                     assertTrue("the downloader did not announce to the local tracker", downloadAnnounces.get() > 0)

@@ -39,7 +39,8 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
     val seedPending: Boolean = false, val seedBytes: Long = 0, val seedMillis: Long = 0,
     val seedingNow: Boolean = false, val uploadRate: Int = 0,
     /** Null means the original all-files behavior; an explicit set is persisted for descriptor torrents. */
-    val selectedFiles: Set<Int>? = null)
+    val selectedFiles: Set<Int>? = null,
+    val highPriorityFiles: Set<Int> = emptySet())
 
 internal class TorrentQueue(
     private val app: Context,
@@ -78,10 +79,15 @@ internal class TorrentQueue(
             val selected = obj.optJSONArray("selectedFiles")?.let { files ->
                 (0 until minOf(files.length(), 2048)).mapNotNull { files.optInt(it, -1).takeIf { index -> index >= 0 } }.toSet()
             }
+            val high = obj.optJSONArray("highPriorityFiles")?.let { files ->
+                (0 until minOf(files.length(), 2048)).mapNotNull { files.optInt(it, -1).takeIf { index ->
+                    index >= 0 && selected?.contains(index) == true
+                } }.toSet()
+            }.orEmpty()
             TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,
                 obj.optString("error"), identities, obj.optBoolean("seedPending"),
                 obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0),
-                selectedFiles = selected)
+                selectedFiles = selected, highPriorityFiles = high)
         }
     }.getOrDefault(emptyList())
 
@@ -92,6 +98,7 @@ internal class TorrentQueue(
                 .put("infoHashes", JSONArray(it.identities.map(TorrentIdentity::storedValue)))
                 .put("seedPending", it.seedPending).put("seedBytes", it.seedBytes).put("seedMillis", it.seedMillis)
                 .put("selectedFiles", it.selectedFiles?.let { selected -> JSONArray(selected.sorted()) })
+                .put("highPriorityFiles", it.highPriorityFiles.takeIf { high -> high.isNotEmpty() }?.let { high -> JSONArray(high.sorted()) })
         })
         val edit = prefs.edit().putString("jobs", list.toString())
         if (durable) check(edit.commit()) { "Não foi possível gravar a fila." } else edit.apply()
@@ -162,6 +169,7 @@ internal class TorrentQueue(
         expectedWatchTree: String? = null,
         selectedFiles: Set<Int>? = null,
         expectedDescriptorRevision: String? = null,
+        highPriorityFiles: Set<Int> = emptySet(),
     ) = withContext(Dispatchers.IO) {
         check(Build.VERSION.SDK_INT >= 26)
         checkAdding()
@@ -178,7 +186,10 @@ internal class TorrentQueue(
         }
         val selected = selectTorrentMembers(parsed.files, selectedFiles).mapTo(linkedSetOf()) { it.index }
             .takeIf { selectedFiles != null }
-        add("file", parsed.identities, expectedWatchTree, selected) { it.writeBytes(bytes) }
+        require(highPriorityFiles.all { selected?.contains(it) == true }) {
+            "A prioridade alta só vale para arquivos selecionados."
+        }
+        add("file", parsed.identities, expectedWatchTree, selected, highPriorityFiles.toSet()) { it.writeBytes(bytes) }
     }
 
     private suspend fun readDescriptor(input: InputStream): ByteArray {
@@ -230,7 +241,7 @@ internal class TorrentQueue(
 
     private suspend fun add(
         mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null,
-        selectedFiles: Set<Int>? = null, copy: (File) -> Unit,
+        selectedFiles: Set<Int>? = null, highPriorityFiles: Set<Int> = emptySet(), copy: (File) -> Unit,
     ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
@@ -255,7 +266,7 @@ internal class TorrentQueue(
                 copy(File(dir,"source"))
                 File(dir,"mode").writeText(mode)
                 saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED,
-                    identities = identities, selectedFiles = selectedFiles)) + current, durable = true)
+                    identities = identities, selectedFiles = selectedFiles, highPriorityFiles = highPriorityFiles)) + current, durable = true)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e
@@ -382,6 +393,7 @@ internal class TorrentQueue(
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
                     File(dir,"metadata"),readOptions(),
                     selectedFiles = records.value.firstOrNull { it.id == id }?.selectedFiles,
+                    highPriorityFiles = records.value.firstOrNull { it.id == id }?.highPriorityFiles.orEmpty(),
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                     pool = engine,
                     onMetadata = { identities ->
@@ -494,6 +506,7 @@ internal class TorrentQueue(
                         TorrentNativeRunner.run(File(dir,"source"), File(dir,"mode").readText(), File(dir,"data"),
                             File(dir,"metadata"), options,
                             selectedFiles = initial.selectedFiles,
+                            highPriorityFiles = initial.highPriorityFiles,
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
                             seed = { progress ->

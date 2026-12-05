@@ -60,6 +60,7 @@ internal object TorrentNativeRunner {
         metadataCache: File,
         options: TorrentOptions,
         selectedFiles: Set<Int>? = null,
+        highPriorityFiles: Set<Int> = emptySet(),
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onMetadata: suspend (Set<TorrentIdentity>) -> Unit = {},
         pool: TorrentSessionPool = TorrentSessionPool(),
@@ -111,10 +112,7 @@ internal object TorrentNativeRunner {
             if (selectedFiles != null) {
                 // Skip unselected files before resume. Pieces shared with a selected file can still be fetched,
                 // but unselected files are never included in the returned/exported manifest.
-                val selected = allFiles.asSequence().map { it.index }.filter { it in selectedFiles }.toHashSet()
-                val priorities = Array(info.numFiles()) { index ->
-                    if (index in selected) Priority.NORMAL else Priority.IGNORE
-                }
+                val priorities = nativeTorrentFilePriorities(info.numFiles(), allFiles, selectedFiles, highPriorityFiles)
                 job.prioritizeFiles(priorities)
             }
             if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
@@ -269,4 +267,35 @@ internal object TorrentNativeRunner {
             handle
         } ?: throw IOException("Metadados do torrent indisponíveis.")
     }
+}
+
+/** Only reviewed per-descriptor indices can change a selected file's native priority. */
+internal fun nativeTorrentFilePriorities(
+    fileCount: Int,
+    members: List<TorrentMember>,
+    selected: Set<Int>,
+    high: Set<Int>,
+): Array<Priority> {
+    require(fileCount in 1..TorrentFilePriorityPolicy.MAX_FILES)
+    require(high.all { it in selected })
+    val ids = members.map { it.index.toString() }
+    val requested = members.map { member ->
+        TorrentFilePriorityPolicy.FilePreference(member.index.toString(), when {
+            member.index !in selected -> TorrentFilePriorityPolicy.Preference.SKIPPED
+            member.index in high -> TorrentFilePriorityPolicy.Preference.HIGH
+            else -> TorrentFilePriorityPolicy.Preference.NORMAL
+        })
+    }
+    val assignments = requireNotNull(TorrentFilePriorityPolicy.assignments(ids, requested))
+    val result = Array(fileCount) { Priority.IGNORE }
+    for (assignment in assignments) {
+        val index = assignment.fileId.toInt()
+        require(index in result.indices && assignment.preference != null)
+        result[index] = when (assignment.preference) {
+            TorrentFilePriorityPolicy.Preference.HIGH -> Priority.SEVEN
+            TorrentFilePriorityPolicy.Preference.NORMAL -> Priority.NORMAL
+            else -> Priority.IGNORE
+        }
+    }
+    return result
 }

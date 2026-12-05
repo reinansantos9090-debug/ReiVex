@@ -400,3 +400,16 @@ estimar a data dos registros anteriores à mudança. O tamanho mostrado
 
 No Galaxy A15, conferir as duas categorias, arquivos ausentes e
 permissão revogada. Uma instalação existente não perde registros.
+
+### Prioridade por arquivo de torrent
+
+Na revisão de um arquivo `.torrent`, deixe selecionados os arquivos
+que deseja obter e alterne **Prioridade: normal** para **Prioridade:
+alta** nos arquivos desejados. Desmarcar volta a excluir esse item da
+lista de saída; partes compartilhadas ainda podem ser necessárias.
+A prioridade é gravada com a seleção e aplicada pelo motor antes de
+retomar a transferência, sem mudar a preferência de download sequencial.
+
+O ajuste é feito antes de iniciar um `.torrent` com lista conhecida,
+não durante um torrent ativo nem na entrada de magnet sem lista.
+No Galaxy A15, conferir seleção, reinício e arquivos exportados.

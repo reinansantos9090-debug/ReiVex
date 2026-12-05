@@ -103,6 +103,13 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
     var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
     val selectedFiles = remember { mutableStateSetOf<Int>() }
+    val highPriorityFiles = remember { mutableStateSetOf<Int>() }
+    fun selectTorrentFile(index: Int, checked: Boolean) {
+        if (checked) selectedFiles.add(index) else {
+            selectedFiles.remove(index)
+            highPriorityFiles.remove(index)
+        }
+    }
     var reviewError by remember { mutableStateOf<String?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
@@ -129,6 +136,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         manifest = null
         reviewError = null
         selectedFiles.clear()
+        highPriorityFiles.clear()
         try {
             val parsed = queue.inspectDocument(uri)
             manifest = parsed
@@ -259,24 +267,32 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             Text("Escolha os arquivos antes de iniciar. A seleção evita baixar os itens desmarcados. A conexão P2P pode compartilhar seu endereço IP.")
                             Text("${selectedFiles.size} de ${parsed.files.size} arquivos • ${Formatter.formatShortFileSize(context, selectedBytes)}")
                             TextButton(enabled = parsed.files.isNotEmpty(), onClick = {
-                                if (selectedFiles.size == parsed.files.size) selectedFiles.clear()
-                                else selectedFiles.addAll(parsed.files.map { it.index })
+                                if (selectedFiles.size == parsed.files.size) {
+                                    selectedFiles.clear()
+                                    highPriorityFiles.clear()
+                                } else selectedFiles.addAll(parsed.files.map { it.index })
                             }) { Text(if (selectedFiles.size == parsed.files.size) "Desmarcar todos" else "Selecionar todos") }
                             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                                 items(parsed.files, key = { it.index }) { file ->
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
-                                            if (!selectedFiles.add(file.index)) selectedFiles.remove(file.index)
+                                            selectTorrentFile(file.index, file.index !in selectedFiles)
                                         }.padding(vertical = 3.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                     ) {
                                         Checkbox(checked = file.index in selectedFiles, onCheckedChange = { checked ->
-                                            if (checked) selectedFiles.add(file.index) else selectedFiles.remove(file.index)
+                                            selectTorrentFile(file.index, checked)
                                         })
                                         Column(Modifier.weight(1f)) {
                                             Text(file.path, style = MaterialTheme.typography.bodyMedium)
                                             Text(Formatter.formatShortFileSize(context, file.length), style = MaterialTheme.typography.bodySmall)
+                                            if (file.index in selectedFiles) TextButton(
+                                                enabled = !busy,
+                                                onClick = {
+                                                    if (!highPriorityFiles.add(file.index)) highPriorityFiles.remove(file.index)
+                                                },
+                                            ) { Text(if (file.index in highPriorityFiles) "Prioridade: alta" else "Prioridade: normal") }
                                         }
                                     }
                                 }
@@ -290,9 +306,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 TextButton(enabled = parsed != null && selectedFiles.isNotEmpty() &&
                     parsed.files.any { it.index in selectedFiles && it.length > 0L } && !busy, onClick = {
                     val chosen = selectedFiles.toSet()
+                    val high = highPriorityFiles.filterTo(mutableSetOf()) { it in chosen }
                     val revision = parsed?.descriptorRevision ?: return@TextButton
                     perform("Não foi possível adicionar. Confira o arquivo .torrent.") {
-                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision)
+                        queue.enqueueDocument(document, selectedFiles = chosen, expectedDescriptorRevision = revision,
+                            highPriorityFiles = high)
                         pendingFile = null
                         onDismiss()
                     }
