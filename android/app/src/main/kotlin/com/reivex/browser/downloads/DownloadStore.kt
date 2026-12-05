@@ -582,11 +582,28 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     fun control(id: String, action: String) = withTransferMaintenanceLock(id) { controlLocked(id, action) }
 
+    internal fun pauseReviewedHostTransfer(queueId: String, target: TransferHostPauseTarget): Boolean =
+        withTransferMaintenanceLock(target.id) {
+            if (get(target.id) == null) false
+            else pauseLocked(target.id) { TransferHostPausePolicy.stillMatches(it, queueId, target) }
+        }
+
+    private fun pauseLocked(id: String, scopeMatches: (JSONObject) -> Boolean = { true }): Boolean {
+        var changed = false
+        mutate(id) { row ->
+            if (TransferQueueAction.PAUSE.accepts(row.optString("state")) && scopeMatches(row)) {
+                row.put("state", "PAUSED")
+                changed = true
+            }
+        }
+        return changed
+    }
+
     private fun controlLocked(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
         when(action) {
-            "pause" -> mutate(id) { if(it.optString("state") in DownloadState.pending && it.optString("state")!="SAVING") it.put("state", "PAUSED") }
+            "pause" -> pauseLocked(id)
             "resume" -> {
                 mutate(id) {
                     if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {

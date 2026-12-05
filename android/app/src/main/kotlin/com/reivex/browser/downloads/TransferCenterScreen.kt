@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,12 +63,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 private data class TransferQueueSelection(val action: TransferQueueAction, val ids: List<String>)
+private data class TransferHostPauseScope(val group: DownloadQueueGroup, val rows: List<DownloadItem>)
+private data class TransferHostPauseCommand(val queueId: String, val targets: List<TransferHostPauseTarget>)
 private data class QueueNameEdit(val group: DownloadQueueGroup?)
 private data class TransferQueueEntry(val item: DownloadItem, val bucket: TransferBucket)
 private data class TransferQueueView(
@@ -139,6 +146,72 @@ private fun BatchQueueMoveDialog(
         confirmButton = {
             TextButton(enabled = enabled && !invalidated && wouldMove,
                 onClick = { target?.let { onMove(valid, it) } }) { Text("Mover selecionados") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun PauseTransferHostDialog(
+    reviewed: TransferHostPauseScope,
+    store: DownloadStore,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (TransferHostPauseCommand) -> Unit,
+) {
+    var choices by remember(reviewed) { mutableStateOf<List<TransferHostPauseChoice>?>(null) }
+    var selected by remember(reviewed) { mutableStateOf<String?>(null) }
+    var query by remember(reviewed) { mutableStateOf("") }
+    LaunchedEffect(reviewed, store) {
+        choices = withContext(Dispatchers.IO) {
+            val scanning = currentCoroutineContext()
+            TransferHostPausePolicy.choices(reviewed.rows, reviewed.group.id, store::secret, scanning::ensureActive)
+        }
+    }
+    val selectedChoice = choices?.firstOrNull { it.host == selected }
+    val visible = remember(choices, query) {
+        choices.orEmpty().filter { it.host.contains(query.trim(), ignoreCase = true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pausar por servidor") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Fila: ${reviewed.group.name}. Apenas os itens elegíveis desta lista serão pausados. Nenhum arquivo será apagado.")
+                Text("Usa o domínio do link HTTP(S) original, sem subdomínios ou redirecionamentos. Não inclui sessões do navegador, downloads com cabeçalhos próprios, transmissões identificadas, WebDAV ou espelhos.",
+                    style = MaterialTheme.typography.bodySmall)
+                when {
+                    choices == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    choices.isNullOrEmpty() -> Text("Não há servidores elegíveis nesta lista.")
+                    else -> {
+                        OutlinedTextField(query, { query = it.take(253) }, label = { Text("Buscar servidor") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (visible.isEmpty()) Text("Nenhum servidor corresponde à busca.")
+                        LazyColumn(Modifier.heightIn(max = 220.dp).selectableGroup()) {
+                            items(visible, key = { it.host }) { choice ->
+                                val marked = selected == choice.host
+                                Row(
+                                    Modifier.fillMaxWidth().selectable(marked, enabled = enabled,
+                                        role = Role.RadioButton, onClick = { selected = choice.host }),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = marked, onClick = null, enabled = enabled,
+                                        modifier = Modifier.padding(12.dp))
+                                    Text("${choice.host} (${choice.targets.size})", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        selectedChoice?.let { Text("Selecionado: ${it.host}", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = enabled && selectedChoice != null, onClick = {
+                selectedChoice?.let { onConfirm(TransferHostPauseCommand(reviewed.group.id, it.targets)) }
+            }) {
+                Text(selectedChoice?.let { "Pausar (${it.targets.size})" } ?: "Pausar")
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
@@ -280,6 +353,10 @@ internal fun TransferCenterScreen(
     var queueToDelete by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
     var batchMoveOpen by remember { mutableStateOf(false) }
+    var pauseHostScope by remember { mutableStateOf<TransferHostPauseScope?>(null) }
+    LaunchedEffect(isActive, selectedQueue?.id) {
+        if (!isActive || pauseHostScope?.group?.id != selectedQueue?.id) pauseHostScope = null
+    }
 
     // The transfer job and its worker already publish progress to DownloadSnapshots.
     // Read storage on entry or explicit refresh, not on another polling loop.
@@ -303,8 +380,9 @@ internal fun TransferCenterScreen(
         }
     }
 
-    fun execute(selection: TransferQueueSelection?) {
+    fun execute(selection: TransferQueueSelection?, hostPause: TransferHostPauseCommand? = null) {
         if (busy || loading) return
+        if (hostPause != null && (!isActive || loadFailed || selectedQueue?.id != hostPause.queueId)) return
         if (!queueActionLock.tryLock()) {
             notice = "Já há outra ação em andamento. Aguarde e tente novamente."
             return
@@ -318,7 +396,10 @@ internal fun TransferCenterScreen(
                 withContext(NonCancellable) {
                     try {
                         val result = withContext(Dispatchers.IO) {
-                            if (selection == null) {
+                            if (hostPause != null) {
+                                val outcome = performTransferHostPause(hostPause.queueId, hostPause.targets, store::pauseReviewedHostTransfer)
+                                TransferQueueResult(outcome.changed, outcome.skipped, outcome.failed, false, false)
+                            } else if (selection == null) {
                                 DownloadScheduling.schedule(app)
                                 null
                             } else applyTransferQueueAction(selection.ids, selection.action,
@@ -336,7 +417,7 @@ internal fun TransferCenterScreen(
                         }
                         notice = if (result == null) "Ativação da fila solicitada ao Android."
                         else buildString {
-                            append("${result.changed} atualizados")
+                            append("${result.changed} ${if (hostPause == null) "atualizados" else "pausados"}")
                             if (result.skipped > 0) append(" · ${result.skipped} sem mudança confirmada")
                             if (result.failed > 0) append(" · ${result.failed} com falha ao verificar ou ajustar")
                             append(".")
@@ -344,7 +425,7 @@ internal fun TransferCenterScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        if (selection == null) schedulingFailed = true
+                        if (selection == null && hostPause == null) schedulingFailed = true
                         notice = "Não foi possível concluir a solicitação."
                     } finally {
                         try {
@@ -439,6 +520,13 @@ internal fun TransferCenterScreen(
                                 pending = TransferQueueSelection(action, targets)
                             })
                     }
+                    DropdownMenuItem(text = { Text("Pausar por servidor") }, onClick = {
+                        showMenu = false
+                        val group = selectedQueue
+                        if (group == null) notice = "Escolha uma fila específica antes de pausar por servidor."
+                        else pauseHostScope = TransferHostPauseScope(group,
+                            view.entries.filter { filter == null || it.bucket == filter }.map { it.item })
+                    })
                 }
             }
         }
@@ -666,6 +754,14 @@ internal fun TransferCenterScreen(
             onMove = { ids, group ->
                 batchMoveOpen = false
                 executeQueue(requestWake = !group.held) { store.assignDownloadQueues(ids, group.id) }
+            })
+    }
+    pauseHostScope?.takeIf { isActive && selectedQueue?.id == it.group.id }?.let { reviewed ->
+        PauseTransferHostDialog(reviewed, store, queueControlsEnabled,
+            onDismiss = { pauseHostScope = null },
+            onConfirm = { command ->
+                pauseHostScope = null
+                execute(null, hostPause = command)
             })
     }
     pending?.let { confirmation ->
