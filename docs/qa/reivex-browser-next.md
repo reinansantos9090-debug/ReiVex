@@ -194,3 +194,17 @@ partir do conteúdo do arquivo. Não há atualização automática em
 segundo plano. No aparelho, validar atualização com e sem rede,
 armazenamento cheio, perfil alternativo, versão de artigo e retorno
 pelo menu de versões.
+
+### Reordenar guias no navegador normal
+
+Na grade completa, sem filtro, grupos ou guias fixadas, segure a alça
+e solte sobre outra guia visível para mover a primeira à nova posição.
+Em guias fora da área visível, use **Mover para cima** ou **Mover para
+baixo** no menu. Essas ações também oferecem uma alternativa ao gesto.
+O arraste não rola a grade sozinho e soltar em espaços vazios não confirma
+a mudança. O gesto de fechar fica na prévia, separado da alça.
+
+A ordem é salva no perfil normal. A guia ativa continua selecionada;
+a mudança não cria instâncias novas de guias nem navega em outra página.
+No Galaxy A15, conferir duas colunas, rolagem, cancelar o arraste,
+fechar pela prévia, as ações do menu e restaurar a ordem ao reabrir.

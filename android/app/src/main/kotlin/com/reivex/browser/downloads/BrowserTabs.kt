@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,11 +26,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -59,6 +66,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onDeleteGroup: ((BrowserTabGroup) -> Unit)? = null,
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
     onSavedSessions: (() -> Unit)? = null,
+    onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     var query by remember { mutableStateOf("") }
@@ -72,6 +80,21 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
             normalTabMatchesQuery(it.title, it.url, query) }
         .sortedWith(compareBy<BrowserTab>({ !it.placement.pinned }, { groupOrder[it.placement.groupId] ?: Int.MAX_VALUE }))
     val hasPins = organized && tabs.any { it.placement.pinned }
+    val reorderAvailable = organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
+        tabs.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
+        privateMode = privateMode,
+        query = query,
+        groupFilter = filter,
+    )
+    val reorderBounds = remember { mutableStateMapOf<String, Rect>() }
+    var reorderGridBounds by remember { mutableStateOf<Rect?>(null) }
+    var draggingTabId by remember { mutableStateOf<String?>(null) }
+    var reorderDragDelta by remember { mutableStateOf(Offset.Zero) }
+    var reorderPointerRoot by remember { mutableStateOf(Offset.Zero) }
+    var reorderDropTargetId by remember { mutableStateOf<String?>(null) }
+    val currentOrderState = rememberUpdatedState(tabs.map(BrowserTab::id))
+    val reorderAvailableState = rememberUpdatedState(reorderAvailable)
+    val reorderCallbackState = rememberUpdatedState(onReorder)
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
@@ -182,38 +205,67 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                 }
             }
             LazyVerticalGrid(columns=GridCells.Adaptive(minSize=144.dp),contentPadding=PaddingValues(16.dp),
-                horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp),
+                modifier = Modifier.onGloballyPositioned { coordinates ->
+                    reorderGridBounds = coordinates.boundsInRoot()
+                }) {
                 items(visibleTabs,key={it.id}) {tab ->
                     var actions by remember(tab.id) { mutableStateOf(false) }
                     var chooseGroup by remember(tab.id) { mutableStateOf(false) }
                     val group = organizationGroups.firstOrNull { it.id == tab.placement.groupId }
                     var dragOffset by remember(tab.id) { mutableFloatStateOf(0f) }
+                    var handleCoordinates by remember(tab.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                    var expectedOrderAtDragStart by remember(tab.id) { mutableStateOf<List<String>?>(null) }
+                    DisposableEffect(tab.id) {
+                        onDispose {
+                            reorderBounds.remove(tab.id)
+                            if (draggingTabId == tab.id) {
+                                draggingTabId = null
+                                reorderDragDelta = Offset.Zero
+                                reorderDropTargetId = null
+                            }
+                        }
+                    }
+                    val closeSwipe = Modifier.pointerInput(tab.id, tab.placement.pinned) {
+                        if (tab.placement.pinned) return@pointerInput
+                        var dragDistance=0f
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag={_,amount ->
+                                dragDistance+=amount
+                                dragOffset=dragDistance
+                            },
+                            onDragEnd={
+                                val shouldClose=abs(dragDistance)>=dismissThreshold
+                                dragOffset=0f
+                                dragDistance=0f
+                                if(shouldClose)onClose(tab)
+                            },
+                            onDragCancel={
+                                dragOffset=0f
+                                dragDistance=0f
+                            },
+                        )
+                    }
                     Card(
                         onClick={onSelect(tab)},
                         modifier=Modifier.fillMaxWidth().aspectRatio(0.78f)
-                            .offset { IntOffset(dragOffset.roundToInt(),0) }
-                            .pointerInput(tab.id, tab.placement.pinned) {
-                                if (tab.placement.pinned) return@pointerInput
-                                var dragDistance=0f
-                                detectHorizontalDragGestures(
-                                    onHorizontalDrag={_,amount ->
-                                        dragDistance+=amount
-                                        dragOffset=dragDistance
-                                    },
-                                    onDragEnd={
-                                        val shouldClose=abs(dragDistance)>=dismissThreshold
-                                        dragOffset=0f
-                                        dragDistance=0f
-                                        if(shouldClose)onClose(tab)
-                                    },
-                                    onDragCancel={
-                                        dragOffset=0f
-                                        dragDistance=0f
-                                    },
-                                )
-                            },
+                            .offset {
+                                val reorderOffset = if (tab.id == draggingTabId) reorderDragDelta else Offset.Zero
+                                IntOffset((dragOffset + reorderOffset.x).roundToInt(), reorderOffset.y.roundToInt())
+                            }
+                            .zIndex(if (tab.id == draggingTabId) 1f else 0f)
+                            .onGloballyPositioned { coordinates ->
+                                val bounds = coordinates.boundsInRoot()
+                                if (reorderBounds[tab.id] != bounds) reorderBounds[tab.id] = bounds
+                            }
+                            .then(if (reorderAvailable) Modifier else closeSwipe),
                         shape=RoundedCornerShape(12.dp),
-                        border=if (tab.id==selected) BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface) else null,
+                        border=when {
+                            draggingTabId != null && tab.id == reorderDropTargetId ->
+                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                            tab.id == selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface)
+                            else -> null
+                        },
                         colors=CardDefaults.cardColors(
                             containerColor=MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
@@ -239,6 +291,59 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
+                                if (reorderAvailable) {
+                                    Box(
+                                        Modifier.size(36.dp)
+                                            .onGloballyPositioned { handleCoordinates = it }
+                                            .pointerInput(tab.id, reorderAvailable) {
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { start ->
+                                                        expectedOrderAtDragStart = currentOrderState.value.toList()
+                                                        draggingTabId = tab.id
+                                                        reorderDragDelta = Offset.Zero
+                                                        reorderPointerRoot = handleCoordinates?.localToRoot(start)
+                                                            ?: reorderBounds[tab.id]?.center ?: Offset.Zero
+                                                        reorderDropTargetId = tab.id
+                                                    },
+                                                    onDrag = { change, amount ->
+                                                        change.consume()
+                                                        reorderDragDelta += amount
+                                                        reorderPointerRoot += amount
+                                                        val viewport = reorderGridBounds
+                                                        // The dragged card follows the pointer; its updated bounds
+                                                        // must never win over the stationary card below it.
+                                                        reorderDropTargetId = currentOrderState.value.firstOrNull { id ->
+                                                            id != tab.id && viewport?.contains(reorderPointerRoot) == true &&
+                                                                reorderBounds[id]?.contains(reorderPointerRoot) == true
+                                                        }
+                                                    },
+                                                    onDragEnd = {
+                                                        val expected = expectedOrderAtDragStart
+                                                        val current = currentOrderState.value
+                                                        val source = draggingTabId
+                                                        val target = reorderDropTargetId
+                                                        val moved = if (expected != null && source != null && target != null &&
+                                                            reorderAvailableState.value &&
+                                                            reorderGridBounds?.contains(reorderPointerRoot) == true
+                                                        ) BrowserTabReorderPolicy.move(expected, current, source, target) else null
+                                                        if (moved != null && expected != null) reorderCallbackState.value?.invoke(expected, moved)
+                                                        expectedOrderAtDragStart = null
+                                                        draggingTabId = null
+                                                        reorderDragDelta = Offset.Zero
+                                                        reorderDropTargetId = null
+                                                    },
+                                                    onDragCancel = {
+                                                        expectedOrderAtDragStart = null
+                                                        draggingTabId = null
+                                                        reorderDragDelta = Offset.Zero
+                                                        reorderDropTargetId = null
+                                                    },
+                                                )
+                                            },
+                                    ) {
+                                        Icon(Icons.Filled.DragHandle, "Segure e arraste para reordenar", Modifier.size(22.dp).align(Alignment.Center))
+                                    }
+                                }
                                 if (organized) {
                                     Box {
                                         IconButton(onClick = { actions = true }, modifier = Modifier.size(36.dp)) {
@@ -246,6 +351,21 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                 "Opções de ${tab.title}", modifier = Modifier.size(18.dp))
                                         }
                                         DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                                            if (reorderAvailable) {
+                                                val expectedOrder = tabs.map(BrowserTab::id)
+                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, -1)?.let { moved ->
+                                                    DropdownMenuItem(text = { Text("Mover para cima") }, onClick = {
+                                                        actions = false
+                                                        onReorder?.invoke(expectedOrder, moved)
+                                                    })
+                                                }
+                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, 1)?.let { moved ->
+                                                    DropdownMenuItem(text = { Text("Mover para baixo") }, onClick = {
+                                                        actions = false
+                                                        onReorder?.invoke(expectedOrder, moved)
+                                                    })
+                                                }
+                                            }
                                             DropdownMenuItem(text = { Text(if (tab.placement.pinned) "Desafixar guia" else "Fixar guia") },
                                                 onClick = {
                                                     actions = false
@@ -278,7 +398,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             }
                             Box(
                                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.background),
+                                    .background(MaterialTheme.colorScheme.background)
+                                    .then(if (reorderAvailable) closeSwipe else Modifier),
                                 contentAlignment=Alignment.Center,
                             ) {
                                 val bitmap=tab.preview
@@ -339,6 +460,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
 private val browserTabGroupPalette = listOf(
     Color(0xff4e99ee), Color(0xff63bc87), Color(0xffe8a654), Color(0xffcd83d5), Color(0xffeb7f7f),
 )
+
 private val browserTabGroupColorNames = listOf("Azul", "Verde", "Laranja", "Roxo", "Rosa")
 
 @Composable private fun BrowserTabGroupDot(color: Int) {

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -494,6 +495,24 @@ class DownloadBrowserActivity: ComponentActivity() {
             tabs.removeAll(closing.toSet())
             if (tabs.none { it.id == activeTabId }) activeTabId = plan.anchorId
         }
+        fun reorderOverview(expected: List<String>, proposed: List<String>) {
+            if (!overview || privateOpen || !profileAvailable) return
+            val current = tabs.toList()
+            val currentIds = current.map { it.id }
+            if (expected != currentIds || proposed == currentIds ||
+                proposed.size != currentIds.size || proposed.toSet().size != proposed.size ||
+                proposed.toSet() != currentIds.toSet() || activeTabId !in currentIds ||
+                current.any { it.placement.pinned || it.placement.groupId != null }) return
+            val byId = current.associateBy { it.id }
+            // Avoid transient duplicate or missing IDs in snapshotFlow and the lazy grid.
+            // Reuse the original tab objects, including the active tab's state and identity.
+            Snapshot.withMutableSnapshot {
+                proposed.forEachIndexed { index, id ->
+                    val tab = byId.getValue(id)
+                    if (tabs[index] !== tab) tabs[index] = tab
+                }
+            }
+        }
         fun reopenLatest() {
             recentlyClosed.reopen(privateOpen) { newTab(it.address, it.desktop, it.desktopOverride) }
             canReopenTab = recentlyClosed.hasEntries
@@ -577,6 +596,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 else if (tabGroups.size < MAX_BROWSER_TAB_GROUPS) tabGroups.add(group)
             },
             onCloseBatch = ::closeBatch,
+            onReorder = ::reorderOverview,
             onSavedSessions = { savedSessionsOpen = true },
             onDeleteGroup = { group ->
                 tabs.filter { it.placement.groupId == group.id }.forEach { it.placement = it.placement.copy(groupId = null) }
