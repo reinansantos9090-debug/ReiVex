@@ -347,6 +347,29 @@ onBack: (() -> Unit)? = null) {
             }
         }
     }
+    var diagnosticPending by remember(isActive) { mutableStateOf<String?>(null) }
+    var exportingDiagnostic by remember { mutableStateOf(false) }
+    val diagnosticDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val report = diagnosticPending
+        diagnosticPending = null
+        if (uri?.scheme != "content" || report == null || !isActive) {
+            exportingDiagnostic = false
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException()
+                    output.use { it.write(report.toByteArray(Charsets.UTF_8)) }
+                }
+                android.widget.Toast.makeText(context, "Diagnóstico salvo.", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível salvar o diagnóstico."
+            } finally {
+                exportingDiagnostic = false
+            }
+        }
+    }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1067,6 +1090,21 @@ onBack: (() -> Unit)? = null) {
                                             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
                                                 "Diagnóstico ReiVex",snapshot))
                                         }
+                                    )
+                                    if (item.state in setOf("ERROR", "WAITING", "CORRUPT")) DropdownMenuItem(
+                                        text = { Text("Salvar diagnóstico sem dados sensíveis") },
+                                        enabled = !exportingDiagnostic,
+                                        onClick = {
+                                            menu = false
+                                            diagnosticPending = DownloadDiagnosticReport.render(item.json)
+                                            exportingDiagnostic = true
+                                            runCatching { diagnosticDestination.launch("reivex-diagnostico.txt") }
+                                                .onFailure {
+                                                    diagnosticPending = null
+                                                    exportingDiagnostic = false
+                                                    error = "Não foi possível abrir o seletor para salvar o diagnóstico."
+                                                }
+                                        },
                                     )
                                     if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
                                 }

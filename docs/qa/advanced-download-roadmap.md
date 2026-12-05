@@ -182,3 +182,12 @@ igual não confirma integridade. A tela diferencia ausência local
 confirmada, permissão negada e ausência de informação confiável
 (e.g. provedor SAF indisponível). Nenhum registro é removido.
 Teste edição externa, arquivo local removido e permissão SAF revogada.
+
+### Exportar diagnóstico sem dados sensíveis
+
+Em Downloads, o menu de uma tarefa que falhou, aguarda retentativa
+ou apresentou problema de integridade oferece **Salvar diagnóstico
+sem dados sensíveis**. O TXT só inclui categorias de estado/falha,
+HTTP conhecido e contadores. Não lê o pedido protegido e não contém
+URL, host, nome, ID, endereço local, cabeçalho, credenciais ou log bruto.
+O destino é escolhido manualmente no seletor do Android.
