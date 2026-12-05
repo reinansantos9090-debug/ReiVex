@@ -1,5 +1,8 @@
 package com.reivex.browser.torrent
 
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
@@ -48,6 +51,26 @@ class TorrentMagnetSelectionTest {
         }
         assertThrows(TorrentMagnetSelectionChanged::class.java) {
             verifyTorrentMagnetSelection(magnet, identities, files, null)
+        }
+    }
+
+    @Test fun mismatchedPersistedSelectionFieldsFailBeforeNativeSession() {
+        val directory = Files.createTempDirectory("reivex-magnet-test-").toFile()
+        try {
+            val source = File(directory, "source").apply { writeText(magnet.source) }
+            for ((selection, savedRevision) in listOf(setOf(2) to null, null to revision, setOf(2) to "invalid")) {
+                assertThrows(TorrentMagnetSelectionChanged::class.java) {
+                    runBlocking {
+                        TorrentNativeRunner.run(source, "magnet", File(directory, "data"),
+                            File(directory, "metadata"), TorrentOptions(dht = false),
+                            selectedFiles = selection, expectedMagnetRevision = savedRevision,
+                            startSession = { _, _ -> error("Must reject an unsafe selection before native start") },
+                        ) {}
+                    }
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
         }
     }
 
