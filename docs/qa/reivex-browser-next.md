@@ -64,6 +64,20 @@ são aceitos. O teste JVM confere o texto decodificado; a leitura pela
 câmera de outro aparelho e a aparência no Galaxy A15 ainda precisam
 de teste físico.
 
+### Ler endereço de QR code
+
+No menu de uma guia normal, **Ler endereço de QR code** abre a prévia do
+aplicativo de câmera disponível, sem permissão própria de câmera. A leitura é
+local, limitada e não registra o bitmap ou o texto. Só URLs HTTP(S) válidas
+sem credenciais são aceitas. A origem é mostrada e **Abrir** exige um toque
+explícito; cancelar ou trocar guia/perfil descarta o resultado. Códigos de
+pareamento e outros protocolos não são tratados como endereços. A abertura
+passa pelo fluxo normal de nova guia e pelas políticas HTTPS do perfil.
+
+No Galaxy A15, ler QR com HTTP, HTTPS e endereço com porta; conferir a origem,
+cancelar e confirmar separadamente; testar QR inválido, texto excessivo,
+pareamento ReiVex, câmera sem app e troca de guia/perfil durante a câmera.
+
 ### Busca unificada neste navegador
 
 **Menu → Buscar neste navegador** reúne as guias normais abertas, os

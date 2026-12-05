@@ -845,6 +845,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         val evidence: String?,
     )
 
+    private data class BrowserQrCaptureContext(val profileId: String, val tabId: String, val epoch: Int, val viewToken: Any)
+
     private class BrowserMediaPackageContextChanged : IllegalStateException()
     private class BrowserMediaPackageItemUnavailable : IllegalStateException()
 
@@ -1755,6 +1757,88 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browser.onResume()
                 navigate { loadNormalPage(browser, destination) }
             }
+        }
+        var qrCaptureContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
+        var pendingQrAddress by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var pendingQrContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
+        var qrReaderMessage by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
+        var qrDecoding by remember(tab.id, activeProfileId) { mutableStateOf(false) }
+        fun qrRequestMatches(request: BrowserQrCaptureContext): Boolean =
+            !isFinishing && !isDestroyed && !privateOpen && profileAvailable &&
+                request.profileId == activeProfileId && request.tabId == activeTabId &&
+                request.epoch == mainFrameEpoch && request.viewToken === browser && currentBrowserWebView === browser
+        val qrPreviewLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+            val requested = qrCaptureContext
+            qrCaptureContext = null
+            if (bitmap == null) return@rememberLauncherForActivityResult
+            if (requested == null || !qrRequestMatches(requested)) {
+                bitmap.recycle()
+                return@rememberLauncherForActivityResult
+            }
+            qrDecoding = true
+            scope.launch {
+                val text = try {
+                    withContext(Dispatchers.Default) { BrowserQrReaderPolicy.decodeQr(bitmap) }
+                } finally {
+                    qrDecoding = false
+                }
+                if (!qrRequestMatches(requested)) return@launch
+                val address = BrowserQrReaderPolicy.webAddress(text)
+                if (address == null) qrReaderMessage = "Não foi possível reconhecer um endereço web compatível neste QR code."
+                else {
+                    pendingQrContext = requested
+                    pendingQrAddress = address
+                }
+            }.invokeOnCompletion {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+        fun startQrReader() {
+            val requested = BrowserQrCaptureContext(activeProfileId, tab.id, mainFrameEpoch, browser)
+            if (!qrRequestMatches(requested) || qrCaptureContext != null || qrDecoding) return
+            qrReaderMessage = null
+            pendingQrAddress = null
+            pendingQrContext = null
+            qrCaptureContext = requested
+            try {
+                qrPreviewLauncher.launch(null)
+            } catch (_: Exception) {
+                qrCaptureContext = null
+                qrReaderMessage = "Não foi possível abrir a câmera para ler o QR code."
+            }
+        }
+        LaunchedEffect(tab.id, activeProfileId, mainFrameEpoch, browser) {
+            if (pendingQrContext?.let(::qrRequestMatches) != true) {
+                pendingQrAddress = null
+                pendingQrContext = null
+            }
+        }
+        pendingQrAddress?.takeIf { pendingQrContext?.let(::qrRequestMatches) == true }?.let { address ->
+            AlertDialog(
+                onDismissRequest = { pendingQrAddress = null; pendingQrContext = null },
+                title = { Text("Abrir endereço do QR code?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(BrowserQrReaderPolicy.origin(address).orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                        Text(address, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (BrowserQrReaderPolicy.origin(address)?.startsWith("http://") == true) {
+                            Text("O código aponta para um endereço HTTP, sem criptografia.")
+                        }
+                        Text("O endereço só será aberto depois da sua confirmação.")
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    pendingQrAddress = null
+                    val pending = pendingQrContext
+                    pendingQrContext = null
+                    if (pending != null && qrRequestMatches(pending)) onOpenLinkTab(address)
+                }) { Text("Abrir") } },
+                dismissButton = { TextButton(onClick = { pendingQrAddress = null; pendingQrContext = null }) { Text("Cancelar") } },
+            )
+        }
+        qrReaderMessage?.let { message ->
+            AlertDialog(onDismissRequest = { qrReaderMessage = null }, title = { Text("Leitor de QR code") },
+                text = { Text(message) }, confirmButton = { TextButton(onClick = { qrReaderMessage = null }) { Text("Fechar") } })
         }
         LaunchedEffect(browser, pageDarkening) {
             if (darkeningApplied.get() != pageDarkening && currentBrowserWebView === browser && !privateOpen) {
@@ -2829,6 +2913,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     duplicatePlan = prepareDuplicate()
                                     if (duplicatePlan == null) duplicateUnavailable()
                                 },
+                            )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Ler endereço de QR code") },
+                                enabled = activeTabId == tab.id && currentBrowserWebView === browser &&
+                                    qrCaptureContext == null && !qrDecoding,
+                                onClick = { menu = false; startQrReader() },
                             )
                             DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
                                 menu=false
