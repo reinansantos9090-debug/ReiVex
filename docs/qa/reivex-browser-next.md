@@ -307,3 +307,17 @@ Guias e a ação que alterna entre Atualizar, Parar e Downloads.
 A ordem fica no perfil atual. A barra privada permanece com a organização
 original. No Galaxy A15, verificar a ordem e a acessibilidade em janela
 estreita e após reabrir ou trocar de perfil.
+
+### Ajustar o nome de um novo download com uma regra literal
+
+Ao preparar um download novo, abra **Opções do download → Ajustar
+nome com uma regra**. Escolha prefixo, sufixo antes da extensão ou
+troca de texto e confira a prévia. **Usar este nome** preenche o
+campo; não inicia o download. O destino ainda passa pela verificação
+de nomes e colisões do gerenciador.
+
+A regra vale para a criação em revisão, não muda downloads antigos,
+não oferece expressão regular e não fica rodando em segundo plano.
+A extensão permanece, incluindo extensões compostas como `.tar.gz`.
+Testar no A15 aplicar/cancelar, conflito de nomes e atualização do nome
+enquanto o servidor responde.

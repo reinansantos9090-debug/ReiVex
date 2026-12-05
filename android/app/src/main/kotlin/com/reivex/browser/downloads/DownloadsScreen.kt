@@ -1823,6 +1823,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var nameTouched by remember {
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
+    var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
@@ -2037,6 +2038,15 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             onSubmit(url.trim(),name.trim(),destination,hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
     }
+    renameRuleOriginal?.let { original ->
+        DownloadFilenameRuleDialog(original, onUseName = { proposed ->
+            renameRuleOriginal = null
+            if (!busy && editing == null && name == original) {
+                name = proposed
+                nameTouched = true
+            } else error = "O nome foi alterado. Abra a regra novamente para conferir."
+        }, onDismiss = { renameRuleOriginal = null })
+    }
     Dialog(
         onDismissRequest={ if(!busy) onDismiss() },
         properties=DialogProperties(usePlatformDefaultWidth=false, decorFitsSystemWindows=false),
@@ -2057,6 +2067,11 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
+                            if (editing == null) DropdownMenuItem(
+                                text = { Text("Ajustar nome com uma regra") },
+                                enabled = canEdit && name.isNotBlank(),
+                                onClick = { menuExpanded = false; renameRuleOriginal = name },
+                            )
                             DropdownMenuItem(text={Text("Sessão e autenticação")},
                                 onClick={menuExpanded=false;showSession=!showSession})
                             DropdownMenuItem(text={Text("Copiar link")},
