@@ -578,6 +578,19 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         var showMedia by remember { mutableStateOf(false) }
         var submitting by remember { mutableStateOf(false) }
+        var imageGallery by remember(tab.id) { mutableStateOf<BrowserImageCapture.Result?>(null) }
+        var imageGalleryRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
+        var imageGalleryProfile by remember(tab.id) { mutableStateOf<String?>(null) }
+        var imageReviewQueue by remember(tab.id) { mutableStateOf<List<BrowserImageCapture.Candidate>>(emptyList()) }
+        var imageReviewOffer by remember(tab.id) { mutableStateOf<String?>(null) }
+        fun resetImageReview() {
+            if (!submitting && imageReviewOffer != null && pendingOffer?.url == imageReviewOffer) pendingOffer = null
+            imageGallery = null
+            imageGalleryRequest = null
+            imageGalleryProfile = null
+            imageReviewQueue = emptyList()
+            imageReviewOffer = null
+        }
         var preparingSiteDownload by remember {mutableStateOf(false)}
         var siteDownloadRequest by remember { mutableStateOf<SiteDownloadRequest?>(null) }
         var sitePromptSeen by remember { mutableStateOf(false) }
@@ -820,6 +833,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         mainFrameEpoch++
                         readerDocument = null
+                        resetImageReview()
                         committedNormalTabs.remove(tab.id)
                         mainFrameFailed = false
                         if (showPageFind) closePageFind()
@@ -1164,7 +1178,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 showAppearance -> showAppearance=false
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
-                pendingOffer!=null -> { if(!submitting)pendingOffer=null }
+                pendingOffer!=null -> {
+                    if (!submitting) { if (imageReviewOffer != null) resetImageReview() else pendingOffer=null }
+                }
+                imageGallery != null -> resetImageReview()
                 siteDownloadRequest != null -> { siteDownloadRequest = null }
                 showMedia -> showMedia=false
                 browser.canGoBack() -> navigate { browser.goBack() }
@@ -1358,6 +1375,42 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = { chooseSearchEngine = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        fun imageReviewIsCurrent(): Boolean {
+            val request = imageGalleryRequest ?: return false
+            return BrowserImageCapture.canReview(
+                request, activeTabId, browser.url.orEmpty(), mainFrameEpoch,
+                currentBrowserWebView === browser && browser.isShown && !pageLoading,
+                privateOpen, activeProfileId == imageGalleryProfile && profileAvailable,
+            )
+        }
+        fun startImageGallery() {
+            val page = browser.url.orEmpty()
+            if (!browserDownloadsEnabled || pendingOffer != null || submitting ||
+                currentBrowserWebView !== browser || privateOpen || tab.home || pageLoading ||
+                tab.url != page || !BrowserReaderPolicy.isHttpDocument(page)) return
+            val request = BrowserReaderRequest(tab.id, page, mainFrameEpoch)
+            imageGalleryRequest = request
+            imageGalleryProfile = activeProfileId
+            BrowserImageCapture.capture(browser, page) { result ->
+                if (imageGalleryRequest != request || !imageReviewIsCurrent() || pendingOffer != null) return@capture
+                if (result == null) {
+                    resetImageReview()
+                    Toast.makeText(this@DownloadBrowserActivity, "Não foi possível buscar imagens nesta página.", Toast.LENGTH_SHORT).show()
+                } else imageGallery = result
+            }
+        }
+        fun reviewNextImage() {
+            if (!imageReviewIsCurrent()) { resetImageReview(); return }
+            val page = imageGalleryRequest?.pageUrl ?: return
+            while (imageReviewQueue.isNotEmpty() && pendingOffer == null) {
+                val item = imageReviewQueue.first()
+                imageReviewQueue = imageReviewQueue.drop(1)
+                offer(item.url, browser.settings.userAgentString, null, item.mimeType,
+                    item.label, page)
+                if (pendingOffer?.url == item.url) imageReviewOffer = item.url
+            }
+            if (pendingOffer == null) resetImageReview()
+        }
         fun startReader() {
             val pageUrl = browser.url.orEmpty()
             val eligible = !privateOpen && !tab.home && !pageLoading &&
@@ -1501,6 +1554,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!tab.home) {
                                 HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
+                                if (browserDownloadsEnabled) DropdownMenuItem(
+                                    text = { Text("Selecionar imagens") },
+                                    enabled = !pageLoading && currentBrowserWebView === browser &&
+                                        BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
+                                    onClick = { menu = false; startImageGallery() },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Modo de leitura") },
                                     enabled = !pageLoading && currentBrowserWebView === browser &&
@@ -1762,12 +1821,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                 sessionWorkspaceId=offer.workspaceId,
                 editing=replacementChoice,
                 replaceWithInitialSource=replacementChoice!=null,
-                onChooseExisting=if(replacementChoice!=null) null else ({ choosingReplacement=true }),
+                onChooseExisting=if(replacementChoice!=null || imageReviewOffer == offer.url) null else ({ choosingReplacement=true }),
                 busy=submitting,
                 submissionError=offerError,
-                onDismiss={ if(!submitting){pendingOffer=null;offerError=""} },
+                onDismiss={
+                    if (!submitting) {
+                        if (imageReviewOffer == offer.url) resetImageReview() else pendingOffer = null
+                        offerError = ""
+                    }
+                },
                 onSubmit={url,name,destination,hash,hashType,headers,autoName,detected ->
                     if(!submitting) {
+                        if (imageReviewOffer == offer.url && !imageReviewIsCurrent()) {
+                            resetImageReview()
+                        } else {
+                        val reviewingGallery = imageReviewOffer == offer.url
                         submitting=true
                         offerError=""
                         scope.launch {
@@ -1791,14 +1859,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     DownloadSnapshots.refresh(applicationContext)
                                 }
                                 DownloadScheduling.schedule(applicationContext)
-                                if(Build.VERSION.SDK_INT>=33)
+                                if (Build.VERSION.SDK_INT >= 33 && (!reviewingGallery || imageReviewQueue.isEmpty()))
                                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 pendingOffer=null
                                 Toast.makeText(this@DownloadBrowserActivity,
                                     if(replacementChoice==null) "Download adicionado à fila" else "Link atualizado na mesma tarefa",Toast.LENGTH_SHORT).show()
+                                if (reviewingGallery) {
+                                    imageReviewOffer = null
+                                    reviewNextImage()
+                                }
                             } catch(e: Exception) {
                                 offerError=e.message ?: "Não foi possível iniciar este download"
                             } finally { submitting=false }
+                        }
                         }
                     }
                 },
@@ -1905,6 +1978,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 },
                 confirmButton={TextButton(onClick={showMedia=false}){Text("Fechar")}},
+            )
+        }
+        imageGallery?.let { snapshot ->
+            BrowserImagesDialog(
+                snapshot.candidates,
+                onDismiss = ::resetImageReview,
+                onConfirm = { items ->
+                    imageGallery = null
+                    imageReviewQueue = items.take(20)
+                    reviewNextImage()
+                },
             )
         }
         readerDocument?.let { document ->
