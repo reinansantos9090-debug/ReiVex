@@ -27,14 +27,14 @@ internal data class IndexedTorrentReference(val magnet: String, val memberIndex:
 
 /**
  * The local Nuvio P2P source is a reference, not an HTTP endpoint. Accept only the
- * observed v1 hash and optional index syntax; do not interpret arbitrary hosts,
+ * observed engine hash forms and optional index syntax; do not interpret arbitrary hosts,
  * credentials, additional query fields, nested URLs or temporary playback URLs.
  */
 internal fun nuvioTorrentReference(input: String): IndexedTorrentReference? {
     if (input.length > 128 || input.any(Char::isISOControl)) return null
     val uri = runCatching { java.net.URI(input.trim()) }.getOrNull() ?: return null
     if (!uri.scheme.equals("torrent", true) || uri.isOpaque || uri.rawFragment != null) return null
-    val hash = uri.rawAuthority?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) } ?: return null
+    val hash = uri.rawAuthority?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")) } ?: return null
     val rawPath = uri.rawPath.orEmpty()
     val query = uri.rawQuery
     val indexText = when {
@@ -45,6 +45,9 @@ internal fun nuvioTorrentReference(input: String): IndexedTorrentReference? {
         else -> return null
     }
     val index = indexText?.let { it.toIntOrNull()?.takeIf { v -> v in 0 until TorrentFilePriorityPolicy.MAX_FILES } ?: return null }
-    val magnet = reviewableTorrentMagnet(hash, allowBareInfoHash = true) ?: return null
+    // The explicit Nuvio scheme and engine define the algorithm; unlike a
+    // free-form hash field here a 64-digit value unambiguously means BT v2.
+    val token = if (hash.length == 64) "urn:btmh:1220" + hash.lowercase(Locale.ROOT) else hash
+    val magnet = reviewableTorrentMagnet(token, allowBareInfoHash = true) ?: return null
     return IndexedTorrentReference(magnet, index)
 }

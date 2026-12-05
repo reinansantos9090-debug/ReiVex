@@ -44,4 +44,14 @@ class TorrentIncomingIntentTest {
             clipData = ClipData.newRawUri("other", Uri.parse("content://test.documents/other.torrent"))
         }))
     }
+
+    @Test fun androidResolvesTypedNuvioHandoffWithoutResolvingLoopbackAsTorrent() {
+        val source = Uri.parse("torrent://0123456789abcdef0123456789abcdef01234567?index=3")
+        val intent = Intent(Intent.ACTION_VIEW).addCategory(Intent.CATEGORY_DEFAULT).setDataAndType(source, "video/*")
+        assertEquals(source, torrentIncomingIntent(intent))
+        assertNull(torrentIncomingIntent(Intent(intent).setDataAndType(source, "text/html")))
+        val packages = org.robolectric.RuntimeEnvironment.getApplication().packageManager
+        val match = packages.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        org.junit.Assert.assertTrue(match.any { it.activityInfo.name == TorrentActivity::class.java.name })
+    }
 }

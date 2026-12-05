@@ -38,6 +38,9 @@ class TorrentExternalInputTest {
         assertEquals(IndexedTorrentReference(magnet, 3), nuvioTorrentReference("torrent://$hash?index=3"))
         assertEquals(IndexedTorrentReference(magnet, 0), nuvioTorrentReference("torrent://$hash/0"))
         assertEquals(IndexedTorrentReference(magnet, null), nuvioTorrentReference("torrent://$hash"))
+        val v2 = "a5".repeat(32)
+        assertEquals(IndexedTorrentReference("magnet:?xt=urn:btmh:1220$v2", 3),
+            nuvioTorrentReference("torrent://$v2?index=3"))
         listOf("torrent://$hash?index=-1", "torrent://$hash?index=10000",
             "torrent://$hash/3?index=3", "torrent://$hash?index=3&index=4",
             "torrent://$hash?index=3&tr=udp://private.example", "torrent://user@$hash?index=3",
