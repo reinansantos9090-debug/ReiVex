@@ -1,0 +1,48 @@
+# Downloads avançados: inventário e critérios de validação
+
+Base da revisão: main `d13a2eb0d` (após a PR #46). Cada linha separa
+o ponto de partida verificado de trabalho ainda não validado. A lista não
+é um comparativo de desempenho medido contra o ADM ou 1DM.
+
+| Frente | Evidência na base | Resta verificar ou implementar |
+|---|---|---|
+| HTTP e estabilidade | 32 conexões configuráveis, opções de transporte e janela de faixas, limite por host e por transferência, resposta a Retry-After, retomada por prefixo sincronizado. | Garantir retomada da sequência confirmada no meio de uma onda falha; preservar regiões não contíguas com identidade forte, testando queda do processo, mudança de rede e conteúdo. Medir conexões, buffers, ajuste de segmentos, divisão da cauda, limites do servidor, consumo de memória/bateria, HTTP/2 e HTTP/3 sem presumir ganhos. |
+| Espelhos e integridade | Metalink e SHA-256, espelho alternativo antes do corpo, verificação de arquivos e SFV. | Depois do início, não usar URL, nome, comprimento ou ETag isolado para inferir equivalência entre espelhos. Validar hashes por peça autorizados antes de misturar fontes; simular peças inválidas, lacunas e troca de versão. |
+| Download Inteligente | O pacote já não limita a cinco arquivos nem soma máxima; há seleção, tamanho conhecido, confirmação única e expansão da análise por blocos. Importação manual é uma superfície diferente. | Ampliar importação TXT/CSV. Cruzar com implementação antes de completar filtros, inversão, agrupamentos, faixas de mídia, prévia, cópia/QR, diagnóstico e regras de qualidade e domínio. Não contornar DRM. |
+| Fila e automação | Fila persistida, grupos independentes, prioridade, escrita idempotente, agendamento e limites de simultaneidade. | Auditar teto de 25 grupos e comportamento da importação; recorrência, limites por grupo, cotas, condições de aparelho e dependências precisam de testes de concorrência, reinício e mudança de relógio. |
+| Protocolos e armazenamento remoto | HTTP(S), Metalink, torrents e WebDAV de leitura em Ferramentas. WebDAV não usa fila nem retoma. | WebDAV com perfil/segredo protegido e validação de identidade; avaliar FTP/FTPS/SFTP, SMB, proxies e ZIP remoto como superfícies distintas. Não ampliar permissões ou aceitar certificado/chave inseguros. |
+| Torrents | Preferências de transporte, disponibilidade de peças, rastreadores adicionais e cópia de estado compartilhado. | Confirmar prioridades e seleção depois de metadados, atualização individual de rastreadores, histórico, bloqueio IP, mover, reverificar e backup. Validar com pares autorizados. |
+| Arquivos | Gerência local, destinos Android, duplicados e integridade já têm superfícies próprias. | Testar nomes, espaço, arquivos ausentes, arquivos externos e destino revogado. Verificar migração sem sobrescrita; compactados exigem limites de espaço, verificação de caminhos e ausência de arquivos parciais publicados. |
+| Estatísticas | Na base, histórico de velocidade em memória por painel e diagnóstico de faixas. | Diferenciar amostras da tela de média total. Validar lacunas/zeros reais, tempo ativo, retransmissão, contagem de conexões, retenção, separação por rede e exportação sem segredos. |
+| Integrações | Estado da fila e transferência em rede local já possuem documentação própria. | Verificar o que é só leitura e o que controla a fila. Autenticar dispositivos autorizados; não expor tokens, cookies, caminhos privados ou URLs assinadas em backup/API. Otimizar atalhos e ações pós-download sem ampliar a superfície pública sem necessidade. |
+
+## Primeira rodada: reprodução dos fluxos
+
+- **Importação**: TXT ou CSV UTF-8, até 500 registros de dados e 1 MiB
+  pelo seletor Android. TXT mantém um endereço por linha. CSV usa vírgulas,
+  aceita campos entre aspas na mesma linha e reconhece cabeçalho
+  `url`, `link`, `address` ou `endereço`; sem cabeçalho usa a primeira
+  coluna. Duplicatas só diferindo no fragmento são ignoradas, mas consultas
+  diferentes continuam distintas. Arquivos acima dos limites ou com
+  campos atravessando linhas não são enfileirados parcialmente. Colagem e
+  geração numerada conservam seu limite próprio. Verificar o seletor em
+  dispositivo real, contagem, exclusões individuais e confirmação única
+  antes de criar qualquer item. Não há consultas HTTP na prévia.
+- **HTTP**: comparar prefixo sincronizado, Retry-After e SHA-256 final
+  com um servidor controlado de teste. Um intervalo posterior não deve
+  ser anunciado salvo se houver um buraco anterior não confirmado. A
+  primeira correção não persiste faixas esparsas nem habilita mistura de
+  espelhos.
+- **Velocidade**: o gráfico informa média aritmética das amostras
+  presentes e pico da série visível. Pausas e valores desconhecidos não
+  entram na conta; zero medido entra. Não é uma média ponderada da tarefa
+  inteira; não existe histórico persistente nessa rodada.
+- **Galaxy A15**: comparar o mesmo arquivo autorizado, aparelho e rede,
+  alternando a ordem das execuções entre ReiVex, 1DM e ADM; medir
+  início, duração, vazão, bytes refeitos após interrupção e integridade.
+  Repetir tela desligada, retomada após matar o processo, rede limitada
+  e pasta cheia. Registrar RAM e energia separadamente. Sem emulador.
+
+Referências técnicas: [semântica de faixas e condicionais HTTP (RFC 9110)](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests),
+[aria2: integridade e limites de conexões](https://aria2.github.io/manual/en/html/aria2c.html),
+[FAQ oficial do 1DM+](https://www.apps2sd.info/idmp/faq).
