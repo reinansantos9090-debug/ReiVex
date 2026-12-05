@@ -662,6 +662,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             newTab(url, desktop, override, openerId = tab.id)
                         }
                     }, onReopenTab = ::reopenLatest,
+                    onSwitchAdjacentTab = { target ->
+                        if (!privateOpen && profileAvailable && activeTabId == tab.id &&
+                            tabs.any { it.id == target }) activeTabId = target
+                    },
                     onOpenOffline = { pageId ->
                         if (profileAvailable && !privateOpen) {
                             offlineLibrary.launch(OfflinePageRefreshContract.Open(activeProfileId, pageId))
@@ -696,7 +700,8 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
         onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,
-        onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,onOpenOffline:(String?)->Unit) {
+        onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,
+        onSwitchAdjacentTab:(String)->Unit,onOpenOffline:(String?)->Unit) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
@@ -707,6 +712,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 profileSessionPreferences.getString(BrowserToolbarCustomization.STORAGE_KEY, null)
             }.getOrNull()))
         }
+        var toolbarSwipeEnabled by remember(activeProfileId) {
+            mutableStateOf(runCatching { profileSessionPreferences.getBoolean(BROWSER_TOOLBAR_SWIPE_PREF, false) }.getOrDefault(false))
+        }
+        var addressFocused by remember(tab.id) { mutableStateOf(false) }
         var searchWorkspace by remember(tab.id, activeProfileId) { mutableStateOf<String?>(null) }
         var showRecentlyClosed by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         var showProfileDialog by remember { mutableStateOf(false) }
@@ -2401,6 +2410,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             navigate { loadNormalPage(browser, destination) }
                         }
                     },
+                    onAddressFocus = { addressFocused = it },
                     httpsLoaded = !tab.home && committedOrigin != null &&
                         committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
                 ) {
@@ -2544,6 +2554,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     }
                                 }
                             }
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text(if (toolbarSwipeEnabled) "Desativar deslize entre guias" else "Ativar deslize entre guias") },
+                                onClick = {
+                                    menu = false
+                                    toolbarSwipeEnabled = !toolbarSwipeEnabled
+                                    profileSessionPreferences.edit().putBoolean(BROWSER_TOOLBAR_SWIPE_PREF, toolbarSwipeEnabled).apply()
+                                },
+                            )
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
                             if (!privateOpen && profileAvailable) DropdownMenuItem(
                                 text = { Text("Posição da barra de endereço") },
@@ -2854,6 +2872,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                     ) { Text("Parar rolagem") }
                 }
                 if (addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
+                if (toolbarSwipeEnabled && !privateOpen && profileAvailable && !keyboardVisible &&
+                    !addressFocused && tabs.size > 1 && !menu && !editToolbar && !showPageFind &&
+                    !fullscreen.active && pendingOffer == null) {
+                    BrowserToolbarSwipeStrip(tabs.map(BrowserTab::id), tab.id, onSwitch = { target ->
+                        if (toolbarSwipeEnabled && !keyboardVisible && !addressFocused && !menu &&
+                            !editToolbar && !showPageFind && pendingOffer == null && !fullscreen.active) {
+                            captureTab()
+                            onSwitchAdjacentTab(target)
+                        }
+                    })
+                }
                 if (!keyboardVisible) BrowserNavigationBar(
                     canBack = backAvailable || (tab.home && tab.url.isNotBlank()),
                     canForward = forwardAvailable && !tab.home,

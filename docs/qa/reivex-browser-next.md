@@ -413,3 +413,16 @@ retomar a transferência, sem mudar a preferência de download sequencial.
 O ajuste é feito antes de iniciar um `.torrent` com lista conhecida,
 não durante um torrent ativo nem na entrada de magnet sem lista.
 No Galaxy A15, conferir seleção, reinício e arquivos exportados.
+
+### Alternar guias deslizando
+
+No menu do navegador normal, escolha **Ativar deslize entre guias**.
+Com duas ou mais guias, uma faixa acima dos botões inferiores permite
+deslizar para a guia vizinha, sem circular entre as pontas ou alterar a
+ordem. A faixa fica separada da página, da barra de endereço e dos
+botões. Não aparece no modo privado ou durante edição do endereço.
+Os leitores de tela têm ações para avançar ou voltar uma guia.
+
+O padrão continua desligado. No Galaxy A15, testar movimentos verticais
+ou curtos, toque no endereço, teclado, ordem reordenada e navegação pelo
+leitor de tela.

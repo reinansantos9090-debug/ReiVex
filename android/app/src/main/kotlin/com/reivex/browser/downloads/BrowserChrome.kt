@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -25,6 +26,7 @@ internal fun BrowserAddressBar(
     httpsLoaded: Boolean,
     privateMode: Boolean = false,
     enabled: Boolean = true,
+    onAddressFocus: (Boolean) -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
     Surface(
@@ -54,7 +56,7 @@ internal fun BrowserAddressBar(
             BasicTextField(
                 value = address,
                 onValueChange = onAddressChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).onFocusChanged { onAddressFocus(it.isFocused) },
                 enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
