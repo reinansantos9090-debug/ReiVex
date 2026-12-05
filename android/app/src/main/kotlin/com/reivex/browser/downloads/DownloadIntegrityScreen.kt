@@ -75,6 +75,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
     var calculation by remember { mutableStateOf<Job?>(null) }
     var failure by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf("") }
+    val reportExport = rememberIntegrityReportExport()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -85,6 +86,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                 digest = null
                 failure = ""
                 feedback = ""
+                reportExport.clearMessage()
             } else {
                 failure = "O seletor não retornou um arquivo legível."
             }
@@ -106,7 +108,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
 
     fun startHash() {
         val selected = selection ?: return
-        if (reading || digest != null) return
+        if (reading || reportExport.busy || digest != null) return
         focus.clearFocus()
         failure = ""
         feedback = ""
@@ -141,13 +143,17 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
         }
     }
 
-    BackHandler { if (reading) cancelHash() else onBack() }
+    fun back() {
+        if (reading) cancelHash() else if (!reportExport.busy) onBack()
+    }
+
+    BackHandler(onBack = ::back)
 
     Column(Modifier.fillMaxSize().imePadding()) {
         VexScreenHeader(
             title = "Integridade",
             subtitle = "Calcule e compare o SHA-256 de um arquivo.",
-            onBack = { if (reading) cancelHash() else onBack() },
+            onBack = ::back,
         )
         if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
@@ -155,7 +161,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedButton(onClick = { sfvScreen = true }, enabled = !reading) { Text("Verificar lista SFV") }
+            OutlinedButton(onClick = { sfvScreen = true }, enabled = !reading && !reportExport.busy) { Text("Verificar lista SFV") }
             VexSectionLabel("Arquivo", if (selection == null) "Nenhum arquivo selecionado." else fileName ?: "Arquivo selecionado")
             OutlinedButton(
                 onClick = {
@@ -170,7 +176,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                         failure = "O seletor de arquivos do Android não está disponível."
                     }
                 },
-                enabled = !reading,
+                enabled = !reading && !reportExport.busy,
             ) {
                 Icon(Icons.Filled.FolderOpen, null, Modifier.padding(end = 8.dp))
                 Text(if (selection == null) "Escolher arquivo" else "Trocar arquivo")
@@ -185,10 +191,12 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
             OutlinedTextField(
                 value = expected,
                 onValueChange = {
+                    reportExport.clearMessage()
                     expectedTooLong = it.length > 256
                     expected = if (expectedTooLong) "" else it
                 },
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !reportExport.busy,
                 label = { Text("SHA-256 esperado") },
                 isError = invalid,
                 singleLine = true,
@@ -220,7 +228,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.error)
                     DownloadIntegrityMatch.INVALID_EXPECTED_HASH, DownloadIntegrityMatch.NO_EXPECTED_HASH -> Unit
                 }
-                OutlinedButton(onClick = {
+                OutlinedButton(enabled = !reportExport.busy, onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     if (clipboard != null) {
                         clipboard.setPrimaryClip(ClipData.newPlainText("SHA-256", value))
@@ -230,11 +238,15 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                     Icon(Icons.Filled.ContentCopy, null, Modifier.padding(end = 8.dp))
                     Text("Copiar SHA-256")
                 }
+                val report = remember(value, expected, invalid) {
+                    if (invalid) null else DownloadIntegrityReport.sha256(value, expected)
+                }
+                IntegrityReportExportControl(reportExport, report, selection?.uri)
             }
         }
         if (digest == null) Button(
             onClick = { if (reading) cancelHash() else startHash() },
-            enabled = selection != null && !cancelling,
+            enabled = selection != null && !cancelling && !reportExport.busy,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         ) { Text(if (reading) "Cancelar cálculo" else "Calcular SHA-256") }
     }
