@@ -113,6 +113,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var reviewError by remember { mutableStateOf<String?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<TorrentJob?>(null) }
+    var peerDialogJob by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun perform(failure: String, work: suspend () -> Unit) {
@@ -194,6 +195,9 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                         perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
                     }) { Text("Parar semeadura") }
                 }
+                if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
+                    TextButton(onClick = { peerDialogJob = job.id }) { Text("Pares conectados") }
+                }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if (job.error.isNotBlank()) Text(job.error,color=MaterialTheme.colorScheme.error)
@@ -217,6 +221,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
+    }
+    peerDialogJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }
+        if (current != null) TorrentPeersDialog(queue.peerInspection, current, onDismiss = { peerDialogJob = null })
+        else LaunchedEffect(id) { peerDialogJob = null }
     }
     removing?.let { job ->
         AlertDialog(

@@ -50,6 +50,7 @@ internal class TorrentQueue(
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
     private val records = MutableStateFlow(loadJobs())
     val jobs = records.asStateFlow()
+    val peerInspection = TorrentPeerInspection()
     private val lock = Mutex()
     private val lockTransfers = Mutex()
     private val engine = TorrentSessionPool()
@@ -410,6 +411,7 @@ internal class TorrentQueue(
                         ProgressiveTorrentRegistry.publishVerified(id, availability)
                     },
                     urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
+                    onPeerTick = { handle -> peerInspection.tick(id, handle) },
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->
@@ -509,6 +511,7 @@ internal class TorrentQueue(
                             highPriorityFiles = initial.highPriorityFiles,
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
+                            onPeerTick = { handle -> peerInspection.tick(id, handle) },
                             seed = { progress ->
                                 val bytes = initial.seedBytes + progress.bytes
                                 val time = initial.seedMillis + progress.millis

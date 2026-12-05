@@ -426,3 +426,15 @@ Os leitores de tela têm ações para avançar ou voltar uma guia.
 O padrão continua desligado. No Galaxy A15, testar movimentos verticais
 ou curtos, toque no endereço, teclado, ordem reordenada e navegação pelo
 leitor de tela.
+
+### Pares conectados de um torrent
+
+Em um torrent ativo, abra **Pares conectados**. O painel mostra,
+quando disponíveis, cliente, progresso e taxas de envio/recebimento.
+Consulta somente o motor em execução, no máximo uma vez a cada três
+segundos enquanto o painel está aberto em primeiro plano. Exibe até
+100 linhas e indica quantas ficaram de fora. Não registra endereços,
+identificadores de pares nem dados dessa tela, e não procura novos pares.
+
+No Galaxy A15, conferir abertura sem pares, atualização durante um
+download/semeadura e descarte ao fechar ou sair do aplicativo.

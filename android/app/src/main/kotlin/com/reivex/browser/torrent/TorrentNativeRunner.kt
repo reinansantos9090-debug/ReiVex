@@ -68,6 +68,7 @@ internal object TorrentNativeRunner {
         onMembers: suspend (List<TorrentMember>, Long) -> Unit = { _, _ -> },
         onVerifiedFileRanges: suspend (List<TorrentFileAvailability>) -> Unit = {},
         urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
+        onPeerTick: (TorrentHandle) -> Unit = {},
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -157,6 +158,7 @@ internal object TorrentNativeRunner {
                         }
                     }
                 }
+                if (seed == null) onPeerTick(job)
                 onProgress(TorrentProgress(status.totalWantedDone(),status.totalWanted(),status.downloadRate()))
                 if (status.isFinished && status.totalWanted() > 0 && status.totalWantedDone() >= status.totalWanted()) {
                     break
@@ -191,6 +193,7 @@ internal object TorrentNativeRunner {
                     currentCoroutineContext().ensureActive()
                     val status = job.status()
                     if (status.errorCode().isError || !status.isSeeding) break
+                    onPeerTick(job)
                     val rate = seed(TorrentSeedProgress((status.totalPayloadUpload() - before).coerceAtLeast(0),
                         (System.nanoTime() - seedStarted) / 1_000_000, status.uploadRate())) ?: break
                     job.setUploadLimit(rate)
