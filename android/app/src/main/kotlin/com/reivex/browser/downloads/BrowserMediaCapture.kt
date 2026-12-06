@@ -57,7 +57,7 @@ internal object BrowserMediaCapture {
   if(window.__reiMainPlayer)return;window.__reiMainPlayer=true;
   const frameId=Math.random().toString(36).slice(2)+Date.now().toString(36);
   let frame={known:window===window.top,allowed:window===window.top,interactionAllowed:window===window.top,width:innerWidth,height:innerHeight};
-  let lastKey='',lastSent=0,scheduled=false,lastEmbeddedScan=0,lastIntentAnchorScan=0;
+  let lastKey='',lastSent=0,lastPlayer=null,scheduled=false,lastEmbeddedScan=0,lastIntentAnchorScan=0;
   const manifests=new Map(),masters=new Map(),hlsSegments=new Map(),emittedOptions=new Map(),directMedia=new Map();
   const badUrl=raw=>{try{const u=new URL(raw,location.href),d=/(?:^|[\/_.-])(\d{2,4})x(\d{2,4})(?=[\/_. -]|${'$'})/i.exec(u.pathname);
     const landing=/(?:^|\/)(?:pre)?landers?(?:\/|$)/i.test(u.pathname)&&/\.(?:php|aspx|jsp|html?)$/i.test(u.pathname);
@@ -131,7 +131,7 @@ internal object BrowserMediaCapture {
   const children=()=>Array.from(document.querySelectorAll('iframe,frame'));
   const sendFrame=e=>{try{const r=rect(e);e.contentWindow.postMessage({type:'REI_FRAME_INFO',known:frame.known,allowed:frame.allowed&&!!r&&r.width>=200&&r.height>=110&&!adElement(e),interactionAllowed:(frame.allowed||frame.interactionAllowed)&&!!r&&r.width>=80&&r.height>=64&&!adElement(e),width:r?Math.min(r.width,frame.width):0,height:r?Math.min(r.height,frame.height):0},'*');}catch(e){}};
   const schedule=()=>{if(!scheduled){scheduled=true;setTimeout(()=>{scheduled=false;scan();scanOptions(false);children().forEach(sendFrame);},200);}};
-  const clear=()=>{if(lastKey){message({kind:'clear'});lastKey='';}};
+  const clear=()=>{lastPlayer=null;if(lastKey){message({kind:'clear'});lastKey='';}};
 
   // Candidates come from bounded player configuration and media resources.
   // The scanner never starts playback, clicks quality controls, or bypasses
@@ -591,7 +591,7 @@ internal object BrowserMediaCapture {
     if(badUrl(url)){clear();return;}
     const key=url+'|'+v.videoWidth+'|'+v.videoHeight+'|'+v.duration+'|'+p.rank;
     if(key===lastKey&&Date.now()-lastSent<5000)return;
-    lastKey=key;lastSent=Date.now();message({kind:'player',url,source,userEngaged:p.rank===2,duration:v.duration,width:v.videoWidth,height:v.videoHeight,renderedWidth:Math.min(p.r.width,frame.width),renderedHeight:Math.min(p.r.height,frame.height)});
+    lastKey=key;lastSent=Date.now();lastPlayer=v;message({kind:'player',url,source,userEngaged:p.rank===2,duration:v.duration,width:v.videoWidth,height:v.videoHeight,renderedWidth:Math.min(p.r.width,frame.width),renderedHeight:Math.min(p.r.height,frame.height)});
   }catch(e){clear();}};
   const rememberManifestSegments=(manifestUrl,text)=>{try{
     let awaitingSegment=false,count=0;
@@ -910,7 +910,12 @@ internal object BrowserMediaCapture {
     if(e.isTrusted&&navigator.userActivation&&navigator.userActivation.isActive)
       rememberInteraction(e.target);
   }catch(_){ }},true);
-  document.addEventListener('loadstart',()=>{clear();manifests.clear();masters.clear();directMedia.clear();schedule();},true);
+  document.addEventListener('loadstart',event=>{
+    // A secondary player or an ad can start loading while the chosen video
+    // continues. Only invalidate the selected player's matching evidence.
+    if(event.target===lastPlayer){clear();manifests.clear();masters.clear();directMedia.clear();}
+    schedule();
+  },true);
   ['loadedmetadata','durationchange','play','pause','timeupdate','emptied'].forEach(event=>document.addEventListener(event,schedule,true));
   document.addEventListener('DOMContentLoaded',()=>{window.__reiScanPlayers();new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','href','download','type','label','value','class','style','data-src','data-url','data-file','data-video','data-source','data-hls','data-mpd','data-quality','data-res']});},{once:true});
   window.addEventListener('resize',schedule);window.addEventListener('scroll',schedule);

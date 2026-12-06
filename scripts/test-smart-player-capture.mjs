@@ -20,7 +20,6 @@ function harness() {
         document: {
             children: [{ tagName: 'CUSTOM-PLAYER', shadowRoot }],
             querySelectorAll: () => [],
-            createTreeWalker: root => ({ nextNode: () => (root.children || []).slice(0)[Symbol.iterator]().next().value }),
         },
     };
     // A fresh iterator per walker, as in a real TreeWalker.
