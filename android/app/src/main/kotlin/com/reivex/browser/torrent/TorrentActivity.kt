@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -31,6 +32,7 @@ import com.reivex.browser.settings.SettingsHeader
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
@@ -388,64 +390,107 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     trackerDialogJob?.let { id ->
         val current = jobs.firstOrNull { it.id == id }
         if (current == null) LaunchedEffect(id) { trackerDialogJob = null }
-        else AlertDialog(
-            onDismissRequest = { trackerDialogJob = null; trackerInput = "" },
-            title = { Text("Rastreadores do torrent") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("As alterações valem na próxima inicialização. Não reiniciam nem alteram uma transferência ativa.",
-                        style = MaterialTheme.typography.bodySmall)
-                    when (trackerReview?.privacy ?: TorrentPrivacy.UNKNOWN) {
-                        TorrentPrivacy.UNKNOWN -> Text("A privacidade ainda não foi confirmada pelos metadados locais. Overrides ficam bloqueados; esta tela não busca metadados na rede.")
-                        TorrentPrivacy.PRIVATE -> Text("Torrent privado confirmado. Os rastreadores embutidos são preservados e overrides não são aplicados.")
-                        TorrentPrivacy.PUBLIC -> Text("Torrent público confirmado pelos metadados locais. Os rastreadores padrão globais continuam valendo.")
-                    }
-                    if (trackerReview == null && trackerError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    trackerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    trackerReview?.let { review ->
-                        if (review.rows.isEmpty()) Text("Nenhum rastreador local para listar.",
+        else {
+            LifecycleResumeEffect(id, queue) {
+                val foregroundLease = queue.trackerInspection.open(id)
+                onPauseOrDispose { queue.trackerInspection.close(foregroundLease) }
+            }
+            val reading by queue.trackerInspection.reviews.collectAsStateWithLifecycle()
+            val activeReview = reading?.takeIf { it.lease.torrentId == id }
+            var expired by remember(id, activeReview?.sampledAtNanos) { mutableStateOf(false) }
+            LaunchedEffect(id, activeReview?.sampledAtNanos) {
+                if (activeReview?.sampledAtNanos != null) {
+                    delay(7_001L)
+                    expired = true
+                }
+            }
+            val live = if (expired) null else activeReview?.currentSnapshot()
+            val associations = remember(trackerReview, activeReview?.lease, live) {
+                val lease = activeReview?.lease
+                val local = if (lease != null && live != null) trackerReview?.rows.orEmpty().mapNotNull { row ->
+                    lease.keyFor(row.url)?.let { key -> row.url to key }
+                }.toMap() else emptyMap()
+                val firstByKey = live?.rows.orEmpty().mapNotNull { row ->
+                    row.association?.let { key -> key to row }
+                }.groupBy({ it.first }, { it.second })
+                // An ambiguous mapping never attributes a failure to the wrong metadata row.
+                local.mapNotNull { (url, key) -> firstByKey[key]?.singleOrNull()?.let { url to it } }.toMap()
+            }
+            val unlisted = remember(live, associations) {
+                val displayed = associations.values.map { it.ordinal }.toSet()
+                live?.rows.orEmpty().filterNot { it.ordinal in displayed }
+            }
+            AlertDialog(
+                onDismissRequest = { trackerDialogJob = null; trackerInput = "" },
+                title = { Text("Rastreadores do torrent") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("As alterações valem na próxima inicialização. Não reiniciam nem alteram uma transferência ativa.",
                             style = MaterialTheme.typography.bodySmall)
-                        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
-                            items(review.rows, key = { "${it.origin}:${it.displayLabel}" }) { row ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                                    Text(row.displayLabel, style = MaterialTheme.typography.bodyMedium)
-                                    Text(when (row.origin) {
-                                        TorrentTrackerOrigin.EMBEDDED -> "Embutido · preservado"
-                                        TorrentTrackerOrigin.GLOBAL_DEFAULT -> "Padrão global · gerenciado nas configurações"
-                                        TorrentTrackerOrigin.USER_OVERRIDE -> if (review.privacy == TorrentPrivacy.PUBLIC)
-                                            "Override deste torrent · próxima inicialização"
-                                        else "Override salvo · não aplicado sem privacidade pública confirmada"
-                                    }, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (row.removable) TextButton(enabled = !busy, onClick = {
-                                        saveTrackerAction(id, trackerDialogGeneration) { queue.removeTrackerOverride(id, row.url) }
-                                    }) { Text("Remover override") }
+                        when (trackerReview?.privacy ?: TorrentPrivacy.UNKNOWN) {
+                            TorrentPrivacy.UNKNOWN -> Text("A privacidade ainda não foi confirmada pelos metadados locais. Overrides ficam bloqueados; esta tela não busca metadados na rede.")
+                            TorrentPrivacy.PRIVATE -> Text("Torrent privado confirmado. Os rastreadores embutidos são preservados e overrides não são aplicados.")
+                            TorrentPrivacy.PUBLIC -> Text("Torrent público confirmado pelos metadados locais. Os rastreadores padrão globais continuam valendo.")
+                        }
+                        if (trackerReview == null && trackerError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        trackerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        trackerReview?.let { review ->
+                            if (review.rows.isEmpty()) Text("Nenhum rastreador local para listar.",
+                                style = MaterialTheme.typography.bodySmall)
+                            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                                items(review.rows, key = { "${it.origin}:${it.displayLabel}" }) { row ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                        Text(row.displayLabel, style = MaterialTheme.typography.bodyMedium)
+                                        Text(when (row.origin) {
+                                            TorrentTrackerOrigin.EMBEDDED -> "Embutido · preservado"
+                                            TorrentTrackerOrigin.GLOBAL_DEFAULT -> "Padrão global · gerenciado nas configurações"
+                                            TorrentTrackerOrigin.USER_OVERRIDE -> if (review.privacy == TorrentPrivacy.PUBLIC)
+                                                "Override deste torrent · próxima inicialização"
+                                            else "Override salvo · não aplicado sem privacidade pública confirmada"
+                                        }, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        associations[row.url]?.let { status -> TrackerStatusText(status) }
+                                        if (row.removable) TextButton(enabled = !busy, onClick = {
+                                            saveTrackerAction(id, trackerDialogGeneration) { queue.removeTrackerOverride(id, row.url) }
+                                        }) { Text("Remover override") }
+                                    }
+                                }
+                                items(unlisted, key = { "native-${it.ordinal}" }) { status ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                        Text("Rastreador ${status.ordinal}", style = MaterialTheme.typography.bodyMedium)
+                                        TrackerStatusText(status)
+                                    }
                                 }
                             }
+                            if (activeReview?.inactive == true || (!current.seedPending && current.phase != TorrentPhase.DOWNLOADING))
+                                Text("Sem transferência ativa para consultar.", style = MaterialTheme.typography.bodySmall)
+                            else if (live == null) Text("Aguardando dados recentes do motor.", style = MaterialTheme.typography.bodySmall)
+                            else if (live.omittedCount > 0) Text("Outros rastreadores não foram examinados.",
+                                style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(
+                                value = trackerInput,
+                                onValueChange = { trackerInput = it.take(512) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("URL de tracker") },
+                                singleLine = true,
+                                enabled = review.canAdd && options.mayDownload && !busy,
+                            )
                         }
-                        OutlinedTextField(
-                            value = trackerInput,
-                            onValueChange = { trackerInput = it.take(512) },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("URL de tracker") },
-                            singleLine = true,
-                            enabled = review.canAdd && options.mayDownload && !busy,
-                        )
-                    }
-                }
-            },
-            dismissButton = { TextButton(onClick = { trackerDialogJob = null; trackerInput = "" }) { Text("Fechar") } },
-            confirmButton = { TextButton(
-                enabled = trackerReview?.canAdd == true && options.mayDownload && trackerInput.isNotBlank() && !busy,
-                onClick = {
-                    val value = trackerInput
-                    saveTrackerAction(id, trackerDialogGeneration) {
-                        queue.addTrackerOverride(id, value)
-                        trackerInput = ""
                     }
                 },
-            ) { Text("Adicionar override") } },
-        )
+                dismissButton = { TextButton(onClick = { trackerDialogJob = null; trackerInput = "" }) { Text("Fechar") } },
+                confirmButton = { TextButton(
+                    enabled = trackerReview?.canAdd == true && options.mayDownload && trackerInput.isNotBlank() && !busy,
+                    onClick = {
+                        val value = trackerInput
+                        saveTrackerAction(id, trackerDialogGeneration) {
+                            queue.addTrackerOverride(id, value)
+                            trackerInput = ""
+                        }
+                    },
+                ) { Text("Adicionar override") } },
+            )
+        }
     }
     removing?.let { job ->
         AlertDialog(
@@ -638,3 +683,13 @@ private fun TorrentTaskSeedLimitsDialog(
 
 private fun documentUri(incoming: Uri?, pending: Uri?): Uri? =
     if (incoming == null) pending else incoming.takeIf { it.scheme == "content" }
+
+
+@Composable
+private fun TrackerStatusText(row: TorrentTrackerStatusRow) {
+    var label = row.status.label
+    if (row.previousReply && row.status != TorrentTrackerStatus.PREVIOUS_REPLY) label += " · Já respondeu antes"
+    if (row.endpointsTruncated) label += " · Leitura parcial"
+    Text(label, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}

@@ -72,6 +72,7 @@ internal class TorrentQueue(
     private val records = MutableStateFlow(loadJobs())
     val jobs = records.asStateFlow()
     val peerInspection = TorrentPeerInspection()
+    val trackerInspection = TorrentTrackerStatusInspection()
     val pieceInspection = TorrentPieceInspection()
     private val lock = Mutex()
     private val lockTransfers = Mutex()
@@ -644,6 +645,7 @@ internal class TorrentQueue(
         val dir=folder(id)
         val initial = records.value.firstOrNull { it.id == id } ?: return false
         ProgressiveTorrentRegistry.beginTransfer(id)
+        trackerInspection.activate(id)
         return try {
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
@@ -668,7 +670,10 @@ internal class TorrentQueue(
                         ProgressiveTorrentRegistry.publishVerified(id, availability)
                     },
                     urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
-                    onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
+                    onPeerTick = { handle, pieces, status ->
+                        peerInspection.tick(id, handle, pieces, status)
+                        trackerInspection.tick(id, handle)
+                    },
                     pieceInspection = pieceInspection.target(id),
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
@@ -730,6 +735,8 @@ internal class TorrentQueue(
             change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
                 it.copy(phase=TorrentPhase.ERROR,rate=0,error="O motor nativo não está disponível neste aparelho.") else it }
             false
+        } finally {
+            trackerInspection.clear(id)
         }
     }
 
@@ -827,6 +834,7 @@ internal class TorrentQueue(
                 }
                 val (initial, seedOptions) = admission
                 val dir = folder(id)
+                trackerInspection.activate(id)
                 var exhausted = false
                 var waitingForSlot = false
                 try {
@@ -839,7 +847,10 @@ internal class TorrentQueue(
                             userTrackerOverridesFor = { overridesForIdentities(it) },
                             startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
                             pool = engine,
-                            onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
+                            onPeerTick = { handle, pieces, status ->
+                                peerInspection.tick(id, handle, pieces, status)
+                                trackerInspection.tick(id, handle)
+                            },
                             pieceInspection = pieceInspection.target(id),
                             seed = { progress ->
                                 val tick = applySeedProgress(initial, progress)
@@ -864,6 +875,7 @@ internal class TorrentQueue(
                     finishSeed(id, "O motor nativo não está disponível neste aparelho.")
                     false
                 } finally {
+                    trackerInspection.clear(id)
                     withContext(NonCancellable) {
                         finishClaimedSeed(id)
                         change(id) { it.copy(seedingNow = false, uploadRate = 0) }
