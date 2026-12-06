@@ -218,8 +218,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 throw PermanentFailure("Esta transferência não corresponde mais ao manifesto Metalink. O arquivo foi preservado.")
             }
             val verifiedItem = if (verifiedPlan != null) {
+                verifiedMetalinkAttempt = true
                 if (ownsVerifiedPrivate) item else MetalinkVerifiedDownloadRuntime.reserve(store, item)
             } else null
+            if (verifiedPlan != null && verifiedItem == null) {
+                if (!isDownloading(id)) return
+                // A prior ordinary/legacy partial is never taken over by the verified path.
+                verifiedMetalinkAttempt = false
+            }
             if (verifiedPlan != null && verifiedItem != null) {
                 verifiedMetalinkAttempt = true
                 phase = DownloadFailureMessage.Phase.TRANSFER

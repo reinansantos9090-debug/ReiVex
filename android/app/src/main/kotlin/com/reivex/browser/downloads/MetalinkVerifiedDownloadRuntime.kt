@@ -94,7 +94,8 @@ internal object MetalinkVerifiedDownloadRuntime {
             if (!stillActive()) throw DownloadHostWaitStopped()
         }
         val stageParent = File(context.cacheDir.canonicalFile, "metalink-verified-stages")
-        check((stageParent.isDirectory || stageParent.mkdir()) && stageParent.canonicalFile == stageParent) {
+        if (!stageParent.exists()) stageParent.mkdir()
+        check(stageParent.isDirectory && stageParent.canonicalFile == stageParent) {
             "Não foi possível criar o espaço temporário privado."
         }
         val approved = plan.sources.toSet()
