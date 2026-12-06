@@ -6,14 +6,16 @@ import java.net.URI
 /** Automatic discovery needs player evidence, not merely a video extension/MIME. Manual links remain unrestricted. */
 internal data class PlayerMediaCandidate(val url: String,val page: String,val frame: String,val duration: Double,
     val width: Int,val height: Int,val renderedWidth: Double,val renderedHeight: Double,
-    val source: String,val receivedAt: Long = System.nanoTime()/1_000_000) {
+    val source: String,val receivedAt: Long = System.nanoTime()/1_000_000,
+    val durationFromCurrentSrc: Boolean = false) {
     val area: Double get()=renderedWidth*renderedHeight
     fun evidence(): JSONObject = JSONObject().put("url",url).put("page",page).put("frame",frame).put("duration",duration)
         .put("width",width).put("height",height).put("renderedWidth",renderedWidth).put("renderedHeight",renderedHeight).put("source",source)
     companion object {
         fun parse(obj: JSONObject): PlayerMediaCandidate? = runCatching {
             val item=PlayerMediaCandidate(obj.getString("url"),obj.getString("page"),obj.getString("frame"),obj.getDouble("duration"),
-                obj.getInt("width"),obj.getInt("height"),obj.getDouble("renderedWidth"),obj.getDouble("renderedHeight"),obj.getString("source"))
+                obj.getInt("width"),obj.getInt("height"),obj.getDouble("renderedWidth"),obj.getDouble("renderedHeight"),obj.getString("source"),
+                durationFromCurrentSrc = obj.opt("durationFromCurrentSrc") == true)
             if(eligible(item))item else null
         }.getOrNull()
         fun eligible(item: PlayerMediaCandidate): Boolean = runCatching {

@@ -4120,6 +4120,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 item.url, item.page, item.format,
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
                                 observedCredential = hasObservedExportCredential(item.url),
+                                observedDurationSeconds = BrowserMediaPackagePolicy.observedDuration(item),
                                 reportedVideoHeight = BrowserMediaPackagePolicy.reportedHeight(
                                     item.format, item.capture?.height, item.quality, item.declaredAudio,
                                 ),

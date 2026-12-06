@@ -10,6 +10,7 @@ internal object BrowserMediaPackagePolicy {
         val observedCredential: Boolean = false,
         val targetAllowed: Boolean = true,
         val reportedVideoHeight: Int? = null,
+        val observedDurationSeconds: Long? = null,
     )
 
     data class Review(
@@ -97,9 +98,27 @@ internal object BrowserMediaPackagePolicy {
                 ?.toIntOrNull()?.takeIf { it in 90..4320 }
     }
 
+    /** A DOM duration is scoped to the directly used URL and its page, not all variants. */
+    fun observedDuration(choice: BrowserDownloadChoice): Long? {
+        val capture = choice.capture ?: return null
+        if (!capture.durationFromCurrentSrc || capture.source != "video" || choice.format != "video" ||
+            choice.declaredAudio || choice.separateAudio || capture.url != choice.url || capture.page != choice.page ||
+            DownloadSourceSelection.kind(choice.url) != DownloadSourceSelection.Kind.DIRECT_FILE ||
+            choice.mimeHint.contains("mpegurl", ignoreCase = true) ||
+            choice.mimeHint.contains("dash+xml", ignoreCase = true)) return null
+        return capture.duration.takeIf { it.isFinite() && it in 120.0..604_800.0 }?.toLong()
+    }
+
+    internal enum class DurationFilter(val label: String, val minimum: Long?) {
+        ALL("Qualquer duração", null), FIVE("5 minutos ou mais", 300),
+        TWENTY("20 minutos ou mais", 1200), HOUR("1 hora ou mais", 3600);
+
+        fun accepts(seconds: Long?) = minimum == null || (seconds != null && seconds >= minimum)
+    }
+
     internal enum class SortOrder(val label: String) {
         DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"), SIZE_DESCENDING("Maior tamanho primeiro"),
-        RESOLUTION_DESCENDING("Maior resolução informada");
+        RESOLUTION_DESCENDING("Maior resolução informada"), DURATION_DESCENDING("Maior duração observada");
     }
 
     fun visible(
@@ -109,16 +128,17 @@ internal object BrowserMediaPackagePolicy {
         sizeFilter: SizeFilter = SizeFilter.ALL,
         sortOrder: SortOrder = SortOrder.DETECTED,
         resolutionFilter: ResolutionFilter = ResolutionFilter.ALL,
+        durationFilter: DurationFilter = DurationFilter.ALL,
         displayName: (Candidate) -> String? = { DownloadResourceIdentity.bestName(null, it.url, null) },
     ): List<Candidate> {
         val query = nameQuery.trim()
         val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL &&
-            resolutionFilter == ResolutionFilter.ALL && query.isEmpty()) {
+            resolutionFilter == ResolutionFilter.ALL && durationFilter == DurationFilter.ALL && query.isEmpty()) {
             candidates
         } else {
             candidates.filter { item ->
                 filter.accepts(item.format) && sizeFilter.accepts(item.knownBytes) &&
-                    resolutionFilter.accepts(item.reportedVideoHeight) &&
+                    resolutionFilter.accepts(item.reportedVideoHeight) && durationFilter.accepts(item.observedDurationSeconds) &&
                     (query.isEmpty() || displayName(item)?.contains(query, ignoreCase = true) == true)
             }
         }
@@ -128,6 +148,7 @@ internal object BrowserMediaPackagePolicy {
             // Preserve the detection order for ties and put unreported sizes last.
             SortOrder.SIZE_DESCENDING -> filtered.sortedByDescending(Candidate::knownBytes)
             SortOrder.RESOLUTION_DESCENDING -> filtered.sortedByDescending(Candidate::reportedVideoHeight)
+            SortOrder.DURATION_DESCENDING -> filtered.sortedByDescending(Candidate::observedDurationSeconds)
         }
     }
 
