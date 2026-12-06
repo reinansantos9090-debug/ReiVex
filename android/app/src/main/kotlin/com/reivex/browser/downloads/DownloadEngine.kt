@@ -193,6 +193,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         var httpResponse: DownloadHttpResponse? = null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
+        var verifiedMetalinkAttempt = false
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
@@ -208,6 +209,34 @@ class DownloadEngine internal constructor(private val context: Context, private 
             )
             val pacer=pacerFactory.forHost(null)
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
+            val ownsVerifiedPrivate = item.json.hasVerifiedMetalinkOutput()
+            val verifiedPlan = if (ownsVerifiedPrivate || advanced.enabled(AdvancedDownloadFlag.VERIFIED_METALINK))
+                MetalinkVerifiedDownloadRuntime.plan(item, secret) else null
+            if (ownsVerifiedPrivate && (verifiedPlan == null ||
+                    item.json.verifiedMetalinkOwnerGeneration() != item.generation)) {
+                verifiedMetalinkAttempt = true
+                throw PermanentFailure("Esta transferência não corresponde mais ao manifesto Metalink. O arquivo foi preservado.")
+            }
+            val verifiedItem = if (verifiedPlan != null) {
+                if (ownsVerifiedPrivate) item else MetalinkVerifiedDownloadRuntime.reserve(store, item)
+            } else null
+            if (verifiedPlan != null && verifiedItem != null) {
+                verifiedMetalinkAttempt = true
+                phase = DownloadFailureMessage.Phase.TRANSFER
+                when (MetalinkVerifiedDownloadRuntime.run(context, store, verifiedItem, target, verifiedPlan,
+                    pacerFactory, hostConnections, bodyHistory)) {
+                    MetalinkVerifiedTransfer.Result.STOPPED -> Unit
+                    MetalinkVerifiedTransfer.Result.UNTRUSTED_PARTIAL ->
+                        throw PermanentFailure("O arquivo Metalink incompleto não pôde ser verificado. A parte existente foi preservada.")
+                    MetalinkVerifiedTransfer.Result.NO_COMPATIBLE_SOURCE ->
+                        throw PermanentFailure("Nenhum espelho HTTPS autorizado entregou uma parte verificável.")
+                    MetalinkVerifiedTransfer.Result.COMPLETE -> {
+                        phase = DownloadFailureMessage.Phase.FINISHING
+                        verifyAndSave(id, target)
+                    }
+                }
+                return
+            }
             val sources = secret.optJSONArray("metalinkSources")
             val metalinkTransfer = sources != null
             val webDavTransfer = secret.has(DOWNLOAD_WEBDAV_SCOPE)
@@ -707,7 +736,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
             val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
-            if (meta != null && item.state == "DOWNLOADING" && phase == DownloadFailureMessage.Phase.CONNECTION &&
+            if (!verifiedMetalinkAttempt && meta != null && item.state == "DOWNLOADING" && phase == DownloadFailureMessage.Phase.CONNECTION &&
                 !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
             ) {
                 val nextSource = MetalinkMirrorPolicy.nextSourceIndex(
