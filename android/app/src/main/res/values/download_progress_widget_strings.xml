@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_widget_title">Downloads do ReiVex</string>
+    <string name="download_widget_description">Mostra contagens de downloads ativos e na fila na tela inicial.</string>
+    <string name="download_widget_loading">Carregando a fila…</string>
+    <string name="download_widget_unavailable">Fila indisponível</string>
+    <string name="download_widget_counts">Ativos: %1$d · Aguardando: %2$d</string>
+    <string name="download_widget_percent">Dados recebidos: %1$d%%</string>
+    <string name="download_widget_finishing">Preparando ou salvando arquivos</string>
+    <string name="download_widget_unknown">Progresso total indisponível</string>
+    <string name="download_widget_open">Abrir Downloads</string>
+</resources>

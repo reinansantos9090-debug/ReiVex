@@ -1,0 +1,4 @@
+<resources>
+    <!-- Public identifier only. Never put an app secret, private key or access token here. -->
+    <string name="reivex_github_app_client_id" translatable="false"></string>
+</resources>

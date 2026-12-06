@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Clear, upright ReiVex R for Android's monochrome notification status icon.
+    One solid silhouette with a spacious counter stays legible at 16-24dp.
+    The colorful official launcher artwork remains the notification large icon.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M5.15,3.8 H13.6 C17.8,3.8 20.05,5.95 20.05,9.4 C20.05,12.05 18.5,13.95 16.1,14.6 L20.5,20.2 H15.95 L12,15 H8.95 V20.2 H5.15 Z M8.95,7.15 V11.85 H13.35 C15.18,11.85 16.11,11.05 16.11,9.51 C16.11,7.94 15.18,7.15 13.35,7.15 Z" />
+</vector>

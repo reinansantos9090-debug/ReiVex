@@ -1,0 +1,15 @@
+<resources>
+  <!-- ReiVex application surfaces are edge-to-edge and immersive; SystemUiController reapplies the policy after lifecycle/focus boundaries. -->
+  <style name="ReiVexTheme" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:windowActionModeOverlay">true</item>
+    <item name="android:windowNoTitle">true</item>
+    <item name="android:colorAccent">#FFFFFF</item>
+    <item name="android:windowBackground">#000000</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:windowLightNavigationBar">false</item>
+  </style>
+
+</resources>
