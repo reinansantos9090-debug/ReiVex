@@ -20,7 +20,7 @@ internal class SftpEndpoint private constructor(
     val host: String,
     val port: Int,
     val keyType: SftpHostKeyType,
-    private val expectedFingerprint: String,
+    internal val fingerprintSha256: String,
 ) {
     val pinScope: String get() = "[$host]:$port"
 
@@ -29,7 +29,7 @@ internal class SftpEndpoint private constructor(
         val digest = MessageDigest.getInstance("SHA-256").digest(key)
         val actual = Base64.Default.encode(digest).trimEnd('=')
         return MessageDigest.isEqual(
-            expectedFingerprint.toByteArray(Charsets.US_ASCII),
+            fingerprintSha256.toByteArray(Charsets.US_ASCII),
             actual.toByteArray(Charsets.US_ASCII),
         )
     }
