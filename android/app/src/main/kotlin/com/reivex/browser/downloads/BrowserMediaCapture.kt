@@ -103,7 +103,7 @@ internal object BrowserMediaCapture {
     return visible.concat(shadowVideos.filter(v=>v.isConnected)).slice(0,96);
   };
   const playerEvidence=(v,r)=>{
-    if(!r||adElement(v)||v.readyState<1||!Number.isFinite(v.duration)||v.duration<=0||
+    if(!r||adElement(v)||v.mediaKeys||v.readyState<1||!Number.isFinite(v.duration)||v.duration<=0||
         v.videoWidth<1||v.videoHeight<1||(v.autoplay&&v.muted&&v.loop))return 0;
     const w=Math.min(r.width,frame.width),h=Math.min(r.height,frame.height),aspect=v.videoWidth/v.videoHeight;
     if((frame.allowed||frame.interactionAllowed)&&recentlyUsed(v)&&w>=80&&h>=64&&
@@ -726,7 +726,7 @@ internal object BrowserMediaCapture {
     emittedOptions.set(key,now);
     const estimatedBytes=format!=='hls'&&format!=='dash'?responseSize(status,length,range):0;
     message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin,
-      mimeHint:resolvedMime,disposition:attachment?disposition:'',estimatedBytes});
+      mimeHint:resolvedMime,reportedMime:mime,disposition:attachment?disposition:'',estimatedBytes});
   }catch(e){}};
   const readManifest=async response=>{let reader;try{
     const clone=response.clone();if(!clone.body||!clone.body.getReader)return;

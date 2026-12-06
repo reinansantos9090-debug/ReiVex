@@ -4120,7 +4120,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
                                 observedCredential = hasObservedExportCredential(item.url),
                                 sizeEstimated = true, // Bitrate extrapolation and page label are not HTTP lengths.
-                                mime = item.mimeHint.ifBlank { null },
+                                mime = item.reportedMime,
                                 durationSeconds = item.capture?.duration,
                                 targetAllowed = BrowserDownloadTargetPolicy.allows(
                                     item.url, item.mimeHint, item.disposition, item.confirmedResponse,

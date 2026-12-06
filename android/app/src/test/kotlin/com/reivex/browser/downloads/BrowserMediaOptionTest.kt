@@ -2,6 +2,7 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -209,5 +210,15 @@ class BrowserMediaOptionTest {
         assertEquals("audio/mpeg", found.mimeHint)
         assertEquals(4256L, found.estimatedBytes)
         assertTrue(shelf.available(now = 700_000L).isEmpty())
+    }
+
+    @Test fun packageMimeEvidenceIsNotInferredFromAnExtensionOrMimeHint() {
+        val url = "https://media.example/video.mp4"
+        val page = "https://example.org/watch"
+        val found = BrowserMediaOption(url, page, "frame", "", "video", "visible-video", mimeHint = "video/mp4")
+        assertNull(BrowserMediaResults.combine(emptyList(), listOf(found)).single().reportedMime)
+        val observed = found.copy(origin = "response-media", reportedMime = "video/webm", mimeHint = "video/webm")
+        assertEquals("video/webm",
+            BrowserMediaResults.combine(emptyList(), listOf(observed, found)).single().reportedMime)
     }
 }

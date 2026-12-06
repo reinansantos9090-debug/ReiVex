@@ -21,6 +21,7 @@ internal data class BrowserMediaOption(
     val estimatedBytes: Long? = null,
     val receivedAt: Long = System.nanoTime() / 1_000_000,
     val disposition: String = "",
+    val reportedMime: String? = null,
 ) {
     val fromObservedResponse: Boolean
         get() = origin == "attachment" || origin == "response-media" || origin == "response-file" || origin == "range-media"
@@ -39,8 +40,14 @@ internal data class BrowserMediaOption(
                 masterUrl = obj.optString("masterUrl"),
                 disposition = obj.optString("disposition").take(512).filterNot { it.isISOControl() },
                 estimatedBytes = obj.optLong("estimatedBytes").takeIf { it in 1..(2L*1024*1024*1024*1024) },
-            ).takeIf(::eligible)
+                reportedMime = obj.optString("reportedMime").trim().lowercase(java.util.Locale.ROOT)
+                    .takeIf { it.length <= 80 && reportedMimePattern.matches(it) },
+            ).takeIf(::eligible)?.let { option ->
+                if (option.fromObservedResponse) option else option.copy(reportedMime = null)
+            }
         }.getOrNull()
+
+        private val reportedMimePattern = Regex("[a-z0-9][a-z0-9!_.+-]{0,38}/[a-z0-9][a-z0-9!_.+-]{0,38}")
 
         fun eligible(value: BrowserMediaOption): Boolean = runCatching {
             DownloadHttp.validateUrl(value.url)
@@ -94,6 +101,7 @@ internal data class BrowserDownloadChoice(
     val confirmedResponse: Boolean = false,
     val declaredAudio: Boolean = false,
     val origin: String = "",
+    val reportedMime: String? = null,
 )
 
 internal object BrowserMediaResults {
@@ -114,6 +122,7 @@ internal object BrowserMediaResults {
                 option.fromObservedResponse || previous?.confirmedResponse == true,
                 option.origin == "source-audio" || previous?.declaredAudio == true,
                 option.origin.ifBlank { previous?.origin.orEmpty() },
+                option.reportedMime ?: previous?.reportedMime,
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -131,6 +140,7 @@ internal object BrowserMediaResults {
                 confirmedResponse = previous?.confirmedResponse == true,
                 declaredAudio = previous?.declaredAudio == true,
                 origin = previous?.origin.orEmpty(),
+                reportedMime = previous?.reportedMime,
             )
         }
         // A master selects among these variants; it is not another resolution.
@@ -189,6 +199,7 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
             estimatedBytes = preferred.estimatedBytes ?: fallback?.estimatedBytes,
             disposition = preferred.disposition.ifBlank { fallback?.disposition.orEmpty() },
             mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
+            reportedMime = preferred.reportedMime ?: fallback?.reportedMime,
             separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
         )
         // Keep insertion order by observation time for predictable evictions.
