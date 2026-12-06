@@ -192,6 +192,8 @@ internal object MetalinkVerifiedPieceFetcher {
         return DownloadRetryPolicy.retryAfterDelay(value, System.currentTimeMillis())
     }
 
+    internal fun acceptsReviewedSource(source: String): Boolean = reviewedHttpsUrl(source) != null
+
     private fun reviewedHttpsUrl(source: String): HttpUrl? {
         if (source.length !in 1..16_384 || source.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) {
             return null
