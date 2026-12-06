@@ -54,7 +54,14 @@ class TorrentIncomingIntentTest {
         assertNull(torrentIncomingIntent(Intent(intent).setDataAndType(source, "text/html")))
         val packages = org.robolectric.RuntimeEnvironment.getApplication().packageManager
         val match = packages.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-        org.junit.Assert.assertTrue(match.any { it.activityInfo.name == TorrentActivity::class.java.name })
+        val handoff = match.single { it.activityInfo.name == TorrentHandoffActivity::class.java.name }.activityInfo
+        assertTrue(handoff.exported)
+        assertTrue(handoff.theme != 0)
+        assertTrue(match.none { it.activityInfo.name == TorrentActivity::class.java.name })
+        val temporaryPlayer = Intent(Intent.ACTION_VIEW).setDataAndType(
+            Uri.parse("http://127.0.0.1:11111/stream/index"), "video/*")
+        assertTrue(packages.queryIntentActivities(temporaryPlayer, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            .none { it.activityInfo.name == TorrentHandoffActivity::class.java.name })
     }
 
     @Test fun untypedForkHandoffCarriesMemberAndSeparateTrackerArray() {
@@ -72,7 +79,7 @@ class TorrentIncomingIntentTest {
         assertTrue("passkey" !in incoming.value.toString())
         val packages = org.robolectric.RuntimeEnvironment.getApplication().packageManager
         assertTrue(packages.queryIntentActivities(selected, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-            .any { it.activityInfo.name == TorrentActivity::class.java.name })
+            .any { it.activityInfo.name == TorrentHandoffActivity::class.java.name })
     }
 
     @Test fun magnetFirstForkKeepsSingleIndexAndTrackerWithoutPassingSoToEngine() {

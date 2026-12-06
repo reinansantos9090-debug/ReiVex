@@ -119,3 +119,37 @@ internal fun incomingTorrentMembers(files: List<TorrentMember>, index: Int?): Li
     val meaningful = files.filter { it.length > 0 && !it.symbolicLink }
     return if (index == null) meaningful else listOfNotNull(meaningful.singleOrNull { it.index == index })
 }
+
+/** Only reviewed public-looking hints are passed into an automatic metadata lookup. */
+internal class TorrentHandoffReference(
+    val magnet: String,
+    val identityMagnet: String,
+    val memberIndex: Int?,
+    val nameHint: String?,
+    val trackerHosts: List<String>,
+) {
+    override fun toString() = "TorrentHandoffReference(redacted)"
+}
+
+internal fun handoffTorrentReference(reference: IndexedTorrentReference): TorrentHandoffReference? {
+    val parsed = torrentMagnetInput(reference.magnet) ?: return null
+    val identity = identityOnlyMagnet(reference.magnet) ?: return null
+    val nameHints = URI(parsed.source).rawSchemeSpecificPart.drop(1).split('&', limit = 97).mapNotNull { field ->
+        val key = URLDecoder.decode(field.substringBefore('='), Charsets.UTF_8.name())
+        if (!key.equals("dn", true)) null else
+            URLDecoder.decode(field.substringAfter('=', ""), Charsets.UTF_8.name())
+    }
+    val source = withExternalTrackerHints(IndexedTorrentReference(identity, reference.memberIndex), parsed.trackers)
+    val allowed = torrentMagnetInput(source.magnet) ?: return null
+    return TorrentHandoffReference(source.magnet, identity, reference.memberIndex,
+        nameHints.singleOrNull()?.let(::safeTorrentHandoffLabel)?.takeIf(String::isNotBlank),
+        allowed.trackers.mapNotNull { URI(it).host }.distinct())
+}
+
+internal fun safeTorrentHandoffLabel(value: String): String = value.filterNot {
+    it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()
+}.trim().take(160)
+
+internal fun handoffTorrentMembers(manifest: TorrentManifest, memberIndex: Int?): List<TorrentMember> =
+    incomingTorrentMembers(manifest.files, memberIndex).takeIf { list -> memberIndex == null ||
+        list.singleOrNull()?.index == memberIndex }.orEmpty()

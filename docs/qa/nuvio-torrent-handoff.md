@@ -11,13 +11,19 @@ fila interna do Nuvio. Não adicionamos integração com a fila do Nuvio.
 - [Ação de player externo](https://github.com/NuvioMedia/NuvioMobile/blob/3cfc311b494f25213f5b95a3afdfa619b83ceb50/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerScreenRuntimeUi.kt#L452-L477)
 - [Encaminhamento Android](https://github.com/NuvioMedia/NuvioMobile/blob/3cfc311b494f25213f5b95a3afdfa619b83ceb50/composeApp/src/androidMain/kotlin/com/nuvio/app/features/player/ExternalPlayerPlatform.android.kt#L67-L77)
 
-O ReiVex abre a revisão automaticamente, sem iniciar comunicação P2P.
-Depois de **Buscar arquivos**, apresenta a lista verificada; quando o
-Nuvio enviou o índice, pré-seleciona somente o arquivo correspondente.
-Índice inválido ou não encontrado não vira download de todos os arquivos.
-Um hash enviado sem rastreadores depende da descoberta disponível nos
-pares. Não é possível inventar rastreadores ausentes. Entradas magnet e
-descritores .torrent preservam os dados válidos já fornecidos.
+O Android encaminha fontes externas de torrent à janela flutuante do
+ReiVex, no lugar da tela principal de torrents. Com a janela ativa e
+visível, o aplicativo consulta a lista em segundo plano, respeitando as
+preferências de rede/energia. A consulta não cria uma tarefa ou baixa
+o conteúdo. Um descritor local é lido sem rede. Só o botão **Iniciar**
+agenda a transferência; **Adicionar** grava a tarefa pausada e **Cancelar**
+fecha a janela sem gravá-la.
+
+O fluxo de entrada foi inspirado na integração externa descrita
+pelo [ADM na Google Play](https://play.google.com/store/apps/details?hl=pt-BR&id=com.dv.adm)
+e no comportamento observado pelo usuário. A apresentação usa uma
+[atividade Android com tema flutuante](https://developer.android.com/reference/android/R.style#Theme_Material_Dialog);
+não solicita permissão de sobreposição e não abre a fila por cima do Nuvio.
 
 O Nuvio TV **1.1.1** usa hash, índice e rastreadores internamente e
 entrega ao player externo a [URL HTTP temporária](https://github.com/NuvioMedia/NuvioTV/blob/4cb3e3492a1e17a911702e74926bedecd593edea/app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreenViewModel.kt#L1777-L1797).
@@ -32,8 +38,11 @@ funcionar quando a sessão do aplicativo de origem terminar.
 - Com dois arquivos pequenos de autoria própria, conferir o recebimento
   de um magnet, um descritor .torrent concedido pelo Android e um
   `torrent://` explícito com índice.
-- A abertura da revisão não deve fazer requisições aos pares. Depois de
-  buscar metadados, cancelar deve deixar fila e armazenamento sem tarefa.
+- A janela deve iniciar apenas a consulta de metadados, sem tarefa na
+  fila. Cancelar durante ou após a consulta não deve adicionar downloads.
+- Conferir **Adicionar** (tarefa pausada, sem agendamento) e **Iniciar**
+  (agendamento único, retorno ao Nuvio). Testar rotação durante a consulta,
+  rede restrita, torrents desativados e abertura com índice inexistente.
 - Confirmar que somente o arquivo selecionado é publicado e que um índice
   inexistente não inicia o download inteiro.
 - Com conteúdo autorizado, repetir no Android físico pelo botão de player
@@ -52,20 +61,16 @@ usa um magnet com um único índice em `so=<índice>`, a extensão de seleção 
 consome esse índice antes de entregar o magnet ao motor. Seleção inválida
 ou múltipla não vira seleção de todos os arquivos.
 
-O campo mostra o magnet contendo apenas a identidade do torrent. A
-revisão informa o índice e a quantidade de rastreadores aceitos, sem
-expor seus endereços, e mantém os dados em memória na recriação da tela.
-Rastreadores inválidos, destinos locais óbvios e excesso de dados são
-ignorados. Na entrada externa com índice ou array, rastreadores com
-consulta ou caminho não padrão não são adicionados, pois podem conter
-chaves de acesso; nenhum rastreador é inventado. Só há rede após **Buscar
-arquivos** (ou depois da confirmação explícita de baixar todos quando
-não houver índice). O índice, se fornecido, pré-seleciona somente o
-arquivo correspondente. O seletor desse recebimento não oferece baixar os
-demais arquivos. Se o aplicativo só enviar uma URL HTTP de
-reprodução, não há dados do torrent para recuperar.
+A janela mostra o magnet sem parâmetros privados, o nome recebido ou
+confirmado e os domínios dos rastreadores compatíveis. O índice, quando
+presente, é aplicado à lista verificada de arquivos, sem uma tela de
+seleção. Um índice ausente não é inventado: só então a janela oferece a
+transferência do conjunto informado pelos metadados. Índices inválidos,
+indisponíveis, de tamanho zero ou ambíguos não iniciam nenhum download.
+A tarefa preserva o hash, a seleção e a revisão verificada no motor.
+As fontes automáticas aceitam somente as dicas compatíveis da política
+existente e não expõem URLs de rastreadores ou parâmetros privados.
 
-Verificar em Android físico com conteúdo próprio: escolher ReiVex no
-seletor do fork, comparar índice recebido com o arquivo pré-selecionado,
-girar a tela antes de confirmar, cancelar sem criar tarefa e repetir com
-as duas variantes do fork.
+A validação no aparelho físico deve conferir que o Nuvio continua
+visível sob o diálogo e retorna à mesma interação ao fechá-lo. O CI não
+substitui essa verificação.

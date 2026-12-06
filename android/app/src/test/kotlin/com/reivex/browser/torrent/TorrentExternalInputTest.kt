@@ -56,4 +56,27 @@ class TorrentExternalInputTest {
         assertEquals(emptyList<TorrentMember>(), incomingTorrentMembers(files, 6))
         assertEquals(emptyList<TorrentMember>(), incomingTorrentMembers(files + files[2], 8))
     }
+
+    @Test fun floatingLookupKeepsOnlyCompatibleTrackersAndASafeNameHint() {
+        val raw = "magnet:?xt=urn:btih:$hash&dn=My%20video%0A&tr=udp%3A%2F%2Ftracker.example.org%3A80%2Fannounce" +
+            "&tr=https%3A%2F%2Fprivate.example.org%2Fannounce%3Fpasskey%3Dsensitive" +
+            "&tr=http%3A%2F%2F127.0.0.1%2Fannounce"
+        val reference = checkNotNull(handoffTorrentReference(IndexedTorrentReference(raw, 8)))
+        assertEquals("My video", reference.nameHint)
+        assertEquals(listOf("tracker.example.org"), reference.trackerHosts)
+        assertEquals("magnet:?xt=urn:btih:$hash", reference.identityMagnet)
+        assertEquals(8, reference.memberIndex)
+        assertEquals(listOf("udp://tracker.example.org:80/announce"), torrentMagnetInput(reference.magnet)?.trackers)
+    }
+
+    @Test fun floatingFlowDoesNotReplaceMissingOrUnusableIndices() {
+        val good = TorrentMember("video.mp4", 42, index = 7)
+        val zero = TorrentMember("empty.txt", 0, index = 2)
+        val symlink = TorrentMember("link", 5, symbolicLink = true, index = 6)
+        val manifest = TorrentManifest("title", listOf(zero, symlink, good), emptySet(), "")
+        assertEquals(listOf(good), handoffTorrentMembers(manifest, 7))
+        assertEquals(listOf(good), handoffTorrentMembers(manifest, null))
+        listOf(0, 2, 6, 10).forEach { assertEquals(emptyList<TorrentMember>(), handoffTorrentMembers(manifest, it)) }
+        assertEquals(emptyList<TorrentMember>(), handoffTorrentMembers(manifest.copy(files = listOf(good, good)), 7))
+    }
 }

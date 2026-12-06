@@ -63,7 +63,8 @@ internal fun torrentIncomingRequest(intent: Intent): TorrentIncomingRequest? {
             val reference = nuvioTorrentReference(uri.toString()) ?: return TorrentIncomingRequest.Rejected
             TorrentIncomingRequest.Reference(withExternalTrackerHints(reference, externalTrackerHints(intent)))
         }
-        uri.scheme.equals("magnet", true) -> TorrentIncomingRequest.Reference(IndexedTorrentReference(uri.toString(), null))
+        uri.scheme.equals("magnet", true) -> TorrentIncomingRequest.Reference(
+            withExternalTrackerHints(IndexedTorrentReference(uri.toString(), null), externalTrackerHints(intent)))
         uri.scheme == "content" -> TorrentIncomingRequest.Document(uri)
         else -> TorrentIncomingRequest.Rejected
     }

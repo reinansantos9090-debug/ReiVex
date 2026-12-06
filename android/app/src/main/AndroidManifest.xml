@@ -250,7 +250,10 @@
       </intent-filter>
     </activity-alias>
     <activity android:name="com.reivex.browser.torrent.TorrentActivity"
-        android:exported="true" android:launchMode="singleTop" android:label="@string/app_name">
+        android:exported="false" android:launchMode="singleTop" />
+    <activity android:name="com.reivex.browser.torrent.TorrentHandoffActivity"
+        android:exported="true" android:launchMode="singleTop" android:excludeFromRecents="true"
+        android:theme="@style/ReiVexTorrentHandoffTheme" android:label="@string/app_name">
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />

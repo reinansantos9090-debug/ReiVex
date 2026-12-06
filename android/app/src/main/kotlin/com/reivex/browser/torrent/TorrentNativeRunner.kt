@@ -29,6 +29,7 @@ internal data class TorrentManifest(
     val files: List<TorrentMember>,
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
+    val trackerHosts: List<String> = emptyList(),
 )
 internal data class TorrentTrackerMetadata(
     val identities: Set<TorrentIdentity>,
@@ -48,12 +49,15 @@ internal object TorrentNativeRunner {
         }
     }
 
+    private fun trackerHosts(info: TorrentInfo): List<String> = info.trackers().asSequence().take(32)
+        .mapNotNull { runCatching { java.net.URI(it.url()).host }.getOrNull() }.distinct().toList()
+
     /** Read safe file metadata locally so the user can choose files before any peer connection starts. */
     fun descriptorManifest(bytes: ByteArray): TorrentManifest {
         val info = readTorrentInfo(bytes)
         try {
             return TorrentManifest(info.name().trim().take(120).ifBlank { "Torrent" }, validatedFiles(info),
-                torrentIdentities(info), torrentDescriptorRevision(bytes))
+                torrentIdentities(info), torrentDescriptorRevision(bytes), trackerHosts(info))
         } finally {
             info.swigParams().delete()
         }
@@ -138,7 +142,7 @@ internal object TorrentNativeRunner {
                 if (!identities.containsAll(magnet.identities))
                     throw IOException("O identificador do torrent não confere.")
                 TorrentManifest(info.name().filterNot(Char::isISOControl).trim().take(120).ifBlank { "Torrent" },
-                    files, identities, torrentMagnetRevision(identities, files))
+                    files, identities, torrentMagnetRevision(identities, files), trackerHosts(info))
             } finally {
                 info.swigParams().delete()
             }
