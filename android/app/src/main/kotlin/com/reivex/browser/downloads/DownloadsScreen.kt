@@ -2128,6 +2128,22 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    // Discard HLS preview evidence on any source/session edit or new attempt.
+    // The evidence itself does not retain headers, URLs or credentials.
+    val hlsReviewAttempt = remember(
+        url, initialUrl, originalHeaders, cookie, referer, user, password, hlsHint,
+        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser,
+        activeSessionWorkspaceId, browserProfileBound, sourceLoading, sourceSessionFailed,
+        editing?.id, replaceWithInitialSource, initialHeaders, sessionWorkspaceId,
+    ) { Any() }
+    var hlsReviewEvidence by remember(hlsReviewAttempt) { mutableStateOf<BrowserHlsReviewEvidence?>(null) }
+    val hlsReviewIssue = hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())
+    LaunchedEffect(hlsReviewEvidence) {
+        if (hlsReviewEvidence != null) {
+            delay(BrowserHlsReviewEvidence.LIFETIME_MS)
+            hlsReviewEvidence = null
+        }
+    }
     var storageBytes by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         storageBytes=withContext(Dispatchers.IO) {
@@ -2136,7 +2152,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     // Debounce edits and inspect metadata automatically without enqueuing a transfer.
     // The exact same authenticated redirect policy applies as in downloads.
-    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,fromBrowser,activeSessionWorkspaceId,browserProfileBound,sourceLoading,sourceSessionFailed) {
+    LaunchedEffect(hlsReviewAttempt) {
         sizeLoading=true
         try {
             if(sourceLoading || sourceSessionFailed) return@LaunchedEffect
@@ -2171,7 +2187,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             }
             // Browser HLS has its own short, cancellable preview. Keep the
             // extended metadata fallbacks for other sources.
-            val inspected=withTimeoutOrNull(20_000) {
+            val preview=withTimeoutOrNull(20_000) {
                 val workspace=activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
                 val cookieProvider=DownloadSessionHeaders.cookieProvider(context,workspace,browserProfileBound)
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
@@ -2179,12 +2195,25 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 when {
                     fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
-                    plan.headersOnly -> DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
-                        cookieProvider,browserProfileBound)
-                    else -> DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
-                        cookieProvider,browserProfileBound)
+                    plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
+                        cookieProvider,browserProfileBound))
+                    else -> BrowserHlsSize.Preview(DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
+                        cookieProvider,browserProfileBound))
                 }
-            } ?: DownloadSizeProbe.Result.Unknown
+            } ?: BrowserHlsSize.Preview(DownloadSizeProbe.Result.Unknown)
+            currentCoroutineContext().ensureActive()
+            val inspected = preview.size
+            // Do not reconcile a URL estimate as if it described a playlist we
+            // just verified is incompatible. An unverified failure is only size evidence.
+            // An existing transfer might only need to publish assembled bytes.
+            preview.issue?.takeIf { editing == null }?.let { issue ->
+                hlsReviewEvidence = BrowserHlsReviewEvidence(
+                    hlsReviewAttempt, android.os.SystemClock.elapsedRealtime(), issue,
+                )
+                sizeResult = inspected
+                sizeProbeUrl = target
+                return@LaunchedEffect
+            }
             // The probe may fail even though the source app supplied an estimated
             // size. Keep useful evidence; never turn an estimate into Content-Length.
             val fallback=providedSize?.takeIf{target==initialUrl.trim()}
@@ -2252,6 +2281,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
     fun begin() {
+        if (hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())?.preventsStart == true) return
         try {
             DownloadHttp.validateUrl(url)
             require(name.isNotBlank()) { "Informe o nome do arquivo" }
@@ -2410,7 +2440,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
-                        } else if(confirmed==null) {
+                        } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
                             IconButton(onClick={sizeRetry++},modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
@@ -2435,7 +2465,18 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             color = muted, style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    if(!sizeLoading && (sizeResult?.bytes ?: 0L)<=0L && url.isNotBlank()) {
+                    if (hlsReviewIssue != null) {
+                        val message = when (hlsReviewIssue) {
+                            BrowserHlsReviewIssue.DECLARED_DRM ->
+                                "Esta versão do vídeo declara proteção DRM e não pode ser baixada pelo ReiVex."
+                            BrowserHlsReviewIssue.UNSUPPORTED_ENCRYPTION ->
+                                "O ReiVex não oferece suporte à criptografia desta versão do vídeo."
+                            BrowserHlsReviewIssue.INVALID_KEY_DECLARATION ->
+                                "Não foi possível validar a declaração de criptografia da playlist."
+                        }
+                        Text(message, color = if (hlsReviewIssue.preventsStart) MaterialTheme.colorScheme.error else muted,
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if(!sizeLoading && (sizeResult?.bytes ?: 0L)<=0L && url.isNotBlank()) {
                         val sizeMessage=when(sizeResult?.source) {
                             "signed-http-401" -> "O servidor exige autenticação. Abra novamente o vídeo e capture o link."
                             "signed-http-403" -> "O servidor recusou o link; ele pode ter expirado. Gere um link novo na página."
@@ -2539,7 +2580,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading ||
+                    Button(onClick=::begin,enabled=canEdit && hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
                         (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
                         Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
                     }
