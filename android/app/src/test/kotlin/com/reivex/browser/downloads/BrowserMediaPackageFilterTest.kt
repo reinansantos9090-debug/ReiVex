@@ -118,6 +118,45 @@ class BrowserMediaPackageFilterTest {
             BrowserMediaPackagePolicy.invertVisible(setOf(low.url), fullHd))
     }
 
+    @Test fun durationIsOnlyAttributedToTheExactObservedNonadaptiveVideo() {
+        val video = "https://example.invalid/episode.mp4"
+        val site = "https://example.invalid/video"
+        val current = PlayerMediaCandidate(video, site, "main", 361.8, 640, 360, 510.0, 300.0, "video",
+            durationFromCurrentSrc = true)
+        val observed = BrowserDownloadChoice(video, site, "360p", "video", false, current)
+        assertEquals(361L as Long?, BrowserMediaPackagePolicy.observedDuration(observed))
+        listOf(
+            observed.copy(capture = current.copy(durationFromCurrentSrc = false)),
+            observed.copy(capture = current.copy(page = "$site/another")),
+            observed.copy(url = "$video?part=2"),
+            observed.copy(declaredAudio = true),
+            observed.copy(separateAudio = true),
+            observed.copy(mimeHint = "application/dash+xml"),
+            observed.copy(format = "hls"),
+            observed.copy(capture = current.copy(source = "hls")),
+            observed.copy(capture = current.copy(duration = 119.9)),
+            observed.copy(capture = current.copy(duration = Double.POSITIVE_INFINITY)),
+            observed.copy(url = site + ".m3u8", capture = current.copy(url = site + ".m3u8")),
+            observed.copy(url = site + ".mpd", capture = current.copy(url = site + ".mpd")),
+        ).forEach { assertEquals(null, BrowserMediaPackagePolicy.observedDuration(it)) }
+    }
+
+    @Test fun durationFiltersAndOrdersObservedVideosWithoutChangingHiddenSelection() {
+        val small = media[0].copy(observedDurationSeconds = 299)
+        val large = candidate("long.mp4", "video").copy(observedDurationSeconds = 1200)
+        val equallyLarge = candidate("other-long.mp4", "video").copy(observedDurationSeconds = 1200)
+        val unknown = media[1]
+        val original = listOf(unknown, large, small, media[2], equallyLarge)
+        val all = BrowserMediaPackagePolicy.visible(original, BrowserMediaPackagePolicy.Filter.ALL, "",
+            sortOrder = BrowserMediaPackagePolicy.SortOrder.DURATION_DESCENDING)
+        assertEquals(listOf(large, equallyLarge, small, unknown, media[2]), all)
+        val visible = BrowserMediaPackagePolicy.visible(original, BrowserMediaPackagePolicy.Filter.VIDEO, "",
+            durationFilter = BrowserMediaPackagePolicy.DurationFilter.TWENTY)
+        assertEquals(listOf(large, equallyLarge), visible)
+        assertEquals(setOf(unknown.url, small.url, large.url, equallyLarge.url),
+            BrowserMediaPackagePolicy.invertVisible(setOf(unknown.url, small.url), visible))
+    }
+
     private fun candidate(path: String, format: String) = BrowserMediaPackagePolicy.Candidate(
         "https://example.invalid/$path", "https://example.invalid", format,
     )

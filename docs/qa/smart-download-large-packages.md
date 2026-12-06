@@ -24,3 +24,14 @@ correspondem ao filtro mínimo. As seleções fora do filtro são mantidas,
 inclusive ao inverter os visíveis. Nenhuma qualidade é escolhida ou
 enfileirada automaticamente. Valide no aparelho a lista, seleção,
 mudanças de filtro e paginação.
+
+## Duração observada
+
+Quando o player já mediu a duração do vídeo direto usado na página,
+o pacote pode filtrar por 5, 20 ou 60 minutos e ordenar os maiores
+primeiro. A informação continua restrita ao link e à página observados;
+não é transmitida para a fila, não dispara novas requisições e não
+é apresentada como duração verificada do arquivo final. Links sem
+medição, transmissões adaptativas, vídeos curtos fora da detecção
+existente e origens inferidas continuam sem duração informada. As
+seleções ocultas pelos filtros são mantidas.

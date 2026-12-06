@@ -14,7 +14,7 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   const declared={...node,matches:s=>s.includes('source'),src:playlist,getAttribute:k=>k==='type'?'application/vnd.apple.mpegurl':null};
   const player={...node,querySelectorAll:()=>[],querySelector:()=>video};
   const video={...node,currentSrc:'blob:https://site.example/player',src:'',readyState:0,duration:NaN,autoplay:false,muted:false,loop:false,
-    closest:()=>player,querySelectorAll:()=>[declared],querySelector:()=>declared};
+    closest:()=>player,querySelectorAll:()=>[declared],querySelector:()=>declared,...fixture.video};
   const control={...node,textContent:'720p',closest:s=>s==='button'?control:s.includes('app-player-download')?{...node,closest:()=>player}:null};
   const anchor={...node,getAttribute:k=>k==='href'?linkUrl:k==='download'?'arquivo.zip':null};
   const audioSource={...node,src:fixture.audio,getAttribute:k=>k==='type'?'audio/mpeg':null};
@@ -50,6 +50,26 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   vm.runInNewContext(script,context);
   return {messages,listeners,control,win,XHR,ordinary,calls:()=>calls,flush:()=>{for(const f of timers.splice(0))f()}};
 }
+test('duration provenance belongs to the active HTTP currentSrc, not a declared fallback',()=>{
+  const url='https://cdn.example/owned.mp4';
+  const active={readyState:2,duration:180,videoWidth:640,videoHeight:360};
+  for(const [video,expected] of [
+    [{...active,currentSrc:url,src:''},true],
+    [{...active,currentSrc:'',src:url},false],
+  ]){
+    const p=page(playlist,{},null,{video});
+    p.listeners.DOMContentLoaded?.forEach(f=>f());
+    p.flush();
+    const result=p.messages.find(m=>m.kind==='player');
+    assert.equal(result?.url,url);
+    assert.equal(result?.duration,180);
+    assert.equal(result?.durationFromCurrentSrc,expected);
+    assert.equal(p.calls(),0);
+  }
+  const live=page(playlist,{},null,{video:{...active,currentSrc:url,duration:Infinity}});
+  live.listeners.DOMContentLoaded?.forEach(f=>f()); live.flush();
+  assert.equal(live.messages.some(m=>m.kind==='player'),false);
+});
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['360p','720p']);
