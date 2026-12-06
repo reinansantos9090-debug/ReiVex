@@ -1,0 +1,9 @@
+# Dados recebidos por HTTP
+
+A tela **Estatísticas dos downloads** exibe separadamente o volume lido dos corpos de resposta pelo motor de arquivos HTTP/HTTPS e o volume registrado no catálogo. O primeiro inclui as leituras de transferências diretas, faixas HTTP e downloads HTTP de WebDAV, incluindo bytes lidos em tentativas que falham, são interrompidas ou precisam ser repetidas. Não depende do estado de conclusão nem inclui os bytes restaurados de um arquivo existente.
+
+A medição começa nas leituras do corpo feitas pelo motor, antes de aplicar o limite de velocidade. Não mede cabeçalhos, tráfego do sistema, bytes lidos antecipadamente por buffers internos, respostas descartadas sem leitura, sondagens de links, navegação, torrents nem o caminho dedicado de HLS/DASH. Não distingue Wi-Fi de rede móvel e não é uma medição de franquia de dados. Não altera a fila, as políticas de retentativa nem os limites de velocidade.
+
+Os períodos incluem o dia UTC em curso e os dias UTC anteriores, até o máximo de 30 dias. São guardados localmente apenas o número do dia UTC e o total de bytes, sem links, hosts, IDs, nomes, cabeçalhos ou credenciais. Esses números não fazem parte do backup do aplicativo e não são enviados a nenhum serviço. O aplicativo expira os dias fora da janela nas consultas e gravações. A gravação ocorre em lotes, aproximadamente a cada 30 segundos com o motor ativo e no encerramento normal do motor; uma interrupção abrupta do processo pode perder os totais ainda não gravados.
+
+Validação: em um download direto válido, o total exibido deve aumentar conforme os bytes lidos. Em uma retomada, só os bytes efetivamente lidos de novo devem aumentar a contagem. A tela deve mostrar separadamente um eventual total diferente no catálogo, que usa a data de inclusão de cada tarefa, e manter o volume lido mesmo após a remoção do registro da transferência.
