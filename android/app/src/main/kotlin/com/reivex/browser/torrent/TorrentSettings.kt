@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,8 +21,10 @@ import com.reivex.browser.settings.SettingsSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 @Composable
 internal fun TorrentSettings(queue: TorrentQueue) {
@@ -32,6 +35,60 @@ internal fun TorrentSettings(queue: TorrentQueue) {
     var chooseEncryption by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<TorrentConfirmation?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val peerBlocklist = remember(context.applicationContext) { TorrentIpBlocklistStore(context) }
+    var blocklistCount by remember { mutableStateOf<Int?>(null) }
+    var blocklistUnreadable by remember { mutableStateOf(false) }
+    var blocklistBusy by remember { mutableStateOf(true) }
+    var blocklistPreview by remember { mutableStateOf<TorrentIpBlocklist.Review?>(null) }
+    var blocklistRemove by remember { mutableStateOf(false) }
+    var blocklistNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(peerBlocklist) {
+        try { blocklistCount = withContext(Dispatchers.IO) { peerBlocklist.read().size } }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: IOException) { blocklistUnreadable = true }
+        finally { blocklistBusy = false }
+    }
+
+    val blocklistPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
+        if (uri != null && !blocklistBusy) scope.launch {
+            blocklistBusy = true
+            blocklistNotice = null
+            try {
+                blocklistPreview = withContext(Dispatchers.IO) {
+                    if (uri.scheme != "content") throw IOException()
+                    val active = coroutineContext
+                    val input = context.contentResolver.openInputStream(uri) ?: throw IOException()
+                    input.use { TorrentIpBlocklist.readDocument(it, active::ensureActive) }
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (invalid: TorrentIpBlocklist.Invalid) { blocklistNotice = invalid.message }
+            catch (_: Exception) { blocklistNotice = "Não foi possível ler a lista selecionada. A lista anterior não mudou." }
+            finally { blocklistBusy = false }
+        }
+    }
+
+    fun saveBlocklist(preview: TorrentIpBlocklist.Review?) {
+        if (blocklistBusy) return
+        blocklistPreview = null
+        blocklistRemove = false
+        blocklistBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (preview == null) peerBlocklist.remove() else peerBlocklist.replace(preview)
+                }
+                blocklistCount = preview?.rules?.size ?: 0
+                blocklistUnreadable = false
+                blocklistNotice = if (preview == null) "Lista removida para a próxima sessão."
+                    else "Lista salva para a próxima sessão."
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { blocklistNotice = "Não foi possível salvar a alteração da lista." }
+            finally { blocklistBusy = false }
+        }
+    }
+
     fun save(change: (TorrentOptions) -> TorrentOptions) {
         val old = options
         val next = TorrentOptions.decode(change(old).encode(), old)
@@ -214,6 +271,39 @@ internal fun TorrentSettings(queue: TorrentQueue) {
             }
         }
         item {
+            TorrentGroup("Bloqueio de IP de pares")
+            val status = when {
+                blocklistBusy -> "Verificando lista…"
+                blocklistUnreadable -> "Lista ilegível. Substitua ou remova para abrir novas sessões."
+                (blocklistCount ?: 0) > 0 -> "$blocklistCount faixa(s) de IP salvas."
+                else -> "Nenhuma lista salva."
+            }
+            TorrentSettingRow("Importar lista de IPs", status, !blocklistBusy) {
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/octet-stream"))
+                    putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runCatching { blocklistPicker.launch(picker) }
+                    .onFailure { blocklistNotice = "Seletor de arquivo indisponível." }
+            }
+            Text("Só se aplica a pares do BitTorrent em uma nova sessão, sem alterar as conexões já abertas. " +
+                "Para aplicar antes de retomar, pause os downloads e interrompa temporariamente a semeadura.",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall)
+            Text("Texto UTF-8 até 512 KiB, com um IP, faixa de IPs ou CIDR por linha.",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall)
+            if (blocklistUnreadable || (blocklistCount ?: 0) > 0) TextButton(
+                onClick = { blocklistRemove = true }, enabled = !blocklistBusy,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            ) { Text("Remover lista salva") }
+            blocklistNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall) }
+        }
+        item {
             TorrentGroup("Criptografia")
             TorrentSettingRow("Modo de criptografia", options.encryption.label, options.enabled) { chooseEncryption = true }
             val enabled = options.enabled && options.encryption != TorrentEncryption.OFF
@@ -240,6 +330,26 @@ internal fun TorrentSettings(queue: TorrentQueue) {
             }
         }
     }
+    blocklistPreview?.let { preview ->
+        val warning = if (preview.coversEntireFamily) {
+            "\n\nA lista bloqueará todos os pares de pelo menos uma família de endereços."
+        } else ""
+        AlertDialog(
+            onDismissRequest = { blocklistPreview = null },
+            title = { Text("Salvar lista para pares?") },
+            text = { Text("${preview.linesWithRules} regra(s) lida(s): ${preview.ipv4Count} faixa(s) IPv4 e " +
+                "${preview.ipv6Count} IPv6 após juntar sobreposições. Substitui a lista anterior na próxima sessão.$warning") },
+            dismissButton = { TextButton(onClick = { blocklistPreview = null }) { Text("Cancelar") } },
+            confirmButton = { TextButton(onClick = { saveBlocklist(preview) }) { Text("Salvar lista") } },
+        )
+    }
+    if (blocklistRemove) AlertDialog(
+        onDismissRequest = { blocklistRemove = false },
+        title = { Text("Remover lista de IPs?") },
+        text = { Text("A próxima sessão de torrent não usará essa lista. O arquivo selecionado não será excluído.") },
+        dismissButton = { TextButton(onClick = { blocklistRemove = false }) { Text("Cancelar") } },
+        confirmButton = { TextButton(onClick = { saveBlocklist(null) }) { Text("Remover lista") } },
+    )
     dialog?.let { edit -> TorrentEditDialog(edit) { dialog = null } }
     confirmation?.let { pending ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text(pending.title) },
