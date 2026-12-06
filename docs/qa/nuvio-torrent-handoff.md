@@ -40,3 +40,32 @@ funcionar quando a sessão do aplicativo de origem terminar.
   externo do Nuvio Mobile. No TV, testar o link HTTP somente enquanto a
   sessão original estiver ativa. Conferir também o compartilhamento HTTP
   com cabeçalhos do Anikku e do Animuru.
+
+## Fork corrigido e revisão sem digitação
+
+O fork analisado possui dois formatos. A [branch padrão no commit
+13556a79](https://github.com/reinansantos9090-debug/NuvioMobile/blob/13556a79a826dd873c352851159de206542e3bd4/composeApp/src/androidMain/kotlin/com/nuvio/app/features/player/ExternalPlayerPlatform.android.kt#L156-L167)
+entrega o hash e o índice em `torrent://` e separa os rastreadores num
+array. A [variante magnet-first no commit
+f4117dfe](https://github.com/reinansantos9090-debug/NuvioMobile/blob/f4117dfe0e486ab24567ad56089e469ff321f9a0/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/ExternalPlayerPlatform.kt#L82-L89)
+usa um magnet com um único índice em `so=<índice>`, a extensão de seleção de arquivo de [BEP 53](https://www.bittorrent.org/beps/bep_0053.html). O ReiVex
+consome esse índice antes de entregar o magnet ao motor. Seleção inválida
+ou múltipla não vira seleção de todos os arquivos.
+
+O campo mostra o magnet contendo apenas a identidade do torrent. A
+revisão informa o índice e a quantidade de rastreadores aceitos, sem
+expor seus endereços, e mantém os dados em memória na recriação da tela.
+Rastreadores inválidos, destinos locais óbvios e excesso de dados são
+ignorados. Na entrada externa com índice ou array, rastreadores com
+consulta ou caminho não padrão não são adicionados, pois podem conter
+chaves de acesso; nenhum rastreador é inventado. Só há rede após **Buscar
+arquivos** (ou depois da confirmação explícita de baixar todos quando
+não houver índice). O índice, se fornecido, pré-seleciona somente o
+arquivo correspondente. O seletor desse recebimento não oferece baixar os
+demais arquivos. Se o aplicativo só enviar uma URL HTTP de
+reprodução, não há dados do torrent para recuperar.
+
+Verificar em Android físico com conteúdo próprio: escolher ReiVex no
+seletor do fork, comparar índice recebido com o arquivo pré-selecionado,
+girar a tela antes de confirmar, cancelar sem criar tarefa e repetir com
+as duas variantes do fork.

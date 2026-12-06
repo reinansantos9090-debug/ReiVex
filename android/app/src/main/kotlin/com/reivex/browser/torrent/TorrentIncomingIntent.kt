@@ -38,6 +38,41 @@ internal fun torrentIncomingIntent(intent: Intent): Uri? = runCatching {
     texts.singleOrNull()?.let { reviewableTorrentMagnet(it, false) }?.let(Uri::parse)
 }.getOrNull()
 
+internal sealed interface TorrentIncomingRequest {
+    class Reference(val value: IndexedTorrentReference) : TorrentIncomingRequest
+    class Document(val uri: Uri) : TorrentIncomingRequest
+    data object Rejected : TorrentIncomingRequest
+}
+
+internal const val EXTRA_TORRENT_TRACKERS = "torrent_trackers"
+
+internal fun torrentIncomingRequest(intent: Intent): TorrentIncomingRequest? {
+    val data = intent.data
+    if (intent.action == Intent.ACTION_VIEW && data?.scheme.equals("magnet", true)) {
+        val address = data?.toString().orEmpty()
+        // The magnet-first fork sends so=<member> and may repeat trackers in an extra.
+        val indexed = indexedExternalMagnet(address, externalTrackerHints(intent))
+        if (indexed != null) return TorrentIncomingRequest.Reference(indexed)
+        // The ordinary parser rejects any so parameter, including malformed selections.
+    }
+    val uri = torrentIncomingIntent(intent) ?: return if (intent.action == Intent.ACTION_VIEW &&
+        (data?.scheme.equals("torrent", true) || data?.scheme.equals("magnet", true) ||
+            intent.type == TORRENT_DOCUMENT_MIME)) TorrentIncomingRequest.Rejected else null
+    return when {
+        uri.scheme.equals("torrent", true) -> {
+            val reference = nuvioTorrentReference(uri.toString()) ?: return TorrentIncomingRequest.Rejected
+            TorrentIncomingRequest.Reference(withExternalTrackerHints(reference, externalTrackerHints(intent)))
+        }
+        uri.scheme.equals("magnet", true) -> TorrentIncomingRequest.Reference(IndexedTorrentReference(uri.toString(), null))
+        uri.scheme == "content" -> TorrentIncomingRequest.Document(uri)
+        else -> TorrentIncomingRequest.Rejected
+    }
+}
+
+private fun externalTrackerHints(intent: Intent): List<String> =
+    runCatching { intent.getStringArrayExtra(EXTRA_TORRENT_TRACKERS)?.asSequence()?.take(32)
+        ?.filterNotNull()?.toList().orEmpty() }.getOrDefault(emptyList())
+
 private fun torrentContentUri(uri: Uri): Boolean = uri.scheme == "content" &&
     uri.isHierarchical && !uri.encodedAuthority.isNullOrBlank() && uri.toString().length <= MAX_TORRENT_MAGNET_CHARS
 

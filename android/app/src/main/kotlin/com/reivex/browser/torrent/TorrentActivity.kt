@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
@@ -36,16 +38,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
+/** Keeps the reviewed input in memory when the activity is recreated, never in a saved-state bundle. */
+internal class TorrentHandoffState : ViewModel() {
+    var incoming by mutableStateOf<TorrentIncomingRequest?>(null)
+}
+
 class TorrentActivity : ComponentActivity() {
     companion object { const val EXTRA_SETTINGS = "com.reivex.browser.torrent.SETTINGS" }
-    private var incoming by mutableStateOf<Uri?>(null)
+    private val handoff by viewModels<TorrentHandoffState>()
     private var settings by mutableStateOf(false)
     private var creating by mutableStateOf(false)
     private var openedFromSettings = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        accept(intent)
+        if (savedInstanceState == null || intent.action == null) accept(intent)
         setContent {
             ReiVexComposeTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -72,7 +79,14 @@ class TorrentActivity : ComponentActivity() {
                             when {
                                 creating -> TorrentCreationPane()
                                 settings -> ReiVexSettingsStyle { TorrentSettings(queue) }
-                                else -> TorrentList(queue, incoming) { incoming = null }
+                                else -> {
+                                    val incoming = handoff.incoming
+                                    key(incoming) {
+                                        TorrentList(queue, incoming) {
+                                            if (handoff.incoming === incoming) handoff.incoming = null
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -91,23 +105,28 @@ class TorrentActivity : ComponentActivity() {
         openedFromSettings = intent.action == null && intent.getBooleanExtra(EXTRA_SETTINGS,false)
         settings = openedFromSettings
         if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) return
-        incoming = torrentIncomingIntent(intent)
-        if (incoming != null) {
+        handoff.incoming = torrentIncomingRequest(intent)
+        if (handoff.incoming != null) {
             intent.data = null
             intent.removeExtra(Intent.EXTRA_TEXT)
             intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.removeExtra(EXTRA_TORRENT_TRACKERS)
             intent.clipData = null
         }
     }
 }
 
 @Composable
-private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
+private fun TorrentList(queue: TorrentQueue, incoming: TorrentIncomingRequest?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
     var magnet by remember { mutableStateOf("") }
+    val indexed = (incoming as? TorrentIncomingRequest.Reference)?.value
+    val incomingPreview = remember(indexed) { indexed?.let { identityOnlyMagnet(it.magnet) } }
+    val incomingTrackers = remember(indexed) { indexed?.let { torrentMagnetInput(it.magnet)?.trackers?.size } ?: 0 }
+
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
     var requestedMagnetReview by remember { mutableStateOf<IndexedTorrentReference?>(null) }
@@ -214,10 +233,16 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     else "Outros participantes podem ver seu endereço IP. O ReiVex pode enviar dados durante o download." +
                         if (options.seeding) " A semeadura após concluir está ativada." else "",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(magnet,{ magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },modifier=Modifier.fillMaxWidth(),
-                    label={Text("Magnet ou InfoHash")},singleLine=true,enabled=!busy && options.mayDownload)
+                OutlinedTextField(incomingPreview ?: magnet, { magnet=it.take(MAX_TORRENT_MAGNET_CHARS) },
+                    modifier=Modifier.fillMaxWidth(), label={Text("Magnet ou InfoHash")}, singleLine=true,
+                    readOnly = incomingPreview != null, enabled=!busy && options.mayDownload)
+                if (incoming === TorrentIncomingRequest.Rejected) {
+                    Text("O aplicativo não enviou um link de torrent compatível. No app de origem, escolha um magnet ou uma fonte P2P.",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onDismiss) { Text("Dispensar aviso") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    TextButton(enabled=!busy && options.mayDownload && magnet.isNotBlank(),onClick={
+                    TextButton(enabled=incomingPreview == null && !busy && options.mayDownload && magnet.isNotBlank(),onClick={
                         val reviewed = reviewableTorrentMagnet(magnet, allowBareInfoHash = true)
                         if (reviewed == null) error = "Informe um magnet ou InfoHash válido."
                         else pendingMagnet = reviewed
@@ -505,9 +530,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             }) { Text("Remover") } },
         )
     }
-    val indexed = incoming?.takeIf { it.scheme.equals("torrent", true) }?.let { nuvioTorrentReference(it.toString()) }
-    val link = indexed?.magnet ?: incoming?.takeIf { it.scheme.equals("magnet", true) }?.toString()
-        ?: pendingMagnet?.takeIf { incoming == null && pendingFile == null }
+    val link = indexed?.magnet ?: pendingMagnet?.takeIf { incoming !is TorrentIncomingRequest.Document && pendingFile == null }
     val document = documentUri(incoming, pendingFile)
     val review = requestedMagnetReview?.takeIf { it.magnet == link && it.memberIndex == indexed?.memberIndex }
     fun dismissMagnet() {
@@ -525,12 +548,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         highPriorityFiles.clear()
         try {
             val checked = queue.inspectMagnet(review.magnet)
-            if (review.memberIndex != null && checked.files.none { it.index == review.memberIndex && it.length > 0L }) {
+            val matched = incomingTorrentMembers(checked.files, review.memberIndex)
+            if (review.memberIndex != null && matched.isEmpty()) {
                 magnetReviewError = "O índice recebido não corresponde a um arquivo disponível neste torrent."
             } else {
-                selectedFiles.addAll(checked.files.filter {
-                    it.length > 0L && (review.memberIndex == null || it.index == review.memberIndex)
-                }.map { it.index })
+                selectedFiles.addAll(matched.map { it.index })
                 magnetManifest = checked
             }
         } catch (e: CancellationException) {
@@ -539,7 +561,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             magnetReviewError = "Não foi possível obter a lista de arquivos pelos pares."
         }
     }
-    if (!options.mayDownload && incoming != null) AlertDialog(
+    if (!options.mayDownload && incoming != null && incoming !== TorrentIncomingRequest.Rejected) AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Downloads por torrent desativados") },
         text = { Text("Ative o suporte e o download nas configurações de torrent.") },
@@ -548,9 +570,14 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     if (options.mayDownload && link != null && review == null) {
         AlertDialog(onDismissRequest = ::dismissMagnet, title = { Text("Revisar torrent") },
             text = {
-                Text(if (indexed?.memberIndex != null)
-                    "O aplicativo enviou um arquivo específico. Busque os metadados P2P para conferir antes de baixar. Os pares podem ver seu endereço IP."
-                else "Busque os metadados P2P para escolher os arquivos. Os pares podem ver seu endereço IP. Se preferir baixar todos, isso pode também enviar partes aos pares.")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (indexed?.memberIndex != null)
+                        "O aplicativo enviou um arquivo específico. Busque os metadados P2P para conferir antes de baixar. Os pares podem ver seu endereço IP."
+                    else "Busque os metadados P2P para escolher os arquivos. Os pares podem ver seu endereço IP. Se preferir baixar todos, isso pode também enviar partes aos pares.")
+                    indexed?.memberIndex?.let { Text("Índice de arquivo recebido: $it") }
+                    if (indexed != null) Text(if (incomingTrackers == 0) "Nenhum rastreador compatível recebido."
+                        else "Rastreadores compatíveis recebidos: $incomingTrackers")
+                }
             },
             dismissButton = {
                 Row {
@@ -583,27 +610,32 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                         loadError != null -> Text(loadError, color = MaterialTheme.colorScheme.error)
                         parsed == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         else -> {
-                            val selectedBytes = parsed.files.filter { it.index in selectedFiles }.sumOf { it.length }
-                            Text("Escolha os arquivos antes de iniciar. A seleção evita baixar os itens desmarcados. A conexão P2P pode compartilhar seu endereço IP.")
-                            Text("${selectedFiles.size} de ${parsed.files.size} arquivos • ${Formatter.formatShortFileSize(context, selectedBytes)}")
-                            TextButton(enabled = parsed.files.isNotEmpty(), onClick = {
+                            val incomingIndex = review?.memberIndex
+                            val available = if (incomingIndex == null) parsed.files else incomingTorrentMembers(parsed.files, incomingIndex)
+                            val selectedBytes = available.filter { it.index in selectedFiles }.sumOf { it.length }
+                            Text(if (incomingIndex == null) "Escolha os arquivos antes de iniciar. A conexão P2P pode compartilhar seu endereço IP."
+                                else "Confira o arquivo escolhido no aplicativo de origem. Os demais não serão baixados separadamente.")
+                            Text(if (incomingIndex == null) "${selectedFiles.size} de ${available.size} arquivos • ${Formatter.formatShortFileSize(context, selectedBytes)}"
+                                else "Arquivo recebido • ${Formatter.formatShortFileSize(context, selectedBytes)}")
+                            if (incomingIndex == null) TextButton(enabled = available.isNotEmpty(), onClick = {
                                 if (selectedFiles.size == parsed.files.size) {
                                     selectedFiles.clear()
                                     highPriorityFiles.clear()
                                 } else selectedFiles.addAll(parsed.files.map { it.index })
                             }) { Text(if (selectedFiles.size == parsed.files.size) "Desmarcar todos" else "Selecionar todos") }
                             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                                items(parsed.files, key = { it.index }) { file ->
+                                items(available, key = { it.index }) { file ->
                                     Row(
-                                        Modifier.fillMaxWidth().clickable {
+                                        Modifier.fillMaxWidth().clickable(enabled = incomingIndex == null) {
                                             selectTorrentFile(file.index, file.index !in selectedFiles)
                                         }.padding(vertical = 3.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                     ) {
-                                        Checkbox(checked = file.index in selectedFiles, onCheckedChange = { checked ->
-                                            selectTorrentFile(file.index, checked)
-                                        })
+                                        Checkbox(checked = file.index in selectedFiles, enabled = incomingIndex == null,
+                                            onCheckedChange = { checked ->
+                                                if (incomingIndex == null) selectTorrentFile(file.index, checked)
+                                            })
                                         Column(Modifier.weight(1f)) {
                                             Text(file.path, style = MaterialTheme.typography.bodyMedium)
                                             Text(Formatter.formatShortFileSize(context, file.length), style = MaterialTheme.typography.bodySmall)
@@ -625,9 +657,14 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             confirmButton = {
                 TextButton(enabled = parsed != null && selectedFiles.isNotEmpty() &&
                     parsed.files.any { it.index in selectedFiles && it.length > 0L } && !busy, onClick = {
-                    val chosen = selectedFiles.toSet()
-                    val high = highPriorityFiles.filterTo(mutableSetOf()) { it in chosen }
                     val checked = parsed ?: return@TextButton
+                    val incomingIndex = review?.memberIndex
+                    val chosen = if (incomingIndex != null) {
+                        if (incomingTorrentMembers(checked.files, incomingIndex).singleOrNull()?.index != incomingIndex)
+                            return@TextButton
+                        setOf(incomingIndex)
+                    } else selectedFiles.toSet()
+                    val high = highPriorityFiles.filterTo(mutableSetOf()) { it in chosen }
                     perform("Não foi possível adicionar o torrent com os arquivos escolhidos.") {
                         if (review != null) queue.enqueueMagnet(review.magnet, selectedFiles = chosen,
                             expectedManifest = checked, highPriorityFiles = high)
@@ -681,8 +718,11 @@ private fun TorrentTaskSeedLimitsDialog(
     )
 }
 
-private fun documentUri(incoming: Uri?, pending: Uri?): Uri? =
-    if (incoming == null) pending else incoming.takeIf { it.scheme == "content" }
+private fun documentUri(incoming: TorrentIncomingRequest?, pending: Uri?): Uri? = when (incoming) {
+    is TorrentIncomingRequest.Document -> incoming.uri
+    is TorrentIncomingRequest.Reference -> null
+    else -> pending
+}
 
 
 @Composable

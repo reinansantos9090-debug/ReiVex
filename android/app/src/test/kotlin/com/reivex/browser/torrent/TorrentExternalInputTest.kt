@@ -47,4 +47,13 @@ class TorrentExternalInputTest {
             "torrent://$hash?index=%33", "torrent://$hash:123?index=3",
             "http://127.0.0.1:8888/stream?link=$hash&index=3").forEach { assertNull(nuvioTorrentReference(it)) }
     }
+
+    @Test fun incomingIndexMatchesNativeFileIndexAndNeverSubstitutesAnUnrelatedFile() {
+        val files = listOf(TorrentMember("empty", 0, index = 1), TorrentMember("also.bin", 3, index = 7),
+            TorrentMember("chosen.bin", 5, index = 8))
+        assertEquals(listOf(files[2]), incomingTorrentMembers(files, 8))
+        assertEquals(emptyList<TorrentMember>(), incomingTorrentMembers(files, 1))
+        assertEquals(emptyList<TorrentMember>(), incomingTorrentMembers(files, 6))
+        assertEquals(emptyList<TorrentMember>(), incomingTorrentMembers(files + files[2], 8))
+    }
 }

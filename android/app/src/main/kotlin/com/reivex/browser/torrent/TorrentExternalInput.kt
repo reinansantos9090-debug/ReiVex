@@ -1,5 +1,8 @@
 package com.reivex.browser.torrent
 
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.Locale
 
 /** Text is an entire torrent reference or it is not a torrent. Do not search for hashes inside URLs or prose. */
@@ -23,7 +26,9 @@ internal fun reviewableTorrentMagnet(input: String, allowBareInfoHash: Boolean):
     return torrentMagnetInput("magnet:?xt=$xt")?.source
 }
 
-internal data class IndexedTorrentReference(val magnet: String, val memberIndex: Int?)
+internal data class IndexedTorrentReference(val magnet: String, val memberIndex: Int?) {
+    override fun toString(): String = "IndexedTorrentReference(redacted)"
+}
 
 /**
  * The local Nuvio P2P source is a reference, not an HTTP endpoint. Accept only the
@@ -44,10 +49,73 @@ internal fun nuvioTorrentReference(input: String): IndexedTorrentReference? {
         query == null && rawPath.isEmpty() -> null
         else -> return null
     }
-    val index = indexText?.let { it.toIntOrNull()?.takeIf { v -> v in 0 until TorrentFilePriorityPolicy.MAX_FILES } ?: return null }
+    val index = indexText?.let { singleExternalMemberIndex(it) ?: return null }
     // The explicit Nuvio scheme and engine define the algorithm; unlike a
     // free-form hash field here a 64-digit value unambiguously means BT v2.
     val token = if (hash.length == 64) "urn:btmh:1220" + hash.lowercase(Locale.ROOT) else hash
     val magnet = reviewableTorrentMagnet(token, allowBareInfoHash = true) ?: return null
     return IndexedTorrentReference(magnet, index)
+}
+
+
+/** The fork uses a single BEP 53 member. Never turn an unsupported selection into “all”. */
+internal fun indexedExternalMagnet(input: String, hints: List<String>): IndexedTorrentReference? = runCatching {
+    if (input.length !in 1..MAX_TORRENT_MAGNET_CHARS || input.any(Char::isISOControl)) return null
+    val uri = URI(input)
+    if (!uri.scheme.equals("magnet", true) || !uri.isOpaque || uri.rawFragment != null) return null
+    val query = uri.rawSchemeSpecificPart.takeIf { it.startsWith('?') }?.drop(1) ?: return null
+    val fields = query.split('&', limit = 97).also { if (it.size > 96) return null }
+    fun decode(value: String) = URLDecoder.decode(value, Charsets.UTF_8.name())
+    val names = fields.map { decode(it.substringBefore('=')).lowercase(Locale.ROOT) }
+    val selection = fields.filterIndexed { i, _ -> names[i] == "so" }.singleOrNull() ?: return null
+    val memberIndex = singleExternalMemberIndex(decode(selection.substringAfter('=', ""))) ?: return null
+    val source = "magnet:?" + fields.filterIndexed { i, _ -> names[i] != "so" && names[i] != "tr" }.joinToString("&")
+    val base = reviewableTorrentMagnet(source, allowBareInfoHash = false) ?: return null
+    val trackers = fields.filterIndexed { i, _ -> names[i] == "tr" }.mapNotNull {
+        runCatching { decode(it.substringAfter('=', "")) }.getOrNull()
+    }
+    withExternalTrackerHints(IndexedTorrentReference(base, memberIndex), trackers + hints)
+}.getOrNull()
+
+internal fun withExternalTrackerHints(reference: IndexedTorrentReference, hints: List<String>): IndexedTorrentReference {
+    if (hints.isEmpty()) return reference
+    val source = torrentMagnetInput(reference.magnet) ?: return reference
+    var result = source.source
+    val accepted = source.trackers.toMutableSet()
+    for (tracker in hints.take(64)) {
+        if (accepted.size >= 32) break
+        if (!externalTrackerAllowed(tracker) || !accepted.add(tracker)) continue
+        val parameter = "&tr=" + URLEncoder.encode(tracker, Charsets.UTF_8.name())
+        if (parameter.length > MAX_TORRENT_MAGNET_CHARS - result.length) continue
+        val candidate = result + parameter
+        if (torrentMagnetInput(candidate) != null) result = candidate
+    }
+    return reference.copy(magnet = result)
+}
+
+internal fun identityOnlyMagnet(magnet: String): String? =
+    torrentMagnetInput(magnet)?.identities?.joinToString("&", prefix = "magnet:?") { identity ->
+        val prefix = if (identity.algorithm == "btmh") "1220" else ""
+        "xt=urn:${identity.algorithm}:$prefix${identity.hex}"
+    }
+
+private fun singleExternalMemberIndex(value: String): Int? =
+    value.takeIf { it.matches(Regex("[0-9]{1,5}")) }?.toIntOrNull()
+        ?.takeIf { it in 0 until TorrentFilePriorityPolicy.MAX_FILES }
+
+/** Imported hints are optional: no literal local hosts, passkeys or opaque paths to persist. */
+private fun externalTrackerAllowed(value: String): Boolean {
+    if (value.length !in 1..512 || value.any { it.isISOControl() || it.isWhitespace() } || !torrentTrackerAllowed(value)) return false
+    val uri = runCatching { URI(value) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+    return uri.port in -1..65535 && uri.port != 0 && uri.rawQuery == null &&
+        uri.rawPath.orEmpty() in setOf("", "/", "/announce", "/announce/", "/announce.php") &&
+        host.contains('.') && host.substringAfterLast('.').any { it in 'a'..'z' } &&
+        host.substringAfterLast('.') !in setOf("localhost", "local", "lan", "internal", "home", "arpa", "onion")
+}
+
+
+internal fun incomingTorrentMembers(files: List<TorrentMember>, index: Int?): List<TorrentMember> {
+    val meaningful = files.filter { it.length > 0 && !it.symbolicLink }
+    return if (index == null) meaningful else listOfNotNull(meaningful.singleOrNull { it.index == index })
 }
