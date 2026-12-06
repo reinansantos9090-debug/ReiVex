@@ -108,6 +108,12 @@ private class GeneratedBrowserSave(
     val tabId: String,
     val page: String,
     val epoch: Int,
+    val blobProof: GeneratedBlobNavigationGate.Commit? = null,
+)
+
+private data class GeneratedBlobBrowserReview(
+    val request: GeneratedBrowserSave,
+    val selection: GeneratedBlobWebViewController.Review,
 )
 
 private data class CaptureDismissalUi(
@@ -1122,6 +1128,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         var readerDocument by remember(tab.id) { mutableStateOf<BrowserReaderDocument?>(null) }
         var offlineArticleRequest by remember(tab.id) { mutableStateOf<BrowserReaderRequest?>(null) }
         var mainFrameEpoch by remember(tab.id) { mutableIntStateOf(0) }
+        var error by remember { mutableStateOf("") }
+        val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
         var splitRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserSplitRequest?>(null) }
         var splitAddressPrompt by remember(tab.id, activeProfileId) {
             mutableStateOf<Pair<BrowserSplitSession, Int>?>(null)
@@ -1218,13 +1226,58 @@ class DownloadBrowserActivity: ComponentActivity() {
             mutableStateOf<Pair<GeneratedBrowserSave, GeneratedDataDownloadPolicy.DecodedFile>?>(null)
         }
         var generatedWork by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf(false) }
+        var blobReview by remember(tab.id, activeProfileId) { mutableStateOf<GeneratedBlobBrowserReview?>(null) }
+        var blobJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
+        val generatedBlobNavigation = remember(tab.id, activeProfileId) {
+            lazy(LazyThreadSafetyMode.NONE) {
+                val bootstrap = runCatching {
+                    assets.open(GeneratedBlobJavaScript.ASSET).bufferedReader().use { it.readText() }
+                }.getOrDefault("")
+                GeneratedBlobBrowserNavigation(GeneratedBlobWebViewController(bootstrap)) {
+                    // Also catches same-document or provider events with no onPageStarted.
+                    blobJob?.cancel()
+                    blobJob = null
+                    blobReview = null
+                    if (generatedReview?.first?.blobProof != null) generatedReview = null
+                    if (generatedDestination?.first?.blobProof != null) generatedDestination = null
+                }
+            }
+        }
+        fun dismissBlobReview() {
+            if (generatedBlobNavigation.isInitialized()) {
+                blobReview?.let { generatedBlobNavigation.value.dismiss(it.selection) }
+            }
+            blobReview = null
+        }
+        fun stopBlobAccess(closeNavigation: Boolean = true) {
+            dismissBlobReview()
+            blobJob?.cancel()
+            blobJob = null
+            if (closeNavigation && generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.close()
+        }
+        fun blobPage(view: WebView, requireForeground: Boolean = true): GeneratedBlobWebViewController.Page? {
+            val page = view.url ?: return null
+            if (isFinishing || isDestroyed || privateOpen || !profileAvailable ||
+                activeProfileId != DEFAULT_BROWSER_PROFILE_ID || activeTabId != tab.id ||
+                profileRepository.selectedProfileOrNull()?.id != activeProfileId ||
+                currentBrowserWebView !== view || tab.home || tab.url != page || tab.headers.isNotEmpty() ||
+                tab.id !in committedNormalTabs || mainFrameFailed || pageLoading || manuallyStopped ||
+                error.isNotBlank() || !view.settings.javaScriptEnabled || splitRequest != null || fullscreen.active ||
+                (requireForeground && (!view.isShown ||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)))) {
+                return null
+            }
+            return GeneratedBlobWebViewController.Page(view, tab.id, activeProfileId, mainFrameEpoch.toLong(), page, true)
+        }
         fun generatedSaveMatches(request: GeneratedBrowserSave): Boolean =
             !isFinishing && !isDestroyed && !privateOpen && profileAvailable &&
                 activeProfileId == DEFAULT_BROWSER_PROFILE_ID && activeTabId == request.tabId &&
                 request.tabId == tab.id && !tab.home && request.tabId in committedNormalTabs &&
                 !mainFrameFailed && !pageLoading && request.epoch == mainFrameEpoch &&
                 currentBrowserWebView === request.webView && request.webView.url == request.page &&
-                BrowserPrivacyPolicy.secureOrigin(request.page) != null
+                BrowserPrivacyPolicy.secureOrigin(request.page) != null &&
+                (request.blobProof == null || (generatedBlobNavigation.isInitialized() &&
+                    generatedBlobNavigation.value.proof(blobPage(request.webView, requireForeground = false)) === request.blobProof))
         val generatedPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val pending = generatedDestination
             generatedDestination = null
@@ -1318,6 +1371,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             translationController.retryAvailability()
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+            // A SAF result can arrive before ON_RESUME. Retain only an already approved native
+            // payload while that picker is pending; inbound Blob messages still require foreground.
+            val ownGeneratedPicker = generatedDestination?.first?.blobProof != null
+            stopBlobAccess(closeNavigation = !ownGeneratedPicker)
+            if (!ownGeneratedPicker && generatedReview?.first?.blobProof != null) generatedReview = null
             stopPageCapture()
             cancelVaultFill()
             stopAutoScroll(BrowserAutoScroll.StopReason.LIFECYCLE_PAUSED)
@@ -1331,6 +1389,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
+            stopBlobAccess()
             stopPageCapture()
             cancelVaultFill()
             stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
@@ -1412,6 +1471,17 @@ class DownloadBrowserActivity: ComponentActivity() {
             if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, target)
             else browserVaultFill.close()
+            val anticipatedBlobUrl = GeneratedBlobDownloadPolicy.browserCommitUrl(target)
+            if (!privateOpen && profileAvailable && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
+                activeTabId == tab.id && currentBrowserWebView === view && tab.headers.isEmpty() &&
+                !tab.home && headers.isEmpty() && view.settings.javaScriptEnabled &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                anticipatedBlobUrl != null
+            ) {
+                generatedBlobNavigation.value.prepare(GeneratedBlobWebViewController.Page(
+                    view, tab.id, activeProfileId, mainFrameEpoch.toLong() + 1, anticipatedBlobUrl, true,
+                ))
+            }
             if (headers.isEmpty()) view.loadUrl(target) else view.loadUrl(target, headers)
         }
         var showMedia by remember { mutableStateOf(false) }
@@ -1465,14 +1535,12 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun detectionAllowed(url: String?) = browserDownloadsEnabled && !privateOpen &&
             BrowserDetectionRules.enabled(url, disabledDetectionOrigins)
         var candidateRefreshJob by remember { mutableStateOf<Job?>(null) }
-        var error by remember { mutableStateOf("") }
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
         val sourceOptions=remember { BrowserMediaShelf() }
         val inspectedHls=remember {mutableSetOf<String>()}
         val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
-        val fullscreen=remember {BrowserFullscreen(this@DownloadBrowserActivity)}
         var pageFocus by remember(activeTabId, activeProfileId) { mutableStateOf(false) }
         var pageFocusEpoch by remember(activeTabId, activeProfileId) { mutableIntStateOf(mainFrameEpoch) }
         LaunchedEffect(privateOpen, mainFrameEpoch, error, mainFrameFailed, fullscreen.active) {
@@ -1682,7 +1750,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val request = GeneratedBrowserSave(this, tab.id, page, mainFrameEpoch)
                         if (selected != null && selected.startsWith("data:", ignoreCase = true) &&
                             isShown && hasWindowFocus() && generatedSaveMatches(request)) {
-                            if (generatedWork || generatedReview != null || generatedDestination != null)
+                            if (generatedWork || generatedReview != null || generatedDestination != null ||
+                                blobJob != null || blobReview != null)
                                 return@setOnLongClickListener true
                             if (selected.length > GeneratedDataDownloadPolicy.MAX_URI_CHARS) {
                                 Toast.makeText(this@DownloadBrowserActivity,
@@ -1777,6 +1846,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                        if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.visitedHistory(view, url, isReload)
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                         if (isReload || url != tab.url) stopPageCapture()
                         if (view === currentBrowserWebView &&
@@ -1811,8 +1881,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                         trackSmartRequests.set(detectionAllowed(url))
                         generatedReview = null
                         generatedDestination = null
+                        stopBlobAccess(closeNavigation = false)
                         clearCaptureDismissals()
                         mainFrameEpoch++
+                        if (generatedBlobNavigation.isInitialized()) {
+                            generatedBlobNavigation.value.pageStarted(view, url, mainFrameEpoch.toLong())
+                        }
                         stopPageCapture()
                         cancelVaultFill()
                         pendingHttp = null
@@ -1884,6 +1958,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
+                            if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.revokeForView(view)
                             if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
                         }
                     }
@@ -1894,6 +1969,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
+                            if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.revokeForView(view)
                         }
                     }
 
@@ -2216,6 +2292,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            stopBlobAccess()
             clearCaptureDismissals()
             val originalScroll = pageCaptureRun?.originalScrollForTab(tab.url)
             stopPageCapture()
@@ -2541,6 +2618,80 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
+        fun blobNotice(message: String) = Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
+        fun probeGeneratedBlob() {
+            if (blobJob != null || blobReview != null || generatedWork || generatedReview != null ||
+                generatedDestination != null || !generatedBlobNavigation.isInitialized()) return
+            val bridge = generatedBlobNavigation.value
+            val page = blobPage(browser) ?: return
+            val proof = bridge.proof(page) ?: return
+            if (!bridge.ready(page)) {
+                blobNotice("Arquivo gerado indisponível nesta página.")
+                return
+            }
+            val request = GeneratedBrowserSave(browser, tab.id, page.url, mainFrameEpoch, proof)
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val marker = currentCoroutineContext()[Job]
+                try {
+                    val selection = bridge.probe { blobPage(browser) }
+                    if (generatedSaveMatches(request) && blobPage(browser) != null) {
+                        if (selection != null) blobReview = GeneratedBlobBrowserReview(request, selection)
+                        else blobNotice("Nenhum arquivo gerado visível e compatível está disponível.")
+                    } else if (selection != null) bridge.dismiss(selection)
+                } finally {
+                    if (blobJob === marker) blobJob = null
+                }
+            }
+            blobJob = job
+            job.start()
+        }
+        blobReview?.let { picker ->
+            if (generatedSaveMatches(picker.request)) AlertDialog(
+                onDismissRequest = ::dismissBlobReview,
+                title = { Text("Arquivos gerados nesta página") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Escolha um arquivo local de até 4 MiB para revisar antes de salvar.")
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(picker.selection.links, key = { it.id }) { link ->
+                                val buttonLabel = link.label.ifBlank { "Arquivo ${link.id}" }
+                                TextButton(onClick = select@{
+                                    if (blobReview !== picker || blobJob != null || generatedWork ||
+                                        generatedReview != null || generatedDestination != null ||
+                                        !generatedSaveMatches(picker.request) || blobPage(browser) == null) return@select
+                                    blobReview = null
+                                    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                        val marker = currentCoroutineContext()[Job]
+                                        try {
+                                            val file = generatedBlobNavigation.value.receive(picker.selection, link.id) { blobPage(browser) }
+                                            if (generatedSaveMatches(picker.request) && blobPage(browser) != null) {
+                                                if (file != null) generatedReview = picker.request to file
+                                                else blobNotice("O arquivo mudou ou não pode ser lido com segurança.")
+                                            }
+                                        } finally {
+                                            if (blobJob === marker) blobJob = null
+                                        }
+                                    }
+                                    blobJob = job
+                                    job.start()
+                                }, colors = browserActionColors, modifier = Modifier.fillMaxWidth()) {
+                                    Text(buttonLabel, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = ::dismissBlobReview, colors = browserActionColors) { Text("Cancelar") } },
+            )
+        }
+        if (blobJob != null) AlertDialog(
+            onDismissRequest = { stopBlobAccess(closeNavigation = false) },
+            title = { Text("Lendo arquivo da página…") },
+            text = { Text("O arquivo não será salvo sem confirmar o destino.") },
+            confirmButton = {
+                TextButton(onClick = { stopBlobAccess(closeNavigation = false) }, colors = browserActionColors) { Text("Cancelar") }
+            },
+        )
         generatedReview?.let { review ->
             if (generatedSaveMatches(review.first)) AlertDialog(
                 onDismissRequest = { generatedReview = null },
@@ -3261,6 +3412,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
             } else if (pageLoading) {
                 manuallyStopped = true
+                stopBlobAccess()
                 committedNormalTabs.remove(tab.id)
                 browser.stopLoading()
                 pageLoading = false
@@ -3993,6 +4145,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     text = { Text("Abrir Downloads") },
                                     onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                 )
+                                if (generatedBlobNavigation.isInitialized() && generatedBlobNavigation.value.ready(blobPage(browser))) {
+                                    DropdownMenuItem(
+                                        text = { Text("Salvar arquivo gerado") },
+                                        enabled = blobJob == null && blobReview == null && !generatedWork &&
+                                            generatedReview == null && generatedDestination == null,
+                                        onClick = { menu = false; probeGeneratedBlob() },
+                                    )
+                                }
                                 validatedBrowserPage(tab.url)?.let { url ->
                                     if (!pageFocus) DropdownMenuItem(
                                         text = { Text("Foco na página") },

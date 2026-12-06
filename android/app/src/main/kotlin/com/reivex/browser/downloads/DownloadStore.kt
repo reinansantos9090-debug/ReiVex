@@ -102,6 +102,56 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
     row.optLong("earliestStart"),row.optLong("nextAttempt"),serverRetryDeadline(row),
 )
 
+// Local queue metadata only: not copied into new/imported downloads or exposed with request credentials.
+private const val TERMINAL_NOTICE = "terminalNoticeV1"
+private val emptyTerminalNotice = DownloadTerminalReplayPolicy.Slot()
+
+private fun terminalNoticeSlot(raw: Any?): DownloadTerminalReplayPolicy.Slot? {
+    if (raw == null) return emptyTerminalNotice
+    val value = raw as? JSONObject ?: return null
+    val revision = when (val encoded = value.opt("revision")) {
+        is Int -> encoded.toLong()
+        is Long -> encoded
+        else -> return null
+    }.takeIf { it > 0L } ?: return null
+    val pending = if (!value.has("pending")) null else when (value.opt("pending")) {
+        "SUCCESS" -> DownloadTerminalReplayPolicy.Outcome.SUCCESS
+        "FAILURE" -> DownloadTerminalReplayPolicy.Outcome.FAILURE
+        else -> return null
+    }
+    return DownloadTerminalReplayPolicy.Slot(revision, pending)
+}
+
+private fun JSONObject.storeTerminalNotice(slot: DownloadTerminalReplayPolicy.Slot) {
+    if (slot.revision == 0L) {
+        remove(TERMINAL_NOTICE)
+    } else {
+        put(TERMINAL_NOTICE, JSONObject().put("revision", slot.revision).apply {
+            slot.pending?.let { put("pending", it.name) }
+        })
+    }
+}
+
+private fun JSONObject.updateTerminalNotice(
+    previous: DownloadTerminalReplayPolicy.Slot?, oldState: String, engineResult: Boolean,
+) {
+    if (previous == null) {
+        // Do not reuse a revision from a malformed slot or let generic mutations mint events.
+        put(TERMINAL_NOTICE, JSONObject.NULL)
+        return
+    }
+    storeTerminalNotice(DownloadTerminalReplayPolicy.recordTransition(
+        previous, oldState, optString("state", "QUEUED"), engineResult,
+    ))
+}
+
+internal fun DownloadItem.pendingTerminalNotice(): DownloadTerminalReplayPolicy.Event? {
+    val currentState = state
+    if (currentState != "COMPLETE" && currentState != "ERROR") return null
+    val raw = json.opt(TERMINAL_NOTICE) ?: return null
+    return DownloadTerminalReplayPolicy.pendingEvent(id, currentState, terminalNoticeSlot(raw))
+}
+
 /** Queue records live in ReiVex's private download database. */
 internal class DownloadPackageDuplicateException : IllegalStateException()
 
@@ -188,7 +238,14 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
         }
     }
-    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem {
+    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem =
+        mutateRow(id, engineResult = false, change)
+
+    /** Called only by the guarded transfer-failure commit; WAITING and other non-results never alert. */
+    internal fun commitTransferFailure(id: String, change: (JSONObject) -> Unit): DownloadItem =
+        mutateRow(id, engineResult = true, change)
+
+    private fun mutateRow(id: String, engineResult: Boolean, change: (JSONObject) -> Unit): DownloadItem {
         var oldState = ""
         val item = db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
@@ -197,7 +254,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
             val previousSignature = data.optString("signature")
+            val previousNotice = terminalNoticeSlot(data.opt(TERMINAL_NOTICE))
             change(data)
+            data.updateTerminalNotice(previousNotice, oldState, engineResult)
             connection.update("native_downloads", ContentValues().apply {
                 put("data", data.toString())
                 if (data.optString("signature") != previousSignature) put("signature", queueSignature(data))
@@ -499,16 +558,39 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
             check(data.optString("state")=="SAVING") { "O download não está na etapa de publicação" }
+            val previousNotice = terminalNoticeSlot(data.opt(TERMINAL_NOTICE))
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
                 .put("completedAtEpochMillis", System.currentTimeMillis())
                 .put("name", DownloadItem(data).name)
             // PR #296: the exported MP4 can have a different byte length from its TS source.
             if (finalBytes > 0L) data.put("bytes", finalBytes).put("total", finalBytes)
+            data.updateTerminalNotice(previousNotice, "SAVING", engineResult = true)
             connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
 
         }
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download concluído")
     }
+    internal data class ClaimedTerminalNotice(val item: DownloadItem, val alertAfterCommit: Boolean)
+
+    /** At most one publisher claims a particular result, even across Android process restarts. */
+    internal fun claimTerminalNotice(
+        expected: DownloadTerminalReplayPolicy.Event, postingAllowed: Boolean,
+    ): ClaimedTerminalNotice? = db.transaction { connection ->
+        val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(expected.taskId)).use {
+            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+        } ?: return@transaction null
+        if (row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) return@transaction null
+        val item = DownloadItem(row)
+        val claim = DownloadTerminalReplayPolicy.planConsumption(
+            expected, item.id, item.state, terminalNoticeSlot(row.opt(TERMINAL_NOTICE)), postingAllowed,
+        ) ?: return@transaction null
+        row.storeTerminalNotice(claim.slotToCommit)
+        check(connection.update("native_downloads", ContentValues(1).apply {
+            put("data", row.toString())
+        }, "id=?", arrayOf(expected.taskId)) == 1)
+        ClaimedTerminalNotice(item, claim.alertAfterCommit)
+    }
+
     internal fun downloadQueues(): List<DownloadQueueGroup> = queueGroups.all()
 
     internal fun heldDownloadQueueIds(): Set<String> =
@@ -861,6 +943,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 digest(data.optString("secret").toByteArray(Charsets.UTF_8)) == secretFingerprint) {
                 "O download mudou; atualize a lista antes de removê-lo."
             }
+            // An undo is a history operation, never a request to re-emit a completion.
+            terminalNoticeSlot(data.opt(TERMINAL_NOTICE))?.let { data.storeTerminalNotice(it.copy(pending = null)) }
             data.put(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY, true)
                 .put(CompletedDownloadRecordUndoPolicy.TOKEN_KEY, token)
                 .put(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY, expiresAt)

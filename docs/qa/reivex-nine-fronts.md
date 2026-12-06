@@ -84,13 +84,13 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **I02** ~ filtro por formato e pixels implementado; tamanho em bytes fica desconhecido, não há sondagem extra
 - **I03** melhor resolução declarada ✓ atalho agrupa variantes comparáveis, sem consultas novas ou download automático
 - **I04** ✓ variantes responsivas declaradas e imagens carregadas ao rolar, com nova captura manual
-- **I05** pacotes de downloads
+- **I05** ✓ revisão e fila de pacotes com [leitura local em blocos](smart-download-large-packages.md); não varre várias páginas. Teste físico pendente.
 - **I06** ~ detecção de arquivos por tipo já existe; conferir PDF/EPUB
 - **I07** regras de detecção por domínio ~ controle por origem HTTPS exata no perfil normal, com ação na página atual; sem regras personalizadas de extração.
 - **I08** exclusão por site ~ bloqueia sugestões e consultas inteligentes, sem bloquear o download explícito do site. Recarga necessária ao reativar; fluxo físico pendente.
 - **I09** prévia visual de mídias
 - **I10** checagem de link antes de baixar tudo
-- **I11** exportação TXT/CSV
+- **I11** ✓ exportação TXT/CSV e revisão dos links detectados pelo seletor do Android. Só no modo normal, sem parâmetros nem credenciais observadas; isso não comprova que o endereço seja público.
 - **I12** ~ identidade para duplicação já existe; conferir detecção antes de enfileirar
 
 ## 5. Torrents
@@ -104,7 +104,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **T07** ~ revisar rastreadores por torrent e adicionar/remover ajustes próprios para torrents públicos verificados. Aplica no próximo início; não altera originais/padrões globais e não adiciona a torrents privados ou sem metadados.
 - **T08** ~ rechecagem avulsa: motor oferece forceRecheck, mas o ReiVex não mantém handle após conclusão; falta fluxo próprio
 - **T09** mover arquivos sem perder progresso
-- **T10** listas de bloqueio de IP
+- **T10** ✓ lista local IPv4/IPv6 para pares nas novas sessões; [limites e verificação](torrent-peer-blocklist.md). Teste físico do seletor e motor Android pendente.
 - **T11** gráfico de peças
 - **T12** ✓ gráfico passivo da disponibilidade das peças entre pares já conectados, sem confundir com peças verificadas no aparelho. Sem contagens durante semeadura; teste físico pendente.
 

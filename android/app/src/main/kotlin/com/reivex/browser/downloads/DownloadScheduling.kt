@@ -164,7 +164,9 @@ object DownloadScheduling {
         }
         val builder=NotificationCompat.Builder(context,channel)
             .setSmallIcon(downloadStateIcon(item?.state))
-            .setContentIntent(open).setOnlyAlertOnce(true)
+            // Split failures are emitted once per committed result, not as progress
+            // updates. A fast retry may replace its still-visible older failure.
+            .setContentIntent(open).setOnlyAlertOnce(!separateFailure)
             .setCategory(if(completed) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_PROGRESS)
         officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
         // Active transfers belong to the foreground-job group. Completion must
@@ -225,75 +227,119 @@ object DownloadScheduling {
         officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
         return builder.build()
     }
-    private val posted=java.util.concurrent.ConcurrentHashMap<String,String>()
-    private val separateFailures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Only foreground/status refreshes are deduplicated in memory. Terminal events
+    // have their own transaction-backed revision and are claimed before Android notify().
+    private val posted = mutableMapOf<String, String>()
+    // Accessed only under the publisher monitor; retain one application-scoped helper
+    // rather than opening an unmanaged database connection for each group of results.
+    private var terminalStore: DownloadStore? = null
+    private data class TerminalRoute(val postingAllowed: Boolean, val separateFailure: Boolean = false)
+
+    private fun terminalRoute(
+        context: Context, manager: NotificationManager, event: DownloadTerminalReplayPolicy.Event, quiet: Boolean,
+    ): TerminalRoute {
+        val permission = Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val appEnabled = manager.areNotificationsEnabled()
+        val failed = event.outcome == DownloadTerminalReplayPolicy.Outcome.FAILURE
+        if (!permission || !appEnabled || (failed && quiet)) return TerminalRoute(false)
+        DownloadOutcomeChannels.ensureOriginal(context)
+        val split = failed && Build.VERSION.SDK_INT >= 26 &&
+            DownloadOutcomeNotificationPolicy.separateCommittedFailureAllowed(
+                optedIn = DownloadOutcomeChannels.userOptedIn(context),
+                oldChannelAllows = DownloadOutcomeChannels.legacyAllowsSplit(manager),
+                appAllows = appEnabled,
+                quiet = quiet,
+            )
+        if (split) DownloadOutcomeChannels.ensureFailure(context)
+        val channel = when {
+            !failed -> COMPLETED_CHANNEL
+            split -> DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID
+            else -> DownloadOutcomeNotificationPolicy.ACTIVE_CHANNEL_ID
+        }
+        val channelEnabled = Build.VERSION.SDK_INT < 26 ||
+            (manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_NONE) >
+                NotificationManager.IMPORTANCE_NONE
+        // A closed outcome channel is a denial, not permission to reroute through another one.
+        return TerminalRoute(channelEnabled, split)
+    }
+
+    @Synchronized
     fun publish(context: Context) {
-        val rows=DownloadSnapshots.items.value
+        val rows = DownloadSnapshots.items.value
         val quiet = SmartDownloadClipboard(context).silencesStatus()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val store by lazy {
+            terminalStore ?: DownloadStore(context.applicationContext).also { terminalStore = it }
+        }
         rows.forEach { item ->
-            val marker=item.state+":"+item.bytes+":"+item.total+":"+item.json.optLong("detectedSize")+
+            val event = item.pendingTerminalNotice()
+            val marker = item.state+":"+item.bytes+":"+item.total+":"+item.json.optLong("detectedSize")+
                 ":"+item.json.optBoolean("detectedSizeExact")+":"+item.json.optLong("hlsEstimatedTotal")+
-                ":"+item.json.optLong("speed")+":"+quiet
+                ":"+item.json.optLong("speed")+":"+quiet+":"+event?.revision
             val previous = posted[item.id]
-            if(previous==marker)return@forEach
-            val manager=context.getSystemService(NotificationManager::class.java)
-            fun clearSeparateFailure() {
-                if (separateFailures.remove(item.id) || previous == null) {
-                    manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id))
+            if (previous == marker) return@forEach
+            val statusId = noticeId(item.id)
+            val completionId = completedNoticeId(item.id)
+            if (item.state == "COMPLETE" || item.state == "ERROR") {
+                // A first snapshot after startup is history, not a new result. Do not
+                // recreate a dismissed card, or cancel an already posted result card.
+                if (event != null) {
+                    val route = runCatching { terminalRoute(context, manager, event, quiet) }
+                        .getOrDefault(TerminalRoute(false))
+                    val claimed = runCatching { store.claimTerminalNotice(event, route.postingAllowed) }
+                        .getOrElse { return@forEach }
+                    if (claimed != null) runCatching {
+                        if (item.state == "COMPLETE") {
+                            manager.cancel(statusId)
+                            manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, statusId)
+                        } else {
+                            manager.cancel(completionId)
+                            if (route.separateFailure || !claimed.alertAfterCommit) manager.cancel(statusId)
+                            if (!route.separateFailure || !claimed.alertAfterCommit)
+                                manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, statusId)
+                        }
+                        if (!claimed.alertAfterCommit) return@runCatching
+                        val notice = itemNotification(context, claimed.item, "", separateFailure = route.separateFailure)
+                        when {
+                            item.state == "COMPLETE" -> manager.notify(completionId, notice)
+                            route.separateFailure -> manager.notify(DownloadOutcomeChannels.FAILURE_TAG, statusId, notice)
+                            else -> manager.notify(statusId, notice)
+                        }
+                    }
+                } else if (item.state == "COMPLETE" || quiet) {
+                    manager.cancel(statusId)
+                    manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, statusId)
                 }
-            }
-            if (item.state != "ERROR" || quiet) clearSeparateFailure()
-            if(item.state in setOf("CANCELLED","CORRUPT")) {
-                manager.cancel(noticeId(item.id))
-                manager.cancel(completedNoticeId(item.id))
-                posted[item.id]=marker
-                return@forEach
-            }
-            if (quiet && item.state in setOf("QUEUED", "ERROR")) {
-                manager.cancel(noticeId(item.id))
                 posted[item.id] = marker
                 return@forEach
             }
-            val splitFailure = item.state == "ERROR" && Build.VERSION.SDK_INT >= 26 &&
-                DownloadOutcomeNotificationPolicy.separateFailureAllowed(
-                    optedIn = DownloadOutcomeChannels.userOptedIn(context),
-                    previousState = previous?.substringBefore(':'),
-                    oldChannelAllows = DownloadOutcomeChannels.legacyAllowsSplit(manager),
-                    appAllows = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
-                        context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
-                    quiet = quiet,
-                    alreadySplit = item.id in separateFailures,
-                )
-            if (splitFailure) {
-                runCatching {
-                    DownloadOutcomeChannels.ensureFailure(context)
-                    manager.cancel(noticeId(item.id))
-                    manager.cancel(completedNoticeId(item.id))
-                    manager.notify(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id),
-                        itemNotification(context, item, "", separateFailure = true))
-                }.onSuccess {
-                    separateFailures.add(item.id)
-                    posted[item.id] = marker
-                }
-            } else if(item.state=="COMPLETE") {
-                // An independent, non-foreground notification survives jobFinished()
-                // and ForegroundInfo teardown. It stays until user dismissal.
-                runCatching {
-                    manager.cancel(noticeId(item.id))
-                    manager.notify(completedNoticeId(item.id),itemNotification(context,item,""))
-                }.onSuccess {posted[item.id]=marker}
-            } else {
-                clearSeparateFailure()
-                runCatching {
-                    manager.cancel(completedNoticeId(item.id))
-                    manager.notify(noticeId(item.id),itemNotification(context,item,""))
-                }.onSuccess {posted[item.id]=marker}
+
+            if (previous == null || previous.startsWith("ERROR:")) {
+                manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, statusId)
             }
+            if (item.state in setOf("CANCELLED", "CORRUPT")) {
+                manager.cancel(statusId)
+                manager.cancel(completionId)
+                posted[item.id] = marker
+                return@forEach
+            }
+            if (quiet && item.state == "QUEUED") {
+                manager.cancel(statusId)
+                posted[item.id] = marker
+                return@forEach
+            }
+            runCatching {
+                manager.cancel(completionId)
+                manager.notify(statusId, itemNotification(context, item, ""))
+            }.onSuccess { posted[item.id] = marker }
         }
     }
-    fun clear(context: Context,id: String) {
+
+    @Synchronized
+    fun clear(context: Context, id: String) {
         posted.remove(id)
-        separateFailures.remove(id)
         context.getSystemService(NotificationManager::class.java).let {
             it.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(id))
             it.cancel(noticeId(id))

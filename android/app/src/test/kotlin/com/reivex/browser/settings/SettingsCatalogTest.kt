@@ -32,6 +32,13 @@ class SettingsCatalogTest {
         assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
     }
 
+    @Test fun findsTheExistingDownloadOutcomeNotificationControls() {
+        listOf("som de download", "vibracao", "falhas de download", "não perturbe").forEach { query ->
+            assertTrue("Notificações não encontradas para $query", SettingsTarget.NOTIFICATIONS in findSettingsTargets(query))
+        }
+        assertTrue(findBrowserSettingsTargets("som de download").isEmpty())
+    }
+
     @Test fun searchPreservesLabelsAndTheUnambiguousFormerSectionAlias() {
         assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("visualizacao de sites"))
         assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("sessao e visualizacao"))

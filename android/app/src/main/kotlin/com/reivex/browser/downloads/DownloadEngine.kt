@@ -747,9 +747,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val minimumRetryMs = if(retryable && !permanent)
                 readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0")) else 0L
             val nextAttempt = DownloadRetryPolicy.nextAttempt(attempts,id,retryResponse?.retryAfter,now,minimumRetryMs)
-            store.mutate(id) {
+            store.commitTransferFailure(id) {
                 if (it.optLong("generation") != item.generation ||
-                    it.optString("signature") != item.json.optString("signature")) return@mutate
+                    it.optString("signature") != item.json.optString("signature")) return@commitTransferFailure
                 val state = it.optString("state")
                 if (state == "PAUSED") {
                     adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
@@ -757,9 +757,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         it.put("lastHttpStatus",confirmedStatus).put("nextAttempt",nextAttempt)
                             .put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                     }
-                    return@mutate
+                    return@commitTransferFailure
                 }
-                if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@mutate
+                if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@commitTransferFailure
                 adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
