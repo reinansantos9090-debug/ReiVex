@@ -9,6 +9,9 @@ internal object BrowserMediaPackagePolicy {
         val knownBytes: Long? = null,
         val observedCredential: Boolean = false,
         val targetAllowed: Boolean = true,
+        val sizeEstimated: Boolean = false,
+        val mime: String? = null,
+        val durationSeconds: Double? = null,
     )
 
     data class Review(
@@ -70,7 +73,7 @@ internal object BrowserMediaPackagePolicy {
     }
 
     internal enum class SizeFilter(val label: String) {
-        ALL("Qualquer tamanho"), KNOWN("Tamanho conhecido"), UNKNOWN("Tamanho desconhecido");
+        ALL("Qualquer tamanho"), KNOWN("Tamanho informado"), UNKNOWN("Tamanho desconhecido");
 
         fun accepts(bytes: Long?) = when (this) {
             ALL -> true
@@ -114,14 +117,19 @@ internal object BrowserMediaPackagePolicy {
             visible.forEach { if (!remove(it.url)) add(it.url) }
         }
 
-    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int)
+    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int,
+        val estimatedBytes: java.math.BigInteger, val estimatedSizes: Int)
 
     fun summary(selection: List<Candidate>): SelectionSummary = SelectionSummary(
-        knownBytes = selection.mapNotNull { it.knownBytes }.fold(java.math.BigInteger.ZERO) { total, bytes ->
-            total + java.math.BigInteger.valueOf(bytes)
-        },
+        knownBytes = totalBytes(selection, estimated = false),
         unknownSizes = selection.count { it.knownBytes == null },
+        estimatedBytes = totalBytes(selection, estimated = true),
+        estimatedSizes = selection.count { it.knownBytes != null && it.sizeEstimated },
     )
+
+    private fun totalBytes(selection: List<Candidate>, estimated: Boolean): java.math.BigInteger =
+        selection.asSequence().filter { it.sizeEstimated == estimated }.mapNotNull { it.knownBytes }
+            .fold(java.math.BigInteger.ZERO) { total, bytes -> total + java.math.BigInteger.valueOf(bytes) }
 
     fun shouldReleaseQueue(action: Action, insertedCount: Int, contextCurrent: Boolean): Boolean =
         action == Action.DOWNLOAD_NOW && insertedCount > 0 && contextCurrent

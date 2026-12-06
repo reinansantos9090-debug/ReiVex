@@ -24,9 +24,13 @@ internal object BrowserPackageAdvancedFilters {
         val minimumBytes: Long?,
         val maximumBytes: Long?,
         val error: String? = null,
+        val mime: String? = null,
+        val minimumDuration: Double? = null,
+        val maximumDuration: Double? = null,
     ) {
         val active: Boolean get() = extensions.isNotEmpty() || domain != null ||
-            minimumBytes != null || maximumBytes != null
+            minimumBytes != null || maximumBytes != null || mime != null ||
+            minimumDuration != null || maximumDuration != null
 
         fun accepts(candidate: BrowserMediaPackagePolicy.Candidate, name: String?): Boolean {
             if (error != null) return false
@@ -41,6 +45,17 @@ internal object BrowserPackageAdvancedFilters {
                 if (minimumBytes != null && bytes < minimumBytes) return false
                 if (maximumBytes != null && bytes > maximumBytes) return false
             }
+            if (mime != null) {
+                val reported = candidate.mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: return false
+                if (mime.endsWith("/*")) {
+                    if (!reported.startsWith(mime.dropLast(1))) return false
+                } else if (mime != reported) return false
+            }
+            if (minimumDuration != null || maximumDuration != null) {
+                val duration = candidate.durationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return false
+                if (minimumDuration != null && duration < minimumDuration) return false
+                if (maximumDuration != null && duration > maximumDuration) return false
+            }
             return true
         }
     }
@@ -48,6 +63,7 @@ internal object BrowserPackageAdvancedFilters {
     fun parse(
         extensions: String, domain: String, includeSubdomains: Boolean,
         minimum: String, maximum: String, unit: SizeUnit,
+        mimeType: String = "", durationMin: String = "", durationMax: String = "",
     ): Parsed {
         val tokens = extensions.trim().split(Regex("[,;\\s]+"))
             .filter(String::isNotEmpty).map { it.removePrefix(".").lowercase(Locale.ROOT) }.toSet()
@@ -64,7 +80,24 @@ internal object BrowserPackageAdvancedFilters {
             error = "Informe um tamanho válido, maior ou igual a zero, sem ultrapassar o limite de bytes suportado."
         if (error == null && min != null && max != null && min > max)
             error = "O tamanho mínimo não pode ser maior que o máximo."
-        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error)
+        val mime = mimeType.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+        val mimePattern = Regex("[a-z0-9][a-z0-9!_.+-]{0,38}/(\\*|[a-z0-9][a-z0-9!_.+-]{0,38})")
+        if (error == null && mime != null && !mimePattern.matches(mime))
+            error = "Informe um MIME como video/mp4 ou video/*."
+        val shortest = parseDuration(durationMin)
+        val longest = parseDuration(durationMax)
+        if (error == null && ((durationMin.isNotBlank() && shortest == null) ||
+                (durationMax.isNotBlank() && longest == null)))
+            error = "Informe a duração em segundos, maior ou igual a zero."
+        if (error == null && shortest != null && longest != null && shortest > longest)
+            error = "A duração mínima não pode ser maior que a máxima."
+        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest)
+    }
+
+    private fun parseDuration(input: String): Double? {
+        val text = input.trim()
+        if (!text.matches(Regex("[0-9]{1,9}(?:[.,][0-9]{1,3})?"))) return null
+        return text.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
     }
 
     private fun parseBytes(text: String, unit: SizeUnit): Long? {

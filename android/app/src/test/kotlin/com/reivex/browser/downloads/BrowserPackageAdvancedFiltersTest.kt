@@ -89,4 +89,25 @@ class BrowserPackageAdvancedFiltersTest {
         assertEquals(values[5000], visible.first())
         assertEquals(values[6000], visible.last())
     }
+
+    @Test fun mimeAndDurationFiltersOnlyUseObservedEvidence() {
+        val filters = BrowserPackageAdvancedFilters.parse("", "", false, "", "",
+            BrowserPackageAdvancedFilters.SizeUnit.MB, "video/*", "2,5", "9")
+        val row = BrowserMediaPackagePolicy.Candidate("https://cdn.example/clip", "https://example.org/p",
+            "video", mime = "video/mp4;charset=utf-8", durationSeconds = 8.0)
+        assertTrue(filters.accepts(row, null))
+        assertFalse(filters.accepts(row.copy(mime = null), null))
+        assertFalse(filters.accepts(row.copy(durationSeconds = Double.NaN), null))
+        assertFalse(filters.accepts(row.copy(durationSeconds = 10.0), null))
+    }
+
+    @Test fun packageTotalsSeparateEstimatesFromConfirmedSizes() {
+        val base = BrowserMediaPackagePolicy.Candidate("https://cdn.example/clip", "https://example.org/p", "video")
+        val summary = BrowserMediaPackagePolicy.summary(listOf(base.copy(knownBytes = 100),
+            base.copy(knownBytes = 1_000, sizeEstimated = true), base))
+        assertEquals(java.math.BigInteger.valueOf(100), summary.knownBytes)
+        assertEquals(java.math.BigInteger.valueOf(1_000), summary.estimatedBytes)
+        assertEquals(1, summary.estimatedSizes)
+        assertEquals(1, summary.unknownSizes)
+    }
 }

@@ -47,8 +47,12 @@ internal fun BrowserMediaPackageDialog(
     var minimum by remember(reviewId) { mutableStateOf("") }
     var maximum by remember(reviewId) { mutableStateOf("") }
     var unit by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.SizeUnit.MB) }
-    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit) {
-        BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit)
+    var mime by remember(reviewId) { mutableStateOf("") }
+    var durationMin by remember(reviewId) { mutableStateOf("") }
+    var durationMax by remember(reviewId) { mutableStateOf("") }
+    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax) {
+        BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit,
+            mime, durationMin, durationMax)
     }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
@@ -80,7 +84,10 @@ internal fun BrowserMediaPackageDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
                 summary?.let {
-                    Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
+                    val number = NumberFormat.getNumberInstance(Locale.getDefault())
+                    if (it.knownBytes.signum() > 0) Text("Total confirmado: ${number.format(it.knownBytes)} bytes")
+                    if (it.estimatedSizes > 0) Text("Estimativa: ${number.format(it.estimatedBytes)} bytes em ${it.estimatedSizes} itens")
+                    if (it.unknownSizes > 0) Text("${it.unknownSizes} sem tamanho informado")
                 }
                 if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
                     Text(if (pagingBusy) "Lendo links…" else pagingLabel)
@@ -121,7 +128,7 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Extensão, domínio e faixa de tamanho") }, onClick = {
+                                DropdownMenuItem(text = { Text("Extensão, domínio, MIME, tamanho e duração") }, onClick = {
                                     filterMenu = false
                                     advancedOpen = true
                                 })
@@ -153,6 +160,7 @@ internal fun BrowserMediaPackageDialog(
                             sizeFilter = BrowserMediaPackagePolicy.SizeFilter.ALL
                             extensions = ""; domain = ""; includeSubdomains = false
                             minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
+                            mime = ""; durationMin = ""; durationMax = ""
                             sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
                         }) { Text("Limpar filtros") }
                     }
@@ -177,7 +185,9 @@ internal fun BrowserMediaPackageDialog(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    candidate.knownBytes?.let { "$it bytes" } ?: "Tamanho desconhecido",
+                                    candidate.knownBytes?.let {
+                                        if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
+                                    } ?: "Tamanho desconhecido",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -235,7 +245,20 @@ internal fun BrowserMediaPackageDialog(
                             label = { Text(sizeUnit.label) })
                     }
                 }
-                Text("KB = 1.000 bytes. Os limites incluem os valores informados. Ao usar uma faixa, os itens sem tamanho conhecido ficam fora do filtro. A seleção não é alterada.",
+                OutlinedTextField(value = mime, onValueChange = { mime = it.take(80) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Tipo MIME informado") }, placeholder = { Text("video/mp4 ou video/*") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = durationMin, onValueChange = { durationMin = it.take(14) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Duração mín. (s)") })
+                    OutlinedTextField(value = durationMax, onValueChange = { durationMax = it.take(14) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Duração máx. (s)") })
+                }
+                Text("KB = 1.000 bytes. Os filtros usam só os dados disponíveis. Tamanhos estimados são marcados, e itens sem o dado filtrado ficam fora da lista. A seleção não é alterada.",
                     style = MaterialTheme.typography.bodySmall)
                 advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
