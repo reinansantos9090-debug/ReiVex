@@ -135,7 +135,7 @@ class TorrentHandoffActivity : ComponentActivity() {
             else -> item.error
         }
         TorrentHandoffContent(
-            title = manifest?.title ?: reference?.nameHint,
+            title = manifest?.title ?: (request as? TorrentIncomingRequest.Reference)?.titleHint ?: reference?.nameHint,
             identityMagnet = reference?.identityMagnet,
             identities = manifest?.identities.orEmpty(),
             trackerHosts = (reference?.trackerHosts.orEmpty() + manifest?.trackerHosts.orEmpty()).distinct(),
@@ -155,7 +155,7 @@ class TorrentHandoffActivity : ComponentActivity() {
                             // A committed tap must not be lost halfway through a durable queue write.
                             withContext(NonCancellable) {
                                 when (request) {
-                                    is TorrentIncomingRequest.Reference -> queue.enqueueMagnet(request.value.magnet,
+                                    is TorrentIncomingRequest.Reference -> queue.enqueueMagnet(checkNotNull(reference).magnet,
                                         selectedFiles = selected, expectedManifest = manifest, startImmediately = start)
                                     is TorrentIncomingRequest.Document -> queue.enqueueDocument(request.uri,
                                         selectedFiles = selected, expectedDescriptorRevision = manifest.descriptorRevision,

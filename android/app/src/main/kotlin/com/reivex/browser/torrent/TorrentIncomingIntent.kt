@@ -39,7 +39,7 @@ internal fun torrentIncomingIntent(intent: Intent): Uri? = runCatching {
 }.getOrNull()
 
 internal sealed interface TorrentIncomingRequest {
-    class Reference(val value: IndexedTorrentReference) : TorrentIncomingRequest
+    class Reference(val value: IndexedTorrentReference, val titleHint: String? = null) : TorrentIncomingRequest
     class Document(val uri: Uri) : TorrentIncomingRequest
     data object Rejected : TorrentIncomingRequest
 }
@@ -48,11 +48,15 @@ internal const val EXTRA_TORRENT_TRACKERS = "torrent_trackers"
 
 internal fun torrentIncomingRequest(intent: Intent): TorrentIncomingRequest? {
     val data = intent.data
+    val titleHint = runCatching {
+        intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.take(320)?.toString()
+            ?.let(::safeTorrentHandoffLabel)?.takeIf(String::isNotBlank)
+    }.getOrNull()
     if (intent.action == Intent.ACTION_VIEW && data?.scheme.equals("magnet", true)) {
         val address = data?.toString().orEmpty()
         // The magnet-first fork sends so=<member> and may repeat trackers in an extra.
         val indexed = indexedExternalMagnet(address, externalTrackerHints(intent))
-        if (indexed != null) return TorrentIncomingRequest.Reference(indexed)
+        if (indexed != null) return TorrentIncomingRequest.Reference(indexed, titleHint)
         // The ordinary parser rejects any so parameter, including malformed selections.
     }
     val uri = torrentIncomingIntent(intent) ?: return if (intent.action == Intent.ACTION_VIEW &&
@@ -61,10 +65,10 @@ internal fun torrentIncomingRequest(intent: Intent): TorrentIncomingRequest? {
     return when {
         uri.scheme.equals("torrent", true) -> {
             val reference = nuvioTorrentReference(uri.toString()) ?: return TorrentIncomingRequest.Rejected
-            TorrentIncomingRequest.Reference(withExternalTrackerHints(reference, externalTrackerHints(intent)))
+            TorrentIncomingRequest.Reference(withExternalTrackerHints(reference, externalTrackerHints(intent)), titleHint)
         }
         uri.scheme.equals("magnet", true) -> TorrentIncomingRequest.Reference(
-            withExternalTrackerHints(IndexedTorrentReference(uri.toString(), null), externalTrackerHints(intent)))
+            withExternalTrackerHints(IndexedTorrentReference(uri.toString(), null), externalTrackerHints(intent)), titleHint)
         uri.scheme == "content" -> TorrentIncomingRequest.Document(uri)
         else -> TorrentIncomingRequest.Rejected
     }

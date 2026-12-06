@@ -70,10 +70,12 @@ class TorrentIncomingIntentTest {
         val second = "https://tracker.example.org/announce"
         // Android passes the selected inner ACTION_VIEW to the destination, not ACTION_CHOOSER.
         val selected = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_DEFAULT)
+            .putExtra(Intent.EXTRA_TITLE, "Episódio \u202E3\n")
             .putExtra("torrent_trackers", arrayOf(first, second, first, "bad", "http://127.0.0.1:1234/announce",
                 "https://unsafe.example.org/announce?passkey=not-displayed", "https://unsafe.example.org/key/announce"))
         val incoming = torrentIncomingRequest(selected) as TorrentIncomingRequest.Reference
         assertEquals(3, incoming.value.memberIndex)
+        assertEquals("Episódio 3", incoming.titleHint)
         assertEquals(magnet, identityOnlyMagnet(incoming.value.magnet))
         assertEquals(listOf(first, second), torrentMagnetInput(incoming.value.magnet)?.trackers)
         assertTrue("passkey" !in incoming.value.toString())
