@@ -8,6 +8,10 @@ import java.security.MessageDigest
 internal object OfflineArticleHighlightPolicy {
     const val MAX_HIGHLIGHTS = 100
     const val MAX_SNIPPET_CHARS = 160
+    const val STORED_MARK_LIMIT = 24
+    const val STORED_LENGTH_LIMIT = 400
+    const val STORED_TEXT_LIMIT = 32_000
+    private val archiveHashPattern = Regex("[0-9a-f]{64}")
     private const val MAX_ID_CHARS = 256
     private const val DOMAIN = "reivex-offline-article-highlight-v1"
 
@@ -70,6 +74,28 @@ internal object OfflineArticleHighlightPolicy {
             previousEnd = highlight.endExclusive
         }
         return Check(true)
+    }
+
+    data class PortableRange(val start: Int, val endExclusive: Int)
+    data class PortableMarks(val binding: String, val ranges: List<PortableRange>)
+
+    /** Bind the exact archive and extractor text, not the exporting profile or page ID. */
+    fun portableBinding(archiveHash: String, text: String, ranges: List<PortableRange>): String? {
+        if (!archiveHashPattern.matches(archiveHash) || ranges.size !in 1..STORED_MARK_LIMIT ||
+            text.length !in 1..STORED_TEXT_LIMIT) return null
+        var previousEnd = 0
+        for ((start, end) in ranges) {
+            if (start < previousEnd || !validRange(text, start, end) || end - start > STORED_LENGTH_LIMIT ||
+                text.substring(start, end).isBlank()) return null
+            previousEnd = end
+        }
+        return digest {
+            field("reivex-offline-transfer-article-extractor-v1")
+            field(archiveHash); field(text); number(ranges.size)
+            for ((start, end) in ranges) {
+                number(start); number(end); field(text.substring(start, end))
+            }
+        }
     }
 
     fun articleFingerprint(page: PageKey, articleText: String): String = digest {

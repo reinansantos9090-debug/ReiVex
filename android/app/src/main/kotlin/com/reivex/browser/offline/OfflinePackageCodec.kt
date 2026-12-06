@@ -12,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Version 1 offline transfer package.
+ * Versioned offline transfer package.
  *
  * Callers must copy an imported SAF stream to a bounded local staging file before decode().
  * Export should encode to a cache staging file, then copy that completed file to the SAF URI.
@@ -21,6 +21,7 @@ import org.json.JSONObject
 internal object OfflinePackageCodec {
     const val VERSION = 1
     private const val FOLDER_VERSION = 2
+    private const val HIGHLIGHT_VERSION = 3
     const val MAX_PAGES = 50
     const val MAX_PAGE_BYTES = BrowserOfflineStore.MAX_PAGE
     const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
@@ -45,6 +46,7 @@ internal object OfflinePackageCodec {
         val bytes: Long,
         val sha256: String,
         val folderComponents: List<String> = emptyList(),
+        val articleHighlights: OfflineArticleHighlightPolicy.PortableMarks? = null,
     )
 
     internal data class DecodedPackage(val pages: List<ImportedPage>, val totalBytes: Long)
@@ -59,6 +61,7 @@ internal object OfflinePackageCodec {
         allowedArchiveRoot: File,
         stagingDestination: File,
         stagingDirectory: File,
+        makeHighlights: ((OfflinePage, String) -> OfflineArticleHighlightPolicy.PortableMarks?)? = null,
     ) {
         require(items.size in 1..MAX_PAGES) { "Invalid page count" }
         require(items.map { it.page.id }.distinct().size == items.size) { "Duplicate page IDs" }
@@ -71,6 +74,7 @@ internal object OfflinePackageCodec {
         val allowedRoot = allowedArchiveRoot.canonicalFile
         var total = 0L
         val severalLevels = items.any { it.page.folderComponents.isNotEmpty() }
+        var hasHighlights = false
         val entries = items.mapIndexed { index, item ->
             val source = item.archive.canonicalFile
             require(source.parentFile == allowedRoot && source.isFile) { "Archive outside profile store" }
@@ -82,6 +86,8 @@ internal object OfflinePackageCodec {
             val page = sanitizePage(item.page)
             val name = payloadName(index)
             val digest = digestFile(source)
+            val marks = if (page.isArticle) makeHighlights?.invoke(page, digest) else null
+            if (marks != null) hasHighlights = true
             JSONObject()
                 .put("entry", name)
                 .put("bytes", length)
@@ -95,17 +101,22 @@ internal object OfflinePackageCodec {
                 .put("isRead", page.isRead)
                 .put("isArticle", page.isArticle)
                 .apply {
-                    if (severalLevels) {
+                    if (severalLevels || makeHighlights != null) {
                         val folder = OfflineFolderPathPolicy.create(page.collection, page.folderComponents)
                             ?: throw IOException("Invalid folder metadata")
                         put("folderComponents", JSONArray(folder.components))
                     }
+                    if (makeHighlights != null) put("articleHighlights", marks?.let(::encodeHighlights) ?: JSONObject.NULL)
                 }
         }
 
+        if (!hasHighlights && makeHighlights != null) entries.forEach {
+            it.remove("articleHighlights")
+            if (!severalLevels) it.remove("folderComponents")
+        }
         val manifest = JSONObject()
             .put("format", "reivex-offline")
-            .put("version", if (severalLevels) FOLDER_VERSION else VERSION)
+            .put("version", if (hasHighlights) HIGHLIGHT_VERSION else if (severalLevels) FOLDER_VERSION else VERSION)
             .put("pages", JSONArray(entries))
             .toString()
             .toByteArray(Charsets.UTF_8)
@@ -199,7 +210,8 @@ internal object OfflinePackageCodec {
                 requireKeys(root, setOf("format", "version", "pages"))
                 val version = root.optInt("version", -1)
                 if (root.optString("format") != "reivex-offline" ||
-                    version !in setOf(VERSION, FOLDER_VERSION)
+                    version !in setOf(VERSION, FOLDER_VERSION, HIGHLIGHT_VERSION) ||
+                    (version == HIGHLIGHT_VERSION && root.opt("version") != HIGHLIGHT_VERSION)
                 ) throw IOException("Unsupported package version")
 
                 val pagesJson = root.optJSONArray("pages") ?: throw IOException("Missing page list")
@@ -216,7 +228,11 @@ internal object OfflinePackageCodec {
                     requireKeys(item, setOf(
                         "entry", "bytes", "sha256", "title", "site", "savedAt", "collection",
                         "tags", "notes", "isRead", "isArticle",
-                    ) + if (version == FOLDER_VERSION) setOf("folderComponents") else emptySet())
+                    ) + when (version) {
+                        HIGHLIGHT_VERSION -> setOf("folderComponents", "articleHighlights")
+                        FOLDER_VERSION -> setOf("folderComponents")
+                        else -> emptySet()
+                    })
 
                     val expectedName = payloadName(index)
                     if (item.optString("entry") != expectedName) throw IOException("Unexpected payload name")
@@ -244,6 +260,10 @@ internal object OfflinePackageCodec {
                     val notes = cleanNote(item.optString("notes"))
                     val isRead = item.opt("isRead") as? Boolean ?: throw IOException("Invalid read state")
                     val isArticle = item.opt("isArticle") as? Boolean ?: throw IOException("Invalid article state")
+                    val highlights = if (version == HIGHLIGHT_VERSION && !item.isNull("articleHighlights")) {
+                        if (!isArticle) throw IOException("Highlights require an article")
+                        decodeHighlights(item.optJSONObject("articleHighlights") ?: throw IOException("Invalid highlights"))
+                    } else null
 
                     val output = File(stagedRoot, "import-${index.toString().padStart(8, '0')}.mhtml")
                     if (output.canonicalFile.parentFile != stagedRoot || output.exists()) {
@@ -283,13 +303,17 @@ internal object OfflinePackageCodec {
                         archive = output,
                         bytes = count,
                         sha256 = hash,
-                        folderComponents = if (version == FOLDER_VERSION) {
+                        folderComponents = if (version >= FOLDER_VERSION) {
                             decodeOfflineFolderComponents(collection, item.optJSONArray("folderComponents"))
                                 ?: throw IOException("Invalid folder metadata")
                         } else emptyList(),
+                        articleHighlights = highlights,
                     )
                 }
 
+                if (version == HIGHLIGHT_VERSION && result.none { it.articleHighlights != null }) {
+                    throw IOException("Missing highlights")
+                }
                 if (byName.keys != expectedNames) throw IOException("Unexpected archive entries")
                 return DecodedPackage(result, total)
             }
@@ -300,6 +324,32 @@ internal object OfflinePackageCodec {
             if (failure is IOException) throw failure
             throw IOException("Invalid offline package", failure)
         }
+    }
+
+    private fun encodeHighlights(value: OfflineArticleHighlightPolicy.PortableMarks): JSONObject =
+        JSONObject().put("binding", value.binding).put("ranges", JSONArray().apply {
+            value.ranges.forEach { (start, end) -> put(JSONArray().put(start).put(end)) }
+        })
+
+    private fun decodeHighlights(value: JSONObject): OfflineArticleHighlightPolicy.PortableMarks {
+        requireKeys(value, setOf("binding", "ranges"))
+        val binding = value.opt("binding") as? String ?: throw IOException("Invalid highlights binding")
+        if (!HASH.matches(binding)) throw IOException("Invalid highlights binding")
+        val ranges = value.optJSONArray("ranges") ?: throw IOException("Invalid highlights ranges")
+        if (ranges.length() !in 1..OfflineArticleHighlightPolicy.STORED_MARK_LIMIT) throw IOException("Too many highlights")
+        var previousEnd = 0
+        val decoded = (0 until ranges.length()).map { i ->
+            val pair = ranges.optJSONArray(i) ?: throw IOException("Invalid highlight range")
+            if (pair.length() != 2) throw IOException("Invalid highlight range")
+            val start = pair.opt(0) as? Int ?: throw IOException("Invalid highlight offset")
+            val end = pair.opt(1) as? Int ?: throw IOException("Invalid highlight offset")
+            if (start < previousEnd || end <= start || end > OfflineArticleHighlightPolicy.STORED_TEXT_LIMIT ||
+                end - start > OfflineArticleHighlightPolicy.STORED_LENGTH_LIMIT
+            ) throw IOException("Invalid highlight boundaries")
+            previousEnd = end
+            OfflineArticleHighlightPolicy.PortableRange(start, end)
+        }
+        return OfflineArticleHighlightPolicy.PortableMarks(binding, decoded)
     }
 
     private fun sanitizePage(page: OfflinePage): OfflinePage {

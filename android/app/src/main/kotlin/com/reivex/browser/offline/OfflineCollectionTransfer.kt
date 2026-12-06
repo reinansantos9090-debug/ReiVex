@@ -5,6 +5,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -32,19 +39,28 @@ internal fun OfflineCollectionTransfer(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
-    var question by remember { mutableStateOf<String?>(null) }
+    var question by remember(store.exportOwner) { mutableStateOf<String?>(null) }
+    var chosenCollection by remember(store.exportOwner) { mutableStateOf<String?>(null) }
+    var includeHighlights by remember(store.exportOwner) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var requestedCollection by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedHighlights by rememberSaveable { mutableStateOf(false) }
+    var requestedImportOwner by rememberSaveable { mutableStateOf<String?>(null) }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val collection = requestedCollection
+        val owner = requestedOwner
+        val highlights = requestedHighlights
         requestedCollection = null
-        if (uri == null || busy) return@rememberLauncherForActivityResult
+        requestedOwner = null
+        requestedHighlights = false
+        if (uri == null || busy || owner != store.exportOwner) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             try {
-                exportOfflinePackage(context, store, collection, uri)
+                exportOfflinePackage(context, store, collection, highlights, uri)
                 message = "Pacote offline exportado."
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -56,7 +72,9 @@ internal fun OfflineCollectionTransfer(
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || busy) return@rememberLauncherForActivityResult
+        val owner = requestedImportOwner
+        requestedImportOwner = null
+        if (uri == null || busy || owner != store.exportOwner) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             try {
@@ -80,7 +98,12 @@ internal fun OfflineCollectionTransfer(
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (activeCollection == null) "Exportar toda a biblioteca" else "Exportar esta coleção") },
-                enabled = hasPages, onClick = { menu = false; requestedCollection = activeCollection; question = "export" })
+                enabled = hasPages, onClick = {
+                    menu = false
+                    chosenCollection = activeCollection
+                    includeHighlights = false
+                    question = "export"
+                })
             DropdownMenuItem(text = { Text("Importar pacote") }, onClick = { menu = false; question = "import" })
         }
     }
@@ -90,27 +113,44 @@ internal fun OfflineCollectionTransfer(
         AlertDialog(
             onDismissRequest = { question = null },
             title = { Text(if (exporting) "Exportar cópias offline?" else "Importar cópias offline?") },
-            text = { Text(if (exporting) {
-                "O pacote pode conter conteúdo pessoal das páginas e anotações. Não inclui o armazenamento de cookies nem as configurações do perfil."
-            } else {
-                "Use um pacote de origem confiável. As páginas serão copiadas para este perfil. Cópias repetidas podem ser adicionadas, mas nenhuma página atual será substituída."
-            }) },
+            text = {
+                if (exporting) Column {
+                    Text("O ZIP não é criptografado e pode conter conteúdo pessoal das páginas e anotações. Não inclui o armazenamento de cookies nem as configurações do perfil.")
+                    Row(
+                        Modifier.toggleable(includeHighlights, role = Role.Checkbox) { includeHighlights = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(includeHighlights, onCheckedChange = null)
+                        Text("Incluir destaques de artigos")
+                    }
+                } else Text("Use um pacote de origem confiável. As páginas serão copiadas para este perfil. Cópias repetidas podem ser adicionadas, mas nenhuma página atual será substituída.")
+            },
             confirmButton = { TextButton(onClick = {
                 question = null
                 message = null
-                if (exporting) export.launch("reivex-colecoes.zip") else import.launch(arrayOf("application/zip", "application/octet-stream"))
+                if (exporting) {
+                    requestedCollection = chosenCollection
+                    requestedOwner = store.exportOwner
+                    requestedHighlights = includeHighlights
+                    export.launch("reivex-colecoes.zip")
+                } else {
+                    requestedImportOwner = store.exportOwner
+                    import.launch(arrayOf("application/zip", "application/octet-stream"))
+                }
             }) { Text(if (exporting) "Escolher destino" else "Escolher arquivo") } },
             dismissButton = { TextButton(onClick = { question = null }) { Text("Cancelar") } },
         )
     }
 }
 
-private suspend fun exportOfflinePackage(context: Context, store: BrowserOfflineStore, collection: String?, uri: Uri) =
+private suspend fun exportOfflinePackage(
+    context: Context, store: BrowserOfflineStore, collection: String?, includeHighlights: Boolean, uri: Uri,
+) =
     withContext(Dispatchers.IO) {
         val temporary = offlineTransferDirectory(context, "export")
         try {
             val file = File(temporary, "library.zip")
-            store.exportCollection(collection, file, temporary)
+            store.exportCollection(collection, file, temporary, includeHighlights)
             ensureActive()
             val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output")
             stream.use { output ->
