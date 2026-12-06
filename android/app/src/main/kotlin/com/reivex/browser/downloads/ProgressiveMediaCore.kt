@@ -534,7 +534,7 @@ private fun openPublishedDownload(context: Context, uri: Uri): ProgressiveByteRe
 }
 
 internal fun isProgressiveMediaCandidate(item: DownloadItem): Boolean =
-    isProgressiveMediaName(item.name, item.mime)
+    !item.json.blocksVerifiedMetalinkPartialAccess() && isProgressiveMediaName(item.name, item.mime)
 
 internal fun isProgressiveMediaName(name: String, mime: String = ""): Boolean {
     val extension = name.substringAfterLast('.', "").lowercase()
