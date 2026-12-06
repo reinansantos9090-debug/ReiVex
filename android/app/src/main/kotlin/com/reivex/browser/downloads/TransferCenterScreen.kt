@@ -264,6 +264,41 @@ private fun QueueWindowDialog(
     )
 }
 
+@Composable
+private fun UnavailableLinkReviewDialog(
+    rows: List<Pair<UnavailableLinkReviewSummary, String>>,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Links indisponíveis") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (rows.isEmpty()) {
+                    Text("Nenhuma falha de acesso confirmada nos downloads desta visualização.")
+                } else {
+                    Text("Motivos registrados pelo servidor. Abrir esta lista não verifica os links novamente.")
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(rows, key = { it.first.id }) { (entry, name) ->
+                            Column {
+                                Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text("HTTP ${entry.reason.httpStatus} · ${entry.reason.label}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Text("Para substituir um endereço, abra o download e use Atualizar link.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
+    )
+}
+
 private fun DownloadItem.retryGuardUntil(): Long =
     maxOf(
         transferRetryGuardUntil(state, json.optLong("nextAttempt"), json.optInt("lastHttpStatus")),
@@ -354,6 +389,7 @@ internal fun TransferCenterScreen(
     var downloadToMove by remember { mutableStateOf<DownloadItem?>(null) }
     var batchMoveOpen by remember { mutableStateOf(false) }
     var pauseHostScope by remember { mutableStateOf<TransferHostPauseScope?>(null) }
+    var unavailableReviewOpen by remember(isActive, selectedQueueId, filter) { mutableStateOf(false) }
     LaunchedEffect(isActive, selectedQueue?.id) {
         if (!isActive || pauseHostScope?.group?.id != selectedQueue?.id) pauseHostScope = null
     }
@@ -495,6 +531,39 @@ internal fun TransferCenterScreen(
     }
 
     val queueControlsEnabled = loaded && !loadFailed && !loading && !busy
+    if (unavailableReviewOpen && isActive && !scheduledOnly) {
+        val rows = remember(view.entries, filter) {
+            val observed = view.entries.filter { it.item.state == "ERROR" && (filter == null || it.bucket == filter) }
+                .map { it.item }
+            val summaries = observed.groupBy { it.queueGroupId }.flatMap { (groupId, items) ->
+                UnavailableLinkReviewPolicy.summaries(
+                    items.map { item ->
+                        UnavailableLinkReviewFacts(
+                            id = item.id, state = item.state, createdAtMillis = item.json.optLong("created"),
+                            lastHttpStatus = item.json.optInt("lastHttpStatus", -1),
+                            lastFailurePhase = item.json.optString("lastFailurePhase"),
+                            attempts = item.json.optInt("attempts"),
+                            verifiedWorkspaceId = null, // The already visible local queue, not a browser session.
+                            queueGroupId = groupId, visible = true,
+                            webDav = item.json.optBoolean(DOWNLOAD_WEBDAV_SOURCE),
+                            cleanupPending = item.json.optBoolean("transferCleanupPending"),
+                        )
+                    },
+                    UnavailableLinkReviewScope.AllVisibleQueue(groupId, filter),
+                )
+            }.associateBy(UnavailableLinkReviewSummary::id)
+            observed.asSequence().mapNotNull { item ->
+                summaries[item.id]?.let { review ->
+                    val name = item.name.trim().takeUnless { it.isBlank() || "://" in it } ?: "Download sem nome"
+                    Triple(review, name, item.json.optLong("created"))
+                }
+            }.distinctBy { it.first.id }
+                .sortedWith(compareByDescending<Triple<UnavailableLinkReviewSummary, String, Long>> { it.third }
+                    .thenBy { it.first.id })
+                .map { it.first to it.second }.toList()
+        }
+        UnavailableLinkReviewDialog(rows) { unavailableReviewOpen = false }
+    }
     BackHandler(enabled = isActive && busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
@@ -520,6 +589,10 @@ internal fun TransferCenterScreen(
                                 pending = TransferQueueSelection(action, targets)
                             })
                     }
+                    DropdownMenuItem(text = { Text("Revisar links indisponíveis") }, onClick = {
+                        showMenu = false
+                        if (isActive && queueControlsEnabled) unavailableReviewOpen = true
+                    })
                     DropdownMenuItem(text = { Text("Pausar por servidor") }, onClick = {
                         showMenu = false
                         val group = selectedQueue

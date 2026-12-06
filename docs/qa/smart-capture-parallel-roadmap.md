@@ -118,3 +118,12 @@ tarefas e não inicia sondagens. Desfazer não recupera um candidato que já
 expirou. O limite de 128 ocultações informa quando não puder ocultar outro
 link; não faz links ocultos reaparecerem silenciosamente. Mostrar ocultos
 não recarrega a página nem refaz uma varredura de rede.
+
+## Revisar links indisponíveis na fila
+
+O menu de ações da fila mostra os erros HTTP 401, 403, 404 e 410 confirmados
+no filtro atual. 403 significa acesso recusado, não expiração confirmada.
+A lista usa somente os metadados que já aparecem na fila, sem consultar
+URLs, descriptografar credenciais, alterar a fila nem tentar novamente.
+A troca de endereço continua individual. Pausas sem causa registrada e
+fontes WebDAV não aparecem como falhas de link HTTP comum.
