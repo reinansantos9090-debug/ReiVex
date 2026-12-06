@@ -37,8 +37,8 @@ internal object DownloadRenameRule {
         if (!isSafeFilename(filename)) return Preview(filename, null, Status.INVALID_FILENAME)
         if (!isValid(operation)) return Preview(filename, null, Status.INVALID_RULE)
 
-        val compound = COMPOUND_EXTENSIONS.firstOrNull { filename.endsWith(it, ignoreCase = true) && filename.length > it.length }
-        val dot = compound?.let { filename.length - it.length } ?: filename.lastIndexOf('.').takeIf { it > 0 }
+        val suffix = extension(filename)
+        val dot = (filename.length - suffix.length).takeIf { suffix.isNotEmpty() }
         val stem = if (dot == null) filename else filename.substring(0, dot)
         val extension = if (dot == null) "" else filename.substring(dot)
         val changedStem = when (operation) {
@@ -78,7 +78,7 @@ internal object DownloadRenameRule {
             value.none { it.isISOControl() || it in FORBIDDEN_FILENAME_CHARS } &&
             value != "." && value != ".." && !value.startsWith('/') && !value.startsWith('\\')
 
-    private fun isSafeFilename(value: String): Boolean {
+    internal fun isSafeFilename(value: String): Boolean {
         if (value.isEmpty() || value != value.trim() || value.length > MAX_FILENAME_LENGTH || value == "." || value == "..") return false
         if (value.startsWith('.') || value.endsWith('.') || value.endsWith(' ')) return false
         if (value.any { it.isISOControl() || it in FORBIDDEN_FILENAME_CHARS }) return false
@@ -88,6 +88,11 @@ internal object DownloadRenameRule {
         if (deviceName in WINDOWS_RESERVED_NAMES || deviceName.matches(WINDOWS_NUMBERED_RESERVED)) return false
         return true
     }
+
+    internal fun extension(filename: String): String =
+        COMPOUND_EXTENSIONS.firstOrNull { filename.endsWith(it, ignoreCase = true) && filename.length > it.length }
+            ?.let { filename.takeLast(it.length) }
+            ?: filename.lastIndexOf('.').takeIf { it > 0 }?.let(filename::substring).orEmpty()
 
     private val COMPOUND_EXTENSIONS = listOf(".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lz")
     private val FORBIDDEN_FILENAME_CHARS = setOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')

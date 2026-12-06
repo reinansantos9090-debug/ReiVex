@@ -211,6 +211,73 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         return visible
     }
+    /** Unlike the public gallery snapshot, this includes hidden/undo rows as conflicts. */
+    internal fun reviewSafBatchOwners(candidates: Map<Uri, Set<String>>): Map<Uri, SafRenameOwnership> {
+        require(candidates.size <= SAF_BATCH_RENAME_LIMIT)
+        if (candidates.isEmpty()) return emptyMap()
+        return db.read { connection ->
+            val owner = mutableMapOf<Uri, SafRenameOwnership>()
+            val ambiguous = hashSetOf<Uri>()
+            connection.rawQuery("SELECT id,data FROM native_downloads", null).use { rows ->
+                while (rows.moveToNext()) {
+                    val row = JSONObject(rows.getString(1))
+                    for ((uri, keys) in candidates) {
+                        if (uri in ambiguous || !safBatchRowHasReference(row, setOf(uri), keys)) continue
+                        val output = uri.toString()
+                        if (uri in owner || !safBatchRowIsCompleteOwner(row, output)) {
+                            ambiguous.add(uri)
+                            owner.remove(uri)
+                        } else {
+                            owner[uri] = SafRenameOwnership(rows.getString(0), row.optLong("generation"), output, keys)
+                        }
+                    }
+                }
+            }
+            owner
+        }
+    }
+
+    internal fun withSafBatchOwner(owner: SafRenameOwnership, action: () -> Unit): Boolean =
+        withTransferMaintenanceLock(owner.downloadId) {
+            if (reviewSafBatchOwners(mapOf(Uri.parse(owner.output) to owner.keys)).values.singleOrNull() != owner) {
+                return@withTransferMaintenanceLock false
+            }
+            action()
+            true
+        }
+
+    /** No provider calls in SQLite; the returned URI and actual name were already verified. */
+    internal fun rebindSafBatchOutput(
+        owner: SafRenameOwnership,
+        newUri: Uri,
+        actualName: String,
+        newKeys: Set<String>,
+    ): Boolean = db.transaction { connection ->
+        val oldUri = Uri.parse(owner.output)
+        var completeRow: JSONObject? = null
+        connection.rawQuery("SELECT id,data FROM native_downloads", null).use { rows ->
+            val checkedUris = setOf(oldUri, newUri)
+            val checkedKeys = owner.keys + newKeys
+            while (rows.moveToNext()) {
+                val row = JSONObject(rows.getString(1))
+                if (rows.getString(0) == owner.downloadId) {
+                    if (row.optLong("generation") != owner.generation || !safBatchRowIsCompleteOwner(row, owner.output))
+                        return@transaction false
+                    completeRow = row
+                } else if (safBatchRowHasReference(row, checkedUris, checkedKeys)) {
+                    return@transaction false
+                }
+            }
+        }
+        val row = completeRow ?: return@transaction false
+        if (safBatchReferenceMatches(row.optString("transferUri"), oldUri)) row.put("transferUri", newUri.toString())
+        row.put("output", newUri.toString()).put("name", actualName).put("serverNameResolved", true)
+            .put("outputKeys", org.json.JSONArray(newKeys.toList())).put("outputKeysAt", System.currentTimeMillis())
+        // Keep the stable download ID and existing virtual URI for saved links and bookmarks.
+        connection.update("native_downloads", ContentValues().apply { put("data", row.toString()) },
+            "id=?", arrayOf(owner.downloadId)) == 1
+    }
+
     fun get(id: String): DownloadItem? = db.read { connection ->
         connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
             if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0)))

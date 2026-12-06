@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.FileNotFoundException
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 /** A document visible through the user-selected SAF tree. */
 data class SafFileEntry(
@@ -15,6 +16,7 @@ data class SafFileEntry(
     val mimeType: String,
     val size: Long?,
     val isDirectory: Boolean,
+    internal val canBatchRename: Boolean = false,
 )
 
 /**
@@ -93,6 +95,107 @@ class AndroidSafFileManagerRepository internal constructor(
             throw FileManagerCatalogUpdateException(normalized, failure)
         }
         return normalized
+    }
+
+    internal fun previewBatchRename(
+        directory: Uri,
+        selected: List<SafFileEntry>,
+        operation: DownloadRenameRule.Operation,
+    ): SafBatchRenamePlan {
+        require(selected.size in 1..SAF_BATCH_RENAME_LIMIT && selected.map { it.uri }.toSet().size == selected.size)
+        val bridge = catalog as? SafBatchRenameCatalog
+            ?: throw IllegalStateException("A renomeação em lote não está disponível nesta pasta.")
+        val live = list(directory)
+        val names = live.mapTo(hashSetOf()) { safRenameNameKey(it.name) }
+        val entries = live.associateBy { it.uri }
+        val owners = bridge.reviewBatchOwners(selected.filter { entries[it.uri] == it && it.canBatchRename }
+            .mapTo(linkedSetOf()) { it.uri })
+        val proposed = selected.associateWith { item ->
+            DownloadRenameRule.preview(item.name, enabled = true, operation).proposedFilename
+                ?.takeIf { name ->
+                    name != item.name && isSafeSafBatchName(item.name) && isSafeSafBatchName(name) &&
+                        DownloadRenameRule.extension(name) == DownloadRenameRule.extension(item.name)
+                }
+        }
+        val conflicts = proposed.values.filterNotNull().groupingBy(::safRenameNameKey).eachCount()
+        val targets = mutableListOf<SafBatchRenameTarget>()
+        val previews = selected.map { item ->
+            val name = proposed.getValue(item)
+            val key = name?.let(::safRenameNameKey)
+            val owner = owners[item.uri]
+            val reason = when {
+                entries[item.uri] != item || item.isDirectory || !item.canBatchRename ->
+                    "Arquivo alterado ou sem suporte a renomeação."
+                owner == null -> "Não é um download concluído e identificado nesta pasta."
+                key == null -> "A regra não produz um novo nome válido."
+                key in names || conflicts[key] != 1 -> "Nome em conflito na pasta ou na seleção."
+                else -> null
+            }
+            if (reason == null) targets += SafBatchRenameTarget(item, checkNotNull(name), checkNotNull(owner))
+            SafBatchRenamePreview(item.name, name, reason)
+        }
+        return SafBatchRenamePlan(directory, previews, this, targets)
+    }
+
+    /** SAF and SQLite are separate systems; never retry or undo a provider mutation automatically. */
+    internal fun applyBatchRename(plan: SafBatchRenamePlan, scopeCurrent: () -> Boolean): SafBatchRenameResult {
+        require(plan.repository === this)
+        val bridge = catalog as? SafBatchRenameCatalog
+            ?: throw IllegalStateException("A renomeação em lote não está disponível nesta pasta.")
+        var completed = 0
+        for ((index, target) in plan.targets.withIndex()) {
+            val remaining = plan.targets.size - index
+            if (!scopeCurrent()) return SafBatchRenameResult(completed, remaining, "A pasta mudou. O lote foi interrompido.")
+            val old = target.entry
+            val siblings = try {
+                list(plan.directory)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return SafBatchRenameResult(completed, remaining, "Não foi possível verificar a pasta. O lote foi interrompido.")
+            }
+            val current = siblings.singleOrNull { it.uri == old.uri }
+            if (current != old || siblings.any { safRenameNameKey(it.name) == safRenameNameKey(target.newName) }) {
+                return SafBatchRenameResult(completed, remaining, "Um arquivo ou nome mudou. Atualize a prévia.")
+            }
+            var providerInvoked = false
+            var adjustedName = false
+            try {
+                val owned = bridge.withBatchFileOwnership(target.owner) {
+                    ensureGrant()
+                    check(scopeCurrent()) { "Stale folder" }
+                    val latest = list(plan.directory)
+                    check(latest.singleOrNull { it.uri == old.uri } == old &&
+                        latest.none { safRenameNameKey(it.name) == safRenameNameKey(target.newName) })
+                    providerInvoked = true
+                    // A thrown provider call can still have changed the document.
+                    val returned = gateway.rename(old.uri, target.newName) ?: error("Rename not confirmed")
+                    val normalized = gateway.normalizeWithinTree(treeUri, returned) ?: error("Invalid provider result")
+                    val listed = list(plan.directory)
+                    val renamed = listed.singleOrNull { it.uri == normalized }
+                    val actual = gateway.readFile(normalized)
+                    check(renamed != null && !renamed.isDirectory && actual != null && !actual.isDirectory &&
+                        actual.uri == normalized && renamed.name == actual.name && actual.mimeType == old.mimeType &&
+                        isSafeSafBatchName(actual.name) &&
+                        DownloadRenameRule.extension(actual.name) == DownloadRenameRule.extension(old.name) &&
+                        (old.size == null || actual.size == old.size) &&
+                        (normalized == old.uri || (latest.none { it.uri == normalized } && listed.none { it.uri == old.uri })))
+                    bridge.rebindBatchFile(target.owner, normalized, actual.name)
+                    adjustedName = actual.name != target.newName
+                }
+                if (!owned) return SafBatchRenameResult(completed, remaining, "O download mudou. Atualize a prévia.")
+                completed++
+                if (adjustedName) return SafBatchRenameResult(completed, remaining - 1,
+                    "O provedor ajustou um nome. Confira o nome real antes de continuar.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return if (providerInvoked) SafBatchRenameResult(completed, remaining - 1,
+                    "Não foi possível confirmar um arquivo. Confira a pasta; os itens seguintes não foram alterados.")
+                else SafBatchRenameResult(completed, remaining, "Não foi possível verificar o arquivo ou a permissão.")
+            }
+        }
+        return SafBatchRenameResult(completed, 0)
     }
 
     override fun delete(uri: Uri, parentDirectory: Uri) {
@@ -233,11 +336,13 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_FLAGS,
         )) { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
             val sizeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val flagsColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
             buildList {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(idColumn) ?: continue
@@ -245,9 +350,10 @@ private class AndroidSafFileManagerGateway(private val context: Context) : SafFi
                     val mime = cursor.getString(mimeColumn) ?: "application/octet-stream"
                     val child = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
                     val size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn).takeIf { it >= 0L } else null
-                    add(SafFileEntry(child, name, mime,
-                        size,
-                        mime == DocumentsContract.Document.MIME_TYPE_DIR))
+                    val flags = if (flagsColumn >= 0) cursor.getInt(flagsColumn) else 0
+                    add(SafFileEntry(child, name, mime, size, mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                        canBatchRename = flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0 &&
+                            flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT == 0))
                 }
             }
         }
@@ -270,7 +376,27 @@ internal class DownloadStoreFileManagerCatalog(
     private val context: Context,
     private val store: DownloadStore,
     private val onRename: (Uri, Uri) -> Unit,
-) : FileManagerDownloadCatalog {
+) : FileManagerDownloadCatalog, SafBatchRenameCatalog {
+    override fun reviewBatchOwners(uris: Set<Uri>): Map<Uri, SafRenameOwnership> =
+        store.reviewSafBatchOwners(uris.associateWith { DownloadFileKeys.fileKeys(context, it.toString()) })
+
+    override fun withBatchFileOwnership(owner: SafRenameOwnership, action: () -> Unit): Boolean =
+        store.withSafBatchOwner(owner, action)
+
+    override fun rebindBatchFile(owner: SafRenameOwnership, newUri: Uri, actualName: String) {
+        val keys = DownloadFileKeys.fileKeys(context, newUri.toString())
+        val previousInode = owner.keys.firstOrNull { it.startsWith("inode:") }
+        val currentInode = keys.firstOrNull { it.startsWith("inode:") }
+        check(previousInode == null || currentInode == null || previousInode == currentInode) {
+            "O arquivo retornado pelo provedor não pôde ser confirmado."
+        }
+        check(store.rebindSafBatchOutput(owner, newUri, actualName, keys)) {
+            "A referência do download mudou."
+        }
+        val oldUri = Uri.parse(owner.output)
+        if (oldUri != newUri) onRename(oldUri, newUri)
+    }
+
     override fun operationBlockReason(uri: Uri): String? = store.all().firstOrNull { item ->
         item.state != "COMPLETE" && itemReferences(item, uri)
     }?.let { "Este arquivo pertence a um download não concluído e não pode ser alterado por aqui." }
