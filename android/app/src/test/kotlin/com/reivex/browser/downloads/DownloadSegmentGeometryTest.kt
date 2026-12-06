@@ -64,4 +64,32 @@ class DownloadSegmentGeometryTest {
         assertEquals(listOf((Long.MAX_VALUE-10)..(Long.MAX_VALUE-1)),
             downloadSegmentWave(Long.MAX_VALUE-10,Long.MAX_VALUE,16,"4"))
     }
+
+    @Test fun rollingRangeMatchesTheFirstUnbalancedWaveRange() {
+        val bounds = listOf(
+            -1L to 32 * mib,
+            0L to 0L,
+            8 * mib to 8 * mib,
+            8 * mib + 1L to 8 * mib,
+            0L to 128 * mib,
+            5 * mib + 17L to 128 * mib,
+            32 * mib - 3L * mib - 17L to 32 * mib,
+            32 * mib - 1L to 32 * mib,
+            0L to Long.MAX_VALUE,
+            Long.MAX_VALUE - 10L to Long.MAX_VALUE,
+        )
+        for (connections in listOf(Int.MIN_VALUE) + (0..33) + Int.MAX_VALUE) {
+            for (preference in listOf("1", "2", "4", "999")) {
+                for (rateLimited in listOf(false, true)) {
+                    for ((start, total) in bounds) {
+                        assertEquals(
+                            "start=$start total=$total connections=$connections preference=$preference limited=$rateLimited",
+                            downloadSegmentWave(start, total, connections, preference, rateLimited).firstOrNull(),
+                            downloadRollingSegmentRange(start, total, connections, preference, rateLimited),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

@@ -7,6 +7,24 @@ private const val MAX_WAVE_MIB = 16
 private const val MAX_WAVE_BYTES = MAX_WAVE_MIB * MIB
 private const val MIN_BALANCED_TAIL_PART = 512L * 1024
 
+private fun downloadSegmentBytes(count: Int, partPreference: String, rateLimited: Boolean): Long {
+    val requested = if (rateLimited || partPreference !in downloadHttpPartChoices) 1 else partPreference.toInt()
+    return minOf(requested * MIB, MAX_WAVE_BYTES / count).coerceAtLeast(1L)
+}
+
+private fun downloadSegmentEnd(start: Long, total: Long, bytes: Long): Long =
+    start + minOf(bytes, total - start)
+
+/** Rolling refills plan only the range they need, using the unbalanced wave geometry. */
+internal fun downloadRollingSegmentRange(
+    start: Long, total: Long, connections: Int, partPreference: String, rateLimited: Boolean = false,
+): LongRange? {
+    if (start < 0 || start >= total) return null
+    val count = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
+    val bytes = downloadSegmentBytes(count, partPreference, rateLimited)
+    return start until downloadSegmentEnd(start, total, bytes)
+}
+
 /** Plans one ordered wave without exceeding the previous maximum payload budget. */
 internal fun downloadSegmentWave(
     start: Long, total: Long, connections: Int, partPreference: String,
@@ -14,10 +32,8 @@ internal fun downloadSegmentWave(
     balanceTail: Boolean = false,
 ): List<LongRange> {
     if (start < 0 || start >= total) return emptyList()
-    val count = connections.coerceIn(1,DOWNLOAD_MAX_HTTP_CONNECTIONS)
-    val requested = if (rateLimited || partPreference !in downloadHttpPartChoices) 1 else partPreference.toInt()
-    val requestedBytes = requested * MIB
-    val bytes = minOf(requestedBytes, MAX_WAVE_BYTES / count).coerceAtLeast(1L)
+    val count = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
+    val bytes = downloadSegmentBytes(count, partPreference, rateLimited)
     val remaining = total - start
     val baselineWindow = count * bytes
     if (balanceTail && !rateLimited && remaining < baselineWindow) {
@@ -37,7 +53,7 @@ internal fun downloadSegmentWave(
         var position = start
         repeat(count) {
             if (position >= total) return@buildList
-            val endExclusive = position + minOf(bytes,total-position)
+            val endExclusive = downloadSegmentEnd(position, total, bytes)
             add(position until endExclusive)
             position = endExclusive
         }

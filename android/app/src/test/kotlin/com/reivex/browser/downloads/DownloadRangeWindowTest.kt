@@ -102,29 +102,31 @@ class DownloadRangeWindowTest {
     }
 
     @Test fun cancellingWithAHoleLeavesOnlyTheSyncedPrefix() = runBlocking {
-        Sink().use { sink ->
-            val data = payload(8 * TEST_PART)
-            val slow = CountDownLatch(1)
-            val replacement = CountDownLatch(1)
-            Loopback(data, TEST_PART, sink.checkpoint) { index ->
-                when (index) {
-                    1 -> slow.awaitRequest()
-                    4 -> replacement.countDown()
+        for (strategy in listOf(Strategy.WINDOW, Strategy.ADVANCED)) {
+            Sink().use { sink ->
+                val data = payload(8 * TEST_PART)
+                val slow = CountDownLatch(1)
+                val replacement = CountDownLatch(1)
+                Loopback(data, TEST_PART, sink.checkpoint) { index ->
+                    when (index) {
+                        1 -> slow.awaitRequest()
+                        4 -> replacement.countDown()
+                    }
+                    Response.PARTIAL
+                }.use { server ->
+                    val transfer = async { sink.receive(server, strategy, CONNECTIONS) }
+                    try {
+                        withContext(Dispatchers.IO) { replacement.awaitRequest() }
+                    } finally {
+                        transfer.cancel()
+                        slow.countDown()
+                        transfer.cancelAndJoin()
+                    }
+                    assertTrue(transfer.isCancelled)
                 }
-                Response.PARTIAL
-            }.use { server ->
-                val transfer = async { sink.receive(server, Strategy.WINDOW, CONNECTIONS) }
-                try {
-                    withContext(Dispatchers.IO) { replacement.awaitRequest() }
-                } finally {
-                    transfer.cancel()
-                    slow.countDown()
-                    transfer.cancelAndJoin()
-                }
-                assertTrue(transfer.isCancelled)
+                sink.assertPrefix(data, TEST_PART)
+                resumeWithProductionWaves(sink, data)
             }
-            sink.assertPrefix(data, TEST_PART)
-            resumeWithProductionWaves(sink, data)
         }
     }
 
@@ -275,8 +277,7 @@ class DownloadRangeWindowTest {
                         (position until end step part).map { it until minOf(it + part, end) }
                     }
                     strategy == Strategy.ADVANCED -> DownloadRanges.receiveRolling(transfer, ::elapsedMillis, CONNECTIONS) { position ->
-                        val end = minOf(position + part * CONNECTIONS, transfer.total)
-                        (position until end step part).map { it until minOf(it + part, end) }
+                        position until (position + minOf(part, transfer.total - position))
                     }
                     else -> receiveDownloadRangeWindow(
                         transfer, part, CONNECTIONS, part * budgetParts, ::elapsedMillis,

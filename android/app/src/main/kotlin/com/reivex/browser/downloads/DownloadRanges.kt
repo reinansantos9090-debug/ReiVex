@@ -160,12 +160,15 @@ internal object DownloadRanges {
             return@use receivePrioritized(transfer, progressiveSession,
                 android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
         }
-        val wave: (Long) -> List<LongRange> = { position ->
-            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited,
-                balanceTail = balanceTail && !rolling)
+        if (rolling) {
+            receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections) { position ->
+                checkNotNull(downloadRollingSegmentRange(position, total, connections, partPreference, limiter.rateLimited))
+            }
+        } else {
+            receive(transfer, android.os.SystemClock::elapsedRealtime) { position ->
+                downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited, balanceTail)
+            }
         }
-        if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections, wave)
-        else receive(transfer, android.os.SystemClock::elapsedRealtime, wave)
     }
 
     internal suspend fun receive(
@@ -191,7 +194,7 @@ internal object DownloadRanges {
 
     /** Starts a queued range as soon as a committed slot is free, without exceeding the wave budget. */
     internal suspend fun receiveRolling(
-        transfer: Transfer, elapsedMillis: () -> Long, connections: Int, wave: (Long) -> List<LongRange>,
+        transfer: Transfer, elapsedMillis: () -> Long, connections: Int, nextRange: (Long) -> LongRange,
     ): Boolean = supervisorScope {
         val pending = ArrayDeque<Deferred<Part>>()
         val max = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
@@ -199,7 +202,7 @@ internal object DownloadRanges {
         fun fill(): Boolean {
             if (!transfer.isDownloadingNow()) return false
             while (next < transfer.total && pending.size < max) {
-                val range = wave(next).first()
+                val range = nextRange(next)
                 next = range.last + 1
                 pending.addLast(async(Dispatchers.IO) { transfer.read(range) })
             }
