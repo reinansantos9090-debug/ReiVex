@@ -485,6 +485,49 @@ Content-Type: text/html; charset=UTF-8
             File(temp.root, profileDir("destination")).list().orEmpty().toSet())
     }
 
+    @Test fun cancelsImportAndRollsBackEvenAfterFirstIndexWasWritten() {
+        val source = BrowserOfflineStore(temp.root, "cancel-source")
+        val target = BrowserOfflineStore(temp.root, "cancel-target")
+        source.finish(source.reserve().apply { writeText(article("One")) }, "A", "example.test")
+        source.finish(source.reserve().apply { writeText(article("Two")) }, "B", "example.test")
+        val keep = target.finish(target.reserve().apply { writeText(article("Keep")) }, "Keep", "example.test")
+        val stage = temp.newFolder("cancel-export")
+        val zip = File(stage, "cancel.zip")
+        source.exportCollection(null, zip, stage)
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("cancel-decode"))
+        val targetDirectory = File(temp.root, profileDir("cancel-target"))
+        val cancelled = kotlinx.coroutines.CancellationException("cancel after first index")
+        val result = assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            target.importPages(decoded) {
+                if (targetDirectory.listFiles().orEmpty().count { it.extension == "json" } > 1) throw cancelled
+            }
+        }
+        assertTrue(result === cancelled)
+        assertEquals(listOf(keep.id), target.list().map { it.id })
+        assertEquals(setOf("${keep.id}.json", "${keep.id}.mhtml"), targetDirectory.list().orEmpty().toSet())
+    }
+
+    @Test fun explicitCollectionExportPreservesMarksAndItsFolderWithoutOtherCollections() {
+        val store = BrowserOfflineStore(temp.root, "collection-source")
+        val marks = store.finish(store.reserve().apply { writeText(article("Visible article wording.")) },
+            "Visible", "example.test", isArticle = true)
+        assertTrue(store.updateDetails(marks.id, "A", listOf("tag"), "nota", listOf("Subpasta")))
+        val article = requireNotNull(store.articleMarking(marks.id))
+        requireNotNull(store.setArticleMark(article, 0, 7, false))
+        val other = store.finish(store.reserve().apply { writeText(article("Excluded text")) }, "Excluded", "example.test")
+        assertTrue(store.updateDetails(other.id, "B", emptyList(), "não exportar"))
+        val stage = temp.newFolder("chosen-export")
+        val zip = File(stage, "selected.zip")
+        store.exportCollection("A", zip, stage, includeHighlights = true)
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("chosen-import"))
+        assertEquals(1, decoded.pages.size)
+        val restored = decoded.pages.single()
+        assertEquals("Visible", restored.title)
+        assertEquals("nota", restored.notes)
+        assertEquals(listOf("Subpasta"), restored.folderComponents)
+        assertNotNull(restored.articleHighlights)
+    }
+
     private fun article(body: String) = """MIME-Version: 1.0
 Content-Type: multipart/related; boundary="article"
 

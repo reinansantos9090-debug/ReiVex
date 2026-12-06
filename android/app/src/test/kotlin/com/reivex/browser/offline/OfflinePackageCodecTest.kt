@@ -88,6 +88,35 @@ class OfflinePackageCodecTest {
         reject { it.put("isArticle", false) }
     }
 
+    @Test fun cancellationCleansUpPackageAndDecodedPayloadsWithoutWrapping() {
+        val root = temp.newFolder("cancel-source")
+        val stage = temp.newFolder("cancel-encode")
+        val archive = File(root, "a".repeat(32) + ".mhtml").apply { writeText("local mhtml bytes") }
+        val page = OfflinePage(archive.nameWithoutExtension, "Saved", "example.test", 1L, archive.length())
+        val entries = listOf(OfflinePackageCodec.ExportItem(page, archive))
+        val out = File(stage, "cancel.zip")
+        val partial = File(stage, "cancel.zip.part")
+        val cancellation = kotlinx.coroutines.CancellationException("cancel package")
+        val encodeFailure = assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            OfflinePackageCodec.encode(entries, root, out, stage, checkpoint = {
+                if (partial.isFile) throw cancellation
+            })
+        }
+        assertTrue(encodeFailure === cancellation)
+        assertFalse(out.exists())
+        assertFalse(partial.exists())
+        OfflinePackageCodec.encode(entries, root, out, stage)
+
+        val payload = temp.newFolder("cancel-decode")
+        val decodeFailure = assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            OfflinePackageCodec.decode(out, payload) {
+                if (payload.listFiles().orEmpty().any { it.isFile }) throw cancellation
+            }
+        }
+        assertTrue(decodeFailure === cancellation)
+        assertTrue(payload.listFiles().orEmpty().isEmpty())
+    }
+
     @Test fun rejectsTraversalEntry() {
         val packageFile = File(temp.root, "bad.zip")
         ZipOutputStream(packageFile.outputStream()).use { zip ->
