@@ -44,10 +44,19 @@ internal class DownloadHostConnections(val limit: Int, domainLimits: Map<String,
 
     internal val activeHosts: Int get() = synchronized(hosts) { hosts.size }
 
+    /** A declared ceiling, not the number of currently free slots. */
+    fun effectiveLimitFor(host: String): Int = limitForCanonicalDomain(canonicalDomain(host))
+
+    private fun canonicalDomain(host: String): String? =
+        if (domainLimits.isEmpty()) null else DownloadDomainRatePolicy.canonicalHost(host)
+
+    private fun limitForCanonicalDomain(canonicalDomain: String?): Int =
+        if (canonicalDomain == null) limit
+        else DownloadDomainConnectionRules.effectiveLimitForCanonicalHost(canonicalDomain, limit, domainLimits)
+
     suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable {
-        val canonicalDomain = if (domainLimits.isEmpty()) null else DownloadDomainRatePolicy.canonicalHost(host)
-        val hostLimit = if (canonicalDomain == null) limit
-            else DownloadDomainConnectionRules.effectiveLimitForCanonicalHost(canonicalDomain, limit, domainLimits)
+        val canonicalDomain = canonicalDomain(host)
+        val hostLimit = limitForCanonicalDomain(canonicalDomain)
         if (hostLimit == 0) return unlimited
         val key = canonicalDomain ?: host.trimEnd('.').lowercase(Locale.ROOT)
         val entry = synchronized(hosts) {

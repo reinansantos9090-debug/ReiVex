@@ -541,13 +541,18 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             speedAttempt = DownloadHttpSpeedTelemetry.start(id, item.generation)
             if(useExistingParallelRanges || useProgressiveRanges) {
+                val plannedWorkers = plannedAdaptiveRangeWorkers(
+                    connections, hostConnections?.effectiveLimitFor(actualHost) ?: 0,
+                    adaptiveConnections, connectionOverride,
+                    useExistingParallelRanges && !ordinaryOnly && progressiveSession == null && !hostPacer.rateLimited,
+                )
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
                 val knownResource = resolvedUrl
                 httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
+                        resume,total,newValidator,plannedWorkers,hostPacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW),

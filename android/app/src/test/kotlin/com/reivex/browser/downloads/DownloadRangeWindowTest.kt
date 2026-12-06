@@ -153,6 +153,26 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun knownHostCapReducesActualRangeRequestsWithoutChangingSha256() = runBlocking {
+        val data = payload(8 * 1024 * 1024)
+        for (enabled in listOf(false, true)) {
+            Sink().use { sink ->
+                Loopback(data, 512 * 1024, sink.checkpoint).use { server ->
+                    val hardCap = DownloadHostConnections(2)
+                    val planned = plannedAdaptiveRangeWorkers(
+                        32, hardCap.effectiveLimitFor("127.0.0.1"), enabled, 0, qualified = true,
+                    )
+                    assertTrue(sink.receive(server, Strategy.WAVES, planned, hardCap))
+                    assertEquals(if (enabled) 2 else 16, server.requests.size)
+                    assertTrue(server.peakRequests.get() <= 2)
+                    assertTrue(server.peakReservations.get() <= 16L * 1024 * 1024)
+                    assertTrue(server.requests.all { it.validator == VALIDATOR })
+                    sink.assertComplete(data)
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkLoopback() = runBlocking {
         assumeTrue(System.getenv("REIVEX_HTTP_RANGE_BENCHMARK") == "1")
         val partBytes = 512 * 1024
@@ -222,7 +242,9 @@ class DownloadRangeWindowTest {
         val checkpoint = AtomicLong()
         private val limiter = DownloadGlobalLimiter(::elapsedMillis)
 
-        suspend fun receive(server: Loopback, strategy: Strategy, budgetParts: Int): Boolean =
+        suspend fun receive(
+            server: Loopback, strategy: Strategy, budgetParts: Int, hostConnections: DownloadHostConnections? = null,
+        ): Boolean =
             RandomAccessFile(file, "rw").use { output ->
                 val start = checkpoint.get()
                 output.setLength(start)
@@ -241,18 +263,22 @@ class DownloadRangeWindowTest {
                         assertEquals(checkpoint.get() + bytes, position)
                         checkpoint.set(position)
                     },
+                    hostConnections = hostConnections,
                 )
                 val part = server.partBytes.toLong()
-                when (strategy) {
-                    Strategy.WAVES -> DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
+                when {
+                    hostConnections != null -> DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
+                        downloadSegmentWave(position, transfer.total, budgetParts, "4")
+                    }
+                    strategy == Strategy.WAVES -> DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
                         val end = minOf(position + part * CONNECTIONS, transfer.total)
                         (position until end step part).map { it until minOf(it + part, end) }
                     }
-                    Strategy.ADVANCED -> DownloadRanges.receiveRolling(transfer, ::elapsedMillis, CONNECTIONS) { position ->
+                    strategy == Strategy.ADVANCED -> DownloadRanges.receiveRolling(transfer, ::elapsedMillis, CONNECTIONS) { position ->
                         val end = minOf(position + part * CONNECTIONS, transfer.total)
                         (position until end step part).map { it until minOf(it + part, end) }
                     }
-                    Strategy.WINDOW -> receiveDownloadRangeWindow(
+                    else -> receiveDownloadRangeWindow(
                         transfer, part, CONNECTIONS, part * budgetParts, ::elapsedMillis,
                     )
                 }
