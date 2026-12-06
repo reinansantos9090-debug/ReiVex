@@ -60,3 +60,19 @@ distintas: as listas se sobrepõem e incluem validações, ampliações e entrad
 7. **Validação física**: comparar precisão, velocidade, memória e bateria em
    condições iguais no Galaxy A15 com ADM/1DM; fixture e APK debug não comprovam
    paridade. Nenhum teste em emulador é incluído.
+
+## Salvamento explícito de arquivos `data:`
+
+No perfil normal padrão, mantenha pressionado um link com URL `data:` em uma
+página HTTPS carregada. Quando o WebView fornecer o destino ao menu de toque,
+o ReiVex oferece uma revisão local com nome e tamanho reais e pede a escolha
+do destino Android. Não varre a página, não usa rede, não inicia fila e não
+abre o arquivo após salvá-lo. Aceita tipos declarados de imagem, áudio, vídeo,
+PDF e texto simples da lista do codec, até 4 MiB decodificados. O tipo declarado
+não comprova o conteúdo; tipos ativos e pacotes instaláveis não são oferecidos.
+Troca de perfil/guia ou navegação invalida a escolha antes da gravação.
+Não funciona no perfil privado nem com `blob:`, Canvas ou POST. Em particular,
+a disponibilidade do destino via toque depende do provedor WebView; validar
+no Galaxy A15 com um link `data:text/plain,ReiVex` de teste, confirmando que
+cancelar, trocar de guia ou navegar não salva o conteúdo. Confirmar também
+que um link HTTPS comum conserva o menu de ações existente.

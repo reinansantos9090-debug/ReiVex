@@ -103,6 +103,13 @@ import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 
+private class GeneratedBrowserSave(
+    val webView: WebView,
+    val tabId: String,
+    val page: String,
+    val epoch: Int,
+)
+
 /** The selected URL is edited and enqueued over the web page, never via navigation. */
 private data class BrowserDownloadOffer(
     val url: String,
@@ -1113,6 +1120,46 @@ class DownloadBrowserActivity: ComponentActivity() {
         val detectedCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DetectedExportFormat.CSV.mimeType)) {
             completeDetectedExport(it, DetectedExportFormat.CSV)
         }
+        var generatedReview by remember(tab.id, activeProfileId, privateOpen) {
+            mutableStateOf<Pair<GeneratedBrowserSave, GeneratedDataDownloadPolicy.DecodedFile>?>(null)
+        }
+        var generatedDestination by remember(tab.id, activeProfileId, privateOpen) {
+            mutableStateOf<Pair<GeneratedBrowserSave, GeneratedDataDownloadPolicy.DecodedFile>?>(null)
+        }
+        var generatedWork by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf(false) }
+        fun generatedSaveMatches(request: GeneratedBrowserSave): Boolean =
+            !isFinishing && !isDestroyed && !privateOpen && profileAvailable &&
+                activeProfileId == DEFAULT_BROWSER_PROFILE_ID && activeTabId == request.tabId &&
+                request.tabId == tab.id && !tab.home && request.tabId in committedNormalTabs &&
+                !mainFrameFailed && !pageLoading && request.epoch == mainFrameEpoch &&
+                currentBrowserWebView === request.webView && request.webView.url == request.page &&
+                BrowserPrivacyPolicy.secureOrigin(request.page) != null
+        val generatedPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val pending = generatedDestination
+            generatedDestination = null
+            val uri = result.data?.data
+            if (result.resultCode == RESULT_OK && pending != null && uri?.scheme == "content" &&
+                generatedSaveMatches(pending.first)) {
+                generatedWork = true
+                scope.launch {
+                    val notice = try {
+                        withContext(Dispatchers.IO) {
+                            val output = contentResolver.openOutputStream(uri, "wt")
+                                ?: throw java.io.IOException("Sem acesso ao destino")
+                            output.use { it.write(pending.second.bytes) }
+                        }
+                        "Arquivo da página salvo."
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        "Não foi possível salvar o arquivo neste destino."
+                    } finally {
+                        generatedWork = false
+                    }
+                    Toast.makeText(this@DownloadBrowserActivity, notice, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         var pendingEpubArticle by remember(tab.id, activeProfileId) { mutableStateOf<BrowserReaderDocument?>(null) }
         var exportingReaderEpub by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         val epubDestination = rememberLauncherForActivityResult(
@@ -1524,6 +1571,37 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // Leave stock selection untouched for text, images, and unknown hit types.
                     // SRC_IMAGE_ANCHOR_TYPE may expose the image URL instead of the anchor, so it is not consumed.
                     val hit = hitTestResult
+                    if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) {
+                        val selected = hit.extra
+                        val page = this.url.orEmpty()
+                        val request = GeneratedBrowserSave(this, tab.id, page, mainFrameEpoch)
+                        if (selected != null && selected.startsWith("data:", ignoreCase = true) &&
+                            isShown && hasWindowFocus() && generatedSaveMatches(request)) {
+                            if (generatedWork || generatedReview != null || generatedDestination != null)
+                                return@setOnLongClickListener true
+                            if (selected.length > GeneratedDataDownloadPolicy.MAX_URI_CHARS) {
+                                Toast.makeText(this@DownloadBrowserActivity,
+                                    "Este arquivo gerado excede o limite de 4 MiB.", Toast.LENGTH_SHORT).show()
+                                return@setOnLongClickListener true
+                            }
+                            generatedWork = true
+                            scope.launch {
+                                try {
+                                    val decoded = withContext(Dispatchers.Default) {
+                                        GeneratedDataDownloadPolicy.decode(selected, null, explicitSave = true)
+                                    }
+                                    if (generatedSaveMatches(request)) generatedReview = request to decoded
+                                } catch (_: IllegalArgumentException) {
+                                    if (generatedSaveMatches(request)) Toast.makeText(this@DownloadBrowserActivity,
+                                        "Arquivo da página inválido, grande demais ou de formato incompatível.",
+                                        Toast.LENGTH_LONG).show()
+                                } finally {
+                                    generatedWork = false
+                                }
+                            }
+                            return@setOnLongClickListener true
+                        }
+                    }
                     val target = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE)
                         BrowserNavigationUxPolicy.linkTarget(hit.extra) else null
                     if (target == null || tab.home || !isShown) false
@@ -1613,6 +1691,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         blockCounter.activate(tab.id.takeIf { normalLoad })
                         activeBlockToken.set(blockCounter.beginLoad(tab.id.takeIf { normalLoad }))
                         trackSmartRequests.set(detectionAllowed(url))
+                        generatedReview = null
+                        generatedDestination = null
                         mainFrameEpoch++
                         stopPageCapture()
                         cancelVaultFill()
@@ -2235,6 +2315,35 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
+        generatedReview?.let { review ->
+            if (generatedSaveMatches(review.first)) AlertDialog(
+                onDismissRequest = { generatedReview = null },
+                title = { Text("Salvar arquivo da página?") },
+                text = {
+                    val file = review.second
+                    Text("${file.fileName} · ${file.bytes.size} bytes\nO tipo é informado pelo site. O arquivo será salvo sem abrir.")
+                },
+                confirmButton = { TextButton(onClick = save@{
+                    if (generatedReview !== review || !generatedSaveMatches(review.first) ||
+                        generatedDestination != null) return@save
+                    generatedReview = null
+                    generatedDestination = review
+                    try {
+                        generatedPicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = review.second.mimeType
+                            putExtra(Intent.EXTRA_TITLE, review.second.fileName)
+                        })
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        generatedDestination = null
+                        Toast.makeText(this@DownloadBrowserActivity,
+                            "O seletor de arquivos não está disponível.", Toast.LENGTH_SHORT).show()
+                    }
+                }, colors = browserActionColors) { Text("Escolher destino") } },
+                dismissButton = { TextButton(onClick = { generatedReview = null },
+                    colors = browserActionColors) { Text("Cancelar") } },
+            )
+        }
         val activeLink = linkActions
         if (activeLink != null) AlertDialog(
             onDismissRequest = { linkActions = null },
