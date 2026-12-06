@@ -11,7 +11,9 @@ antes de iniciar, inclusive após recuperação do processo. Uma atividade em
 execução avalia a tarefa atual no próximo ciclo de progresso (normalmente
 cerca de um segundo enquanto o motor estiver semeando). A proporção é estimada
 a partir dos contadores do motor e não é uma garantia exata, byte a byte.
-Salvar não agenda, reinicia ou recupera uma semeadura encerrada.
+Salvar não agenda, reinicia ou recupera uma semeadura encerrada. Quando o
+motor já decidiu encerrar no ciclo atual, esse encerramento termina antes de
+uma eventual nova edição de limites.
 
 A ação não altera nem remove um arquivo baixado ou exportado. Em uma tarefa
 já exportada, a cópia temporária privada se mantém até o encerramento normal

@@ -259,9 +259,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     }
                 }
                 if (job.seedPending) {
-                    Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
-                        else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !busy, onClick = {
+                    Text(when {
+                        job.seedFinishing -> "Encerrando semeadura"
+                        job.seedingNow -> "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
+                        else -> "Semeadura na fila"
+                    }, style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !busy && !job.seedFinishing, onClick = {
                         perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
                     }) { Text("Parar semeadura") }
                 }

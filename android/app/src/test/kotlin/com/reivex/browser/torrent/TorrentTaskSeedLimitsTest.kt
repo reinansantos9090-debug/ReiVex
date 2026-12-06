@@ -114,6 +114,32 @@ class TorrentTaskSeedLimitsTest {
         assertTrue(scheduled.isEmpty())
     }
 
+    @Test fun exhaustedTickClaimsStopBeforeItReleasesTheRowToTheEditor() = runBlocking {
+        val id = newId()
+        val cap = TorrentTaskSeedLimits(ratioPercent = 50)
+        val scheduled = mutableListOf<String>()
+        val queue = queue(
+            TorrentOptions(seeding = true, seedRatioPercent = 200),
+            seedRow(id, bytes = 45, limits = cap),
+            onSchedule = { scheduled += it },
+        )
+        val initial = queue.jobs.value.single()
+        assertFalse(queue.applySeedProgress(initial, TorrentSeedProgress(5, 1_000, 1)).eligible)
+        val finishing = queue.jobs.value.single()
+        assertTrue(finishing.seedFinishing)
+        assertTrue(finishing.seedPending) // The old session may still own the private staging files.
+        assertFalse(finishing.canEditSeedLimits)
+        assertTrue(runCatching { queue.setTaskSeedLimits(id, TorrentTaskSeedLimits()) }
+            .exceptionOrNull() is java.io.IOException)
+        assertEquals(cap, queue.jobs.value.single().taskSeedLimits)
+        val fresh = restarted { scheduled += it }
+        assertFalse(fresh.jobs.value.single().seedFinishing)
+        assertTrue(fresh.jobs.value.single().seedPending)
+        fresh.recoverPendingWork()
+        assertFalse(fresh.jobs.value.single().seedPending)
+        assertTrue(scheduled.isEmpty())
+    }
+
     private fun newId(): String = UUID.randomUUID().toString()
 
     private fun seedRow(

@@ -51,10 +51,12 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
     val highPriorityFiles: Set<Int> = emptySet(),
     val magnetManifestRevision: String? = null,
     val taskSeedLimits: TorrentTaskSeedLimits = TorrentTaskSeedLimits(),
+    /** In-memory ownership: the old run is stopping but still owns its staged payload. */
+    val seedFinishing: Boolean = false,
 )
 
 internal val TorrentJob.canEditSeedLimits: Boolean
-    get() = phase != TorrentPhase.SAVED || seedPending || seedingNow
+    get() = !seedFinishing && (phase != TorrentPhase.SAVED || seedPending || seedingNow)
 
 internal data class TorrentSeedTick(val eligible: Boolean, val waitingForSlot: Boolean, val uploadLimit: Int?)
 
@@ -154,6 +156,7 @@ internal class TorrentQueue(
         lock.withLock {
             val current = records.value.firstOrNull { it.id == id }
                 ?: throw IOException("Este torrent não está na fila.")
+            if (current.seedFinishing) throw IOException("A semeadura deste torrent já está sendo encerrada.")
             if (!current.canEditSeedLimits) throw IOException("A semeadura deste torrent já terminou.")
             if (current.taskSeedLimits != limits) saveJobs(
                 records.value.map { if (it.id == id) it.copy(taskSeedLimits = limits) else it },
@@ -487,15 +490,12 @@ internal class TorrentQueue(
             records.value.filter { it.seedPending }.forEach { job ->
                 val latest = lock.withLock { records.value.firstOrNull { it.id == job.id && it.seedPending } }
                     ?: return@forEach
-                val shouldSchedule = latest.allowsSeedingNow(readOptions()) || taskLock(job.id).withLock {
-                    val idle = lock.withLock { records.value.firstOrNull { it.id == job.id && it.seedPending } }
-                        ?: return@withLock false
-                    if (idle.allowsSeedingNow(readOptions())) true
-                    else {
-                        finishSeed(job.id)
-                        false
+                val shouldSchedule = (!latest.seedFinishing && latest.allowsSeedingNow(readOptions())) ||
+                    taskLock(job.id).withLock {
+                        val admission = admitSeedOrClaimFinish(job.id)
+                        if (admission == null) finishClaimedSeed(job.id)
+                        admission != null
                     }
-                }
                 if (shouldSchedule) {
                     try {
                         scheduleSeedWork?.invoke(job.id) ?: schedule(job.id, seed = true)
@@ -740,7 +740,9 @@ internal class TorrentQueue(
     }
 
     private suspend fun finishSeed(id: String, note: String? = null) {
-        change(id) { it.copy(seedPending = false, seedingNow = false, uploadRate = 0, error = note ?: it.error) }
+        change(id) {
+            it.copy(seedPending = false, seedingNow = false, seedFinishing = false, uploadRate = 0, error = note ?: it.error)
+        }
         lockExports.withLock {
             if (records.value.any { it.id == id && it.phase == TorrentPhase.SAVED && !it.seedPending }) {
                 File(folder(id), "data").deleteRecursively()
@@ -751,13 +753,29 @@ internal class TorrentQueue(
     private fun TorrentJob.allowsSeedingNow(global: TorrentOptions): Boolean =
         taskSeedLimits.effective(global).allowsSeeding(seedBytes, seedMillis / 1000, total)
 
+    /** Caller owns taskLock; claim a stop before the row lock can admit another edit. */
+    private suspend fun admitSeedOrClaimFinish(id: String): Pair<TorrentJob, TorrentOptions>? = lock.withLock {
+        val current = records.value.firstOrNull { it.id == id && it.seedPending } ?: return@withLock null
+        if (current.seedFinishing) return@withLock null
+        val options = readOptions()
+        if (current.allowsSeedingNow(options)) return@withLock current to options
+        // This marker is deliberately never encoded; persisted counters and pending intent remain the source of truth.
+        records.value = records.value.map { if (it.id == id) it.copy(seedFinishing = true) else it }
+        null
+    }
+
+    /** Called with taskLock after the native loop has returned, or when it never opened. */
+    private suspend fun finishClaimedSeed(id: String) {
+        if (records.value.any { it.id == id && it.seedFinishing }) finishSeed(id)
+    }
+
     /**
      * Run under the same row lock as user edits. The worker's initial row may carry an
      * older cap: it supplies counter baselines only, never seeding policy.
      */
     internal suspend fun applySeedProgress(initial: TorrentJob, progress: TorrentSeedProgress): TorrentSeedTick = lock.withLock {
         val id = initial.id
-        val current = records.value.firstOrNull { it.id == id && it.seedPending }
+        val current = records.value.firstOrNull { it.id == id && it.seedPending && !it.seedFinishing }
             ?: return@withLock TorrentSeedTick(false, false, null)
         val bytes = advanceSeedCounter(initial.seedBytes, progress.bytes)
         val time = advanceSeedCounter(initial.seedMillis, progress.millis)
@@ -765,7 +783,9 @@ internal class TorrentQueue(
         val eligible = options.allowsSeeding(bytes, time / 1000, current.total)
         val slot = eligible && seedLock.withLock { id in activeSeeds.take(options.simultaneousSeeds) }
         val next = records.value.map {
-            if (it.id == id) it.copy(seedBytes = bytes, seedMillis = time, seedingNow = slot, uploadRate = progress.rate)
+            if (it.id == id) it.copy(
+                seedBytes = bytes, seedMillis = time, seedingNow = slot, seedFinishing = !eligible, uploadRate = progress.rate,
+            )
             else it
         }
         if ((progress.millis / 1000) % 15 == 0L || !slot) saveJobs(next) else records.value = next
@@ -787,25 +807,25 @@ internal class TorrentQueue(
     internal suspend fun seed(id: String, notify: (TorrentJob) -> Unit): Boolean {
         val item = records.value.firstOrNull { it.id == id && it.seedPending } ?: return false
         val options = readOptions()
-        if (!item.allowsSeedingNow(options)) {
-            taskLock(id).withLock {
-                val latest = lock.withLock { records.value.firstOrNull { it.id == id && it.seedPending } }
-                if (latest != null && !latest.allowsSeedingNow(readOptions())) finishSeed(id)
+        if (item.seedFinishing || !item.allowsSeedingNow(options)) {
+            return taskLock(id).withLock {
+                val admission = admitSeedOrClaimFinish(id)
+                if (admission == null) finishClaimedSeed(id)
+                // If a concurrent edit made an idle task eligible, let the existing worker retry normally.
+                admission != null
             }
-            return records.value.any { it.id == id && it.seedPending }
         }
         if (!seedLock.withLock {
                 if (activeSeeds.size >= options.simultaneousSeeds) false else activeSeeds.add(id)
             }) return true
         try {
             return taskLock(id).withLock {
-                val initial = lock.withLock { records.value.firstOrNull { it.id == id && it.seedPending } }
-                if (initial == null) return@withLock false
-                val seedOptions = readOptions()
-                if (!initial.allowsSeedingNow(seedOptions)) {
-                    finishSeed(id)
+                val admission = admitSeedOrClaimFinish(id)
+                if (admission == null) {
+                    finishClaimedSeed(id)
                     return@withLock false
                 }
+                val (initial, seedOptions) = admission
                 val dir = folder(id)
                 var exhausted = false
                 var waitingForSlot = false
@@ -845,6 +865,7 @@ internal class TorrentQueue(
                     false
                 } finally {
                     withContext(NonCancellable) {
+                        finishClaimedSeed(id)
                         change(id) { it.copy(seedingNow = false, uploadRate = 0) }
                     }
                 }
