@@ -161,38 +161,52 @@ internal object MetalinkVerifiedDownloadRuntime {
         source: String, approved: Set<String>, table: MetalinkPieceTable, index: Int, stageParent: File,
         budget: Long, pacer: DownloadChunkPacer, bodyHistory: DownloadBodyByteHistory, stillActive: () -> Boolean,
         checkActive: () -> Unit,
-    ): MetalinkVerifiedPieceFetcher.Result = coroutineScope {
-        val currentCall = AtomicReference<Call?>()
-        val watcher = launch(Dispatchers.IO) {
-            while (isActive) {
-                delay(250)
-                if (!stillActive()) {
+    ): MetalinkVerifiedPieceFetcher.Result {
+        val produced = AtomicReference<MetalinkVerifiedPieceStage?>()
+        var failure: Throwable? = null
+        try {
+            val result = coroutineScope {
+                val currentCall = AtomicReference<Call?>()
+                val watcher = launch(Dispatchers.IO) {
+                    while (isActive) {
+                        delay(250)
+                        if (!stillActive()) {
+                            currentCall.get()?.cancel()
+                            return@launch
+                        }
+                    }
+                }
+                try {
+                    runInterruptible(Dispatchers.IO) {
+                        MetalinkVerifiedPieceFetcher.fetch(source, approved, table, index, stageParent, budget,
+                            onBodyRead = { count ->
+                                bodyHistory.record(count)
+                                checkActive()
+                                if (pacer.rateLimited) runBlocking { pacer.consume(count) }
+                                checkActive()
+                            },
+                            onCallCreated = { currentCall.set(it); if (!stillActive()) it.cancel() },
+                            checkActive = checkActive,
+                        ).also { if (it is MetalinkVerifiedPieceFetcher.Result.Ready) produced.set(it.stage) }
+                    }
+                } finally {
+                    watcher.cancel()
                     currentCall.get()?.cancel()
-                    return@launch
                 }
             }
-        }
-        var verified: MetalinkVerifiedPieceStage? = null
-        try {
-            val result = runInterruptible(Dispatchers.IO) {
-                MetalinkVerifiedPieceFetcher.fetch(source, approved, table, index, stageParent, budget,
-                    onBodyRead = { count ->
-                        bodyHistory.record(count)
-                        checkActive()
-                        if (pacer.rateLimited) runBlocking { pacer.consume(count) }
-                        checkActive()
-                    },
-                    onCallCreated = { currentCall.set(it); if (!stillActive()) it.cancel() },
-                    checkActive = checkActive,
-                ).also { if (it is MetalinkVerifiedPieceFetcher.Result.Ready) verified = it.stage }
-            }
+            // Cancellation while leaving the child scope must not lose an open stage.
             checkActive()
-            verified = null // The transfer loop owns a successful return value.
-            result
+            produced.set(null)
+            return result
+        } catch (cause: Throwable) {
+            failure = cause
+            throw cause
         } finally {
-            watcher.cancel()
-            currentCall.get()?.cancel()
-            verified?.close()
+            try {
+                produced.getAndSet(null)?.close()
+            } catch (error: IOException) {
+                failure?.addSuppressed(error) ?: throw error
+            }
         }
     }
 }
