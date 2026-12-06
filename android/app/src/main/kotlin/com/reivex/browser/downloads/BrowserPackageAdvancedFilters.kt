@@ -46,12 +46,15 @@ internal object BrowserPackageAdvancedFilters {
         fun matchesExtension(name: String?): Boolean =
             extensions.isEmpty() || name?.let(DownloadFileKind::extension)?.lowercase(Locale.ROOT) in extensions
 
-        fun acceptsWithoutName(candidate: BrowserMediaPackagePolicy.Candidate): Boolean {
+        fun acceptsWithoutName(
+            candidate: BrowserMediaPackagePolicy.Candidate,
+            resolveHost: (String) -> String? = ::host,
+        ): Boolean {
             if (error != null) return false
             if (source != null && captureSource(candidate) != source) return false
             if (!videoDeclarations.accepts(candidate)) return false
             if (domain != null) {
-                val host = host(candidate.url) ?: return false
+                val host = resolveHost(candidate.url) ?: return false
                 if (host != domain && !(includeSubdomains && host.endsWith(".$domain"))) return false
             }
             if (minimumBytes != null || maximumBytes != null) {
@@ -176,11 +179,19 @@ internal object BrowserPackageAdvancedFilters {
     fun visible(
         candidates: List<BrowserMediaPackagePolicy.Candidate>, filters: Parsed, order: Order,
         displayName: (BrowserMediaPackagePolicy.Candidate) -> String?,
+    ): List<BrowserMediaPackagePolicy.Candidate> =
+        visibleWithHostResolver(candidates, filters, order, displayName, ::host)
+
+    internal fun visibleWithHostResolver(
+        candidates: List<BrowserMediaPackagePolicy.Candidate>, filters: Parsed, order: Order,
+        displayName: (BrowserMediaPackagePolicy.Candidate) -> String?,
+        resolveHost: (String) -> String?,
     ): List<BrowserMediaPackagePolicy.Candidate> {
         if (filters.error != null) return emptyList()
+        if (order == Order.DOMAIN) return sortByDomain(candidates, filters, displayName, resolveHost)
         val filtered = if (filters.active) {
             candidates.filter { candidate ->
-                filters.acceptsWithoutName(candidate) &&
+                filters.acceptsWithoutName(candidate, resolveHost) &&
                     (filters.extensions.isEmpty() || filters.matchesExtension(displayName(candidate)))
             }
         } else candidates
@@ -193,11 +204,41 @@ internal object BrowserPackageAdvancedFilters {
             Order.NAME -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), displayName))
             Order.SIZE_DESCENDING -> filtered.sortedByDescending { it.knownBytes }
             Order.SIZE_ASCENDING -> filtered.sortedWith(compareBy(nullsLast()) { it.knownBytes })
-            Order.DOMAIN -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER)) { host(it.url) })
+            Order.DOMAIN -> error("Domain order was handled before filtering")
             Order.LONGEST -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Double>()), ::knownDuration))
             Order.SHORTEST -> filtered.sortedWith(compareBy(nullsLast<Double>(), ::knownDuration))
             Order.HLS_PEAK_HIGH -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Long>()), ::knownHlsPeak))
             Order.HLS_PEAK_LOW -> filtered.sortedWith(compareBy(nullsLast<Long>(), ::knownHlsPeak))
         }
     }
+
+    private data class DomainRow(val candidate: BrowserMediaPackagePolicy.Candidate, val host: String?)
+
+    private fun sortByDomain(
+        candidates: List<BrowserMediaPackagePolicy.Candidate>,
+        filters: Parsed,
+        displayName: (BrowserMediaPackagePolicy.Candidate) -> String?,
+        resolveHost: (String) -> String?,
+    ): List<BrowserMediaPackagePolicy.Candidate> {
+        val filtered = ArrayList<DomainRow>()
+        val filterActive = filters.active
+        for (candidate in candidates) {
+            var resolved = false
+            var host: String? = null
+            fun key(): String? {
+                if (!resolved) {
+                    host = resolveHost(candidate.url)
+                    resolved = true // A missing host is also a cached key for this row.
+                }
+                return host
+            }
+            if (!filterActive || filters.acceptsWithoutName(candidate) { key() } &&
+                (filters.extensions.isEmpty() || filters.matchesExtension(displayName(candidate)))
+            ) filtered += DomainRow(candidate, key())
+        }
+        // Sort in place with the same stable comparator and keep unknown hosts last.
+        filtered.sortWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), DomainRow::host))
+        return filtered.map(DomainRow::candidate)
+    }
+
 }

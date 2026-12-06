@@ -17,9 +17,21 @@ import kotlinx.coroutines.ensureActive
 
 internal class TorrentLocalCheckUnavailable(message: String) : IOException(message)
 
-internal data class TorrentLocalPart(val path: String?, val offset: Long, val length: Long)
-internal data class TorrentLocalReport(val verified: Int, val different: Int, val missing: Int) {
-    val total: Int get() = verified + different + missing
+internal data class TorrentLocalPart(
+    val path: String?,
+    val offset: Long,
+    val length: Long,
+    /** Padding is represented by a null path and is always available as virtual zeros. */
+    val selected: Boolean = true,
+)
+internal data class TorrentLocalReport(
+    val verified: Int,
+    val different: Int,
+    val missing: Int,
+    val outsideSelection: Int = 0,
+) {
+    val analyzed: Int get() = verified + different + missing
+    val total: Int get() = analyzed + outsideSelection
 }
 
 internal object TorrentLocalIntegrity {
@@ -51,10 +63,16 @@ internal object TorrentLocalIntegrity {
         val files = parts.mapNotNull { part -> part.path?.let { TorrentMember(it, part.length) } }
         var nextOffset = 0L
         if (!torrentFilePlanIsSafe(files) || parts.size !in 1..2048 || parts.any { part ->
-                if (part.offset != nextOffset || part.length !in 0..(size - nextOffset)) true
+                if (part.offset != nextOffset || part.length !in 0..(size - nextOffset) ||
+                    (part.path == null && !part.selected)
+                ) true
                 else { nextOffset += part.length; false }
             } || nextOffset != size
         ) throw TorrentLocalCheckUnavailable("A disposição dos arquivos do torrent é incompatível.")
+
+        val partialSelection = parts.any { !it.selected }
+        if (partialSelection && parts.none { it.path != null && it.selected && it.length > 0L })
+            throw TorrentLocalCheckUnavailable("Nenhum arquivo selecionado contém dados para verificar.")
 
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || containsLink(root))
             throw TorrentLocalCheckUnavailable("A pasta temporária deste torrent não está acessível.")
@@ -64,6 +82,7 @@ internal object TorrentLocalIntegrity {
         var verified = 0
         var different = 0
         var missing = 0
+        var outsideSelection = 0
         var offset = 0L
         var partIndex = 0
         var lastProgress = System.nanoTime()
@@ -72,27 +91,37 @@ internal object TorrentLocalIntegrity {
             repeat(pieceCount) { piece ->
                 currentCoroutineContext().ensureActive()
                 val end = minOf(offset + pieceLength, size)
-                digest.reset()
-                var complete = true
-                while (offset < end) {
-                    currentCoroutineContext().ensureActive()
-                    val part = parts[partIndex]
-                    val within = offset - part.offset
-                    val length = minOf(end - offset, part.length - within, buffer.size.toLong()).toInt()
-                    if (length == 0) {
+                // Classify the whole piece before opening any member. The v1 hash covers
+                // every byte of a piece, including members that straddle a file selection.
+                if (partialSelection && !coveredBySelection(parts, partIndex, offset, end)) {
+                    reader.finish()
+                    offset = end
+                    while (partIndex < parts.lastIndex && parts[partIndex].let { it.offset + it.length <= offset })
                         partIndex++
-                        continue
+                    outsideSelection++
+                } else {
+                    digest.reset()
+                    var complete = true
+                    while (offset < end) {
+                        currentCoroutineContext().ensureActive()
+                        val part = parts[partIndex]
+                        val within = offset - part.offset
+                        val length = minOf(end - offset, part.length - within, buffer.size.toLong()).toInt()
+                        if (length == 0) {
+                            partIndex++
+                            continue
+                        }
+                        if (part.path == null) digest.update(padding, 0, length)
+                        else if (reader.read(part.path, within, buffer, length)) digest.update(buffer, 0, length)
+                        else complete = false
+                        offset += length
+                        if (within + length == part.length && part.path != null) reader.finish()
                     }
-                    if (part.path == null) digest.update(padding, 0, length)
-                    else if (reader.read(part.path, within, buffer, length)) digest.update(buffer, 0, length)
-                    else complete = false
-                    offset += length
-                    if (within + length == part.length && part.path != null) reader.finish()
-                }
-                when {
-                    !complete -> missing++
-                    !matches(digest.digest(), hashAt(piece)) -> different++
-                    else -> verified++
+                    when {
+                        !complete -> missing++
+                        !matches(digest.digest(), hashAt(piece)) -> different++
+                        else -> verified++
+                    }
                 }
                 val now = System.nanoTime()
                 if (now - lastProgress >= 250_000_000L || piece + 1 == pieceCount) {
@@ -101,7 +130,21 @@ internal object TorrentLocalIntegrity {
                 }
             }
         }
-        return TorrentLocalReport(verified, different, missing)
+        return TorrentLocalReport(verified, different, missing, outsideSelection)
+    }
+
+    private fun coveredBySelection(
+        parts: List<TorrentLocalPart>, firstPart: Int, start: Long, end: Long,
+    ): Boolean {
+        var hasSelectedBytes = false
+        for (index in firstPart until parts.size) {
+            val part = parts[index]
+            if (part.offset >= end) break
+            if (part.length == 0L || part.offset + part.length <= start || part.path == null) continue
+            if (!part.selected) return false
+            hasSelectedBytes = true
+        }
+        return hasSelectedBytes // A padding-only piece does not describe a selected file.
     }
 
     private fun matches(bytes: ByteArray, expected: String): Boolean {
