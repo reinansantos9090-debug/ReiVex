@@ -46,8 +46,8 @@ class MetalinkScratchLeaseTest {
 
     @Test fun leavesAgedActiveLeasesAndExternallyLockedSessions() {
         val cache = temp.newFolder()
-        val locked = fixture(cache, cutoff)
         MetalinkScratchLease.open(cache, now).use { active ->
+            val locked = fixture(cache, cutoff)
             val part = File.createTempFile("metalink-piece-", ".part", active.directory)
             val marker = File(active.directory, MetalinkScratchLease.MARKER_NAME)
             listOf(marker, part, active.directory).forEach { assertTrue(it.setLastModified(cutoff)) }
@@ -58,9 +58,10 @@ class MetalinkScratchLeaseTest {
                     assertTrue(locked.piece.isFile)
                 }
             }
+            MetalinkScratchLease.open(cache, now).close()
+            assertFalse(locked.directory.exists())
+            assertTrue(part.isFile)
         }
-        MetalinkScratchLease.open(cache, now).close()
-        assertFalse(locked.directory.exists())
     }
 
     @Test fun leavesUnknownEntriesAndUnprovenOwnersAlone() {
