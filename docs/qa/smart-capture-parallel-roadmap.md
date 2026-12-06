@@ -127,3 +127,13 @@ A lista usa somente os metadados que já aparecem na fila, sem consultar
 URLs, descriptografar credenciais, alterar a fila nem tentar novamente.
 A troca de endereço continua individual. Pausas sem causa registrada e
 fontes WebDAV não aparecem como falhas de link HTTP comum.
+
+## Limpar e reler links locais do pacote
+
+A releitura lê o primeiro bloco dos links do documento principal HTTPS atual
+e permite continuar em outros blocos. Não recarrega a página, não faz
+requisições, não clica em controles e não inicia reprodução. Após uma leitura
+válida, só o rascunho do pacote é substituído, com seleção vazia. Links ocultos
+e os que exigem credenciais já observadas continuam excluídos. Falha na leitura
+mantém a seleção e o rascunho anteriores; mudar de página invalida a operação.
+A lista não reproduz capturas anteriores de rede nem links de outros quadros.

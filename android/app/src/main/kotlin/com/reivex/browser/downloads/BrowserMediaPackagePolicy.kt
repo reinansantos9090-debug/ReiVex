@@ -62,6 +62,10 @@ internal object BrowserMediaPackagePolicy {
         return result.takeIf { it.size == selectedUrls.size }
     }
 
+    /** A successful local reread replaces this draft, never the actual downloads queue. */
+    fun replaceWithLocalRead(previous: Review, candidates: List<Candidate>, finished: Boolean): Review =
+        appendReviewed(Review(previous.page, emptyList(), skipped = 0, candidatesMayBeTruncated = !finished), candidates)
+
     internal enum class Filter(val label: String) {
         ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), FILE("Arquivos"), SUBTITLE("Legendas");
         fun accepts(format: String) = when (this) {

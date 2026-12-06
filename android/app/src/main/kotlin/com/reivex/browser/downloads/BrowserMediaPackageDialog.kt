@@ -27,15 +27,20 @@ import java.util.Locale
 internal fun BrowserMediaPackageDialog(
     review: BrowserMediaPackagePolicy.Review,
     reviewId: String,
+    selectionRevision: Long,
+    preselectInitialLinks: Boolean,
     pagingLabel: String?,
     pagingStatus: String?,
     pagingBusy: Boolean,
     onLoadMore: () -> Unit,
+    onRereadLocalLinks: (() -> Unit)?,
     onDismiss: () -> Unit,
     onConfirm: (List<BrowserMediaPackagePolicy.Candidate>, BrowserMediaPackagePolicy.Action) -> Unit,
 ) {
-    var selected by remember(reviewId) {
-        mutableStateOf<Set<String>>(review.candidates.mapTo(linkedSetOf()) { it.url })
+    var selected by remember(reviewId, selectionRevision) {
+        mutableStateOf<Set<String>>(
+            if (preselectInitialLinks) review.candidates.mapTo(linkedSetOf()) { it.url } else emptySet(),
+        )
     }
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
@@ -94,6 +99,9 @@ internal fun BrowserMediaPackageDialog(
                 if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
                     Text(if (pagingBusy) "Lendo links…" else pagingLabel)
                 }
+                if (onRereadLocalLinks != null) TextButton(
+                    onClick = { onRereadLocalLinks() }, enabled = !pagingBusy,
+                ) { Text("Limpar e reler links da página") }
                 if (pagingStatus != null) Text(pagingStatus, style = MaterialTheme.typography.bodySmall)
                 else if (review.candidatesMayBeTruncated && pagingLabel == null) {
                     Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)

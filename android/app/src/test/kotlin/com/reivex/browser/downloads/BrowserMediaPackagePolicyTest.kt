@@ -33,6 +33,27 @@ class BrowserMediaPackagePolicyTest {
         assertEquals(listOf(first), BrowserMediaPackagePolicy.selected(expanded, setOf(first.url)))
     }
 
+    @Test fun localRereadReplacesTheDraftWithoutCarryingGoneSelectionsOrChangingSignedLinks() {
+        val old = candidate(url = "https://cdn.test/old.pdf", format = "file")
+        val previous = checkNotNull(BrowserMediaPackagePolicy.review(listOf(old), page, eligible = true))
+        val signed = candidate(url = "https://cdn.test/file.pdf?sig=first", format = "file")
+        val other = signed.copy(url = "https://cdn.test/file.pdf?sig=second")
+        val next = BrowserMediaPackagePolicy.replaceWithLocalRead(previous, listOf(
+            signed, signed.copy(url = signed.url + "#section"), other,
+            candidate(url = "https://cdn.test/wrong.pdf", pageUrl = "https://other.test/files"),
+            candidate(url = "https://cdn.test/restricted.pdf", credential = true),
+        ), finished = false)
+        assertEquals(listOf(old), previous.candidates)
+        assertEquals(listOf(signed, other), next.candidates)
+        assertEquals(3, next.skipped)
+        assertTrue(next.candidatesMayBeTruncated)
+        assertNull(BrowserMediaPackagePolicy.selected(next, setOf(old.url)))
+        assertNull(BrowserMediaPackagePolicy.selected(next, emptySet()))
+        val emptyAfterCompleteReread = BrowserMediaPackagePolicy.replaceWithLocalRead(next, emptyList(), finished = true)
+        assertTrue(emptyAfterCompleteReread.candidates.isEmpty())
+        assertFalse(emptyAfterCompleteReread.candidatesMayBeTruncated)
+    }
+
     @Test fun reviewKeepsSupportedSamePageCandidatesAndDeduplicatesExactUrls() {
         val review = BrowserMediaPackagePolicy.review(listOf(
             candidate(),

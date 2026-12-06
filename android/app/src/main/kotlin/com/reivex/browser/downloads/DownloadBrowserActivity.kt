@@ -868,6 +868,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val webView: WebView,
         val filter: BrowserFileFilter,
         val reviewId: String = java.util.UUID.randomUUID().toString(),
+        val selectionRevision: Long = 0L,
     )
 
     private data class BrowserMediaPackageInput(
@@ -1691,6 +1692,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                         if (isReload || url != tab.url) stopPageCapture()
+                        if (view === currentBrowserWebView &&
+                            (isReload || mediaPackageRequest?.review?.page?.let { it != url } == true)
+                        ) mediaPackageRequest = null
                         if (view === currentBrowserWebView &&
                             (isReload || captureDismissalUi?.page?.pageUrl?.let { it != url } == true)
                         ) clearCaptureDismissals()
@@ -4388,10 +4392,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                 request.webView.url.orEmpty(), activeProfileId, mainFrameEpoch, request.webView,
                 isMainFrame = true, privateMode = privateOpen,
             )
-            fun loadMorePackageLinks() {
-                if (pagingBusy || pagingDone || !requestStillCurrent() || !detectionAllowed(request.review.page) ||
+            fun loadMorePackageLinks(replaceDraft: Boolean = false) {
+                if (pagingBusy || (pagingDone && !replaceDraft) || !requestStillCurrent() || !detectionAllowed(request.review.page) ||
                     mediaPackageRequest?.reviewId != request.reviewId ||
                     tab.headers.isNotEmpty() || !request.webView.settings.javaScriptEnabled) return
+                if (replaceDraft) {
+                    // Rotate the pager session. An old callback cannot publish into the new cursor.
+                    closePagingCursor()
+                    pagingDone = false
+                }
                 val context = pagingContext()
                 val start = cursor ?: pager.begin(context, userGesture = true) ?: return
                 val script = pager.script(context, start, userGesture = true) ?: return
@@ -4438,15 +4447,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                             latest.filter.accepts(it.format) && !isCaptureHidden(latest.review.page, it.url) &&
                                 !hasObservedExportCredential(it.url)
                         }
-                        val updated = BrowserMediaPackagePolicy.appendReviewed(
-                            latest.review,
-                            entries.map {
-                                BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format,
-                                    captureEvidence = BrowserCaptureSourceEvidence.fromCapture(null, null, validatedPagedLink = true))
-                            },
-                        )
-                        val newCount = updated.candidates.size - latest.review.candidates.size
-                        if (newCount > 0) {
+                        val incoming = entries.map {
+                            BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format,
+                                captureEvidence = BrowserCaptureSourceEvidence.fromCapture(null, null, validatedPagedLink = true))
+                        }
+                        val updated = if (replaceDraft) {
+                            BrowserMediaPackagePolicy.replaceWithLocalRead(latest.review, incoming, page.finished)
+                        } else BrowserMediaPackagePolicy.appendReviewed(latest.review, incoming)
+                        val newCount = if (replaceDraft) updated.candidates.size
+                            else updated.candidates.size - latest.review.candidates.size
+                        if (replaceDraft || newCount > 0) {
                             val newChoices = updated.candidates.takeLast(newCount).associate { item ->
                                 item.url to BrowserDownloadChoice(
                                     url = item.url, page = item.page, quality = "",
@@ -4454,9 +4464,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     captureEvidence = item.captureEvidence,
                                 )
                             }
-                            mediaPackageRequest = latest.copy(review = updated, choices = latest.choices + newChoices)
+                            mediaPackageRequest = latest.copy(
+                                review = updated,
+                                choices = if (replaceDraft) newChoices else latest.choices + newChoices,
+                                selectionRevision = latest.selectionRevision + if (replaceDraft) 1L else 0L,
+                            )
                         }
                         pagingStatus = when {
+                            replaceDraft -> "Lista refeita com links desta página. Selecione o que deseja baixar." +
+                                if (!page.finished) " Você pode carregar mais links." else ""
                             page.finished -> "Fim dos links desta página. Confira a seleção antes de confirmar."
                             newCount == 0 -> "Nenhum link novo neste bloco. Ainda há conteúdo para ler."
                             else -> "+$newCount links disponíveis. A seleção anterior foi mantida."
@@ -4467,18 +4483,22 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
 
+            val canReadLocalLinks = tab.headers.isEmpty() && requestStillCurrent() &&
+                BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
+                request.webView.settings.javaScriptEnabled
             BrowserMediaPackageDialog(
                 request.review,
                 reviewId = request.reviewId,
-                pagingLabel = if (!pagingDone && tab.headers.isEmpty() && requestStillCurrent() &&
-                    BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
-                    request.webView.settings.javaScriptEnabled) "Carregar mais links" else null,
+                selectionRevision = request.selectionRevision,
+                preselectInitialLinks = request.selectionRevision == 0L,
+                pagingLabel = if (!pagingDone && canReadLocalLinks) "Carregar mais links" else null,
                 pagingStatus = pagingStatus,
                 pagingBusy = pagingBusy,
-                onLoadMore = ::loadMorePackageLinks,
-                onDismiss = { mediaPackageRequest = null },
+                onLoadMore = { loadMorePackageLinks() },
+                onRereadLocalLinks = if (canReadLocalLinks) ({ loadMorePackageLinks(replaceDraft = true) }) else null,
+                onDismiss = { if (mediaPackageRequest?.reviewId == request.reviewId) mediaPackageRequest = null },
                 onConfirm = confirm@{ selection, action ->
-                    if (submitting) return@confirm
+                    if (submitting || pagingBusy || mediaPackageRequest !== request) return@confirm
                     mediaPackageRequest = null
                     if (!requestStillCurrent()) {
                         mediaPackageMessage = "A página mudou. Abra os downloads detectados novamente."
