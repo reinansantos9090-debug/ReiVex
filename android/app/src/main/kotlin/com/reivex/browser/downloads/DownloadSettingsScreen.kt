@@ -169,7 +169,13 @@ private val hostConnectionOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0",
     downloadHostConnectionChoices.map { it.toString() to if (it == 0) "Sem limite adicional" else "$it" },
 )
-private val networkChoices = listOf(speedOption, backgroundSpeedOption, hostConnectionOption)
+private val batteryStartOption = DownloadChoice(
+    "Bateria mínima para iniciar downloads HTTP",
+    "Adia novos downloads via HTTP e HTTPS quando a bateria fica abaixo do limite. Não interrompe transferências em curso nem bloqueia quando o aparelho está conectado à energia.",
+    Icons.Filled.BatteryAlert, DOWNLOAD_MIN_BATTERY_TO_START, "0",
+    downloadBatteryStartChoices.map { it.toString() to if (it == 0) "Desativado" else "$it%" },
+)
+private val networkChoices = listOf(speedOption, backgroundSpeedOption, hostConnectionOption, batteryStartOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -360,6 +366,9 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     checked = pauseOnLowBattery,
                     enabled = enabled,
                 ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
+                DownloadSettingRow(batteryStartOption, values[batteryStartOption.key], enabled) {
+                    selected = batteryStartOption
+                }
                 DownloadConditionSwitch(
                     title = "Exigir VPN ativa",
                     explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",

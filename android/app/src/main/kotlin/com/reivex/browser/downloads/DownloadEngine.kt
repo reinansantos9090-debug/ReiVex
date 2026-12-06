@@ -30,6 +30,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val guards = DownloadPowerGuards(context)
         val bodyHistory = DownloadBodyStats.local(context)
         val activeHttpTarget = DownloadActiveHttpTarget()
+        val batteryAdmission = DownloadBatteryAdmission(context)
         try {
             val advancedRequirements = DownloadAdvancedPreferences(context)
             store.ready()
@@ -132,7 +133,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             .getOrDefault(false),
                         trafficBudget, android.os.SystemClock.elapsedRealtime(),
                     )
-                    val admissible = jobs.filteredForHttpTarget(trafficBudget)
+                    val batteryMinimum = parseDownloadBatteryStartMinimum(
+                        preferences.getPreference(DOWNLOAD_MIN_BATTERY_TO_START, "0"),
+                    )
+                    batteryAdmission.observeIfEnabled(batteryMinimum)
+                    val trafficAdmissible = jobs.filteredForHttpTarget(trafficBudget)
+                    val heldForBattery = batteryAdmission.holdsHttp(batteryMinimum)
+                    val admissible = trafficAdmissible.filteredForBatteryStart(heldForBattery)
                     val plannedAdmissions = chooseDownloadQueueAdmissions(admissible, groups, activeQueueIds, limit, queueTime)
                     val thermalAdmission = thermalDownloadAdmission(
                         enabled = advancedRequirements.enabled(AdvancedDownloadFlag.DEFER_THERMAL),
@@ -158,7 +165,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                         activeQueueIds[planned.id] = planned.groupId
                         active[planned.id]=launch {
-                            transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory, activeHttpTarget)
+                            transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory,
+                                activeHttpTarget, batteryAdmission, batteryMinimum)
                         }
                     }
                     // Don't keep a user-initiated foreground notification alive
@@ -168,6 +176,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         val groupById = groups.associateBy { it.id }
                         if (admissible.none { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
                                 downloadQueueEligible(it.json, queueTime) }) {
+                            if (heldForBattery && trafficAdmissible.any {
+                                    it.isSubjectToBatteryStartMinimum() && groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
+                                        downloadQueueEligible(it.json, queueTime)
+                                }) {
+                                guards.update(false)
+                                DownloadSnapshots.items.value = jobs
+                                onProgress("Aguardando bateria suficiente para iniciar downloads HTTP")
+                                waitingForRequirement = true
+                                break
+                            }
                             if (trafficBudget.deferUntil != null && jobs.any {
                                     it.isSubjectToHttpTarget() && groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
                                         downloadQueueEligible(it.json, queueTime)
@@ -196,13 +214,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 DownloadSnapshots.refresh(context)
                 runCatching {DownloadScheduling.publish(context)}
                 runCatching {DownloadScheduling.scheduleWakes(context)}
-            } finally {guards.close();runner.unlock()}
+            } finally {batteryAdmission.close();guards.close();runner.unlock()}
         }
     }
     private suspend fun transfer(
         planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch,
         hostConnections: DownloadHostConnections?, queueLimiter: DownloadGlobalLimiter,
         bodyHistory: DownloadBodyByteHistory, activeHttpTarget: DownloadActiveHttpTarget,
+        batteryAdmission: DownloadBatteryAdmission, batteryMinimum: Int,
     ) {
         val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
@@ -224,7 +243,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val claimNow = System.currentTimeMillis()
             val claimBudget = downloadTrafficBudgetStatus(context, claimNow)
             var item=store.claimPending(id, claimNow, planned, liveClock = System::currentTimeMillis,
-                canAdmit = { row -> claimBudget.deferUntil == null || !DownloadItem(row).isSubjectToHttpTarget() },
+                canAdmit = { row ->
+                    val candidate = DownloadItem(row)
+                    (claimBudget.deferUntil == null || !candidate.isSubjectToHttpTarget()) &&
+                        (!candidate.isSubjectToBatteryStartMinimum() || !batteryAdmission.holdsHttp(batteryMinimum))
+                },
             ) ?: return
             val prefs=ReiVexPreferences(context)
             val elapsed = { android.os.SystemClock.elapsedRealtime() }
