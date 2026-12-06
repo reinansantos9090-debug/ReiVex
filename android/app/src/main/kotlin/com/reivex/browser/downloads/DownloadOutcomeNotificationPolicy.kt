@@ -46,6 +46,16 @@ internal object DownloadOutcomeNotificationPolicy {
         )
     }
 
+    enum class SplitBlock { QUIET_STATUS, APP_NOTIFICATIONS_DISABLED, LEGACY_CHANNEL_RESTRICTED }
+
+    /** Settings can explain these restrictions without changing how future failures are routed. */
+    fun splitBlock(quiet: Boolean, appAllows: Boolean, oldChannelAllows: Boolean): SplitBlock? = when {
+        quiet -> SplitBlock.QUIET_STATUS
+        !appAllows -> SplitBlock.APP_NOTIFICATIONS_DISABLED
+        !oldChannelAllows -> SplitBlock.LEGACY_CHANNEL_RESTRICTED
+        else -> null
+    }
+
     /** Split only a newly observed failure from a running task, never a historical error. */
     fun separateFailureAllowed(
         optedIn: Boolean,
@@ -54,7 +64,7 @@ internal object DownloadOutcomeNotificationPolicy {
         appAllows: Boolean,
         quiet: Boolean,
         alreadySplit: Boolean = false,
-    ): Boolean = optedIn && !quiet && oldChannelAllows && appAllows &&
+    ): Boolean = optedIn && splitBlock(quiet, appAllows, oldChannelAllows) == null &&
         (alreadySplit || previousState in setOf("DOWNLOADING", "VERIFYING", "SAVING"))
 
     /** The original completion and progress channels are never replaced. */

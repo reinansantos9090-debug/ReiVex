@@ -74,7 +74,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **D20** backup/reimportação completos sem credenciais expostas
 - **D21** ✓ desfazer a remoção de um registro concluído por 30 segundos no perfil em que foi removido. O arquivo e a fila não mudam; revalidação rejeita conflitos de identidade. Teste físico pendente.
 - **D22** duplicar tarefa e configurações ~ ação para downloads HTTP diretos sem parâmetros nem sessão; cópia pausada, com nome novo, sem credenciais ou progresso. Mantém fila, prioridade, conexões, limite e checksum. Teste físico da ação pendente.
-- **D23** sons e vibrações por resultado
+- **D23** ✓ som e vibração de downloads concluídos e de novas falhas observadas pelo motor de downloads, configurados em canais do Android; falhas em canal próprio são opcionais e respeitam silenciamento e permissões. Torrents têm canal de progresso separado. Validação de áudio, vibração e Não Perturbe no aparelho pendente.
 - **D24** gráfico de velocidade por transferência ✓ no menu do download, medições recentes em memória, sem sondagem adicional
 - **D25** informações de conexões e segmentos
 

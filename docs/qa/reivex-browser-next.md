@@ -566,7 +566,11 @@ transferência. O canal anterior e o padrão de conclusão não mudam.
 Avisos silenciados na configuração existente, permissões e Não
 Perturbe continuam valendo. Em versões em que não for possível saber
 se o silêncio foi escolhido pelo usuário, vale a configuração mais
-restritiva. Não há notificação de teste automática.
+restritiva. A tela explica quando o canal separado não pode ser usado
+devido ao silenciamento de avisos, à permissão do aplicativo ou à
+restrição do canal Downloads. No Android 8 e 9, o nível baixo do canal
+Downloads restringe a separação por padrão. A tela não altera a
+importância do canal nem envia notificação de teste.
 
 Ajustes de som e vibração são feitos pelo usuário no
 [canal do Android](https://developer.android.com/develop/ui/compose/notifications/channels).

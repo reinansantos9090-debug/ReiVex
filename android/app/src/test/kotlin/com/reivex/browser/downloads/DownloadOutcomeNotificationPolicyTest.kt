@@ -66,6 +66,25 @@ class DownloadOutcomeNotificationPolicyTest {
             DownloadOutcomeNotificationPolicy.Outcome.IN_PROGRESS))
         assertFalse(decide(DownloadOutcomeNotificationPolicy.Outcome.FAILED).independentlyCustomizable)
     }
+    @Test fun splitBlockExplainsTheSameConditionsUsedToRouteNewFailures() {
+        val policy = DownloadOutcomeNotificationPolicy
+        for (quiet in listOf(false, true)) {
+            for (appAllows in listOf(false, true)) {
+                for (oldAllows in listOf(false, true)) {
+                    val expected = when {
+                        quiet -> DownloadOutcomeNotificationPolicy.SplitBlock.QUIET_STATUS
+                        !appAllows -> DownloadOutcomeNotificationPolicy.SplitBlock.APP_NOTIFICATIONS_DISABLED
+                        !oldAllows -> DownloadOutcomeNotificationPolicy.SplitBlock.LEGACY_CHANNEL_RESTRICTED
+                        else -> null
+                    }
+                    assertEquals(expected, policy.splitBlock(quiet, appAllows, oldAllows))
+                    assertEquals(expected == null,
+                        policy.separateFailureAllowed(true, "DOWNLOADING", oldAllows, appAllows, quiet))
+                }
+            }
+        }
+    }
+
     @Test fun separatesOnlyFreshOptedInFailuresWithoutOverrideOfTheLegacyMute() {
         val policy = DownloadOutcomeNotificationPolicy
         org.junit.Assert.assertTrue(policy.separateFailureAllowed(true, "DOWNLOADING", true, true, false))

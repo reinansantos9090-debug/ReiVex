@@ -1,9 +1,11 @@
 package com.reivex.browser.downloads
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 
@@ -39,6 +41,16 @@ internal object DownloadOutcomeChannels {
             setSound(null, null)
             enableVibration(false)
         })
+    }
+
+    fun splitBlock(context: Context): DownloadOutcomeNotificationPolicy.SplitBlock? {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return DownloadOutcomeNotificationPolicy.splitBlock(
+            quiet = SmartDownloadClipboard(context).silencesStatus(),
+            appAllows = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
+            oldChannelAllows = legacyAllowsSplit(manager),
+        )
     }
 
     fun legacyAllowsSplit(manager: NotificationManager): Boolean {
