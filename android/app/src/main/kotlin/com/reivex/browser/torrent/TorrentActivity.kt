@@ -14,10 +14,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -123,6 +127,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var piecesDialogJob by remember { mutableStateOf<String?>(null) }
     var availabilityDialogJob by remember { mutableStateOf<String?>(null) }
     var localCheckJob by remember { mutableStateOf<String?>(null) }
+    var seedLimitsJob by remember { mutableStateOf<String?>(null) }
     var trackerDialogJob by remember { mutableStateOf<String?>(null) }
     var trackerReview by remember { mutableStateOf<TorrentTrackerReview?>(null) }
     var trackerInput by remember { mutableStateOf("") }
@@ -248,6 +253,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     trackerInput = ""
                     loadTrackerReview(job.id, trackerDialogGeneration)
                 }) { Text("Rastreadores") }
+                if (job.canEditSeedLimits) {
+                    TextButton(enabled = !busy, onClick = { seedLimitsJob = job.id }) {
+                        Text("Limites de semeadura deste torrent")
+                    }
+                }
                 if (job.seedPending) {
                     Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
                         else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
@@ -302,6 +312,22 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         if (current != null) TorrentPieceAvailabilityDialog(
             queue.peerInspection, current, onDismiss = { availabilityDialogJob = null },
         ) else LaunchedEffect(id) { availabilityDialogJob = null }
+    }
+    seedLimitsJob?.let { id ->
+        val current = jobs.firstOrNull { it.id == id && it.canEditSeedLimits }
+        if (current == null) LaunchedEffect(id) { seedLimitsJob = null }
+        else TorrentTaskSeedLimitsDialog(
+            id = id,
+            limits = current.taskSeedLimits,
+            busy = busy,
+            onDismiss = { seedLimitsJob = null },
+            onSave = { limits ->
+                perform("Não foi possível salvar os limites de semeadura.") {
+                    queue.setTaskSeedLimits(id, limits)
+                    seedLimitsJob = null
+                }
+            },
+        )
     }
     localCheckJob?.let { id ->
         var progress by remember(id) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -566,6 +592,45 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             },
         )
     }
+}
+
+@Composable
+private fun TorrentTaskSeedLimitsDialog(
+    id: String,
+    limits: TorrentTaskSeedLimits,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (TorrentTaskSeedLimits) -> Unit,
+) {
+    var ratio by remember(id) { mutableStateOf(limits.ratioPercent?.toString().orEmpty()) }
+    var minutes by remember(id) { mutableStateOf(limits.minutes?.toString().orEmpty()) }
+    val pending = TorrentTaskSeedLimits.fromFields(ratio, minutes)
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Limites de semeadura") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Os limites gerais continuam valendo. Deixe em branco para usar o limite geral.")
+                Text("Salvar não inicia nem reativa a semeadura.")
+                OutlinedTextField(
+                    value = ratio, onValueChange = { ratio = it.take(6) }, enabled = !busy, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text("Proporção (%)") }, supportingText = { Text("1 a 10000. Exemplo: 100% é 1:1.") },
+                )
+                OutlinedTextField(
+                    value = minutes, onValueChange = { minutes = it.take(6) }, enabled = !busy, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text("Tempo (minutos)") }, supportingText = { Text("1 a 10080 minutos.") },
+                )
+                if (pending == null) Text("Revise os valores ou deixe o campo em branco.",
+                    color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancelar") } },
+        confirmButton = { TextButton(enabled = pending != null && !busy, onClick = { pending?.let(onSave) }) {
+            Text("Salvar limites")
+        } },
+    )
 }
 
 private fun documentUri(incoming: Uri?, pending: Uri?): Uri? =
