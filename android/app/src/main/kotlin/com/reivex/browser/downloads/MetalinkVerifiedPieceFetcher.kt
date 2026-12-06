@@ -2,6 +2,7 @@ package com.reivex.browser.downloads
 
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
@@ -51,9 +52,11 @@ internal object MetalinkVerifiedPieceFetcher {
         pieceIndex: Int,
         privateDirectory: File,
         maxStagedBytes: Long,
+        onBodyRead: (Int) -> Unit = {},
+        onCallCreated: (Call) -> Unit = {},
         checkActive: () -> Unit = {},
     ): Result = fetchWithTransport(source, approvedSources, table, pieceIndex, privateDirectory, maxStagedBytes,
-        client, checkActive)
+        client, onBodyRead, onCallCreated, checkActive)
 
     // A test seam for synthetic responses and loopback-only tests; fetch() always uses the fixed client.
     internal fun fetchWithTransport(
@@ -64,6 +67,8 @@ internal object MetalinkVerifiedPieceFetcher {
         privateDirectory: File,
         maxStagedBytes: Long,
         calls: Call.Factory,
+        onBodyRead: (Int) -> Unit = {},
+        onCallCreated: (Call) -> Unit = {},
         checkActive: () -> Unit = {},
     ): Result {
         checkActive()
@@ -84,6 +89,7 @@ internal object MetalinkVerifiedPieceFetcher {
         var handedOff = false
         var cancellation: CancellationException? = null
         try {
+            onCallCreated(call)
             checkActive()
             call.execute().use { response ->
                 try {
@@ -100,7 +106,8 @@ internal object MetalinkVerifiedPieceFetcher {
                     }
                     val body = response.body ?: return Result.Failed(Reason.IO)
                     when (val staged = MetalinkVerifiedPieceStage.stage(
-                        table, pieceIndex, body.byteStream(), privateDirectory, maxStagedBytes, checkActive,
+                        table, pieceIndex, ObservedPieceBody(body.byteStream(), onBodyRead), privateDirectory,
+                        maxStagedBytes, checkActive,
                     )) {
                         is MetalinkVerifiedPieceStage.Result.Ready -> verified = staged.stage
                         is MetalinkVerifiedPieceStage.Result.Rejected -> return Result.Failed(
@@ -132,6 +139,14 @@ internal object MetalinkVerifiedPieceFetcher {
                 }
             }
         }
+    }
+
+    private class ObservedPieceBody(
+        private val input: InputStream, private val onBodyRead: (Int) -> Unit,
+    ) : InputStream() {
+        override fun read(): Int = input.read().also { if (it >= 0) onBodyRead(1) }
+        override fun read(target: ByteArray, offset: Int, length: Int): Int =
+            input.read(target, offset, length).also { if (it > 0) onBodyRead(it) }
     }
 
     internal fun clientBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
