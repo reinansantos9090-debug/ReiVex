@@ -17,6 +17,23 @@ class BrowserPackageAdvancedFiltersTest {
     private fun names(candidate: BrowserMediaPackagePolicy.Candidate): String =
         candidate.url.substringBefore('?').substringAfterLast('/')
 
+    @Test fun durationOrderingKeepsUnknownsAndInvalidEvidenceLastWithoutUnstableTies() {
+        val absent = candidate("absent.mp4")
+        val longest = candidate("long.mp4").copy(durationSeconds = 904.0)
+        val short = candidate("short.mp4").copy(durationSeconds = 7.0)
+        val tie = candidate("tie.mp4").copy(durationSeconds = 7.0)
+        val nan = candidate("nan.mp4").copy(durationSeconds = Double.NaN)
+        val infinity = candidate("infinity.mp4").copy(durationSeconds = Double.POSITIVE_INFINITY)
+        val zero = candidate("zero.mp4").copy(durationSeconds = 0.0)
+        val input = listOf(absent, short, longest, nan, tie, infinity, zero)
+        val unknown = listOf(absent, nan, infinity, zero)
+        fun sorted(order: BrowserPackageAdvancedFilters.Order) =
+            BrowserPackageAdvancedFilters.visible(input, filters(), order) { error("Do not resolve filenames for duration") }
+        assertEquals(listOf(longest, short, tie) + unknown, sorted(BrowserPackageAdvancedFilters.Order.LONGEST))
+        assertEquals(listOf(short, tie, longest) + unknown, sorted(BrowserPackageAdvancedFilters.Order.SHORTEST))
+        assertEquals(input, sorted(detected))
+    }
+
     @Test fun exactDomainAndOptionalSubdomainsNeverUseSuffixWithoutBoundary() {
         val root = candidate("a.pdf", "example.org")
         val child = candidate("b.pdf", "cdn.example.org")

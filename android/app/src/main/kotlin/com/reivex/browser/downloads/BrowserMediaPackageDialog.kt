@@ -213,6 +213,12 @@ internal fun BrowserMediaPackageDialog(
                                     } ?: "Tamanho desconhecido",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                BrowserPackageAdvancedFilters.knownDuration(candidate)
+                                    ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
+                                        val display = if (duration < 1) "menos de 1 s"
+                                            else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
+                                        Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 Text(
                                     BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
                                     style = MaterialTheme.typography.bodySmall,

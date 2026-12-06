@@ -146,3 +146,19 @@ observação da página atual; uma consulta diferente ou outra página não
 empresta o nome. MIME genérico não inventa extensão. Sem nome confiável,
 a lista mostra um rótulo genérico e a tarefa parte de `download`, até o
 motor receber uma identificação melhor. A sugestão não consulta o servidor.
+
+## Ordenação do pacote por duração
+
+A ordem por maior ou menor duração considera a duração indicada pelo player,
+quando disponível. Itens sem valor confiável ficam no fim nas duas ordens,
+sem alterar a seleção. A opção não consulta links para preencher valores
+ausentes e não trata valores desconhecidos como vídeos de duração zero.
+
+## Imagens de fundo CSS na galeria
+
+A busca manual inclui fundos CSS simples dos elementos visíveis da página
+principal. A leitura é limitada e não percorre iframes nem faz requisições.
+O fundo é identificado como tal, sem inventar MIME ou dimensões, e exige
+seleção manual. Referências já presentes na galeria têm prioridade. URLs
+de fontes complexas, elementos mínimos e fundos fora da área visível não
+fazem parte deste recorte.

@@ -16,6 +16,7 @@ internal object BrowserPackageAdvancedFilters {
         DETECTED("Ordem da lista"), RECENT("Capturas mais recentes"), NAME("Nome (A–Z)"),
         SIZE_DESCENDING("Maior tamanho primeiro"), SIZE_ASCENDING("Menor tamanho primeiro"),
         DOMAIN("Domínio (A–Z)"),
+        LONGEST("Maior duração primeiro"), SHORTEST("Menor duração primeiro"),
     }
 
     data class Parsed(
@@ -59,7 +60,7 @@ internal object BrowserPackageAdvancedFilters {
                 } else if (mime != reported) return false
             }
             if (minimumDuration != null || maximumDuration != null) {
-                val duration = candidate.durationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return false
+                val duration = knownDuration(candidate) ?: return false
                 if (minimumDuration != null && duration < minimumDuration) return false
                 if (maximumDuration != null && duration > maximumDuration) return false
             }
@@ -130,6 +131,9 @@ internal object BrowserPackageAdvancedFilters {
         URI(url).host?.let(::normalizeDomain)
     }.getOrNull()
 
+    fun knownDuration(candidate: BrowserMediaPackagePolicy.Candidate): Double? =
+        candidate.durationSeconds?.takeIf { it.isFinite() && it > 0.0 }
+
     fun captureSource(candidate: BrowserMediaPackagePolicy.Candidate): Source =
         candidate.captureEvidence?.source ?: Source.UNKNOWN
 
@@ -154,6 +158,8 @@ internal object BrowserPackageAdvancedFilters {
             Order.SIZE_DESCENDING -> filtered.sortedByDescending { it.knownBytes }
             Order.SIZE_ASCENDING -> filtered.sortedWith(compareBy(nullsLast()) { it.knownBytes })
             Order.DOMAIN -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER)) { host(it.url) })
+            Order.LONGEST -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Double>()), ::knownDuration))
+            Order.SHORTEST -> filtered.sortedWith(compareBy(nullsLast<Double>(), ::knownDuration))
         }
     }
 }
