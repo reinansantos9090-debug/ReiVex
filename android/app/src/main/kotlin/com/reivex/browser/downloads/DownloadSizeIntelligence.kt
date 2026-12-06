@@ -40,7 +40,8 @@ internal object DownloadSizeIntelligence {
                 else -> 1.0
             }
             val bytes=number*multiplier
-            if(bytes in 1024.0..Long.MAX_VALUE.toDouble()) {
+            // Long.MAX_VALUE rounds up to 2^63 as a Double, so exclude that boundary.
+            if(bytes >= 1024.0 && bytes < Long.MAX_VALUE.toDouble()) {
                 return Evidence(bytes.roundToLong(),false,"shared-metadata")
             }
         }

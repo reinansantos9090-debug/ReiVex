@@ -49,7 +49,11 @@ internal data class TorrentJob(val id:String, val title:String, val phase:Torren
     /** Null keeps the original all-files behavior. */
     val selectedFiles: Set<Int>? = null,
     val highPriorityFiles: Set<Int> = emptySet(),
-    val magnetManifestRevision: String? = null)
+    val magnetManifestRevision: String? = null,
+    val publicReferenceReceipt: String? = null) {
+    fun publicReference(): TorrentPublicReferenceReceipt? =
+        TorrentPublicReferenceReceipt.restore(publicReferenceReceipt, identities)
+}
 
 internal val TorrentJob.canInspectLocalPieces: Boolean
     get() = (phase == TorrentPhase.PAUSED || phase == TorrentPhase.ERROR) && !seedPending && !seedingNow
@@ -102,7 +106,8 @@ internal class TorrentQueue(
                 obj.optString("error"), identities, obj.optBoolean("seedPending"),
                 obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0),
                 selectedFiles = selected, highPriorityFiles = high,
-                magnetManifestRevision = obj.optString("magnetManifestRevision").takeUnless { obj.isNull("magnetManifestRevision") })
+                magnetManifestRevision = obj.optString("magnetManifestRevision").takeUnless { obj.isNull("magnetManifestRevision") },
+                publicReferenceReceipt = TorrentPublicReferenceReceipt.restore(obj.opt("publicReferenceReceipt"), identities)?.stored)
         }
     }.getOrDefault(emptyList())
 
@@ -114,11 +119,20 @@ internal class TorrentQueue(
                 .put("seedPending", it.seedPending).put("seedBytes", it.seedBytes).put("seedMillis", it.seedMillis)
                 .put("selectedFiles", it.selectedFiles?.let { selected -> JSONArray(selected.sorted()) })
                 .put("magnetManifestRevision", it.magnetManifestRevision)
+                .put("publicReferenceReceipt", it.publicReference()?.stored)
                 .put("highPriorityFiles", it.highPriorityFiles.takeIf { high -> high.isNotEmpty() }?.let { high -> JSONArray(high.sorted()) })
         })
         val edit = prefs.edit().putString("jobs", list.toString())
         if (durable) check(edit.commit()) { "Não foi possível gravar a fila." } else edit.apply()
         records.value = next
+    }
+
+    /** Snapshot only; never opens a descriptor, starts work, or changes a row. */
+    fun publicReferencesForExport(selected: Map<String, String>): ByteArray? {
+        val current = records.value.mapNotNull { job ->
+            if (job.id !in selected) null else job.publicReference()?.let { job.id to it }
+        }.toMap()
+        return TorrentPublicReferenceReceipt.export(selected, current)
     }
 
     private suspend fun change(id: String, persist: Boolean = true, transform: (TorrentJob)->TorrentJob) =
@@ -348,7 +362,10 @@ internal class TorrentQueue(
         require(highPriorityFiles.all { selected?.contains(it) == true }) {
             "A prioridade alta só vale para arquivos selecionados."
         }
-        add("file", parsed.identities, expectedWatchTree, selected, highPriorityFiles.toSet()) { it.writeBytes(bytes) }
+        val publicReference = TorrentPublicReferenceReceipt.fromImport(bytes, parsed.identities,
+            manualLocalImport = expectedWatchTree == null)
+        add("file", parsed.identities, expectedWatchTree, selected, highPriorityFiles.toSet(),
+            publicReference = publicReference) { it.writeBytes(bytes) }
     }
 
     private suspend fun readDescriptor(input: InputStream): ByteArray {
@@ -402,7 +419,8 @@ internal class TorrentQueue(
         mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null,
         selectedFiles: Set<Int>? = null, highPriorityFiles: Set<Int> = emptySet(),
         magnetManifestRevision: String? = null, startImmediately: Boolean = true,
-        displayTitle: String? = null, copy: (File) -> Unit,
+        displayTitle: String? = null, publicReference: TorrentPublicReferenceReceipt? = null,
+        copy: (File) -> Unit,
     ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
@@ -429,7 +447,8 @@ internal class TorrentQueue(
                 saveJobs(listOf(TorrentJob(id, torrentHandoffDisplayTitle(displayTitle) ?: "Torrent ${id.take(8)}",
                     if (startImmediately) TorrentPhase.QUEUED else TorrentPhase.PAUSED,
                     identities = identities, selectedFiles = selectedFiles, highPriorityFiles = highPriorityFiles,
-                    magnetManifestRevision = magnetManifestRevision)) + current, durable = true)
+                    magnetManifestRevision = magnetManifestRevision,
+                    publicReferenceReceipt = publicReference?.takeIf { mode == "file" }?.stored)) + current, durable = true)
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw e

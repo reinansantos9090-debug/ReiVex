@@ -50,13 +50,19 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
 
-    fun exportCollection(collection: String?, destination: File, staging: File) {
+    fun exportCollection(
+        collection: String?,
+        destination: File,
+        staging: File,
+        checkCancelled: () -> Unit = {},
+    ) {
+        checkCancelled()
         val items = synchronized(lock) {
             listUnlocked().filter { collection == null || it.collection == collection }.map { page ->
                 OfflinePackageCodec.ExportItem(page, File(dir, "${page.id}.mhtml"))
             }
         }
-        OfflinePackageCodec.encode(items, dir, destination, staging)
+        OfflinePackageCodec.encode(items, dir, destination, staging, checkCancelled)
     }
 
     /** Decoded archive files live in a private staging directory until this succeeds. */

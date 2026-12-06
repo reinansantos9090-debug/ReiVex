@@ -22,6 +22,8 @@ import com.reivex.browser.downloads.ProgressiveReadUnsupportedException
 import com.reivex.browser.downloads.ProgressiveReadWindow
 import com.reivex.browser.downloads.ProgressiveTransferRegistry
 import com.reivex.browser.downloads.ProgressiveUnavailableReason
+import com.reivex.browser.downloads.progressiveLocalRead
+import com.reivex.browser.downloads.requireProgressiveBytes
 import com.reivex.browser.torrent.ProgressiveTorrentRegistry
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -130,16 +132,8 @@ private class ProgressiveLocalDataSource(
         if (available == ProgressiveReadWindow.End) return C.RESULT_END_OF_INPUT
         val count = (available as ProgressiveReadWindow.Data).length
         val opened = ensureReader()
-        val read = try { opened.readAt(position, buffer, offset, count) }
-        catch (error: Exception) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-                .also { it.initCause(error) }
-        }
-        if (read <= 0) {
-            // The file's sparse length and a provider's transient EOF never become media EOF.
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
+        val read = progressiveLocalRead(isClosed = { closed }) {
+            requireProgressiveBytes(opened.readAt(position, buffer, offset, count), count)
         }
         position += read
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
@@ -151,10 +145,12 @@ private class ProgressiveLocalDataSource(
     override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
 
     override fun close() {
-        closed = true
+        val closingReader = synchronized(this) {
+            closed = true
+            reader.also { reader = null }
+        }
         session.wakeWaiters()
-        runCatching { reader?.close() }
-        reader = null
+        runCatching { closingReader?.close() }
         dataSpec = null
         if (started) {
             started = false
@@ -164,12 +160,16 @@ private class ProgressiveLocalDataSource(
 
     private fun ensureReader(): ProgressiveByteReader {
         reader?.let { return it }
-        return try {
-            session.openReader().also { reader = it }
-        } catch (error: Exception) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-                .also { it.initCause(error) }
+        return progressiveLocalRead(isClosed = { closed }) {
+            session.openReader().also { opened ->
+                synchronized(this) {
+                    if (closed) {
+                        runCatching { opened.close() }
+                        throw ProgressiveReadInterruptedException()
+                    }
+                    reader = opened
+                }
+            }
         }
     }
 
@@ -218,13 +218,10 @@ private class ProgressiveLocalDataSource(
         val bytes = ByteArray(size)
         var read = 0
         while (read < size) {
-            val count = source.readAt(read.toLong(), bytes, read, size - read)
-            if (count <= 0) break
+            val count = progressiveLocalRead(isClosed = { closed }) {
+                requireProgressiveBytes(source.readAt(read.toLong(), bytes, read, size - read), size - read)
+            }
             read += count
-        }
-        if (read != size) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
         }
         return bytes
     }

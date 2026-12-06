@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -52,6 +53,7 @@ internal object OfflinePackageCodec {
     /**
      * Writes a complete local staging package via a same-directory temporary file.
      * `allowedArchiveRoot` must be the store's profile directory.
+     * `checkCancelled` may throw CancellationException to stop staging without a completed file.
      */
     @Throws(IOException::class)
     fun encode(
@@ -59,7 +61,9 @@ internal object OfflinePackageCodec {
         allowedArchiveRoot: File,
         stagingDestination: File,
         stagingDirectory: File,
+        checkCancelled: () -> Unit = {},
     ) {
+        checkCancelled()
         require(items.size in 1..MAX_PAGES) { "Invalid page count" }
         require(items.map { it.page.id }.distinct().size == items.size) { "Duplicate page IDs" }
         require(stagingDirectory.isDirectory) { "Staging directory unavailable" }
@@ -72,6 +76,7 @@ internal object OfflinePackageCodec {
         var total = 0L
         val severalLevels = items.any { it.page.folderComponents.isNotEmpty() }
         val entries = items.mapIndexed { index, item ->
+            checkCancelled()
             val source = item.archive.canonicalFile
             require(source.parentFile == allowedRoot && source.isFile) { "Archive outside profile store" }
             val length = source.length()
@@ -81,7 +86,7 @@ internal object OfflinePackageCodec {
 
             val page = sanitizePage(item.page)
             val name = payloadName(index)
-            val digest = digestFile(source)
+            val digest = digestFile(source, checkCancelled)
             JSONObject()
                 .put("entry", name)
                 .put("bytes", length)
@@ -113,6 +118,7 @@ internal object OfflinePackageCodec {
 
         val temp = File(stagingDirectory, stagingDestination.name + ".part")
         require(temp.parentFile?.canonicalFile == stagingDirectory.canonicalFile && !temp.exists())
+        checkCancelled()
         try {
             ZipOutputStream(FileOutputStream(temp)).use { zip ->
                 zip.putNextEntry(ZipEntry(MANIFEST))
@@ -120,6 +126,7 @@ internal object OfflinePackageCodec {
                 zip.closeEntry()
 
                 items.forEachIndexed { index, item ->
+                    checkCancelled()
                     val expected = entries[index].getString("sha256")
                     val expectedBytes = entries[index].getLong("bytes")
                     zip.putNextEntry(ZipEntry(payloadName(index)))
@@ -128,6 +135,7 @@ internal object OfflinePackageCodec {
                     item.archive.inputStream().buffered().use { input ->
                         val buffer = ByteArray(READ_BUFFER)
                         while (true) {
+                            checkCancelled()
                             val count = input.read(buffer)
                             if (count < 0) break
                             copied = checkedAdd(copied, count.toLong())
@@ -142,13 +150,13 @@ internal object OfflinePackageCodec {
                     }
                 }
             }
+            checkCancelled()
             if (temp.length() > MAX_PACKAGE_BYTES) throw IOException("Package exceeds size limit")
             if (stagingDestination.exists() || !temp.renameTo(stagingDestination)) {
                 throw IOException("Cannot finalize package")
             }
         } catch (failure: Exception) {
-            temp.delete()
-            if (failure is IOException) throw failure
+            if (failure is IOException || failure is CancellationException) throw failure
             throw IOException("Cannot create offline package", failure)
         } finally {
             temp.delete()
@@ -159,9 +167,15 @@ internal object OfflinePackageCodec {
      * Validates a local staged ZIP and extracts payloads into an empty private staging directory.
      * The caller must treat the returned MHTML files as untrusted and apply its own storage quota
      * and duplicate policy before committing any page to the profile store.
+     * A cancellation thrown by [checkpoint] removes staged payloads and propagates to the caller.
      */
     @Throws(IOException::class)
-    fun decode(packageFile: File, stagingDirectory: File, nowMillis: Long = System.currentTimeMillis()): DecodedPackage {
+    fun decode(
+        packageFile: File,
+        stagingDirectory: File,
+        nowMillis: Long = System.currentTimeMillis(),
+        checkpoint: () -> Unit = {},
+    ): DecodedPackage {
         require(packageFile.isFile && packageFile.length() in 1..MAX_PACKAGE_BYTES) {
             "Invalid package size"
         }
@@ -171,7 +185,9 @@ internal object OfflinePackageCodec {
 
         val stagedRoot = stagingDirectory.canonicalFile
         try {
+            checkpoint()
             checkDirectorySize(packageFile)
+            checkpoint()
             ZipFile(packageFile).use { zip ->
                 val entries = zip.entries().asSequence().take(MAX_PAGES + 2).toList()
                 if (entries.size !in 2..(MAX_PAGES + 1)) throw IOException("Invalid entry count")
@@ -189,7 +205,7 @@ internal object OfflinePackageCodec {
                 val manifestEntry = byName[MANIFEST] ?: throw IOException("Missing manifest")
                 if (manifestEntry.size !in 1..MAX_MANIFEST_BYTES) throw IOException("Invalid manifest size")
                 val manifestBytes = zip.getInputStream(manifestEntry).use {
-                    readBounded(it, MAX_MANIFEST_BYTES)
+                    readBounded(it, MAX_MANIFEST_BYTES, checkpoint)
                 }
                 val root = try {
                     JSONObject(String(manifestBytes, Charsets.UTF_8))
@@ -212,6 +228,7 @@ internal object OfflinePackageCodec {
                 var total = 0L
 
                 for (index in 0 until pagesJson.length()) {
+                    checkpoint()
                     val item = pagesJson.optJSONObject(index) ?: throw IOException("Invalid page metadata")
                     requireKeys(item, setOf(
                         "entry", "bytes", "sha256", "title", "site", "savedAt", "collection",
@@ -255,6 +272,7 @@ internal object OfflinePackageCodec {
                         zip.getInputStream(zipEntry).buffered().use { input ->
                             val buffer = ByteArray(READ_BUFFER)
                             while (true) {
+                                checkpoint()
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 count = checkedAdd(count, read.toLong())
@@ -291,13 +309,14 @@ internal object OfflinePackageCodec {
                 }
 
                 if (byName.keys != expectedNames) throw IOException("Unexpected archive entries")
+                checkpoint()
                 return DecodedPackage(result, total)
             }
         } catch (failure: Exception) {
             stagingDirectory.listFiles()?.forEach { child ->
                 if (child.isFile && child.canonicalFile.parentFile == stagedRoot) child.delete()
             }
-            if (failure is IOException) throw failure
+            if (failure is IOException || failure is CancellationException) throw failure
             throw IOException("Invalid offline package", failure)
         }
     }
@@ -352,11 +371,12 @@ internal object OfflinePackageCodec {
         ) throw IOException("Invalid ZIP directory size")
     }
 
-    private fun digestFile(file: File): String {
+    private fun digestFile(file: File, checkCancelled: () -> Unit): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
             val buffer = ByteArray(READ_BUFFER)
             while (true) {
+                checkCancelled()
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
@@ -365,11 +385,12 @@ internal object OfflinePackageCodec {
         return hex(digest.digest())
     }
 
-    private fun readBounded(input: java.io.InputStream, limit: Long): ByteArray {
+    private fun readBounded(input: java.io.InputStream, limit: Long, checkpoint: () -> Unit): ByteArray {
         val output = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(READ_BUFFER)
         var total = 0L
         while (true) {
+            checkpoint()
             val count = input.read(buffer)
             if (count < 0) break
             total = checkedAdd(total, count.toLong())

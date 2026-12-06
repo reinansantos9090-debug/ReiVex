@@ -60,7 +60,8 @@ private fun reviewBatchRows(input: String, maximum: Int, csv: Boolean): Download
             if (csv && columns != null) {
                 val header = columns.indexOfFirst { it.trim().lowercase(java.util.Locale.ROOT) in
                     setOf("url", "link", "address", "endereço", "endereco") }
-                if (header >= 0) {
+                // A valid first-column URL makes this a data row, even if another field names a header.
+                if (header >= 0 && runCatching { DownloadHttp.validateUrl(columns.first().trim()) }.isFailure) {
                     linkColumn = header
                     return@forEachIndexed
                 }

@@ -98,7 +98,8 @@ internal fun downloadSegmentDetails(
         totalBytes = item.total.takeIf { it > 0 },
         observedBytes = (json.opt("bytes") as? Number)?.toLong(),
         observedBytesGeneration = generation,
-        observedBytesPerSecond = (json.opt("speed") as? Number)?.toLong()?.takeIf { item.state == "DOWNLOADING" && it >= 0 },
+        // The queue also writes zero when claiming a job, before measuring traffic.
+        observedBytesPerSecond = (json.opt("speed") as? Number)?.toLong()?.takeIf { item.state == "DOWNLOADING" && it > 0L },
         observedRateGeneration = generation,
         committedRanges = saved,
         rangesGeneration = sourceGeneration,

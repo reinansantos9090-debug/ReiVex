@@ -99,6 +99,7 @@ class TorrentActivity : ComponentActivity() {
 private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
+    val referenceExport = rememberTorrentPublicReferenceExport(queue, jobs)
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
     var magnet by remember { mutableStateOf("") }
@@ -130,6 +131,10 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var trackerDialogGeneration by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val referenceDraft = rememberTorrentReferenceDraft(enabled = !busy && options.mayDownload) { draft ->
+        magnet = draft
+        error = null
+    }
     fun perform(failure: String, work: suspend () -> Unit) {
         if (busy) return
         busy=true; error=null
@@ -222,6 +227,23 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            }
+        }
+        item(key = "public-torrent-references") {
+            Column {
+                TextButton(enabled = referenceExport.enabled, onClick = referenceExport.open) {
+                    Text("Exportar referências públicas")
+                }
+                TextButton(enabled = referenceDraft.enabled, onClick = referenceDraft.open) {
+                    Text(if (referenceDraft.reading) "Lendo referências…" else "Abrir arquivo de referências")
+                }
+                referenceDraft.error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                referenceExport.result?.let { (ok, message) ->
+                    Text(message, style = MaterialTheme.typography.bodySmall, color =
+                        if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                }
             }
         }
         items(jobs,key={it.id}) { job ->
