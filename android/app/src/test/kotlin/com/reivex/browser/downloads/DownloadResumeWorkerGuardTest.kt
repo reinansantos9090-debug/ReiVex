@@ -71,4 +71,49 @@ class DownloadResumeWorkerGuardTest {
         assertArrayEquals(received, partial.readBytes())
         assertNotNull(store.claimPending(item.id, System.currentTimeMillis()))
     }
+    @Test fun duplicateShareCannotRefreshWhilePreviousWorkerDrains() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("reivex_downloads.db")
+        val codec = object : DownloadSecretCodec {
+            private val records = ConcurrentHashMap<String, String>()
+            override fun encrypt(text: String) = UUID.randomUUID().toString().also { records[it] = text }
+            override fun decrypt(text: String) = checkNotNull(records[text])
+        }
+        val store = DownloadStore(app, codec)
+        val url = "https://example.test/duplicate.bin"
+        val task = store.enqueue(url, "duplicate.bin", "", "", "SHA-256", mapOf("User-Agent" to "fixture-original"))
+        val partial = store.partial(task.id)
+        val received = byteArrayOf(12, 34, 56)
+        val deadline = System.currentTimeMillis() + 30 * 60 * 1000
+        val running = DownloadEngine::class.java.getDeclaredField("activeTransfers").run {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(null) as MutableSet<String>)
+        }
+        assertTrue(running.add(task.id))
+        try {
+            assertEquals("DOWNLOADING", store.claimPending(task.id, System.currentTimeMillis())?.state)
+            partial.writeBytes(received)
+            store.mutate(task.id) { it.put("bytes", 3L).put(DOWNLOAD_SERVER_RETRY_UNTIL, deadline) }
+            store.control(task.id, "pause")
+            val paused = checkNotNull(store.get(task.id))
+            val duplicate = store.enqueue(url, "duplicate.bin", "", "", "SHA-256", mapOf("User-Agent" to "fixture-new"),
+                detectedSize = 100L, detectedExact = true)
+            assertEquals(task.id, duplicate.id)
+            assertEquals(paused.json.toString(), duplicate.json.toString())
+            assertArrayEquals(received, partial.readBytes())
+        } finally {
+            running.remove(task.id)
+        }
+        val refreshed = store.enqueue(url, "duplicate.bin", "", "", "SHA-256", mapOf("User-Agent" to "fixture-new"),
+            detectedSize = 100L, detectedExact = true)
+        assertEquals(task.id, refreshed.id)
+        assertEquals("PAUSED", refreshed.state)
+        assertEquals(deadline, refreshed.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL))
+        assertEquals("fixture-new", store.secret(refreshed).getJSONObject("headers").getString("User-Agent"))
+        assertEquals(100L, refreshed.json.optLong("detectedSize"))
+        assertEquals(3L, refreshed.bytes)
+        assertArrayEquals(received, partial.readBytes())
+    }
+
 }

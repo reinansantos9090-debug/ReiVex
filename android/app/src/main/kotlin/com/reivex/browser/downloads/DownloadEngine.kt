@@ -28,9 +28,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
         try {
             val advancedRequirements = DownloadAdvancedPreferences(context)
             store.ready()
-            store.all().filter { it.state in setOf("DOWNLOADING","VERIFYING","SAVING") }.forEach { item ->
-                store.mutate(item.id) { it.put("state","QUEUED") }
-            }
+            // No transfer starts before this pass: the shared runner lock is held.
+            store.all().forEach { store.recoverInterruptedTransfer(it) }
             val started=android.os.SystemClock.elapsedRealtime()
             var bodyCheckpoint = started
             var waitingForRequirement=false

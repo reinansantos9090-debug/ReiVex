@@ -401,10 +401,17 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
             if (preserveExisting) return@withContext earlier
-            if(earlier.state !in setOf("COMPLETE","CANCELLED","CORRUPT","ERROR")) {
-                // New metadata from the originating app can improve the displayed
-                // size for an existing job. Never change the transfer's total.
+            withTransferMaintenanceLock(existingId) {
+                if (get(existingId) == null) return@withTransferMaintenanceLock
                 mutate(existingId) {
+                    // A duplicate share can race the same worker-drain window as manual resume.
+                    // The running worker marks itself active before claiming the row transaction.
+                    if (it.optString("signature") != signature || DownloadEngine.isTransferActive(existingId) ||
+                        it.optBoolean("transferCleanupPending") ||
+                        it.optString("state") in setOf("COMPLETE", "CANCELLED", "CORRUPT", "ERROR")) {
+                        return@mutate
+                    }
+                    // The sender's metadata may improve display size, not transfer totals.
                     val existing=it.optLong("detectedSize")
                     val isExact=it.optBoolean("detectedSizeExact")
                     if(detectedSize!=null && detectedSize>0L &&
@@ -731,6 +738,37 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
         }
         item.takeIf { claimed }
+    }
+
+    /** Startup-only, before starting any transfer under DownloadEngine's runner lock. */
+    internal fun recoverInterruptedTransfer(snapshot: DownloadItem): Boolean {
+        val expectedState = snapshot.state
+        if (expectedState !in interruptedTransferStates) return false
+        return withTransferMaintenanceLock(snapshot.id) {
+            db.transaction { connection ->
+                val row = connection.rawQuery(
+                    "SELECT data FROM native_downloads WHERE id=?", arrayOf(snapshot.id),
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) JSONObject(cursor.getString(0)) else null
+                } ?: return@transaction false
+                // The UI may have paused or changed this task since the runner listed it.
+                // Recheck inside the transaction, and leave rejected rows completely intact.
+                if (row.optString("state") != expectedState ||
+                    row.opt("generation") != snapshot.json.opt("generation") ||
+                    row.opt("signature") != snapshot.json.opt("signature") ||
+                    row.optBoolean("transferCleanupPending") ||
+                    row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)
+                ) return@transaction false
+
+                val previousNotice = terminalNoticeSlot(row.opt(TERMINAL_NOTICE))
+                row.put("state", "QUEUED")
+                row.updateTerminalNotice(previousNotice, expectedState, engineResult = false)
+                check(connection.update("native_downloads", ContentValues(1).apply {
+                    put("data", row.toString())
+                }, "id=?", arrayOf(snapshot.id)) == 1)
+                true
+            }
+        }
     }
 
     fun setQueueEarliestStart(id: String, start: Long) {
@@ -1105,6 +1143,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
+        private val interruptedTransferStates = setOf("DOWNLOADING", "VERIFYING", "SAVING")
         private val transferMaintenanceLocks = Array(64) { Any() }
         private fun <T> withTransferMaintenanceLock(id: String, action: () -> T): T {
             val lock = transferMaintenanceLocks[(id.hashCode() and Int.MAX_VALUE) % transferMaintenanceLocks.size]
