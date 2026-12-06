@@ -1365,9 +1365,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             val confirmed=observed.values.filter {
                 now-it.receivedAt in 0..20000 && PlayerMediaCandidate.eligible(it)
             }
-            // Keep the existing largest-visible-player filter to avoid ad players.
-            val largest=confirmed.maxOfOrNull {it.area} ?: 0.0
-            val main=confirmed.filter {it.area>=largest*0.75}
+            // Compare size only among players with the same strength of evidence.
+            val highest=confirmed.maxOfOrNull(PlayerMediaCandidate::confidence)
+            val trusted=confirmed.filter {PlayerMediaCandidate.confidence(it)==highest}
+            val largest=trusted.maxOfOrNull {it.area} ?: 0.0
+            val main=trusted.filter {it.area>=largest*0.75}
             val visible=sourceOptions.available(now)
             candidates=BrowserMediaResults.combine(main,visible)
         }
