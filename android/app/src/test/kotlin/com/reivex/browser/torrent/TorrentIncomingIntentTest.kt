@@ -52,6 +52,20 @@ class TorrentIncomingIntentTest {
         assertNull(torrentIncomingIntent(Intent(intent).setDataAndType(source, "text/html")))
         val packages = org.robolectric.RuntimeEnvironment.getApplication().packageManager
         val match = packages.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-        org.junit.Assert.assertTrue(match.any { it.activityInfo.name == TorrentActivity::class.java.name })
+        org.junit.Assert.assertTrue(match.any { it.activityInfo.name == TorrentHandoffActivity::class.java.name })
     }
+    @Test fun floatingHandoffPreservesSelectionAndValidatedTrackers() {
+        val supplied = "$magnet&so=3&tr=udp%3A%2F%2Ftracker.example.org%3A6969&dn=Fallback"
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(supplied), "video/*")
+            .putExtra(Intent.EXTRA_TITLE, "Episódio 3")
+        val request = requireNotNull(torrentHandoffFromIntent(intent))
+        assertEquals(3, request.memberIndex)
+        assertEquals("Episódio 3", request.displayTitle)
+        assertEquals(listOf("udp://tracker.example.org:6969"), torrentMagnetInput(request.magnet)?.trackers)
+        assertNull(torrentHandoffFromIntent(Intent(intent).setDataAndType(Uri.parse("$magnet&so=2-3"), "video/*")))
+        assertNull(torrentHandoffReference("$magnet&so=3&so=4"))
+        assertNull(torrentHandoffReference("$magnet&so=3&xs=https://example.org/hidden"))
+        assertNull(torrentHandoffReference("http://127.0.0.1:11111/play/file"))
+    }
+
 }

@@ -12,4 +12,9 @@
     <item name="android:windowLightNavigationBar">false</item>
   </style>
 
+  <style name="ReiVexTorrentHandoffTheme" parent="ReiVexTheme">
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+    <item name="android:windowDisablePreview">true</item>
+  </style>
 </resources>
