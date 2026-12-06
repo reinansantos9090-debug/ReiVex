@@ -1,6 +1,10 @@
 package com.reivex.browser.downloads
 
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,6 +30,7 @@ import com.reivex.browser.portability.PortableBackupPage
 import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -32,6 +38,34 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val store = remember(app) { DownloadStore(app) }
     val requestCount by DownloadHttp.transferRequestGauge.activeRequestCount.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var pendingReport by remember { mutableStateOf<String?>(null) }
+    var savingReport by remember { mutableStateOf(false) }
+    var reportMessage by remember { mutableStateOf<String?>(null) }
+    val saveReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val report = pendingReport
+        pendingReport = null
+        if (uri != null && report != null) {
+            savingReport = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+                        requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { stream ->
+                            stream.write(report.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    reportMessage = "Resumo salvo no local escolhido."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    reportMessage = "Não foi possível salvar o resumo."
+                } finally {
+                    savingReport = false
+                }
+            }
+        }
+    }
     var days by remember { mutableIntStateOf(7) }
     var bodyDays by remember { mutableIntStateOf(7) }
     var bodyTotals by remember { mutableStateOf<DownloadBodyByteTotals?>(null) }
@@ -41,6 +75,7 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(store, revision) {
+        rows = null
         failed = false
         try {
             rows = withContext(Dispatchers.IO) {
@@ -56,6 +91,7 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
         } catch (_: Exception) { failed = true }
     }
     LaunchedEffect(app, revision) {
+        bodyTotals = null
         bodyFailed = false
         try {
             bodyTotals = withContext(Dispatchers.IO) { DownloadBodyStats.local(app).totals() }
@@ -129,6 +165,20 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
                 }
             }
         }
+        val readyToExport = (failed || totals != null) && (bodyFailed || bodyTotals != null) &&
+            (totals != null || bodyTotals != null)
+        OutlinedButton(enabled = readyToExport && pendingReport == null && !savingReport, onClick = {
+            reportMessage = null
+            pendingReport = renderTransferLocalStatsReport(totals, days, bodyTotals, bodyDays)
+            try { saveReport.launch("reivex-resumo-downloads.txt") }
+            catch (_: ActivityNotFoundException) {
+                pendingReport = null
+                reportMessage = "Não há um seletor de arquivos disponível."
+            }
+        }) { Text(if (savingReport) "Salvando…" else "Salvar resumo em TXT") }
+        Text("A exportação inclui apenas totais dos períodos selecionados, sem links, nomes ou credenciais.",
+            style = MaterialTheme.typography.bodySmall)
+        reportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         OutlinedButton(onClick = { revision++ }) { Text("Atualizar") }
     }
 }
