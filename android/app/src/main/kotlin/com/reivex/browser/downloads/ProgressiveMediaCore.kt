@@ -203,6 +203,22 @@ internal class ProgressiveDownloadSession(
         monitor.notifyAll()
     }
 
+    /** Recover a durable contiguous prefix only when no worker has bound this live session. */
+    fun restorePersistedPrefix(generation: Long, fileSize: Long, persistedBytes: Long, total: Long?) =
+        synchronized(monitor) {
+            if (this.generation >= 0L || generation < 0L || fileSize <= 0L || persistedBytes <= 0L)
+                return@synchronized
+            val prefix = minOf(fileSize, persistedBytes, total?.takeIf { it > 0L } ?: Long.MAX_VALUE)
+            if (prefix <= 0L) return@synchronized
+            this.generation = generation
+            availabilityRevision++
+            totalBytes = total?.takeIf { it > 0L }
+            ranges = ranges.add(ProgressiveByteRange(0L, prefix))
+            canRequestRanges = false
+            assessment = ProgressiveMediaAssessment.WaitingForIndex(prefix)
+            monitor.notifyAll()
+        }
+
     /** Called before a writer can truncate away bytes previously offered to a reader. */
     fun invalidateAbove(length: Long, preparingRetry: Boolean = false) = synchronized(monitor) {
         require(length >= 0L)
@@ -472,6 +488,7 @@ object ProgressiveMediaContract {
     fun assess(context: Context, item: DownloadItem): ProgressiveMediaSnapshot {
         require(isProgressiveMediaCandidate(item))
         val session = ProgressiveTransferRegistry.forDownload(context.applicationContext, item)
+        ProgressiveTransferRegistry.restoreSavedPrefix(context.applicationContext, item, session)
         return assessAvailablePrefix(session)
     }
 }
@@ -551,6 +568,26 @@ internal object ProgressiveTransferRegistry {
         }
     }
 
+    /** Called on the reader path, never by rendering or scrolling the library. */
+    fun restoreSavedPrefix(context: Context, item: DownloadItem, session: ProgressiveDownloadSession) {
+        fun eligible(current: DownloadItem) = current.state in setOf("QUEUED", "WAITING", "PAUSED") &&
+            current.bytes > 0L && isProgressiveMediaCandidate(current) &&
+            !current.json.optBoolean("restart") && !current.json.optBoolean("transferCleanupPending") &&
+            !current.json.optBoolean("hls") && !current.json.optBoolean("adaptiveDash") &&
+            !current.json.optBoolean(DOWNLOAD_WEBDAV_SOURCE)
+        if (session.currentGeneration() >= 0L || !eligible(item)) return
+        val store = DownloadStore(context)
+        val size = runCatching { DownloadTransferFile(context, store, item.id).openReader().use { it.length() } }
+            .getOrNull() ?: return
+        val current = store.get(item.id) ?: return
+        if (!eligible(current) || current.generation != item.generation ||
+            current.json.optString("signature") != item.json.optString("signature") ||
+            current.json.optString("transferUri") != item.json.optString("transferUri") ||
+            current.json.optString("destination") != item.json.optString("destination")) return
+        session.restorePersistedPrefix(current.generation, size, minOf(item.bytes, current.bytes),
+            current.total.takeIf { it > 0L })
+    }
+
     fun register(session: ProgressiveDownloadSession) { sessions[session.key] = session }
 
     fun find(context: Context, uri: Uri): ProgressiveDownloadSession? {
@@ -563,7 +600,7 @@ internal object ProgressiveTransferRegistry {
         if (item.state == "COMPLETE" && item.bytes > 0L) {
             session.bind(item.generation)
             session.replaceVerifiedRanges(listOf(ProgressiveByteRange(0L, item.bytes)), item.bytes)
-        }
+        } else restoreSavedPrefix(context.applicationContext, item, session)
         return session
     }
 

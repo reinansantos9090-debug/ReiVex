@@ -149,6 +149,24 @@ class ProgressiveMediaCoreTest {
         }
     }
 
+    @Test fun aNewReaderRestoresOnlyDurableLocalPrefixWithoutRevivingAShrunkLiveGeneration() {
+        val newSession = ProgressiveDownloadSession(
+            ProgressiveMediaKey("00000000-0000-0000-0000-000000000007", 4L),
+            Uri.parse("content://com.reivex.browser.downloads/video"),
+            refreshObserved = { ProgressiveObservedState("PAUSED", 7L, 100L) },
+            readerFactory = { error("restore does not read file contents") },
+        )
+        newSession.restorePersistedPrefix(generation = 7L, fileSize = 100L, persistedBytes = 12L, total = 100L)
+        assertEquals(12L, newSession.contiguousBytes())
+        assertEquals(12, (newSession.awaitWindow(0L, 60, 20, { false }) as ProgressiveReadWindow.Data).length)
+        assertThrows(ProgressiveReadPausedException::class.java) {
+            newSession.awaitWindow(12L, 1, 20, { false })
+        }
+        newSession.invalidateAbove(8L)
+        newSession.restorePersistedPrefix(generation = 7L, fileSize = 100L, persistedBytes = 12L, total = 100L)
+        assertEquals(8L, newSession.contiguousBytes())
+    }
+
     @Test fun catalogHandleAndFileListRemainStableWhenDisplayNameChanges() {
         val item = DownloadItem(JSONObject()
             .put("id", "00000000-0000-0000-0000-000000000007")
