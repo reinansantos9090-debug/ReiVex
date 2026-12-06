@@ -110,6 +110,13 @@ private class GeneratedBrowserSave(
     val epoch: Int,
 )
 
+private data class CaptureDismissalUi(
+    val page: BrowserReaderRequest,
+    val profileId: String,
+    val token: BrowserCaptureDismissals.ScopeToken,
+    val undo: BrowserCaptureDismissals.UndoToken?,
+)
+
 /** The selected URL is edited and enqueued over the web page, never via navigation. */
 private data class BrowserDownloadOffer(
     val url: String,
@@ -1347,6 +1354,19 @@ class DownloadBrowserActivity: ComponentActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         var candidates by remember { mutableStateOf<List<BrowserDownloadChoice>>(emptyList()) }
+        val captureDismissals = remember(tab.id, activeProfileId, privateOpen) { BrowserCaptureDismissals() }
+        val dismissalViewIdentity = remember(tab.id, activeProfileId, privateOpen) { Any() }
+        var captureDismissalUi by remember(captureDismissals) { mutableStateOf<CaptureDismissalUi?>(null) }
+        fun clearCaptureDismissals() {
+            captureDismissals.bindScope(null)
+            captureDismissalUi = null
+        }
+        fun isCaptureHidden(page: String, url: String): Boolean {
+            val ui = captureDismissalUi ?: return false
+            return !privateOpen && ui.profileId == activeProfileId && ui.page.tabId == activeTabId &&
+                ui.page.pageEpoch == mainFrameEpoch && ui.page.pageUrl == page &&
+                captureDismissals.isHidden(ui.token, url)
+        }
         var mediaPackageRequest by remember(tab.id, activeProfileId) { mutableStateOf<BrowserMediaPackageRequest?>(null) }
         var mediaPackageMessage by remember { mutableStateOf<String?>(null) }
         val browserDownloadsEnabled = BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)
@@ -1671,6 +1691,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                         if (isReload || url != tab.url) stopPageCapture()
+                        if (view === currentBrowserWebView &&
+                            (isReload || captureDismissalUi?.page?.pageUrl?.let { it != url } == true)
+                        ) clearCaptureDismissals()
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         historySheet = null
@@ -1693,6 +1716,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         trackSmartRequests.set(detectionAllowed(url))
                         generatedReview = null
                         generatedDestination = null
+                        clearCaptureDismissals()
                         mainFrameEpoch++
                         stopPageCapture()
                         cancelVaultFill()
@@ -2086,6 +2110,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            clearCaptureDismissals()
             val originalScroll = pageCaptureRun?.originalScrollForTab(tab.url)
             stopPageCapture()
             cancelVaultFill()
@@ -3074,6 +3099,10 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
 
+        val actionableCandidates = remember(candidates, captureDismissalUi, tab.url, mainFrameEpoch, privateOpen,
+            activeTabId, activeProfileId) {
+            if (captureDismissalUi == null) candidates else candidates.filterNot { isCaptureHidden(tab.url, it.url) }
+        }
         fun autoScrollContext() = BrowserAutoScroll.Context(
             tabId = activeTabId,
             profileId = activeProfileId,
@@ -3290,7 +3319,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
                 ) {
                     BadgedBox(badge = {
-                        if (!tab.home) BrowserDiscoveryBadge.text(candidates.size)?.let { count ->
+                        if (!tab.home) BrowserDiscoveryBadge.text(actionableCandidates.size)?.let { count ->
                             Badge { Text(count) }
                         }
                     }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
@@ -3340,7 +3369,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         } },2600)
                     }
                     }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                    else Icon(Icons.Filled.Download, BrowserDiscoveryBadge.description(tab.home, candidates.size)) } }
+                    else Icon(Icons.Filled.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
                     Box {
                         IconButton(onClick={menu=true}) {
                             Icon(Icons.Filled.MoreVert,"Menu do navegador")
@@ -4102,96 +4131,162 @@ class DownloadBrowserActivity: ComponentActivity() {
                 fromBrowser=true,
             ) }
         }
+        fun dismissalPage(): BrowserReaderRequest? {
+            val page = browser.url ?: return null
+            return BrowserReaderRequest(tab.id, page, mainFrameEpoch).takeIf {
+                browserDownloadsEnabled && detectionAllowed(page) && !privateOpen && profileAvailable &&
+                    !tab.home && !pageLoading && !mainFrameFailed && activeTabId == tab.id &&
+                    currentBrowserWebView === browser && tab.id in committedNormalTabs &&
+                    browser.isShown && tab.url == page &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            }
+        }
+        fun currentDismissalUi(page: BrowserReaderRequest?): CaptureDismissalUi? =
+            captureDismissalUi?.takeIf { page != null && it.page == page && it.profileId == activeProfileId }
+        fun hideDetectedChoice(page: BrowserReaderRequest, selected: BrowserDownloadChoice) {
+            if (dismissalPage() != page || selected.page != page.pageUrl) return
+            refreshCandidates(immediate = true)
+            val current = candidates.firstOrNull { it.url == selected.url && it.page == page.pageUrl } ?: return
+            if (!BrowserDownloadTargetPolicy.allows(current.url, current.mimeHint, current.disposition,
+                    current.confirmedResponse, current.capture != null, current.declaredAudio)) return
+            val binding = captureDismissals.bindScope(BrowserCaptureDismissals.Scope(
+                page.tabId, activeProfileId, page.pageUrl, page.pageEpoch.toLong(), dismissalViewIdentity,
+            )) ?: return
+            when (val outcome = captureDismissals.hide(binding, selected.url, userGesture = true, eligibleSelection = true)) {
+                is BrowserCaptureDismissals.HideResult.Hidden ->
+                    captureDismissalUi = CaptureDismissalUi(page, activeProfileId, binding, outcome.undoToken)
+                BrowserCaptureDismissals.HideResult.AtCapacity -> Toast.makeText(this@DownloadBrowserActivity,
+                    "Limite de links ocultos nesta página. Mostre os links ocultos para continuar.", Toast.LENGTH_SHORT).show()
+                else -> Unit
+            }
+        }
         if(showMedia) {
+            val pageForDismissal = dismissalPage()
+            val dismissalUi = currentDismissalUi(pageForDismissal)
+            val hiddenCount = dismissalUi?.let { captureDismissals.hiddenCount(it.token) } ?: 0
             var requestedFilter by remember { mutableStateOf(BrowserFileFilter.ALL) }
-            val totalByFilter = remember(candidates) {
+            val totalByFilter = remember(actionableCandidates) {
                 BrowserFileFilter.entries.associateWith { filter ->
-                    candidates.count { filter.accepts(it.format) }
+                    actionableCandidates.count { filter.accepts(it.format) }
                 }
             }
             val presentFilters = BrowserFileFilter.entries.filter {
                 it != BrowserFileFilter.ALL && totalByFilter.getValue(it) > 0
             }
             val activeFilter = requestedFilter.takeIf { it in presentFilters } ?: BrowserFileFilter.ALL
-            val visible = remember(candidates, activeFilter) { candidates.filter { activeFilter.accepts(it.format) } }
+            val visible = remember(actionableCandidates, activeFilter) {
+                actionableCandidates.filter { activeFilter.accepts(it.format) }
+            }
             AlertDialog(
                 onDismissRequest={showMedia=false},
                 title={Text("Downloads detectados")},
                 text={
-                    if(candidates.isEmpty()) {
-                        if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Text("Buscando qualidades disponíveis…")
-                        } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
-                    } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (presentFilters.size > 1) Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            (listOf(BrowserFileFilter.ALL) + presentFilters).forEach { filter ->
-                                FilterChip(
-                                    selected = activeFilter == filter,
-                                    onClick = { requestedFilter = filter },
-                                    label = { Text("${filter.label} (${totalByFilter.getValue(filter)})") },
-                                )
+                    Column {
+                        if (dismissalUi != null && hiddenCount > 0) {
+                            Text("$hiddenCount links ocultos nesta página", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (dismissalUi.undo != null) TextButton(onClick = {
+                                    if (dismissalPage() == dismissalUi.page && captureDismissalUi === dismissalUi &&
+                                        captureDismissals.undoLast(dismissalUi.token, dismissalUi.undo, userGesture = true)
+                                    ) {
+                                        captureDismissalUi = dismissalUi.copy(undo = null)
+                                        refreshCandidates(immediate = true)
+                                    }
+                                }) { Text("Desfazer") }
+                                TextButton(onClick = {
+                                    if (dismissalPage() == dismissalUi.page && captureDismissalUi === dismissalUi &&
+                                        captureDismissals.reset(dismissalUi.token, userGesture = true)
+                                    ) {
+                                        clearCaptureDismissals()
+                                        refreshCandidates(immediate = true)
+                                    }
+                                }) { Text("Mostrar ocultos") }
                             }
                         }
-                        LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                            items(visible,key={it.url}) { item ->
-                                val supported=true // DASH VOD now uses Media3 MP4 export when supported
-                                val formatLabel=when(item.format) {
-                                    "hls" -> "HLS"
-                                    "dash" -> "DASH"
-                                    "audio" -> "Áudio"
-                                    "file" -> "Arquivo"
-                                    else -> "Vídeo"
+                        if(actionableCandidates.isEmpty()) {
+                            if (candidates.isNotEmpty() && hiddenCount > 0) {
+                                Text("Todos os links detectados nesta página foram ocultados.")
+                            } else if(discoveringHls>0) Row(verticalAlignment=Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Buscando qualidades disponíveis…")
+                            } else Text("Nenhum arquivo detectado nesta página. Abra a mídia ou mantenha um link pressionado para revisar o download.")
+                        } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (presentFilters.size > 1) Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                (listOf(BrowserFileFilter.ALL) + presentFilters).forEach { filter ->
+                                    FilterChip(
+                                        selected = activeFilter == filter,
+                                        onClick = { requestedFilter = filter },
+                                        label = { Text("${filter.label} (${totalByFilter.getValue(filter)})") },
+                                    )
                                 }
-                                TextButton(
-                                    enabled=supported,
-                                    onClick={
-                                        showMedia=false
-                                        offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
-                                            when(item.format) {
-                                                "hls" -> "application/vnd.apple.mpegurl"
-                                                "dash" -> "application/dash+xml"
-                                                else -> item.mimeHint.takeIf {it.isNotBlank()}
+                            }
+                            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                items(visible,key={it.url}) { item ->
+                                    val supported=true // DASH VOD now uses Media3 MP4 export when supported
+                                    val formatLabel=when(item.format) {
+                                        "hls" -> "HLS"
+                                        "dash" -> "DASH"
+                                        "audio" -> "Áudio"
+                                        "file" -> "Arquivo"
+                                        else -> "Vídeo"
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            modifier = Modifier.weight(1f),
+                                            enabled=supported,
+                                            onClick=pickDetected@{
+                                                if (isCaptureHidden(tab.url, item.url)) return@pickDetected
+                                                showMedia=false
+                                                offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
+                                                    when(item.format) {
+                                                        "hls" -> "application/vnd.apple.mpegurl"
+                                                        "dash" -> "application/dash+xml"
+                                                        else -> item.mimeHint.takeIf {it.isNotBlank()}
+                                                    },
+                                                    title,item.page,item.capture,
+                                                    providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
+                                                        .fromSharedMetadata(item.quality)?.bytes,
+                                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
                                             },
-                                            title,item.page,item.capture,
-                                            providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
-                                                .fromSharedMetadata(item.quality)?.bytes,
-                                            responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
-                                    },
-                                ) {
-                                    Column(Modifier.fillMaxWidth()) {
-                                        val mediaKind=DownloadSourceSelection.kind(item.url)
-                                        val sourceLabel=when {
-                                            item.capture!=null -> "Player confirmado"
-                                            item.origin=="range-media" -> "Mídia reconhecida por tipo e intervalo"
-                                            item.confirmedResponse -> "Identificado na resposta"
-                                            item.format=="audio" -> "Fonte de áudio"
-                                            item.format=="subtitle" -> "Legenda"
-                                            item.format=="file" -> "Link de arquivo"
-                                            mediaKind in setOf(DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE) -> "Arquivo direto"
-                                            else -> "Fonte encontrada"
+                                        ) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                val mediaKind=DownloadSourceSelection.kind(item.url)
+                                                val sourceLabel=when {
+                                                    item.capture!=null -> "Player confirmado"
+                                                    item.origin=="range-media" -> "Mídia reconhecida por tipo e intervalo"
+                                                    item.confirmedResponse -> "Identificado na resposta"
+                                                    item.format=="audio" -> "Fonte de áudio"
+                                                    item.format=="subtitle" -> "Legenda"
+                                                    item.format=="file" -> "Link de arquivo"
+                                                    mediaKind in setOf(DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE) -> "Arquivo direto"
+                                                    else -> "Fonte encontrada"
+                                                }
+                                                val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
+                                                Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
+                                                    maxLines=2)
+                                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                                    val displayName=DownloadResourceIdentity.bestName(
+                                                        item.disposition.takeIf {it.isNotBlank()}, item.url,
+                                                        item.mimeHint.takeIf {it.isNotBlank()},
+                                                    ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
+                                                    if(displayName.isNotBlank()) Text(displayName, maxLines=1,
+                                                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                        style=MaterialTheme.typography.bodySmall)
+                                                }
+                                                if(!supported) Text(
+                                                    if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
+                                                    else "DASH ainda não é compatível com o downloader",
+                                                    style=MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
                                         }
-                                        val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
-                                        Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
-                                            maxLines=2)
-                                        if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
-                                            val displayName=DownloadResourceIdentity.bestName(
-                                                item.disposition.takeIf {it.isNotBlank()}, item.url,
-                                                item.mimeHint.takeIf {it.isNotBlank()},
-                                            ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
-                                            if(displayName.isNotBlank()) Text(displayName, maxLines=1,
-                                                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                style=MaterialTheme.typography.bodySmall)
+                                        if (pageForDismissal != null && item.page == pageForDismissal.pageUrl) {
+                                            TextButton(onClick = { hideDetectedChoice(pageForDismissal, item) }) { Text("Ocultar") }
                                         }
-                                        if(!supported) Text(
-                                            if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
-                                            else "DASH ainda não é compatível com o downloader",
-                                            style=MaterialTheme.typography.bodySmall,
-                                        )
                                     }
                                 }
                             }
@@ -4239,7 +4334,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ) }
                             BrowserMediaPackagePolicy.review(
                                 inputs, page, eligible = true,
-                                candidatesMayBeTruncated = visible.size >= 96,
+                                candidatesMayBeTruncated = candidates.count { activeFilter.accepts(it.format) } >= 96,
                             )?.let { review ->
                                 mediaPackageRequest = BrowserMediaPackageRequest(
                                     review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
@@ -4340,7 +4435,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         pagingDone = page.finished
                         val latest = mediaPackageRequest ?: return@launch
                         val entries = page.links.filter {
-                            latest.filter.accepts(it.format) && !hasObservedExportCredential(it.url)
+                            latest.filter.accepts(it.format) && !isCaptureHidden(latest.review.page, it.url) &&
+                                !hasObservedExportCredential(it.url)
                         }
                         val updated = BrowserMediaPackagePolicy.appendReviewed(
                             latest.review,

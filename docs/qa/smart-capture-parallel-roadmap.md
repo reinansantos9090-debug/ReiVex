@@ -107,3 +107,14 @@ lidas. Em vez de ocultar resultados acima dos primeiros 12 grupos, a lista
 permite visualizar todos os grupos encontrados. Mudanças na biblioteca
 invalidam os resultados sem iniciar uma nova varredura. A comparação usa
 texto normalizado, não identidade binária ou visual, e não remove arquivos.
+
+## Ocultar links detectados sem afetar os downloads
+
+A lista de arquivos detectados oferece **Ocultar**, **Desfazer** (só a
+última ocultação) e **Mostrar ocultos**. A ocultação ajusta o contador, a
+lista de exportação e a leitura de novos blocos de links do pacote.
+É temporária para a página, guia e perfil ativos, não exclui arquivos nem
+tarefas e não inicia sondagens. Desfazer não recupera um candidato que já
+expirou. O limite de 128 ocultações informa quando não puder ocultar outro
+link; não faz links ocultos reaparecerem silenciosamente. Mostrar ocultos
+não recarrega a página nem refaz uma varredura de rede.
