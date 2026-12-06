@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -238,6 +241,15 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     BackHandler(onBack = ::goBack)
     val reviewed = review
     val selection = remember(reviewed, excludedLines) { reviewed?.selectedLinks(excludedLines).orEmpty() }
+    // Filters belong to the current in-memory draft, never to saved instance state.
+    var hostSearch by remember(reviewed) { mutableStateOf("") }
+    var categoryFilter by remember(reviewed) { mutableStateOf<DownloadCategory?>(null) }
+    var categoryMenu by remember(reviewed) { mutableStateOf(false) }
+    val visibleLinks = remember(reviewed, hostSearch, categoryFilter) {
+        reviewed?.visibleLinks(hostSearch, categoryFilter).orEmpty()
+    }
+    val visibleSelected = remember(visibleLinks, excludedLines) { visibleLinks.count { it.line !in excludedLines } }
+    val hiddenSelected = selection.size - visibleSelected
     val finished = result
     if (numberedTemplateOpen) {
         DownloadNumberedTemplateDialog(
@@ -418,15 +430,56 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             if (reviewed.issues.isEmpty()) null else "As linhas rejeitadas não serão adicionadas.",
                             Modifier.padding(top = 12.dp),
                         )
-                        if (reviewed.links.size > 1) TextButton(
-                            onClick = {
-                                excludedLines = if (excludedLines.isEmpty())
-                                    reviewed.links.map { it.line }.toSet() else emptySet()
-                            },
-                            enabled = !submitting && !reading,
-                        ) { Text(if (excludedLines.isEmpty()) "Desmarcar todos" else "Selecionar todos") }
+                        if (reviewed.links.size > 1) {
+                            OutlinedTextField(
+                                value = hostSearch,
+                                onValueChange = { hostSearch = it.take(253) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Filtrar por domínio") },
+                                singleLine = true, enabled = !submitting && !reading,
+                            )
+                            Box {
+                                TextButton(onClick = { categoryMenu = true }, enabled = !submitting && !reading) {
+                                    Text("Tipo: " + (categoryFilter?.label ?: "Todos os tipos"))
+                                }
+                                DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Todos os tipos") }, onClick = {
+                                        categoryFilter = null
+                                        categoryMenu = false
+                                    })
+                                    DownloadCategory.entries.forEach { category ->
+                                        DropdownMenuItem(text = { Text(category.label) }, onClick = {
+                                            categoryFilter = category
+                                            categoryMenu = false
+                                        })
+                                    }
+                                }
+                            }
+                            if (hostSearch.isNotBlank() || categoryFilter != null) {
+                                Text(
+                                    "Visíveis: ${visibleLinks.size}. Selecionados visíveis: $visibleSelected." +
+                                        if (hiddenSelected > 0) " Selecionados fora do filtro: $hiddenSelected." else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (hiddenSelected > 0) Text("Os links fora do filtro também serão adicionados.",
+                                    style = MaterialTheme.typography.bodySmall)
+                                if (visibleLinks.isEmpty()) Text("Nenhum link corresponde aos filtros.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
+                            TextButton(
+                                onClick = { excludedLines = invertVisibleBatchSelection(excludedLines, visibleLinks) },
+                                enabled = visibleLinks.isNotEmpty() && !submitting && !reading,
+                            ) { Text("Inverter seleção visível") }
+                            TextButton(
+                                onClick = {
+                                    excludedLines = if (excludedLines.isEmpty())
+                                        reviewed.links.map { it.line }.toSet() else emptySet()
+                                },
+                                enabled = !submitting && !reading,
+                            ) { Text(if (excludedLines.isEmpty()) "Desmarcar todos do lote" else "Selecionar todos do lote") }
+                        }
                     }
-                    items(reviewed.links, key = { it.line }) { link ->
+                    items(visibleLinks, key = { it.line }) { link ->
                         val included = link.line !in excludedLines
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
@@ -442,6 +495,8 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                                 Text("Linha ${link.line} • ${link.host}", maxLines = 2,
                                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                Text(link.category.label, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 // Manual links can carry signed tokens; only generated drafts have
                                 // already excluded query, fragment and URL userinfo.
                                 if (numberedDraft) Text(link.url, style = MaterialTheme.typography.bodySmall)

@@ -13,7 +13,9 @@ internal const val DOWNLOAD_BATCH_IMPORT_MAX_BYTES = 1024 * 1024
 private const val DOWNLOAD_BATCH_MAX_URL = 16_384
 
 // Avoid printing URL paths or query strings if an object is included in diagnostics.
-internal class DownloadBatchLink(val line: Int, val url: String, val host: String) {
+internal class DownloadBatchLink(
+    val line: Int, val url: String, val host: String, val category: DownloadCategory = DownloadCategory.OTHER,
+) {
     override fun toString(): String = "DownloadBatchLink(line=$line)"
 }
 
@@ -27,6 +29,23 @@ internal class DownloadBatchReview(
 
 internal fun DownloadBatchReview.selectedLinks(excludedLines: Set<Int>): List<DownloadBatchLink> =
     links.filterNot { it.line in excludedLines }
+
+/** Only host and the category inferred from the path are searchable; signed queries stay opaque. */
+internal fun DownloadBatchReview.visibleLinks(hostSearch: String, category: DownloadCategory?): List<DownloadBatchLink> {
+    val query = hostSearch.trim()
+    if (query.isEmpty() && category == null) return links
+    return links.filter { (category == null || it.category == category) && it.host.contains(query, ignoreCase = true) }
+}
+
+/** Toggle the visible subset without changing hidden selections. */
+internal fun invertVisibleBatchSelection(
+    excludedLines: Set<Int>, visible: List<DownloadBatchLink>,
+): Set<Int> {
+    if (visible.isEmpty()) return excludedLines
+    val result = excludedLines.toMutableSet()
+    for (link in visible) if (!result.remove(link.line)) result.add(link.line)
+    return result
+}
 
 internal fun isValidBatchStart(start: Long, now: Long): Boolean = start == 0L || start > now
 
@@ -76,7 +95,10 @@ private fun reviewBatchRows(input: String, maximum: Int, csv: Boolean): Download
                 val parsed = runCatching { DownloadHttp.validateUrl(url) }.getOrNull()
                 if (parsed == null) issues[line] = DownloadBatchIssue.INVALID_LINK
                 else if (!seen.add(url.substringBefore('#'))) issues[line] = DownloadBatchIssue.DUPLICATE
-                else links += DownloadBatchLink(line, url, parsed.host)
+                else links += DownloadBatchLink(
+                    line, url, parsed.host,
+                    DownloadCategory.from("", parsed.rawPath.orEmpty().substringAfterLast('/')),
+                )
             }
         }
     }

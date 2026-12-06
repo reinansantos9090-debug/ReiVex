@@ -227,3 +227,14 @@ local com a entrada escolhida de um manifesto explícito. Não acessa nenhuma
 URL nele, nem altera os arquivos. O resultado diferencia tamanho incorreto,
 hash integral diferente e divergência na tabela de peças. Conferir significa
 corresponder à referência escolhida, não comprovar sua origem.
+
+### Filtros na revisão de lotes manuais
+
+Antes de enviar um lote, é possível filtrar pelo domínio ou pela categoria
+estimada da extensão do último segmento do caminho. Um tipo servido por
+um link sem extensão continua em Outros. Não há consulta de rede, e
+caminho, consultas e URLs assinadas não são usados na busca. Inverter a
+seleção muda apenas as linhas visíveis; os links selecionados fora do
+filtro continuam no envio e são contabilizados antes da confirmação.
+O limite de importação, a validação, a ordem e o endereço original não
+mudam. No aparelho, testar teclado, TalkBack e lote de 500 linhas.
