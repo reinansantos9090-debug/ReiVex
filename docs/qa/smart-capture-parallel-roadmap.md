@@ -162,3 +162,13 @@ O fundo é identificado como tal, sem inventar MIME ou dimensões, e exige
 seleção manual. Referências já presentes na galeria têm prioridade. URLs
 de fontes complexas, elementos mínimos e fundos fora da área visível não
 fazem parte deste recorte.
+
+## Galeria: dimensões e proporção
+
+Em **Dimensões**, informe mínimos e máximos inclusivos em pixels ou selecione
+orientação/proporção. Os valores são medidas intrínsecas informadas pelo
+WebView para a imagem carregada; não são medidas de tela. A proporção 16:9,
+4:3 ou 9:16 é exata. Fundos CSS e variantes que ainda não têm medidas
+reais aparecem normalmente e só são excluídos quando o filtro precisa
+dessas medidas. O filtro não consulta servidores, mantém a seleção e
+mostra quantos itens selecionados ficaram fora do filtro.

@@ -109,6 +109,90 @@ class BrowserImageCapturePolicyTest {
         assertEquals(2, parsed.candidates.count { !it.cssBackground })
     }
 
+    private fun candidate(width: Int?, height: Int?) = BrowserImageCapture.Candidate(
+        "https://cdn.example.test/image.png", "", false, null, width, height,
+    )
+
+    @Test fun dimensionRangesAreInclusiveOnBothAxesAndKeepOriginalListOrder() {
+        val range = BrowserImageCapture.parseDimensionFilter(
+            "1000", " 1920 ", "600", "1080", BrowserImageCapture.Aspect.ANY,
+        ).filter!!
+        val input = listOf(candidate(1920, 1080), candidate(999, 600), candidate(1000, 600),
+            candidate(1921, 600), candidate(1000, 599), candidate(1200, 1081))
+        assertEquals(listOf(input[0], input[2]), input.filter(range::accepts))
+        assertTrue(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[0]))
+        assertTrue(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[2]))
+        assertFalse(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[4]))
+    }
+
+    @Test fun aspectPresetsUseExactIntegerRatiosAndCanCombineWithPixelBounds() {
+        fun aspect(value: BrowserImageCapture.Aspect) =
+            BrowserImageCapture.parseDimensionFilter("", "", "", "", value).filter!!
+        val wide = BrowserImageCapture.parseDimensionFilter(
+            "1000", "", "", "1080", BrowserImageCapture.Aspect.WIDE,
+        ).filter!!
+        assertTrue(wide.accepts(candidate(1920, 1080)))
+        assertFalse(wide.accepts(candidate(1919, 1080)))
+        assertFalse(wide.accepts(candidate(960, 540)))
+        assertFalse(wide.accepts(candidate(3840, 2160)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.STANDARD).accepts(candidate(1600, 1200)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.TALL).accepts(candidate(1080, 1920)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.LANDSCAPE).accepts(candidate(500, 400)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.PORTRAIT).accepts(candidate(400, 500)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.SQUARE).accepts(candidate(400, 400)))
+        assertFalse(aspect(BrowserImageCapture.Aspect.LANDSCAPE).accepts(candidate(400, 400)))
+        assertFalse(aspect(BrowserImageCapture.Aspect.PORTRAIT).accepts(candidate(400, 400)))
+    }
+
+    @Test fun dimensionFilteringExcludesUnknownOrUntrustedMeasurementsOnlyWhenActive() {
+        val uncertain = listOf(
+            candidate(null, null),
+            candidate(1200, null),
+            candidate(1200, 800).copy(cssBackground = true),
+            candidate(1200, 800).copy(responsiveVariant = true, descriptorType = "w", descriptorValue = 1200.0),
+            candidate(1200, 0),
+            candidate(1200, 100_001),
+        )
+        assertTrue(uncertain.all(BrowserImageCapture.DimensionFilter.ALL::accepts))
+        val widthOnly = BrowserImageCapture.parseDimensionFilter(
+            "1000", "", "", "", BrowserImageCapture.Aspect.ANY,
+        ).filter!!
+        val square = BrowserImageCapture.parseDimensionFilter(
+            "", "", "", "", BrowserImageCapture.Aspect.SQUARE,
+        ).filter!!
+        assertFalse(uncertain.any(widthOnly::accepts))
+        assertFalse(uncertain.any(square::accepts))
+        assertTrue(widthOnly.accepts(candidate(1200, 1200)))
+        assertTrue(square.accepts(candidate(1200, 1200)))
+    }
+
+    @Test fun rejectsInvalidRangeInputsAndIgnoresNonIntegralAndOverflowingSnapshotMeasurements() {
+        val any = BrowserImageCapture.Aspect.ANY
+        for (invalid in listOf("Infinity", "-Infinity", "NaN", "1e3", "10,5", "0", "-1", "100001",
+            "4294967297")) {
+            val parsed = BrowserImageCapture.parseDimensionFilter(invalid, "", "", "", any)
+            assertNull(invalid, parsed.filter)
+            assertNotNull(invalid, parsed.error)
+        }
+        assertNull(BrowserImageCapture.parseDimensionFilter("901", "900", "", "", any).filter)
+        assertNull(BrowserImageCapture.parseDimensionFilter("", "", "11", "10", any).filter)
+        assertNotNull(BrowserImageCapture.parseDimensionFilter("1", "100000", "1", "100000", any).filter)
+
+        val rows = org.json.JSONArray()
+            .put(JSONObject().put("url", "https://cdn.example.test/fractional.jpg")
+                .put("width", 1200.5).put("height", 800))
+            .put(JSONObject().put("url", "https://cdn.example.test/overflow.jpg")
+                .put("width", 4_294_967_297L).put("height", 800))
+            .put(JSONObject().put("url", "https://cdn.example.test/non-number.jpg")
+                .put("width", "Infinity").put("height", "800"))
+        val payload = JSONObject().put("page", page).put("images", rows)
+        val parsed = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!
+        assertEquals(3, parsed.candidates.size)
+        assertTrue(parsed.candidates.all { it.width == null })
+        assertNull(parsed.candidates.last().height)
+        assertFalse(parsed.candidates.any(BrowserImageCapture.DimensionFilter.LARGE::accepts))
+    }
+
     @Test fun rejectsSnapshotFromChangedPage() {
         val payload = JSONObject()
             .put("page", "https://example.test/other")

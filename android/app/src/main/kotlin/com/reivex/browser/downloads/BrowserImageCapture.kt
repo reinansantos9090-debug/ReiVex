@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.webkit.WebView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
@@ -14,9 +16,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -43,6 +56,7 @@ internal object BrowserImageCapture {
     const val MAX_VARIANTS = 240
     const val MAX_URL_LENGTH = 16_384
     private const val MAX_LABEL_LENGTH = 180
+    private const val MAX_INTRINSIC_DIMENSION = 100_000
     private const val MAX_CSS_BACKGROUNDS = 24
     private const val MAX_CSS_URL_LENGTH = 4096
     private val cssRasterExtensions = setOf("jpg", "jpeg", "png", "webp", "avif", "gif", "bmp")
@@ -61,6 +75,79 @@ internal object BrowserImageCapture {
         val descriptorValue: Double? = null,
         val cssBackground: Boolean = false,
     )
+
+    enum class Aspect(val label: String) {
+        ANY("Qualquer proporção"),
+        LANDSCAPE("Horizontal"),
+        PORTRAIT("Vertical"),
+        SQUARE("Quadrada (1:1)"),
+        WIDE("16:9 (exata)"),
+        STANDARD("4:3 (exata)"),
+        TALL("9:16 (exata)");
+
+        fun accepts(width: Int, height: Int): Boolean = when (this) {
+            ANY -> true
+            LANDSCAPE -> width > height
+            PORTRAIT -> width < height
+            SQUARE -> width == height
+            WIDE -> width.toLong() * 9 == height.toLong() * 16
+            STANDARD -> width.toLong() * 3 == height.toLong() * 4
+            TALL -> width.toLong() * 16 == height.toLong() * 9
+        }
+    }
+
+    data class DimensionFilter(
+        val minWidth: Int? = null,
+        val maxWidth: Int? = null,
+        val minHeight: Int? = null,
+        val maxHeight: Int? = null,
+        val aspect: Aspect = Aspect.ANY,
+    ) {
+        val active: Boolean get() = minWidth != null || maxWidth != null ||
+            minHeight != null || maxHeight != null || aspect != Aspect.ANY
+
+        fun accepts(candidate: Candidate): Boolean {
+            if (!active) return true
+            if (candidate.cssBackground || candidate.responsiveVariant) return false
+            val width = candidate.width?.takeIf { it in 1..MAX_INTRINSIC_DIMENSION } ?: return false
+            val height = candidate.height?.takeIf { it in 1..MAX_INTRINSIC_DIMENSION } ?: return false
+            return (minWidth == null || width >= minWidth) && (maxWidth == null || width <= maxWidth) &&
+                (minHeight == null || height >= minHeight) && (maxHeight == null || height <= maxHeight) &&
+                aspect.accepts(width, height)
+        }
+
+        companion object {
+            val ALL = DimensionFilter()
+            val LARGE = DimensionFilter(minWidth = 1000, minHeight = 600)
+        }
+    }
+
+    data class DimensionFilterInput(val filter: DimensionFilter?, val error: String?)
+
+    fun parseDimensionFilter(
+        minWidth: String, maxWidth: String, minHeight: String, maxHeight: String, aspect: Aspect,
+    ): DimensionFilterInput {
+        val raw = listOf(minWidth, maxWidth, minHeight, maxHeight).map(String::trim)
+        val bounds = raw.map { value ->
+            value.takeIf { it.isNotEmpty() && it.length <= 6 && it.all { digit -> digit in '0'..'9' } }
+                ?.toIntOrNull()?.takeIf { it in 1..MAX_INTRINSIC_DIMENSION }
+        }
+        if (raw.indices.any { raw[it].isNotEmpty() && bounds[it] == null })
+            return DimensionFilterInput(null, "Use números inteiros entre 1 e 100.000 px.")
+        val (lowWidth, highWidth, lowHeight, highHeight) = bounds
+        if (lowWidth != null && highWidth != null && lowWidth > highWidth ||
+            lowHeight != null && highHeight != null && lowHeight > highHeight) {
+            return DimensionFilterInput(null, "O mínimo não pode ser maior que o máximo.")
+        }
+        return DimensionFilterInput(DimensionFilter(lowWidth, highWidth, lowHeight, highHeight, aspect), null)
+    }
+
+    private fun intrinsicDimension(row: JSONObject, key: String): Int? {
+        val number = (row.opt(key) as? Number)?.toDouble() ?: return null
+        if (!number.isFinite() || number < 1.0 || number > MAX_INTRINSIC_DIMENSION || number % 1.0 != 0.0)
+            return null
+        return number.toInt()
+    }
 
     data class Result(val page: String, val candidates: List<Candidate>)
 
@@ -108,8 +195,8 @@ internal object BrowserImageCapture {
             val variantGroup = row.optString("variantGroup").takeIf {
                 descriptorValue != null && it.isNotBlank() && it.length <= 64
             }
-            val width = row.optInt("width", 0).takeIf { it in 1..100_000 && !variant }
-            val height = row.optInt("height", 0).takeIf { it in 1..100_000 && !variant }
+            val width = if (variant) null else intrinsicDimension(row, "width")
+            val height = if (variant) null else intrinsicDimension(row, "height")
             val mime = cleanImageMime(row.optString("mime").takeIf { it.isNotBlank() })
             val label = row.optString("label").filterNot(Char::isISOControl).take(MAX_LABEL_LENGTH)
             val key = url
@@ -418,6 +505,7 @@ private fun galleryImageFormat(item: BrowserImageCapture.Candidate): String? =
     }.getOrNull()
 
 /** Native result list. Confirming returns selections to the caller only. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BrowserImagesDialog(
     candidates: List<BrowserImageCapture.Candidate>,
@@ -426,12 +514,16 @@ internal fun BrowserImagesDialog(
 ) {
     var selected by remember(candidates) { mutableStateOf(emptySet<String>()) }
     var formatOnly by remember(candidates) { mutableStateOf<String?>(null) }
-    var largeOnly by remember(candidates) { mutableStateOf(false) }
+    var dimensions by remember(candidates) { mutableStateOf(BrowserImageCapture.DimensionFilter.ALL) }
+    var dimensionDialog by remember(candidates) { mutableStateOf(false) }
     var formatMenu by remember(candidates) { mutableStateOf(false) }
     val formats = remember(candidates) { candidates.mapNotNull(::galleryImageFormat).distinct().sorted() }
-    val filtered = remember(candidates, formatOnly, largeOnly) {
+    val filtered = remember(candidates, formatOnly, dimensions) {
         candidates.filter { item -> (formatOnly == null || galleryImageFormat(item) == formatOnly) &&
-            (!largeOnly || ((item.width ?: 0) >= 1000 && (item.height ?: 0) >= 600)) }
+            dimensions.accepts(item) }
+    }
+    val selectedOutsideFilters = remember(filtered, selected) {
+        selected.size - filtered.count { it.url in selected }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -447,7 +539,7 @@ internal fun BrowserImagesDialog(
                 if (candidates.isEmpty()) {
                     Text("Nenhuma imagem ou fundo CSS compatível foi encontrado na área visível.")
                 } else {
-                    Row {
+                    FlowRow {
                         androidx.compose.foundation.layout.Box {
                             TextButton(onClick = { formatMenu = true }, enabled = formats.isNotEmpty()) {
                                 Text(formatOnly?.uppercase() ?: "Formatos")
@@ -461,7 +553,14 @@ internal fun BrowserImagesDialog(
                                 }
                             }
                         }
-                        TextButton(onClick = { largeOnly = !largeOnly }) {
+                        TextButton(onClick = { dimensionDialog = true }) {
+                            Text(if (dimensions.active) "Dimensões filtradas" else "Dimensões")
+                        }
+                        val largeOnly = dimensions == BrowserImageCapture.DimensionFilter.LARGE
+                        TextButton(onClick = {
+                            dimensions = if (largeOnly) BrowserImageCapture.DimensionFilter.ALL
+                                else BrowserImageCapture.DimensionFilter.LARGE
+                        }) {
                             Text(if (largeOnly) "Ver todos os tamanhos" else "Só imagens grandes")
                         }
                     }
@@ -470,13 +569,22 @@ internal fun BrowserImagesDialog(
                             // Reveal selections made across the entire page, including
                             // variants whose true dimensions are not yet measured.
                             formatOnly = null
-                            largeOnly = false
+                            dimensions = BrowserImageCapture.DimensionFilter.ALL
                             selected = BrowserImageCapture.bestDeclaredPerImage(candidates, 20)
                                 .map { it.url }.toSet()
                         }) { Text("Maior resolução declarada") }
                     }
+                    if (dimensions.active) {
+                        Text("O filtro de dimensões ou proporção oculta imagens sem medidas conhecidas.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("A qualidade é indicada pelo site e não foi verificada.", style = MaterialTheme.typography.bodySmall)
-                    Text("${selected.size} selecionadas · até 20 por vez", style = MaterialTheme.typography.bodySmall)
+                    val selectedSummary = "${selected.size} selecionadas · até 20 por vez"
+                    Text(
+                        if (selectedOutsideFilters == 0) selectedSummary
+                        else "$selectedSummary · $selectedOutsideFilters fora dos filtros",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     if (filtered.isEmpty()) Text("Nenhuma imagem com esses filtros.")
 
                     LazyColumn(
@@ -485,17 +593,20 @@ internal fun BrowserImagesDialog(
                     ) {
                         items(filtered, key = { it.url }) { item ->
                             val checked = item.url in selected
+                            val canToggle = checked || selected.size < 20
                             Row(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                    .toggleable(
+                                        value = checked, enabled = canToggle, role = Role.Checkbox,
+                                        onValueChange = { selected = if (it) selected + item.url else selected - item.url },
+                                    )
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(
                                     checked = checked,
-                                    enabled = checked || selected.size < 20,
-                                    onCheckedChange = {
-                                        selected = if (it) selected + item.url else selected - item.url
-                                    },
+                                    enabled = canToggle,
+                                    onCheckedChange = null,
                                 )
                                 val thumbnail = remember(item.thumbnail) { decodeGalleryPreview(item.thumbnail) }
                                 thumbnail?.let {
@@ -549,5 +660,90 @@ internal fun BrowserImagesDialog(
                 onClick = { onConfirm(candidates.filter { it.url in selected }) },
             ) { Text("Revisar downloads") }
         },
+    )
+    if (dimensionDialog) {
+        GalleryDimensionsDialog(
+            current = dimensions,
+            onDismiss = { dimensionDialog = false },
+            onApply = {
+                dimensions = it
+                dimensionDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun GalleryDimensionsDialog(
+    current: BrowserImageCapture.DimensionFilter,
+    onDismiss: () -> Unit,
+    onApply: (BrowserImageCapture.DimensionFilter) -> Unit,
+) {
+    var minWidth by remember(current) { mutableStateOf(current.minWidth?.toString().orEmpty()) }
+    var maxWidth by remember(current) { mutableStateOf(current.maxWidth?.toString().orEmpty()) }
+    var minHeight by remember(current) { mutableStateOf(current.minHeight?.toString().orEmpty()) }
+    var maxHeight by remember(current) { mutableStateOf(current.maxHeight?.toString().orEmpty()) }
+    var aspect by remember(current) { mutableStateOf(current.aspect) }
+    var choosingAspect by remember(current) { mutableStateOf(false) }
+    val parsed = remember(minWidth, maxWidth, minHeight, maxHeight, aspect) {
+        BrowserImageCapture.parseDimensionFilter(minWidth, maxWidth, minHeight, maxHeight, aspect)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Dimensões e proporção") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Medidas em pixels. Deixe em branco para não limitar.",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GalleryPixelField(minWidth, { minWidth = it }, "Largura mín.", Modifier.weight(1f))
+                    GalleryPixelField(maxWidth, { maxWidth = it }, "Largura máx.", Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GalleryPixelField(minHeight, { minHeight = it }, "Altura mín.", Modifier.weight(1f))
+                    GalleryPixelField(maxHeight, { maxHeight = it }, "Altura máx.", Modifier.weight(1f))
+                }
+                androidx.compose.foundation.layout.Box {
+                    TextButton(onClick = { choosingAspect = true }) { Text(aspect.label) }
+                    DropdownMenu(expanded = choosingAspect, onDismissRequest = { choosingAspect = false }) {
+                        BrowserImageCapture.Aspect.entries.forEach { option ->
+                            DropdownMenuItem(
+                                modifier = Modifier.semantics { selected = aspect == option },
+                                text = { Text(option.label) },
+                                onClick = { aspect = option; choosingAspect = false },
+                            )
+                        }
+                    }
+                }
+                parsed.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancelar") }
+                TextButton(onClick = { onApply(BrowserImageCapture.DimensionFilter.ALL) }) { Text("Limpar") }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = parsed.filter != null,
+                onClick = { parsed.filter?.let(onApply) },
+            ) { Text("Aplicar") }
+        },
+    )
+}
+
+@Composable
+private fun GalleryPixelField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(it.take(24)) },
+        modifier = modifier,
+        singleLine = true,
+        label = { Text(label) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )
 }
