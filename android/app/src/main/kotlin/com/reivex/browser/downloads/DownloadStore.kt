@@ -1001,7 +1001,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             connection.delete("native_downloads","id=?",arrayOf(id))
         }
-        partial(id).delete()
+        if (!item.json.hasVerifiedMetalinkOutput()) partial(id).delete()
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
