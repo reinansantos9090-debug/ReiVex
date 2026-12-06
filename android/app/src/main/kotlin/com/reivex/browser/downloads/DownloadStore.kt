@@ -526,6 +526,38 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 original.json.optInt(DOWNLOAD_ITEM_CONNECTIONS), original.json.optInt(DOWNLOAD_ITEM_RATE)))
     }
 
+    /** Indexed, read-only package advisory. It never decrypts a row or returns a task ID. */
+    internal suspend fun existingPackageLinks(
+        exactLinks: List<String>, workspaceId: String,
+    ): Set<String> = withContext(Dispatchers.IO) {
+        validateDownloadWorkspace(context, workspaceId, browserProfileBound = true)
+        val plan = BrowserPackageDuplicateAdvisory.plan(exactLinks, workspaceId, ::downloadSourceSignature)
+        if (plan.bySignature.isEmpty()) return@withContext emptySet()
+        val matches = mutableSetOf<String>()
+        val lookupContext = currentCoroutineContext()
+        db.read { connection ->
+            plan.bySignature.keys.chunked(BrowserPackageDuplicateAdvisory.LOOKUP_BATCH).forEach { batch ->
+                lookupContext.ensureActive()
+                val parameters = batch.joinToString(",") { "?" }
+                connection.rawQuery(
+                    "SELECT signature, data FROM native_downloads WHERE signature IN ($parameters) LIMIT 512",
+                    batch.toTypedArray(),
+                ).use { rows ->
+                    while (rows.moveToNext()) {
+                        lookupContext.ensureActive()
+                        val hash = rows.getString(0)
+                        if (hash in matches) continue
+                        val record = JSONObject(rows.getString(1))
+                        if (!record.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
+                            BrowserPackageDuplicateAdvisory.queueStateCanBeReused(record.optString("state"))
+                        ) matches += hash
+                    }
+                }
+            }
+        }
+        BrowserPackageDuplicateAdvisory.exactMatches(plan, matches)
+    }
+
     internal fun existingForUrl(
         url: String,
         sessionWorkspaceId: String = DEFAULT_BROWSER_PROFILE_ID,

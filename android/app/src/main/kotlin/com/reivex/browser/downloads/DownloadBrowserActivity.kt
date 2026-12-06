@@ -4853,6 +4853,31 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
 
+            val lookupLinks = remember(request.review) {
+                request.review.candidates.take(BrowserPackageDuplicateAdvisory.MAX_LINKS).map { it.url }
+            }
+            var exactExistingLinks by remember(request.reviewId, request.selectionRevision, lookupLinks) {
+                mutableStateOf(emptySet<String>())
+            }
+            LaunchedEffect(request.reviewId, request.selectionRevision, lookupLinks) {
+                if (lookupLinks.isEmpty() || !requestStillCurrent()) return@LaunchedEffect
+                try {
+                    val matches = downloadStore.existingPackageLinks(
+                        lookupLinks.filterNot(::hasObservedExportCredential), request.profile,
+                    )
+                    val latest = mediaPackageRequest
+                    if (latest != null && latest.reviewId == request.reviewId &&
+                        latest.selectionRevision == request.selectionRevision && requestStillCurrent() &&
+                        latest.review.candidates.take(BrowserPackageDuplicateAdvisory.MAX_LINKS)
+                            .map { it.url } == lookupLinks
+                    ) exactExistingLinks = matches.filterNotTo(linkedSetOf(), ::hasObservedExportCredential)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A failed read cannot certify a new link. Do not change selection
+                    // or skip the final queue transaction if the advisory is unavailable.
+                }
+            }
             val canReadLocalLinks = tab.headers.isEmpty() && requestStillCurrent() &&
                 BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
                 request.webView.settings.javaScriptEnabled
@@ -4864,6 +4889,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                 pagingLabel = if (!pagingDone && canReadLocalLinks) "Carregar mais links" else null,
                 pagingStatus = pagingStatus,
                 pagingBusy = pagingBusy,
+                exactExistingLinks = if (requestStillCurrent()) exactExistingLinks else emptySet(),
+                existingLookupLimited = request.review.candidates.size > BrowserPackageDuplicateAdvisory.MAX_LINKS,
                 onLoadMore = { loadMorePackageLinks() },
                 onRereadLocalLinks = if (canReadLocalLinks) ({ loadMorePackageLinks(replaceDraft = true) }) else null,
                 onDismiss = { if (mediaPackageRequest?.reviewId == request.reviewId) mediaPackageRequest = null },

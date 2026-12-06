@@ -32,6 +32,8 @@ internal fun BrowserMediaPackageDialog(
     pagingLabel: String?,
     pagingStatus: String?,
     pagingBusy: Boolean,
+    exactExistingLinks: Set<String>,
+    existingLookupLimited: Boolean,
     onLoadMore: () -> Unit,
     onRereadLocalLinks: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -94,6 +96,12 @@ internal fun BrowserMediaPackageDialog(
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
+                if (exactExistingLinks.isNotEmpty() || existingLookupLimited) {
+                    val explanation = if (existingLookupLimited)
+                        "A consulta local é limitada aos primeiros ${BrowserPackageDuplicateAdvisory.MAX_LINKS} links."
+                    else "A fila confirma novamente quando você adicionar o pacote."
+                    Text(explanation, style = MaterialTheme.typography.bodySmall)
+                }
                 summary?.let {
                     val number = NumberFormat.getNumberInstance(Locale.getDefault())
                     if (it.knownBytes.signum() > 0) Text("Total confirmado: ${number.format(it.knownBytes)} bytes")
@@ -221,6 +229,11 @@ internal fun BrowserMediaPackageDialog(
                                     } ?: "Tamanho desconhecido",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                if (candidate.url in exactExistingLinks) {
+                                    Text("Já registrado neste perfil (mesmo endereço)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
                                 BrowserPackageAdvancedFilters.knownDuration(candidate)
                                     ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
                                         val display = if (duration < 1) "menos de 1 s"

@@ -64,7 +64,7 @@ internal fun findExistingDownloadId(connection: SQLiteDatabase, signature: Strin
     ).use { rows ->
         while (rows.moveToNext()) {
             val item = JSONObject(rows.getString(1))
-            if (item.optString("state") !in setOf("CANCELLED","CORRUPT","ERROR")) {
+            if (BrowserPackageDuplicateAdvisory.queueStateCanBeReused(item.optString("state"))) {
                 return@use rows.getString(0)
             }
         }
