@@ -73,7 +73,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
-private data class TransferQueueSelection(val action: TransferQueueAction, val ids: List<String>)
+private data class TransferQueueSelection(
+    val action: TransferQueueAction,
+    val ids: List<String>,
+    val reviewedRetries: List<ReviewedTransferRetry>? = null,
+    val reviewedQueue: DownloadQueueGroup? = null,
+)
 private data class TransferHostPauseScope(val group: DownloadQueueGroup, val rows: List<DownloadItem>)
 private data class TransferHostPauseCommand(val queueId: String, val targets: List<TransferHostPauseTarget>)
 private data class QueueNameEdit(val group: DownloadQueueGroup?)
@@ -349,6 +354,10 @@ internal fun TransferCenterScreen(
     var schedulingFailed by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
     var showMenu by remember { mutableStateOf(false) }
+    var preparingRetries by remember { mutableStateOf(false) }
+    val retryReviewScope by rememberUpdatedState(
+        if (isActive && !scheduledOnly) selectedQueue?.id.orEmpty() else null,
+    )
     var showQueues by remember { mutableStateOf(false) }
     val queueTemplateActive by rememberUpdatedState(isActive && !scheduledOnly)
     var queueTemplateMenu by remember { mutableStateOf(false) }
@@ -397,6 +406,8 @@ internal fun TransferCenterScreen(
     fun execute(selection: TransferQueueSelection?, hostPause: TransferHostPauseCommand? = null) {
         if (busy || loading) return
         if (hostPause != null && (!isActive || loadFailed || selectedQueue?.id != hostPause.queueId)) return
+        if (selection?.reviewedRetries != null &&
+            (!isActive || loadFailed || selectedQueue?.id != selection.reviewedQueue?.id)) return
         if (!queueActionLock.tryLock()) {
             notice = "Já há outra ação em andamento. Aguarde e tente novamente."
             return
@@ -416,6 +427,11 @@ internal fun TransferCenterScreen(
                             } else if (selection == null) {
                                 DownloadScheduling.schedule(app)
                                 null
+                            } else if (selection.reviewedRetries != null) {
+                                applyReviewedTransferRetries(
+                                    selection.reviewedRetries, retry = { store.retryReviewedTransfer(it) },
+                                    schedule = { DownloadScheduling.schedule(app) },
+                                )
                             } else applyTransferQueueAction(selection.ids, selection.action,
                                 state = { id ->
                                     store.get(id)?.takeIf {
@@ -558,7 +574,7 @@ internal fun TransferCenterScreen(
                 Icon(Icons.Default.Refresh, "Atualizar fila")
             }
             if (!scheduledOnly) Box {
-                IconButton(onClick = { showMenu = true }, enabled = loaded && !loadFailed && !loading && !busy) {
+                IconButton(onClick = { showMenu = true }, enabled = loaded && !loadFailed && !loading && !busy && !preparingRetries) {
                     Icon(Icons.Default.MoreVert, "Ações em lote")
                 }
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
@@ -567,7 +583,36 @@ internal fun TransferCenterScreen(
                         DropdownMenuItem(text = { Text("${action.bulkLabel} (${targets.size})") },
                             enabled = targets.isNotEmpty(), onClick = {
                                 showMenu = false
-                                pending = TransferQueueSelection(action, targets)
+                                if (action == TransferQueueAction.RETRY) {
+                                    val capturedScope = selectedQueue
+                                    val capturedEntries = view.entries
+                                    preparingRetries = true
+                                    scope.launch {
+                                        try {
+                                            val reviewed = withContext(Dispatchers.Default) {
+                                                val cancel = currentCoroutineContext()
+                                                val ids = targets.toHashSet()
+                                                val now = System.currentTimeMillis()
+                                                capturedEntries.mapNotNull { entry ->
+                                                    cancel.ensureActive()
+                                                    if (entry.item.id in ids) ReviewedTransferRetry.from(entry.item.json, now)
+                                                    else null
+                                                }
+                                            }
+                                            if (retryReviewScope == capturedScope?.id.orEmpty() &&
+                                                loaded && !loadFailed && !loading && !busy && pending == null) {
+                                                if (reviewed.isEmpty()) notice = "Nenhuma falha está disponível para tentar novamente."
+                                                else pending = TransferQueueSelection(action, reviewed.map { it.id }, reviewed, capturedScope)
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            notice = "Não foi possível revisar as falhas."
+                                        } finally {
+                                            preparingRetries = false
+                                        }
+                                    }
+                                } else pending = TransferQueueSelection(action, targets)
                             })
                     }
                     DropdownMenuItem(text = { Text("Pausar por servidor") }, onClick = {
@@ -884,11 +929,14 @@ internal fun TransferCenterScreen(
         }
         AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
             text = {
-                val scopeLabel = selectedQueue?.let { "na fila ${it.name}" } ?: "em todas as filas"
+                val scopeQueue = if (confirmation.reviewedRetries == null) selectedQueue else confirmation.reviewedQueue
+                val scopeLabel = scopeQueue?.let { "na fila ${it.name}" } ?: "em todas as filas"
                 Text("${confirmation.ids.size} itens $scopeLabel, não apenas no filtro de estado atual. $explanation")
             },
             confirmButton = { TextButton(onClick = { pending = null; execute(confirmation) },
-                enabled = !loadFailed && !loading && !busy) { Text("Confirmar") } },
+                enabled = !loadFailed && !loading && !busy && confirmation.ids.isNotEmpty() &&
+                    (confirmation.reviewedRetries == null ||
+                        (isActive && selectedQueue?.id == confirmation.reviewedQueue?.id))) { Text("Confirmar") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancelar") } })
     }
 }

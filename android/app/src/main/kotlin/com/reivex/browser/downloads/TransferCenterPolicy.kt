@@ -1,6 +1,8 @@
 package com.reivex.browser.downloads
 
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal enum class TransferBucket(val label: String) {
     RUNNING("Em andamento"),
@@ -117,3 +119,74 @@ internal fun transferRetryGuardUntil(state: String, nextAttempt: Long, lastHttpS
     if (state == "PAUSED" || (state == "ERROR" && (lastHttpStatus == 429 || lastHttpStatus == 503))) {
         nextAttempt.coerceAtLeast(0L)
     } else 0L
+
+/** Immutable identity of a reviewed terminal failure, never a decrypted request. */
+internal data class ReviewedTransferRetry private constructor(
+    val id: String,
+    private val queueId: String,
+    private val generation: Long,
+    private val revision: String,
+) {
+    fun matches(row: JSONObject, now: Long): Boolean = from(row, now) == this
+
+    companion object {
+        fun from(row: JSONObject, now: Long): ReviewedTransferRetry? {
+            val state = row.optString("state")
+            val status = row.optInt("lastHttpStatus", -1)
+            if (!TransferQueueAction.RETRY.accepts(state) ||
+                row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) ||
+                row.optBoolean("transferCleanupPending") ||
+                downloadCardAction(state, status) == DownloadCardAction.RENEW_LINK
+            ) return null
+            val next = row.optLong("nextAttempt")
+            val deadline = row.optLong(DOWNLOAD_SERVER_RETRY_UNTIL)
+            if (maxOf(transferRetryGuardUntil(state, next, status),
+                    protectedDownloadRetryUntil(state, next, status, deadline)) > now) return null
+            val id = row.optString("id").takeIf(String::isNotBlank) ?: return null
+            val generation = row.optLong("generation").takeIf { it >= 0L } ?: return null
+            val sealed = (row.opt("secret") as? String)?.takeIf(String::isNotBlank) ?: return null
+            // A later failure in the same generation gets a new occurrence. Notification
+            // acknowledgement changes only the final flag. Older rows still have a stable
+            // snapshot until the engine records a new failure and issues its first occurrence.
+            val occurrence = row.optString(DownloadFailureNoticeSession.ROW_KEY).substringBeforeLast('|')
+            val tuple = JSONArray().put(sealed).put(row.optString("signature"))
+                .put(row.optString("destination")).put(row.optString("expectedHash"))
+                .put(row.optString("hashType")).put(occurrence)
+                .put(row.optString(DOWNLOAD_RETRY_HISTORY)).put(row.optInt("attempts"))
+                .put(status).put(next).put(deadline)
+            return ReviewedTransferRetry(id, row.downloadQueueGroupId(), generation,
+                DownloadStore.digest(tuple.toString().toByteArray(Charsets.UTF_8)))
+        }
+    }
+}
+
+/** Count only acknowledged database writes; do not infer success from a scheduler-owned state. */
+internal suspend fun applyReviewedTransferRetries(
+    targets: List<ReviewedTransferRetry>,
+    retry: (ReviewedTransferRetry) -> Boolean,
+    schedule: suspend () -> Unit,
+): TransferQueueResult {
+    var changed = 0
+    var skipped = 0
+    var failed = 0
+    for (target in targets.distinctBy { it.id }) {
+        try {
+            if (retry(target)) changed++ else skipped++
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed++
+        }
+    }
+    var schedulingFailed = false
+    if (changed > 0) {
+        try {
+            schedule()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            schedulingFailed = true
+        }
+    }
+    return TransferQueueResult(changed, skipped, failed, changed > 0, schedulingFailed)
+}

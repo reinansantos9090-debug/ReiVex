@@ -242,3 +242,12 @@ seleção muda apenas as linhas visíveis; os links selecionados fora do
 filtro continuam no envio e são contabilizados antes da confirmação.
 O limite de importação, a validação, a ordem e o endereço original não
 mudam. No aparelho, testar teclado, TalkBack e lote de 500 linhas.
+
+### Confirmar nova tentativa em lote
+
+No Centro de fila, **Retentar falhas** confirma somente as falhas
+revisadas. Uma tarefa movida, alterada ou que falhou outra vez depois
+da revisão não é recolocada na fila por aquela confirmação. A
+confirmação não pula a espera indicada pelo servidor nem substitui a
+revisão de um link expirado. Nenhum arquivo é removido e o Android só
+é acionado se pelo menos uma tarefa foi de fato recolocada na fila.

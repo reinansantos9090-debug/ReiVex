@@ -943,31 +943,49 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         return changed
     }
 
+    internal fun retryReviewedTransfer(target: ReviewedTransferRetry): Boolean = withTransferMaintenanceLock(target.id) {
+        val before = get(target.id) ?: return@withTransferMaintenanceLock false
+        if (!target.matches(before.json, System.currentTimeMillis())) return@withTransferMaintenanceLock false
+        checkReviewedSftpResume(before)
+        var changed = false
+        mutateTransferIfPresent(target.id) { row ->
+            if (target.matches(row, System.currentTimeMillis())) {
+                resumeTransferRow(row, before)
+                changed = true
+            }
+        }
+        changed
+    }
+
+    private fun checkReviewedSftpResume(before: DownloadItem) {
+        if (before.json.has(DOWNLOAD_SFTP_SOURCE) && before.state in setOf("PAUSED", "ERROR", "WAITING")) {
+            requireReviewedSftpRetry(before)
+            check(!DownloadEngine.isTransferActive(before.id)) {
+                "Aguarde a transferência SFTP encerrar antes de retomar."
+            }
+        }
+    }
+
+    private fun resumeTransferRow(row: JSONObject, before: DownloadItem) {
+        check(!row.optBoolean("transferCleanupPending")) { "Aguarde a limpeza antes de retomar." }
+        checkServerRetryDeadline(row)
+        if (row.has(DOWNLOAD_SFTP_SOURCE)) {
+            check(row.isSameReviewedSftpAttempt(before)) { "A tarefa SFTP mudou. Confira a fila." }
+            row.put("bytes", 0).put("total", -1).put("speed", 0)
+        }
+        row.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
+            .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+    }
+
     private fun controlLocked(id: String, action: String) {
         val before=get(id) ?: return
         if(before.state=="SAVING") throw IllegalStateException("Aguarde o salvamento final")
         when(action) {
             "pause" -> pauseLocked(id)
             "resume" -> {
-                if (before.json.has(DOWNLOAD_SFTP_SOURCE) && before.state in setOf("PAUSED", "ERROR", "WAITING")) {
-                    requireReviewedSftpRetry(before)
-                    check(!DownloadEngine.isTransferActive(id)) {
-                        "Aguarde a transferência SFTP encerrar antes de retomar."
-                    }
-                }
+                checkReviewedSftpResume(before)
                 mutate(id) {
-                    if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {
-                        check(!it.optBoolean("transferCleanupPending")) { "Aguarde a limpeza antes de retomar." }
-                        checkServerRetryDeadline(it)
-                        if (it.has(DOWNLOAD_SFTP_SOURCE)) {
-                            check(it.isSameReviewedSftpAttempt(before)) {
-                                "A tarefa SFTP mudou. Confira a fila."
-                            }
-                            it.put("bytes", 0).put("total", -1).put("speed", 0)
-                        }
-                        it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
-                            .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
-                    }
+                    if (it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) resumeTransferRow(it, before)
                 }
             }
             "cancel" -> {
