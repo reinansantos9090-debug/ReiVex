@@ -43,6 +43,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 var hostConnections: DownloadHostConnections? = null
                 while(isActive && android.os.SystemClock.elapsedRealtime()-started < budgetMs) {
                     val elapsed = android.os.SystemClock.elapsedRealtime()
+                    DownloadHttpSpeedTelemetry.history.sampleActive()
                     if (elapsed - bodyCheckpoint >= DownloadBodyStats.CHECKPOINT_MILLIS) {
                         bodyCheckpoint = elapsed
                         DownloadBodyStats.checkpoint(bodyHistory)
@@ -191,6 +192,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val advanced = DownloadAdvancedPreferences(context)
         var connection: HttpURLConnection?=null
         var httpResponse: DownloadHttpResponse? = null
+        var speedAttempt: DownloadHttpTransferHistory.Attempt? = null
+        fun recordHttpBody(bytes: Int) {
+            bodyHistory.record(bytes)
+            speedAttempt?.record(bytes)
+        }
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         var verifiedMetalinkAttempt = false
@@ -516,6 +522,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 target.open().use { it.setLength(resume); it.sync() }
                 store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
             }
+            speedAttempt = DownloadHttpSpeedTelemetry.start(id, item.generation)
             if(useExistingParallelRanges || useProgressiveRanges) {
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
@@ -541,7 +548,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
                         pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
                         hostConnections = hostConnections,
-                        onBodyBytesRead = bodyHistory::record,
+                        onBodyBytesRead = { bytes ->
+                            bodyHistory.record(bytes)
+                            speedAttempt?.recordAndStartMeasuring(bytes)
+                        },
                         timeouts = httpTimeouts)
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
@@ -586,6 +596,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     if (error is DownloadRetryableHttpFailure) throw error
                     throw IOException("Retomando com uma conexão",error)
                 }
+                speedAttempt?.close()
                 if (complete) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
@@ -597,6 +608,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             target.open().use { output ->
                 output.seek(resume)
                 connection.inputStream.use { input ->
+                    speedAttempt?.setMeasuring(true)
                     val buffer=ByteArray(bufferSize)
                     while(true) {
                         currentCoroutineContext().ensureActive()
@@ -615,7 +627,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                         val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))
                         if(read<0) break
-                        bodyHistory.record(read)
+                        recordHttpBody(read)
                         hostPacer.consume(read)
                         if(responseEnd!=null && count+read>responseEnd) throw PermanentFailure("O servidor enviou dados fora da faixa solicitada")
                         if(count==0L) {
@@ -673,6 +685,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                     }
                 }
+                speedAttempt?.close()
                 httpResponse.endBodyMeasurement()
                 output.sync()
             }
@@ -822,6 +835,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 recordHistory(it, nextAttempt.takeUnless { permanent })
             }
         } finally {
+            speedAttempt?.close()
             try {
                 httpResponse?.close()
             } finally {

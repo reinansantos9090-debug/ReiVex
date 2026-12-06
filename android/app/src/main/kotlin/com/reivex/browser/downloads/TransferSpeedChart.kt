@@ -22,6 +22,71 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlinx.coroutines.delay
+
+/** Hydrates the graph from runner samples, not from changes in the visible queue. */
+@Composable
+internal fun DownloadMeasuredSpeedChart(item: DownloadItem, bitsPerSecond: Boolean) {
+    val dedicatedStream = item.json.optBoolean("hls") || item.json.optBoolean("adaptiveDash")
+    val key = remember(item.id, dedicatedStream) {
+        if (dedicatedStream) null else DownloadHttpSpeedTelemetry.transferId(item.id)
+    }
+    val generation = item.generation
+    val registry = DownloadHttpSpeedTelemetry.history
+    var snapshot by remember(key, generation) {
+        mutableStateOf(key?.let { registry.snapshot(it, generation) })
+    }
+    val running = item.state == "DOWNLOADING"
+    LaunchedEffect(key, generation, running) {
+        if (key == null) return@LaunchedEffect
+        do {
+            snapshot = registry.snapshot(key, generation)
+            if (!running && snapshot == null) break
+            delay(if (running) 1_000 else 5_000)
+        } while (true)
+    }
+    val measured = snapshot
+    if (measured == null) {
+        TransferSpeedChart(
+            transferId = "${item.id}:$generation",
+            measuredBytesPerSecond = (item.json.opt("speed") as? Number)?.toLong()?.takeIf { running && it > 0L },
+            downloadedBytes = item.bytes,
+            paused = item.state == "PAUSED",
+            bitsPerSecond = bitsPerSecond,
+        )
+        return
+    }
+    val points = remember(measured.samples) {
+        measured.samples.map { TransferSpeedPoint(it.endElapsedMillis, it.bytesPerSecond) }
+    }
+    val summary = remember(measured.samples) {
+        var knownBytes = 0.0
+        var duration = 0.0
+        var peak = 0L
+        var count = 0
+        for (sample in measured.samples) {
+            val bytes = sample.bytes ?: continue
+            val rate = sample.bytesPerSecond ?: continue
+            knownBytes += bytes.toDouble()
+            duration += (sample.endElapsedMillis - sample.startElapsedMillis).toDouble()
+            count++
+            peak = maxOf(peak, rate)
+        }
+        if (count == 0 || duration <= 0.0) null
+        else TransferSpeedSummary(count, (knownBytes * 1_000 / duration).toLong().coerceIn(0L, peak), peak)
+    }
+    val last = points.lastOrNull()?.bytesPerSecond
+    val status = when {
+        item.state == "PAUSED" -> "Download pausado"
+        last == null -> "Sem medição no intervalo mais recente"
+        running && measured.active -> "Última medição: ${formatTransferRate(last, bitsPerSecond)}"
+        else -> "Última medição da tentativa: ${formatTransferRate(last, bitsPerSecond)}"
+    }
+    SpeedChartPlot(
+        points, summary, "Dados recebidos por HTTP", status, "Na janela de recebimento da tentativa",
+        bitsPerSecond, Modifier,
+    )
+}
 
 /**
  * Renders only measurements delivered by the caller. It does not read the store,
@@ -58,26 +123,34 @@ internal fun TransferSpeedChart(
     val points = if (history.transferId == transferId) history.snapshot() else emptyList()
     val latest = points.lastOrNull()
     val summary = remember(points) { summarizeTransferSpeed(points) }
-    val accent = MaterialTheme.colorScheme.primary
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val title = "Velocidade por transferência"
     val status = when {
         paused -> "Download pausado"
         latest == null -> "Aguardando medições reais"
         latest.bytesPerSecond == null -> "Velocidade desconhecida"
         else -> "Velocidade atual: ${formatTransferRate(latest.bytesPerSecond, bitsPerSecond)}"
     }
-    val chartDescription = buildString {
-        append(title).append(". ").append(status)
-        if (summary != null) append(". Série de medições desta tela.")
-    }
+    SpeedChartPlot(points, summary, "Progresso informado pela fila", status, "Nesta tela", bitsPerSecond, modifier)
+}
 
+@Composable
+private fun SpeedChartPlot(
+    points: List<TransferSpeedPoint>,
+    summary: TransferSpeedSummary?,
+    title: String,
+    status: String,
+    summaryLabel: String,
+    bitsPerSecond: Boolean,
+    modifier: Modifier,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val chartDescription = "$title. $status."
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         Text(status, style = MaterialTheme.typography.bodySmall, color = muted)
         if (summary != null) Text(
-            "Nas medições desta tela: média ${formatTransferRate(summary.averageBytesPerSecond, bitsPerSecond)} · " +
+            "$summaryLabel: média ${formatTransferRate(summary.averageBytesPerSecond, bitsPerSecond)} · " +
                 "pico ${formatTransferRate(summary.peakBytesPerSecond, bitsPerSecond)}",
             style = MaterialTheme.typography.bodySmall,
             color = muted,

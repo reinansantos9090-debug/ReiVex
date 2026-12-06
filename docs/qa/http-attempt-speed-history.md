@@ -1,0 +1,7 @@
+# Gráfico HTTP por tentativa
+
+O gráfico de velocidade de um download HTTP direto ou WebDAV mostra o volume de corpo realmente lido pelo motor, incluindo leituras repetidas. A medição começa após a negociação; em download segmentado começa no primeiro fragmento que retorna dados. Recebimento, armazenamento e contagem de quota não são modificados. HLS, DASH, Metalink verificado e outros transportes só exibem, quando disponível, o progresso informado pela fila, identificado separadamente.
+
+A janela mantém as últimas 60 amostras por tentativa, independentemente de o gráfico estar aberto. Uma tentativa nova não herda medições da anterior. Os dados ficam somente na memória do processo, com espaço para até 32 transferências, e a tentativa encerrada expira após cinco minutos. Não registra URLs, nomes, cookies nem cabeçalhos.
+
+A média divide os bytes medidos pela duração total dos intervalos medidos. Intervalos sem medição não contam como zero; zero só aparece em intervalo acompanhado na fase de transferência do corpo sem leituras novas. A taxa efetiva inclui tempo gasto aguardando novas partes, aplicando limites de velocidade ou gravando partes enquanto a transferência está ativa; não estima a capacidade da conexão. Teste no aparelho: deixe um download HTTP iniciar de verdade, abra e feche o gráfico, reabra para conferir as amostras anteriores e pause/retome para confirmar que a tentativa seguinte não reaproveita medições antigas.

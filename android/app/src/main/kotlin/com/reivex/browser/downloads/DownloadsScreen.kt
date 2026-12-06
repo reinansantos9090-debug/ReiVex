@@ -687,15 +687,7 @@ onBack: (() -> Unit)? = null) {
             onDismissRequest = { speedChartTarget = null },
             title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
             text = {
-                if (live != null) TransferSpeedChart(
-                    transferId = id,
-                    // The queue also writes zero when claiming a job, before measuring traffic.
-                    measuredBytesPerSecond = (live.json.opt("speed") as? Number)?.toLong()
-                        ?.takeIf { live.state == "DOWNLOADING" && it > 0L },
-                    downloadedBytes = live.bytes,
-                    paused = live.state == "PAUSED",
-                    bitsPerSecond = speedInBits,
-                ) else Text("O registro não está mais disponível.")
+                if (live != null) DownloadMeasuredSpeedChart(live, bitsPerSecond = speedInBits) else Text("O registro não está mais disponível.")
             },
             confirmButton = { TextButton(onClick = { speedChartTarget = null }) { Text("Fechar") } },
         )
