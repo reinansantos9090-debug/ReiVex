@@ -20,4 +20,12 @@ The separate **Compactar uma pasta mantendo sua estrutura** action asks the Andr
 
 Automated policy fixtures are in `SafeZipFolderPolicyTest.kt`. Real SAF provider behavior and cancellation during provider I/O require Android/provider QA; no emulator result is claimed here.
 
-On Android 10 or later, the bounded scan's destination identity check is additionally checked against the provider's public isChildDocument API for both trees on the same provider. Older Android uses the complete identity scan; there is no reflective or hidden API fallback.
+Folder compression needs Android 10 (API 29) or later because the scanner
+uses the public SAF isChildDocument API to confirm each parent-child relation.
+On Android 7–9 the folder picker is not offered and the screen points to
+**Selecionar arquivos**, which creates a flat ZIP. Direct calls to the folder
+compressor are rejected before touching providers or cache. Extraction and
+existing file-based compression remain unchanged. No reflective or hidden API
+fallback is used. The API 28 regression is covered by
+`SafeZipFolderAndroidCompatibilityTest.kt`; manually verify the help text and
+that the flat ZIP picker still works on that version.

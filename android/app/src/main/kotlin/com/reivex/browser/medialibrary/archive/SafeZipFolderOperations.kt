@@ -2,6 +2,8 @@ package com.reivex.browser.medialibrary.archive
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import androidx.annotation.RequiresApi
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.documentfile.provider.DocumentFile
@@ -130,11 +132,16 @@ private data class SafMetadata(
 
 /** Explicit SAF folder packing with bounded manifest, private staging, and no recursive destination cleanup. */
 internal object SafeZipFolderOperations {
+    const val MIN_ANDROID_API = Build.VERSION_CODES.Q
+    const val UNSUPPORTED_ANDROID_MESSAGE =
+        "Compactar pastas exige Android 10 ou posterior. Use Selecionar arquivos para criar um ZIP sem subpastas."
+
     private const val RESERVE_BYTES = 32L * 1024 * 1024
     private const val TIME_LIMIT_NANOS = 120_000_000_000L
     private const val BUFFER_BYTES = 64 * 1024
 
     suspend fun compress(context: Context, sourceTree: Uri, destinationTree: Uri): String = withContext(Dispatchers.IO) {
+        require(Build.VERSION.SDK_INT >= MIN_ANDROID_API) { UNSUPPORTED_ANDROID_MESSAGE }
         require(sourceTree.scheme == "content" && DocumentsContract.isTreeUri(sourceTree)) { "Selecione uma pasta autorizada no seletor SAF." }
         require(destinationTree.scheme == "content" && DocumentsContract.isTreeUri(destinationTree)) { "Escolha uma pasta de destino." }
         val jobContext = coroutineContext
@@ -230,6 +237,7 @@ internal object SafeZipFolderOperations {
         }
     }
 
+    @RequiresApi(MIN_ANDROID_API)
     private suspend fun scan(context: Context, tree: Uri, check: () -> Unit): FolderSnapshot {
         val authority = tree.authority ?: error("A pasta selecionada não é válida.")
         require(authority.length <= 256) { "O provedor SAF tem uma identidade inválida." }
@@ -446,11 +454,12 @@ internal object SafeZipFolderOperations {
         else "$authority\u0000$id"
     }.getOrNull()
 
+    @RequiresApi(MIN_ANDROID_API)
     private fun requireDestinationDisjoint(context: Context, sourceTree: Uri, destinationTree: Uri, inputIdentities: Set<String>) {
         SafeZipFolderPolicy.requireDestinationDisjoint(treeIdentity(destinationTree), inputIdentities)
         // The complete bounded scan above already rejects every descendant identity.
-        // Android 10+ can also cross-check the provider's view; each URI keeps its own SAF grant.
-        if (sourceTree.authority != destinationTree.authority || android.os.Build.VERSION.SDK_INT < 29) return
+        // Cross-check the provider's view when both trees are on that provider.
+        if (sourceTree.authority != destinationTree.authority) return
         val sourceRoot = DocumentsContract.buildDocumentUriUsingTree(sourceTree, DocumentsContract.getTreeDocumentId(sourceTree))
         val destinationDocument = DocumentsContract.buildDocumentUriUsingTree(
             destinationTree, DocumentsContract.getTreeDocumentId(destinationTree),

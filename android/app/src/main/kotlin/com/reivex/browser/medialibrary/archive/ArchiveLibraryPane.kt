@@ -1,6 +1,7 @@
 package com.reivex.browser.medialibrary.archive
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val canZipFolder = Build.VERSION.SDK_INT >= SafeZipFolderOperations.MIN_ANDROID_API
     var task by remember { mutableStateOf<Job?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
     var entries by remember(selected) { mutableStateOf<List<ArchivePreviewRow>>(emptyList()) }
@@ -93,14 +95,16 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
     val folderDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         val source = pendingFolderSource
         pendingFolderSource = null
-        if (tree != null && source != null) perform {
+        if (canZipFolder && tree != null && source != null) perform {
             val output = SafeZipFolderOperations.compress(context, source, tree)
             "ZIP criado: $output. A estrutura e as pastas vazias foram mantidas; arquivos ocultos listados pelo provedor também foram incluídos."
         }
     }
     val folderSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        pendingFolderSource = tree
-        if (tree != null) folderDestination.launch(null)
+        if (canZipFolder && tree != null) {
+            pendingFolderSource = tree
+            folderDestination.launch(null)
+        }
     }
     val gzipDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         val source = pendingGzipSource
@@ -185,9 +189,13 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 }
                 HorizontalDivider()
                 Text("Compactar uma pasta mantendo sua estrutura", style = MaterialTheme.typography.titleLarge)
-                Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
-                OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
-                    Text("Selecionar pasta")
+                if (!canZipFolder) {
+                    Text(SafeZipFolderOperations.UNSUPPORTED_ANDROID_MESSAGE)
+                } else {
+                    Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
+                    OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
+                        Text("Selecionar pasta")
+                    }
                 }
             } else if (name.endsWith(".7z", true) && selected in files) {
                 val review = sevenReview
