@@ -16,12 +16,15 @@ import com.reivex.browser.downloads.ProgressiveContainerDetector
 import com.reivex.browser.downloads.ProgressiveDownloadSession
 import com.reivex.browser.downloads.ProgressiveMediaAssessment
 import com.reivex.browser.downloads.ProgressiveReadInterruptedException
-import com.reivex.browser.downloads.ProgressiveReadPausedException
 import com.reivex.browser.downloads.ProgressiveReadUnavailableException
 import com.reivex.browser.downloads.ProgressiveReadUnsupportedException
 import com.reivex.browser.downloads.ProgressiveReadWindow
 import com.reivex.browser.downloads.ProgressiveTransferRegistry
 import com.reivex.browser.downloads.ProgressiveUnavailableReason
+import com.reivex.browser.downloads.ProgressiveReaderStaleException
+import com.reivex.browser.downloads.progressiveReadFailure
+import com.reivex.browser.downloads.progressiveReaderCount
+import com.reivex.browser.downloads.retryStaleProgressiveReader
 import com.reivex.browser.torrent.ProgressiveTorrentRegistry
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -76,6 +79,7 @@ private class ProgressiveLocalDataSource(
 ) : BaseDataSource(false) {
     private val store by lazy { DownloadStore(context) }
     private var dataSpec: DataSpec? = null
+    private val readerLock = Any()
     private var reader: ProgressiveByteReader? = null
     private var position = 0L
     private var sourceGeneration = -1L
@@ -87,9 +91,7 @@ private class ProgressiveLocalDataSource(
         transferInitializing(dataSpec)
         this.dataSpec = dataSpec
         position = dataSpec.position
-        val observed = session.snapshot()
-        sourceGeneration = if (observed.transferState in setOf("DOWNLOADING", "VERIFYING", "SAVING"))
-            session.currentGeneration() else -1L
+        sourceGeneration = session.currentGeneration()
         bytesRemaining = dataSpec.length
         started = false
         closed = false
@@ -119,32 +121,20 @@ private class ProgressiveLocalDataSource(
 
         val maximum = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length
             else minOf(length.toLong(), bytesRemaining).toInt()
-        val available = try {
-            session.awaitWindow(position, maximum, isCancelled = { closed },
-                expectedGeneration = sourceGeneration.takeIf { it >= 0L })
-        } catch (error: ProgressiveReadPausedException) {
-            throw error
-        } catch (error: ProgressiveReadUnavailableException) {
-            throw error
-        }
-        if (available == ProgressiveReadWindow.End) return C.RESULT_END_OF_INPUT
-        val count = (available as ProgressiveReadWindow.Data).length
-        val opened = ensureReader()
-        val read = try { opened.readAt(position, buffer, offset, count) }
-        catch (error: Exception) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-                .also { it.initCause(error) }
-        }
-        if (read <= 0) {
-            // The file's sparse length and a provider's transient EOF never become media EOF.
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-        }
-        position += read
-        if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
-        bytesTransferred(read)
-        return read
+        val deadline = readDeadline()
+        val count = retryReader {
+            val available = awaitWindow(position, maximum, deadline)
+            if (available == ProgressiveReadWindow.End) return@retryReader null
+            val window = available as ProgressiveReadWindow.Data
+            requireCurrentWindow(position, window)
+            val received = readFromReader(position, buffer, offset, window.length)
+            requireCurrentWindow(position, window)
+            received
+        } ?: return C.RESULT_END_OF_INPUT
+        position += count
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= count
+        bytesTransferred(count)
+        return count
     }
 
     override fun getUri(): Uri? = dataSpec?.uri
@@ -153,8 +143,7 @@ private class ProgressiveLocalDataSource(
     override fun close() {
         closed = true
         session.wakeWaiters()
-        runCatching { reader?.close() }
-        reader = null
+        discardReader()
         dataSpec = null
         if (started) {
             started = false
@@ -162,19 +151,58 @@ private class ProgressiveLocalDataSource(
         }
     }
 
+    private fun discardReader() {
+        val old = synchronized(readerLock) { reader.also { reader = null } }
+        runCatching { old?.close() }
+    }
+
     private fun ensureReader(): ProgressiveByteReader {
-        reader?.let { return it }
+        synchronized(readerLock) { reader?.let { return it } }
+        val opened = session.openReader()
+        synchronized(readerLock) {
+            if (!closed) {
+                reader = opened
+                return opened
+            }
+        }
+        runCatching { opened.close() }
+        throw ProgressiveReadInterruptedException()
+    }
+
+    private fun readFromReader(position: Long, buffer: ByteArray, offset: Int, count: Int): Int = try {
+        progressiveReaderCount(ensureReader().readAt(position, buffer, offset, count))
+    } catch (error: Exception) {
+        throw progressiveReadFailure(error, closed)
+    }
+
+    private fun requireCurrentWindow(offset: Long, window: ProgressiveReadWindow.Data) {
+        if (closed || Thread.currentThread().isInterrupted) throw ProgressiveReadInterruptedException()
+        if (!session.isWindowCurrent(offset, window)) throw ProgressiveReaderStaleException()
+    }
+
+    private inline fun <T> retryReader(read: () -> T): T = retryStaleProgressiveReader(
+        isCancelled = { closed },
+        discardReader = ::discardReader,
+        beforeRetry = { Thread.sleep(50L) },
+        read = read,
+    )
+
+    private fun readDeadline(): Long = System.nanoTime() + ProgressiveDownloadSession.READ_WAIT_LIMIT_MS * 1_000_000L
+
+    private fun awaitWindow(offset: Long, count: Int, deadline: Long): ProgressiveReadWindow {
+        val remaining = (deadline - System.nanoTime()).coerceAtLeast(0L) / 1_000_000L
+        if (remaining == 0L) throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.READ_TIMEOUT)
         return try {
-            session.openReader().also { reader = it }
-        } catch (error: Exception) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-                .also { it.initCause(error) }
+            session.awaitWindow(offset, count, remaining, isCancelled = { closed },
+                expectedGeneration = sourceGeneration.takeIf { it >= 0L })
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw ProgressiveReadInterruptedException().also { it.initCause(interrupted) }
         }
     }
 
     private fun ensureContainerReady() {
-        val deadline = System.nanoTime() + ProgressiveDownloadSession.READ_WAIT_LIMIT_MS * 1_000_000L
+        val deadline = readDeadline()
         while (true) {
             if (closed) throw ProgressiveReadInterruptedException()
             val snapshot = session.snapshot()
@@ -189,12 +217,19 @@ private class ProgressiveLocalDataSource(
                 }
                 is ProgressiveMediaAssessment.WaitingForIndex -> Unit
             }
-
             val prefixLength = snapshot.contiguousBytes.coerceAtMost(ProgressiveContainerDetector.MAX_INDEX_BYTES.toLong()).toInt()
             if (prefixLength > 0) {
-                val prefix = readPrefix(ensureReader(), prefixLength)
-                val assessed = ProgressiveContainerDetector.inspect(prefix, snapshot.totalBytes)
-                session.setAssessment(assessed)
+                val assessed = retryReader {
+                    val window = awaitWindow(0L, prefixLength, deadline) as? ProgressiveReadWindow.Data
+                        ?: throw ProgressiveReaderStaleException()
+                    if (window.length != prefixLength) throw ProgressiveReaderStaleException()
+                    requireCurrentWindow(0L, window)
+                    val prefix = readPrefix(prefixLength)
+                    requireCurrentWindow(0L, window)
+                    val result = ProgressiveContainerDetector.inspect(prefix, session.currentTotal())
+                    if (!session.setAssessmentIfWindowCurrent(0L, window, result)) throw ProgressiveReaderStaleException()
+                    result
+                }
                 when (assessed) {
                     is ProgressiveMediaAssessment.Ready -> return
                     is ProgressiveMediaAssessment.Unsupported -> throw ProgressiveReadUnsupportedException(assessed.reason)
@@ -203,29 +238,15 @@ private class ProgressiveLocalDataSource(
             }
             if (snapshot.contiguousBytes >= ProgressiveContainerDetector.MAX_INDEX_BYTES)
                 throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.INDEX_TOO_LARGE)
-            val remaining = (deadline - System.nanoTime()).coerceAtLeast(0L) / 1_000_000L
-            if (remaining == 0L)
-                throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.READ_TIMEOUT)
-            val next = snapshot.contiguousBytes
-            val waited = session.awaitWindow(next, 1, remaining, isCancelled = { closed },
-                expectedGeneration = sourceGeneration.takeIf { it >= 0L })
-            if (waited == ProgressiveReadWindow.End)
+            if (awaitWindow(snapshot.contiguousBytes, 1, deadline) == ProgressiveReadWindow.End)
                 throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.CONTAINER_UNSUPPORTED)
         }
     }
 
-    private fun readPrefix(source: ProgressiveByteReader, size: Int): ByteArray {
+    private fun readPrefix(size: Int): ByteArray {
         val bytes = ByteArray(size)
         var read = 0
-        while (read < size) {
-            val count = source.readAt(read.toLong(), bytes, read, size - read)
-            if (count <= 0) break
-            read += count
-        }
-        if (read != size) {
-            session.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
-            throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
-        }
+        while (read < size) read += readFromReader(read.toLong(), bytes, read, size - read)
         return bytes
     }
 }

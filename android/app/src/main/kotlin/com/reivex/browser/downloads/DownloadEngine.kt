@@ -297,6 +297,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             progressiveSession?.bind(item.generation)
             val file=store.partial(id) // Only used for previously started legacy transfers.
             if(item.json.optBoolean("restart")) {
+                progressiveSession?.reset(item.generation)
                 target.open().use { it.setLength(0); it.sync() }
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
@@ -315,11 +316,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash") &&
                     offset == item.bytes && SparseHttpCheckpoint.canKeep(item.json)
             }
+            progressiveSession?.invalidateAbove(offset, preparingRetry = true)
             if (savedSparse == null) {
                 target.open().use { it.setLength(offset); it.sync() }
                 if (item.json.has(SPARSE_HTTP_CHECKPOINT)) store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
             }
-            progressiveSession?.reset(item.generation)
             val requestHeaders=DownloadSessionHeaders.resolve(
                 context,sourceUrl,headers.keys().asSequence().associateWith {headers.getString(it)},
                 cookieProvider,browserProfileBound,
@@ -551,6 +552,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             )
             val reusableSparse = savedSparse?.takeIf { useProgressiveRanges && code == 206 && resume == offset }
             if (savedSparse != null && reusableSparse == null) {
+                progressiveSession?.invalidateAbove(resume)
                 target.open().use { it.setLength(resume); it.sync() }
                 store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
             }
@@ -1190,6 +1192,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
     }
 
     private fun restart(id: String,target: DownloadTransferFile, progressiveSession: ProgressiveDownloadSession? = null) {
+        progressiveSession?.reset(progressiveSession.currentGeneration())
         target.open().use { it.setLength(0); it.sync() }
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)

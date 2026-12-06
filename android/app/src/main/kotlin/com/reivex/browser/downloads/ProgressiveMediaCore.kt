@@ -134,6 +134,7 @@ internal class ProgressiveDownloadSession(
 ) {
     private val monitor = java.lang.Object()
     private var generation = -1L
+    private var availabilityRevision = 0L
     private var ranges = ProgressiveRangeSet()
     private val reserved = mutableListOf<ProgressiveByteRange>()
     private val urgent = ArrayDeque<ProgressiveByteRange>()
@@ -145,6 +146,7 @@ internal class ProgressiveDownloadSession(
 
     fun reset(generation: Long) = synchronized(monitor) {
         this.generation = generation
+        availabilityRevision++
         ranges = ProgressiveRangeSet()
         reserved.clear()
         urgent.clear()
@@ -157,6 +159,7 @@ internal class ProgressiveDownloadSession(
     fun bind(generation: Long) = synchronized(monitor) {
         if (this.generation != generation) {
             this.generation = generation
+            availabilityRevision++
             ranges = ProgressiveRangeSet()
             reserved.clear()
             urgent.clear()
@@ -171,6 +174,7 @@ internal class ProgressiveDownloadSession(
         synchronized(monitor) {
             if (this.generation != generation) {
                 this.generation = generation
+                availabilityRevision++
                 ranges = ProgressiveRangeSet()
                 reserved.clear()
                 urgent.clear()
@@ -197,6 +201,42 @@ internal class ProgressiveDownloadSession(
     fun setAssessment(value: ProgressiveMediaAssessment) = synchronized(monitor) {
         assessment = value
         monitor.notifyAll()
+    }
+
+    /** Called before a writer can truncate away bytes previously offered to a reader. */
+    fun invalidateAbove(length: Long, preparingRetry: Boolean = false) = synchronized(monitor) {
+        require(length >= 0L)
+        if (ranges.ranges.any { it.endExclusive > length }) {
+            availabilityRevision++
+            ranges = ranges.ranges.fold(ProgressiveRangeSet()) { keep, range ->
+                if (range.start >= length) keep
+                else keep.add(ProgressiveByteRange(range.start, minOf(range.endExclusive, length)))
+            }
+            if (ranges.contiguousPrefix == 0L)
+                assessment = ProgressiveMediaAssessment.WaitingForIndex(0L)
+        }
+        if (preparingRetry) canRequestRanges = false
+        reserved.clear()
+        urgent.clear()
+        monitor.notifyAll()
+    }
+
+    fun currentAvailabilityRevision(): Long = synchronized(monitor) { availabilityRevision }
+
+    private fun isWindowCurrentLocked(offset: Long, window: ProgressiveReadWindow.Data): Boolean =
+        window.revision == availabilityRevision && window.length > 0 && offset >= 0L &&
+            ranges.rangeAt(offset)?.let { it.endExclusive - offset >= window.length.toLong() } == true
+
+    fun isWindowCurrent(offset: Long, window: ProgressiveReadWindow.Data): Boolean =
+        synchronized(monitor) { isWindowCurrentLocked(offset, window) }
+
+    fun setAssessmentIfWindowCurrent(
+        offset: Long, window: ProgressiveReadWindow.Data, value: ProgressiveMediaAssessment,
+    ): Boolean = synchronized(monitor) {
+        if (!isWindowCurrentLocked(offset, window)) return@synchronized false
+        assessment = value
+        monitor.notifyAll()
+        true
     }
 
     fun wakeWaiters() = synchronized(monitor) { monitor.notifyAll() }
@@ -227,7 +267,14 @@ internal class ProgressiveDownloadSession(
     fun openReader(): ProgressiveByteReader = readerFactory()
 
     fun replaceVerifiedRanges(committed: List<ProgressiveByteRange>, total: Long) = synchronized(monitor) {
-        ranges = committed.fold(ProgressiveRangeSet()) { current, range -> current.add(range) }
+        val updated = committed.fold(ProgressiveRangeSet()) { current, range -> current.add(range) }
+        if (ranges.ranges.any { previous ->
+                updated.rangeAt(previous.start)?.let { it.endExclusive >= previous.endExclusive } != true
+            }) {
+            availabilityRevision++
+            if (updated.contiguousPrefix == 0L) assessment = ProgressiveMediaAssessment.WaitingForIndex(0L)
+        }
+        ranges = updated
         totalBytes = total.takeIf { it > 0L }
         reserved.removeAll { pending -> ranges.ranges.any { it.start < pending.endExclusive && pending.start < it.endExclusive } }
         urgent.removeAll { pending -> ranges.ranges.any { it.start < pending.endExclusive && pending.start < it.endExclusive } }
@@ -317,8 +364,9 @@ internal class ProgressiveDownloadSession(
                 val available = ranges.rangeAt(offset)
                 if (available != null) return ProgressiveReadWindow.Data(
                     minOf(maximumBytes.toLong(), available.endExclusive - offset).toInt(),
+                    availabilityRevision,
                 )
-                if (observed.state in setOf("PAUSED", "WAITING"))
+                if (observed.state == "PAUSED")
                     throw ProgressiveReadPausedException()
                 if (isSuccessfulTerminal(observed.state) && currentTotal != null && offset >= currentTotal)
                     return ProgressiveReadWindow.End
@@ -395,7 +443,7 @@ internal interface ProgressiveByteReader : Closeable {
     fun readAt(position: Long, bytes: ByteArray, offset: Int, length: Int): Int
 }
 internal sealed interface ProgressiveReadWindow {
-    data class Data(val length: Int) : ProgressiveReadWindow
+    data class Data(val length: Int, val revision: Long = 0L) : ProgressiveReadWindow
     data object End : ProgressiveReadWindow
 }
 internal class ProgressiveReadPausedException : IOException("Download pausado")
@@ -429,6 +477,7 @@ object ProgressiveMediaContract {
 }
 
 internal fun assessAvailablePrefix(session: ProgressiveDownloadSession): ProgressiveMediaSnapshot {
+    val observedRevision = session.currentAvailabilityRevision()
     val before = session.snapshot()
     if (before.contiguousBytes <= 0L) {
         val assessment = if (before.transferState in setOf("QUEUED", "PENDING", "IDLE", "ERROR"))
@@ -446,13 +495,20 @@ internal fun assessAvailablePrefix(session: ProgressiveDownloadSession): Progres
                 if (n <= 0) break
                 count += n
             }
-            val assessment = if (count == readLength)
+            val window = ProgressiveReadWindow.Data(readLength, observedRevision)
+            val assessment = if (count == readLength && session.isWindowCurrent(0L, window))
                 ProgressiveContainerDetector.inspect(bytes, before.totalBytes)
-            else ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
+            else ProgressiveMediaAssessment.WaitingForIndex(session.contiguousBytes())
             before.copy(assessment = assessment)
         }
-    } catch (_: Exception) {
-        before.copy(assessment = ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
+    } catch (error: Exception) {
+        val assessment = when (val readFailure = progressiveReadFailure(error)) {
+            is ProgressiveReadUnsupportedException -> ProgressiveMediaAssessment.Unsupported(readFailure.reason)
+            is ProgressiveReadInterruptedException, is ProgressiveReaderStaleException ->
+                ProgressiveMediaAssessment.WaitingForIndex(session.contiguousBytes())
+            else -> ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.FAILED)
+        }
+        before.copy(assessment = assessment)
     }
 }
 

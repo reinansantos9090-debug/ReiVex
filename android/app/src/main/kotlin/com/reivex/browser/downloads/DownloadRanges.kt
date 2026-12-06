@@ -87,6 +87,7 @@ internal object DownloadRanges {
             SparseHttpCheckpoint(total, checkNotNull(inspectionGeneration), it, validator, restored)
         }
         val safeLength = restored.lastOrNull()?.range?.endExclusive ?: start
+        progressiveSession?.invalidateAbove(safeLength)
         out.setLength(safeLength)
         if (restored.isNotEmpty() && progressiveSession != null) {
             progressiveSession.replaceVerifiedRanges(buildList {

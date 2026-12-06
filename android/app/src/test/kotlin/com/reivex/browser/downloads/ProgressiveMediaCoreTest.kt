@@ -77,7 +77,9 @@ class ProgressiveMediaCoreTest {
         var state = "DOWNLOADING"
         val session = session(state = { state })
         session.publishCommitted(ProgressiveByteRange(0L, 8L), 100L)
-        assertEquals(ProgressiveReadWindow.Data(8), session.awaitWindow(0L, 16, 5, { false }, 1))
+        val beginning = session.awaitWindow(0L, 16, 5, { false }, 1) as ProgressiveReadWindow.Data
+        assertEquals(8, beginning.length)
+        assertTrue(session.isWindowCurrent(0L, beginning))
         assertThrows(ProgressiveReadUnavailableException::class.java) {
             session.awaitWindow(8L, 1, 2, { false }, 1)
         }.also { assertEquals(ProgressiveUnavailableReason.READ_TIMEOUT, it.reason) }
@@ -95,6 +97,43 @@ class ProgressiveMediaCoreTest {
         assertThrows(ProgressiveReadUnavailableException::class.java) {
             session.awaitWindow(100L, 1, 5, { false }, 1)
         }.also { assertEquals(ProgressiveUnavailableReason.FAILED, it.reason) }
+    }
+
+    @Test fun waitingForRetryStillServesLocalBytesAndAwaitsTheNewWindow() {
+        val session = session(state = { "WAITING" })
+        session.publishCommitted(ProgressiveByteRange(0L, 12L), 100L)
+        assertEquals(12, (session.awaitWindow(0L, 50, 20, { false }) as ProgressiveReadWindow.Data).length)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val waiting = java.util.concurrent.CountDownLatch(1)
+        try {
+            val pending = executor.submit<ProgressiveReadWindow> {
+                session.awaitWindow(60L, 6, 2_000L, { waiting.countDown(); false }, 5L)
+            }
+            assertTrue(waiting.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse(pending.isDone)
+            session.publishCommitted(ProgressiveByteRange(60L, 66L), 100L)
+            assertEquals(6, (pending.get(2, java.util.concurrent.TimeUnit.SECONDS) as ProgressiveReadWindow.Data).length)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun sameGenerationTrimInvalidatesPromisedDataButPreservesEarlierBytes() {
+        val session = session()
+        session.publishCommitted(ProgressiveByteRange(0L, 12L), 100L)
+        session.publishCommitted(ProgressiveByteRange(60L, 72L), 100L)
+        val oldWindow = session.awaitWindow(60L, 12, 20, { false }) as ProgressiveReadWindow.Data
+        assertTrue(session.isWindowCurrent(60L, oldWindow))
+        session.invalidateAbove(12L, preparingRetry = true)
+        assertEquals(7L, session.currentGeneration())
+        assertFalse(session.isWindowCurrent(60L, oldWindow))
+        assertFalse(session.setAssessmentIfWindowCurrent(60L, oldWindow,
+            ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.CONTAINER_UNSUPPORTED)))
+        assertFalse(session.canRequestRanges())
+        val first = session.awaitWindow(0L, 12, 20, { false }) as ProgressiveReadWindow.Data
+        assertTrue(session.isWindowCurrent(0L, first))
+        session.reset(8L)
+        assertFalse(session.isWindowCurrent(0L, first))
     }
 
     @Test fun aClosedReadIsInterruptibleAndGenerationChangeNeverLooksLikeEof() {
