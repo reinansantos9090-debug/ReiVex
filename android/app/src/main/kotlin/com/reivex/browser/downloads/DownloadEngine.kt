@@ -274,6 +274,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 return
             }
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
+            val anonymousCopy = item.json.isExplicitDownloadCopy()
+            if (anonymousCopy) {
+                try {
+                    requireDownloadCopyDirectSource(secret.getString("url"), headers.length() > 0,
+                        downloadSessionBinding(secret).browserProfileBound,
+                        item.json.optBoolean("hls") || item.json.optBoolean("adaptiveDash") ||
+                            item.json.has("playerCapture") || secret.has("metalinkSources") || secret.has(DOWNLOAD_WEBDAV_SCOPE))
+                } catch (_: IllegalArgumentException) { throw PermanentFailure(DOWNLOAD_COPY_DIRECT_ONLY) }
+            }
             val ownsVerifiedPrivate = item.json.hasVerifiedMetalinkOutput()
             val verifiedPlan = if (ownsVerifiedPrivate || advanced.enabled(AdvancedDownloadFlag.VERIFIED_METALINK))
                 MetalinkVerifiedDownloadRuntime.plan(item, secret) else null
@@ -312,15 +321,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val metalinkTransfer = sources != null
             val webDavTransfer = secret.has(DOWNLOAD_WEBDAV_SCOPE)
             // WebDAV does not use the system CookieHandler or the browser's cookie jars.
-            val useOkHttp = webDavTransfer || advanced.enabled(AdvancedDownloadFlag.OKHTTP)
+            val useOkHttp = webDavTransfer || anonymousCopy || advanced.enabled(AdvancedDownloadFlag.OKHTTP)
             val ordinaryOnly = metalinkTransfer || webDavTransfer
             val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
             val binding=downloadSessionBinding(secret)
             val workspaceId=binding.workspaceId
             val browserProfileBound=binding.browserProfileBound
-            val cookieProvider: DownloadCookieProvider = if (ordinaryOnly) ({ _ -> null })
-                else DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
+            val cookieProvider = downloadCopyCookieProvider(ordinaryOnly || anonymousCopy) {
+                DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
+            }
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             target.prepare(adaptiveSource = !webDavTransfer && (sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true)))
             progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
@@ -412,8 +422,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
-                retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
-                allowMediaHttpDowngrade=!ordinaryOnly,
+                retryHtmlWithSelfReferer=(!ordinaryOnly && !anonymousCopy && resume==0L),
+                allowMediaHttpDowngrade=!ordinaryOnly && !anonymousCopy,
                 followRedirects=!webDavTransfer,
                 redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                 browserProfileBound=browserProfileBound,
@@ -428,6 +438,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
             }
+            if (anonymousCopy && code in setOf(401, 403))
+                throw PermanentFailure(DOWNLOAD_COPY_DIRECT_ONLY, code)
             if(webDavTransfer && code in setOf(401, 403, 404, 410))
                 throw PermanentFailure("O servidor recusou o arquivo WebDAV (HTTP $code). Revise o arquivo novamente em Ferramentas → WebDAV.", code)
             if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
@@ -469,6 +481,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val htmlAttachment = DownloadPublicationPolicy.namedHtmlAttachment(disposition)
             if(contentType in setOf("text/html","application/xhtml+xml") && !htmlAttachment)
                 throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
+            if (anonymousCopy && (contentType.contains("mpegurl", true) || contentType.contains("dash+xml", true))) {
+                throw PermanentFailure(DOWNLOAD_COPY_DIRECT_ONLY)
+            }
             if(!ordinaryOnly && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
@@ -608,7 +623,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         useOkHttp = useOkHttp,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
-                        allowMediaHttpDowngrade=!ordinaryOnly,
+                        allowMediaHttpDowngrade=!ordinaryOnly && !anonymousCopy,
                         followRedirects=!webDavTransfer,
                         savedSparse=reusableSparse,
                         space=space,
@@ -719,11 +734,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
                             if(!webDavTransfer && prefix.startsWith("#extm3u")) {
+                                if (anonymousCopy) throw PermanentFailure(DOWNLOAD_COPY_DIRECT_ONLY)
                                 store.mutate(id){it.put("hls",true)}
                                 throw IOException("Playlist detectada; preparando download HLS")
                             }
                             if(!webDavTransfer && (prefix.startsWith("<mpd") ||
                                 (prefix.startsWith("<?xml") && prefix.contains("<mpd")))) {
+                                if (anonymousCopy) throw PermanentFailure(DOWNLOAD_COPY_DIRECT_ONLY)
                                 store.mutate(id){it.put("adaptiveDash",true)}
                                 throw IOException("Manifesto DASH detectado; preparando MP4")
                             }

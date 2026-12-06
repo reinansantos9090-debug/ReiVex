@@ -3886,7 +3886,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     try {
                         eligibleTasks=withContext(Dispatchers.IO) {
                             downloadStore.all().filter { task ->
-                                BrowserLinkRenewalPolicy.canReplace(task.state) &&
+                                !task.json.isExplicitDownloadCopy() && BrowserLinkRenewalPolicy.canReplace(task.state) &&
                                     (runCatching { downloadStore.sessionBinding(task) }.getOrNull()
                                         ?.let { binding -> binding.workspaceId == offer.workspaceId &&
                                             (offer.workspaceId == DEFAULT_BROWSER_PROFILE_ID || binding.browserProfileBound) } == true)

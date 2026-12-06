@@ -454,6 +454,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 metalinkPieceReference.matches(metalinkDeclaredSize, hashType, hash)) {
             "A tabela de partes não corresponde ao tamanho e ao hash completo do manifesto."
         }
+        if (pausedCopy != null) requireDownloadCopyDirectSource(url, headers.isNotEmpty(), browserProfileBound, hlsHint)
         require(pausedCopy == null || (initialPaused && !automaticName && headers.isEmpty() &&
             playerCapture == null && !hlsHint && sessionWorkspaceId == null && confirmedSources.isEmpty() &&
             initialQueueGroupId == null))
@@ -1164,6 +1165,10 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         require(!previousPayload.has(DOWNLOAD_WEBDAV_SCOPE)) {
             "Para trocar a origem ou as credenciais deste download, revise o arquivo novamente no WebDAV."
         }
+        if (item.json.isExplicitDownloadCopy()) {
+            requireDownloadCopyDirectSource(url, headers.isNotEmpty(), sessionWorkspaceId != null ||
+                downloadSessionBinding(previousPayload).browserProfileBound, newHlsHint)
+        }
         val previousUrl = previousPayload.optString("url").takeIf { it.isNotBlank() }
         val previousBinding = downloadSessionBinding(previousPayload)
         val previousWorkspaceId = previousBinding.workspaceId
@@ -1185,6 +1190,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         var previousTransfer=""
         var destinationChanged=false
         mutate(id) {
+            require(item.json.isExplicitDownloadCopy() == it.isExplicitDownloadCopy()) {
+                "O tipo da tarefa mudou. Abra a lista e escolha novamente."
+            }
             require(!it.hasReviewedRemoteMarker()) { "Revise a origem novamente na ferramenta de origem." }
             require(!it.hasVerifiedMetalinkOutput()) {
                 "A transferência agora está vinculada ao manifesto Metalink."

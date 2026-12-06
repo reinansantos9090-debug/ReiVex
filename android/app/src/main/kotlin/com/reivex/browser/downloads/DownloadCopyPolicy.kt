@@ -6,6 +6,8 @@ internal const val DOWNLOAD_WEBDAV_SCOPE = "webDavScope"
 internal const val DOWNLOAD_WEBDAV_SOURCE = "webDavSource"
 internal const val DOWNLOAD_EXPLICIT_COPY = "explicitCopy"
 
+internal fun JSONObject.isExplicitDownloadCopy(): Boolean = optBoolean(DOWNLOAD_EXPLICIT_COPY)
+
 internal data class DownloadCopySettings(
     val queueGroupId: String,
     val connections: Int,

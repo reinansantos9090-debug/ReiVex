@@ -754,7 +754,12 @@ onBack: (() -> Unit)? = null) {
     fun label(filter: AdvancedDownloadFilter) =
         if (showCounts) "${filter.label} (${byFilter.getValue(filter).size})" else filter.label
     fun openLinkReview(item: DownloadItem) {
-        if (!freshLinkFilter) { edit = item; add = true; return }
+        // Explicit copies must not enter the ordinary editor's metadata probe or profile lookup.
+        if (!freshLinkFilter && !item.json.isExplicitDownloadCopy()) { edit = item; add = true; return }
+        if (item.json.isExplicitDownloadCopy() && !BrowserLinkRenewalPolicy.needsFreshLink(item.json)) {
+            error = DOWNLOAD_COPY_DIRECT_ONLY
+            return
+        }
         if (busy || !reviewScreenActive) return
         busy = true
         error = ""
@@ -1343,6 +1348,7 @@ onBack: (() -> Unit)? = null) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Cole um link novo para o mesmo arquivo. A troca reinicia a transferência; a espera do servidor continua valendo.")
+                    if (reviewed.item.json.isExplicitDownloadCopy()) Text("Esta cópia só aceita um link direto sem sessão ou parâmetros.")
                     OutlinedTextField(replacement, { replacement = it.take(16_384) },
                         modifier = Modifier.fillMaxWidth(), label = { Text("Novo endereço HTTP ou HTTPS") },
                         singleLine = true, enabled = !busy)
@@ -1447,6 +1453,9 @@ private class ReviewedFreshLink(
     private val previousUrlDigest: String,
 ) {
     fun permits(url: String): Boolean = runCatching {
+        if (item.json.isExplicitDownloadCopy()) {
+            requireDownloadCopyDirectSource(url.trim(), headersPresent = false, profileBound = false, adaptive = false)
+        }
         url.length <= 16_384 && freshLinkDigest(url) != previousUrlDigest
     }.getOrDefault(false)
 

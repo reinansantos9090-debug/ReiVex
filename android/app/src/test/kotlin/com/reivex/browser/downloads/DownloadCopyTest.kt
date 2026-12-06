@@ -77,6 +77,24 @@ class DownloadCopyTest {
         assertEquals(guarded.size, store.all().size)
     }
 
+    @Test fun explicitCopyCannotBeReboundToBrowserOrCredentialHeaders() = runBlocking {
+        val store = DownloadStore(app, codec)
+        val original = store.enqueue(url, "audio.mp3", "", hash, "SHA-256", emptyMap(), initialPaused = true)
+        val copied = store.duplicatePaused(original)
+        val replacement = "https://example.org/alternative.mp3"
+        assertThrows(IllegalArgumentException::class.java) {
+            store.updateSource(copied.id, replacement, emptyMap(), hash, "SHA-256", "",
+                selectedTask = copied, sessionWorkspaceId = DEFAULT_BROWSER_PROFILE_ID)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.updateSource(copied.id, replacement, mapOf("Cookie" to "test=value"), hash, "SHA-256", "",
+                selectedTask = copied)
+        }
+        assertEquals("PAUSED", store.get(copied.id)?.state)
+        assertEquals(url, store.secret(requireNotNull(store.get(copied.id))).getString("url"))
+        assertEquals(original.id, store.existingForUrl(url)?.id)
+    }
+
     @Test fun completionTimeIsPersistedOnlyWhenPublishingTheOutput() = runBlocking {
         val store = DownloadStore(app, codec)
         val previous = store.enqueue("https://example.test/old.bin", "old.bin", "", "", "SHA-256", emptyMap())
