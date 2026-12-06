@@ -1,0 +1,287 @@
+name: Build ReiVex Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-download-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+          accept-android-sdk-licenses: true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          # Persist Gradle dependencies and task outputs on this repository's PRs.
+          # Forks may restore but never write caches. A PR cache stays in its merge ref.
+          cache-read-only: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || (github.event_name != 'pull_request' && github.ref_name != github.event.repository.default_branch) }}
+
+      # Robolectric fetches these public SDKs into Maven's local repository, not Gradle's.
+      - name: Cache Robolectric Android SDKs
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: reivex-robolectric-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/app/build.gradle.kts') }}
+
+      - name: Select ReiVex APK signing mode
+        id: signing_mode
+        env:
+          REIVEX_ANDROID_KEYSTORE_B64: ${{ secrets.REIVEX_ANDROID_KEYSTORE_B64 }}
+          REIVEX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.REIVEX_ANDROID_KEYSTORE_PASSWORD }}
+          REIVEX_ANDROID_KEY_PASSWORD: ${{ secrets.REIVEX_ANDROID_KEY_PASSWORD }}
+          REIVEX_ANDROID_KEY_ALIAS: ${{ secrets.REIVEX_ANDROID_KEY_ALIAS }}
+          REIVEX_ANDROID_EXPECTED_CERT_SHA256: ${{ vars.REIVEX_ANDROID_EXPECTED_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            echo "mode=pr_preview" >> "$GITHUB_OUTPUT"
+            echo "REIVEX_APK_MODE=pr_preview" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          required=(REIVEX_ANDROID_KEYSTORE_B64 REIVEX_ANDROID_KEYSTORE_PASSWORD REIVEX_ANDROID_KEY_PASSWORD REIVEX_ANDROID_KEY_ALIAS REIVEX_ANDROID_EXPECTED_CERT_SHA256)
+          present=0
+          missing=()
+          for name in "${required[@]}"; do
+            if [[ -n "${!name:-}" ]]; then
+              present=$((present + 1))
+            else
+              missing+=("$name")
+            fi
+          done
+
+          if (( present == 0 )); then
+            echo "mode=debug_preview" >> "$GITHUB_OUTPUT"
+            echo "REIVEX_APK_MODE=debug_preview" >> "$GITHUB_ENV"
+            echo "::warning title=ReiVex release signing unavailable::No ReiVex signing values are configured. Producing a DEBUG preview APK only, not a stable production release."
+          elif (( present != ${#required[@]} )); then
+            echo "::error title=Incomplete ReiVex release signing::Missing: ${missing[*]}. Configure all five values or remove all values to enable an explicitly labeled debug preview."
+            exit 1
+          else
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "REIVEX_APK_MODE=release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure ReiVex release signing
+        if: steps.signing_mode.outputs.mode == 'release'
+        env:
+          REIVEX_ANDROID_KEYSTORE_B64: ${{ secrets.REIVEX_ANDROID_KEYSTORE_B64 }}
+          REIVEX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.REIVEX_ANDROID_KEYSTORE_PASSWORD }}
+          REIVEX_ANDROID_KEY_PASSWORD: ${{ secrets.REIVEX_ANDROID_KEY_PASSWORD }}
+          REIVEX_ANDROID_KEY_ALIAS: ${{ secrets.REIVEX_ANDROID_KEY_ALIAS }}
+          REIVEX_ANDROID_EXPECTED_CERT_SHA256: ${{ vars.REIVEX_ANDROID_EXPECTED_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in REIVEX_ANDROID_KEYSTORE_B64 REIVEX_ANDROID_KEYSTORE_PASSWORD REIVEX_ANDROID_KEY_PASSWORD REIVEX_ANDROID_KEY_ALIAS REIVEX_ANDROID_EXPECTED_CERT_SHA256; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing ReiVex-specific signing value: $name"
+              exit 1
+            fi
+          done
+          signing_dir="$RUNNER_TEMP/reivex-signing"
+          mkdir -p "$signing_dir"
+          keystore="$signing_dir/reivex-release.jks"
+          printf '%s' "$REIVEX_ANDROID_KEYSTORE_B64" | base64 --decode > "$keystore"
+          actual="$(keytool -exportcert -rfc -keystore "$keystore" -alias "$REIVEX_ANDROID_KEY_ALIAS" -storepass:env REIVEX_ANDROID_KEYSTORE_PASSWORD | openssl x509 -noout -fingerprint -sha256 | sed 's/.*=//;s/://g' | tr '[:upper:]' '[:lower:]')"
+          expected="$(printf '%s' "$REIVEX_ANDROID_EXPECTED_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "The ReiVex signing certificate does not match REIVEX_ANDROID_EXPECTED_CERT_SHA256."
+            exit 1
+          fi
+          {
+            echo "REIVEX_ANDROID_KEYSTORE_PATH=$keystore"
+            echo "REIVEX_ANDROID_KEYSTORE_PASSWORD=$REIVEX_ANDROID_KEYSTORE_PASSWORD"
+            echo "REIVEX_ANDROID_KEY_PASSWORD=$REIVEX_ANDROID_KEY_PASSWORD"
+            echo "REIVEX_ANDROID_KEY_ALIAS=$REIVEX_ANDROID_KEY_ALIAS"
+            echo "REIVEX_ANDROID_EXPECTED_CERT_SHA256=$REIVEX_ANDROID_EXPECTED_CERT_SHA256"
+            echo "REIVEX_SIGNING_MODE=stable"
+          } >> "$GITHUB_ENV"
+
+      - name: Enable temporary PR preview signing
+        if: github.event_name == 'pull_request'
+        run: echo "REIVEX_ALLOW_DEBUG_RELEASE_FOR_PR=true" >> "$GITHUB_ENV"
+
+      - name: Test browser capture with the controlled DOM fixture
+        if: github.event_name == 'pull_request'
+        run: node --test android/app/src/test/js/*.test.cjs
+
+      - name: Test complete Android JVM suite
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse this Gradle run for native verification when the torrent
+          # engine, its tests, or its dependency configuration changes.
+          if ! git diff --quiet HEAD^1 HEAD -- ':(glob)**/torrent/**' android/app/build.gradle.kts android/settings.gradle.kts .github/workflows/build_apk.yml; then
+            dir="$RUNNER_TEMP/reivex-torrent-native"
+            mkdir -p "$dir"
+            curl --fail --silent --show-error --location --retry 2 --max-time 45 \
+              'https://dl.frostwire.com/maven/com/frostwire/jlibtorrent-linux-x86_64/2.1.3.0/jlibtorrent-linux-x86_64-2.1.3.0.jar' \
+              -o "$dir/jlibtorrent.jar"
+            echo "dfda2239ce76fea8aa9eb3bc7e8574b9dceef9d4f573e3f08b50dec2fd50d094  $dir/jlibtorrent.jar" | sha256sum --check
+            unzip -jo "$dir/jlibtorrent.jar" lib/x86_64/libjlibtorrent.so -d "$dir"
+            export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
+          fi
+          gradle -p android --no-daemon :app:testDebugUnitTest
+
+      - name: Summarize verified JVM test results
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          reports = Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")
+          tests = failures = errors = skipped = 0
+          for report in reports:
+              suite = ElementTree.parse(report).getroot()
+              tests += int(suite.get("tests", "0"))
+              failures += int(suite.get("failures", "0"))
+              errors += int(suite.get("errors", "0"))
+              skipped += int(suite.get("skipped", "0"))
+          if tests <= skipped or failures or errors:
+              raise SystemExit(f"Test evidence is incomplete: {tests} tests, {failures} failures, {errors} errors, {skipped} skipped.")
+          line = f"JVM: {tests - skipped} passaram, {skipped} ignorados, {failures + errors} falhas."
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Testes JVM\n" + line + "\n")
+          PYTHON
+
+      - name: Build ReiVex release APK
+        if: steps.signing_mode.outputs.mode != 'debug_preview'
+        run: >-
+          gradle -p android --no-daemon :app:assembleRelease
+          -PreivexCompactNativeApk=true
+          -PreivexBuildNumber="$GITHUB_RUN_NUMBER"
+          -PreivexBuildVersion="0.1.${GITHUB_RUN_NUMBER}"
+
+      - name: Build ReiVex debug preview APK (no release key configured)
+        if: steps.signing_mode.outputs.mode == 'debug_preview'
+        run: >-
+          gradle -p android --no-daemon :app:assembleDebug
+          -PreivexCompactDebug=true
+          -PreivexCompactNativeApk=true
+          -PreivexBuildNumber="$GITHUB_RUN_NUMBER"
+          -PreivexBuildVersion="0.1.${GITHUB_RUN_NUMBER}"
+
+      # The signed release variant is the one arm64 PR preview. Debug remains
+      # available for unsigned main/manual builds.
+      - name: Report APK sizes and included native ABIs
+        run: >-
+          python3 scripts/report_apk_size.py
+          android/app/build/outputs/apk/release/app-release.apk
+          android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify ReiVex package and launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$REIVEX_APK_MODE" == "debug_preview" ]]; then
+            apk="android/app/build/outputs/apk/debug/app-debug.apk"
+          else
+            apk="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          test -s "$apk"
+          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk")"
+          echo "$badging" | grep -Fq "package: name='com.reivex.browser'"
+          echo "$badging" | grep -Fq "application-label:'ReiVex'"
+          grep -Fq 'android:name="com.reivex.browser.downloads.DownloadBrowserActivity"' android/app/src/main/AndroidManifest.xml
+          grep -Fq 'android:label="@string/app_name"' android/app/src/main/AndroidManifest.xml
+          # aapt2 badging omits launcher activity-alias entries. Verify the
+          # real launcher targets and enabled states from the APK's manifest.
+          apkanalyzer="$(command -v apkanalyzer || true)"
+          if [[ -z "$apkanalyzer" ]]; then
+            apkanalyzer="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f -print -quit)"
+          fi
+          test -x "$apkanalyzer"
+          packaged_manifest="$(mktemp)"
+          trap 'rm -f "$packaged_manifest"' EXIT
+          "$apkanalyzer" manifest print "$apk" > "$packaged_manifest"
+          bash scripts/verify_reivex_identity.sh "$packaged_manifest"
+          if [[ "$REIVEX_APK_MODE" == "release" ]]; then
+            signer="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
+            actual="$(printf '%s\n' "$signer" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]')"
+            expected="$(printf '%s' "$REIVEX_ANDROID_EXPECTED_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            test -n "$actual" && test "$actual" = "$expected"
+          else
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          fi
+          echo "Verified package com.reivex.browser and ReiVex launcher (mode: $REIVEX_APK_MODE)."
+
+      # Upload only the selected installable variant. APKs are already ZIPs.
+      - name: Upload ReiVex Release APK
+        if: steps.signing_mode.outputs.mode != 'debug_preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReiVex-Release-APK-${{ github.run_number }}
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload ReiVex Debug APK
+        if: steps.signing_mode.outputs.mode == 'debug_preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReiVex-Debug-APK-${{ github.run_number }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Explain signing and artifact type
+        if: success()
+        shell: bash
+        run: |
+          if [[ "$REIVEX_APK_MODE" == "release" ]]; then
+            echo "### ReiVex stable release" >> "$GITHUB_STEP_SUMMARY"
+            echo "Signed with the configured ReiVex release key. Certificate fingerprint was verified." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$REIVEX_APK_MODE" == "pr_preview" ]]; then
+            echo "### ReiVex PR preview" >> "$GITHUB_STEP_SUMMARY"
+            echo "Release variant signed with a temporary debug key for CI testing only." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ReiVex debug preview (not a production release)" >> "$GITHUB_STEP_SUMMARY"
+            echo "The ReiVex release key is not configured. This APK is **debug-signed**, and its signing identity is not guaranteed to remain stable between runs. Do not publish it as a release or expect in-place upgrades. Configure the ReiVex signing secrets and certificate fingerprint to enable production releases." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove temporary signing key
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${REIVEX_ANDROID_KEYSTORE_PATH:-}" ]]; then
+            rm -f -- "$REIVEX_ANDROID_KEYSTORE_PATH"
+          fi

@@ -1,0 +1,284 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+
+  <!-- TorrentActivity and TorrentWorker gate this library to API 26 at runtime. -->
+  <uses-sdk tools:overrideLibrary="com.frostwire.jlibtorrent" />
+  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+  <uses-feature android:name="android.hardware.microphone" android:required="false" />
+  <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="content" android:mimeType="*/*" />
+    </intent>
+  </queries>
+
+  <application
+      android:name="com.reivex.browser.ReiVexApplication"
+      android:allowBackup="false"
+      android:enableOnBackInvokedCallback="true"
+      android:icon="@mipmap/ic_launcher"
+      android:label="@string/app_name"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:supportsRtl="true"
+      android:theme="@style/ReiVexTheme"
+      android:usesCleartextTraffic="true">
+    <activity
+        android:name=".medialibrary.video.ExternalVideoActivity"
+        android:exported="true"
+        android:label="@string/app_name"
+        android:supportsPictureInPicture="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="content" android:mimeType="video/*" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="content" android:mimeType="application/x-matroska" />
+      </intent-filter>
+    </activity>
+    <activity
+        android:name=".downloads.FileManagerPreviewActivity"
+        android:exported="false"
+        android:supportsPictureInPicture="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
+    <activity android:name=".offline.OfflinePagesActivity" android:exported="false" />
+    <provider
+        android:name=".offline.OfflinePageProvider"
+        android:authorities="${applicationId}.offline-pages"
+        android:exported="false"
+        android:grantUriPermissions="false" />
+
+    <provider
+        android:name="com.reivex.browser.downloads.DownloadProvider"
+        android:authorities="${applicationId}.downloads"
+        android:exported="false">
+      <grant-uri-permission android:pathPrefix="/completed/" />
+    </provider>
+    <service
+        android:name="com.reivex.browser.downloads.SmartDownloadLegacyService"
+        android:exported="false" />
+    <service
+        android:name=".medialibrary.music.MusicPlaybackService"
+        android:exported="false"
+        android:foregroundServiceType="mediaPlayback">
+      <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
+    </service>
+    <!-- Optional launcher tiles are invoked only through Android's protected
+         Quick Settings binding permission; add/remove each tile in system UI. -->
+    <service
+        android:name="com.reivex.browser.settings.ReiVexDownloadsTile"
+        android:description="@string/qs_tile_downloads_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_downloads"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexBrowserTile"
+        android:description="@string/qs_tile_browser_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_browser"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexTorrentsTile"
+        android:description="@string/qs_tile_torrents_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_torrents"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.settings.ReiVexHomeTile"
+        android:description="@string/qs_tile_home_description"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/qs_tile_home"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+    </service>
+    <service
+        android:name="com.reivex.browser.downloads.DownloadTransferJob"
+        android:exported="true"
+        android:permission="android.permission.BIND_JOB_SERVICE" />
+    <service
+        android:name="androidx.work.impl.foreground.SystemForegroundService"
+        android:foregroundServiceType="dataSync"
+        tools:node="merge" />
+    <receiver android:name="com.reivex.browser.downloads.DownloadQueueClockReceiver" android:exported="false">
+        <intent-filter>
+            <action android:name="android.intent.action.TIME_SET" />
+            <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        </intent-filter>
+    </receiver>
+
+    <receiver
+        android:name=".widgets.DownloadProgressWidget"
+        android:exported="false"
+        android:label="@string/download_widget_title">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+          android:name="android.appwidget.provider"
+          android:resource="@xml/download_progress_widget_info" />
+    </receiver>
+
+    <receiver
+        android:name="com.reivex.browser.downloads.DownloadPauseReceiver"
+        android:exported="false" />
+
+    <activity
+        android:name="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:supportsPictureInPicture="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+        android:exported="true"
+        android:label="@string/app_name" />
+
+    <activity-alias
+        android:name="com.reivex.browser.LauncherOfficial"
+        android:targetActivity="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>
+    <activity-alias
+        android:name="com.reivex.browser.LauncherBlack"
+        android:targetActivity="com.reivex.browser.dashboard.ReiVexHomeActivity"
+        android:enabled="false"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher_black"
+        android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>
+
+    <activity
+        android:name="com.reivex.browser.downloads.DownloadBrowserActivity"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+        android:exported="true"
+        android:label="@string/app_name"
+        android:launchMode="singleTop" />
+
+    <activity-alias android:name="com.reivex.browser.BrowserShareHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadBrowserActivity"
+        android:label="@string/browser_share_label" android:exported="true">
+      <intent-filter android:label="@string/browser_share_label">
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity-alias>
+
+    <activity-alias android:name="com.reivex.browser.BrowserUrlHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadBrowserActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="http" />
+        <data android:scheme="https" />
+      </intent-filter>
+    </activity-alias>
+
+    <activity
+        android:name="com.reivex.browser.downloads.DownloadsActivity"
+        android:supportsPictureInPicture="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+        android:exported="true"
+        android:label="@string/app_name"
+        android:launchMode="singleTop">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity>
+
+    <activity-alias android:name="com.reivex.browser.DownloadsUrlHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadsActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="http" />
+        <data android:scheme="https" />
+        <data android:mimeType="video/*" />
+        <data android:mimeType="application/octet-stream" />
+        <data android:mimeType="application/vnd.apple.mpegurl" />
+        <data android:mimeType="application/x-mpegURL" />
+        <data android:mimeType="application/dash+xml" />
+      </intent-filter>
+    </activity-alias>
+    <activity android:name="com.reivex.browser.torrent.TorrentActivity"
+        android:exported="true" android:launchMode="singleTop" android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="magnet" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="content" android:mimeType="application/x-bittorrent" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="application/x-bittorrent" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="torrent" android:mimeType="video/*" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="torrent" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

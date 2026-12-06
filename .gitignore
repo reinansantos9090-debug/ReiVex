@@ -1,0 +1,16 @@
+.reivex-data/
+build/
+
+# Android/Gradle generated files
+android/.gradle/
+android/.kotlin/
+android/app/build/
+
+# Never commit Android app signing keys or keystores.
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Generated native CMake intermediates
+android/**/.cxx/
