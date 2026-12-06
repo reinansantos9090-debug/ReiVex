@@ -53,7 +53,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     if (active.isEmpty()) {
                         domainRateBatch = domainRateBatch.atIdle(preferences.getPreference(DOWNLOAD_DOMAIN_RATE_RULES, ""))
                         val cap = parseDownloadHostConnectionLimit(preferences.getPreference(DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0"))
-                        hostConnections = cap.takeIf { it > 0 }?.let { DownloadHostConnections(it) }
+                        val domainCaps = DownloadDomainConnectionRules.parse(
+                            preferences.getPreference(DOWNLOAD_DOMAIN_CONNECTION_RULES, ""),
+                        ).orEmpty()
+                        hostConnections = if (cap > 0 || domainCaps.isNotEmpty())
+                            DownloadHostConnections(cap, domainCaps) else null
                     }
                     val jobs=store.all()
                     val groups = store.downloadQueues()

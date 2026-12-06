@@ -31,8 +31,13 @@ internal class DownloadHttpResponse(
 }
 
 /** Counts direct response lifetimes, not pooled sockets. Entries disappear when the last user leaves. */
-internal class DownloadHostConnections(val limit: Int) {
-    init { require(limit in downloadHostConnectionChoices && limit > 0) }
+internal class DownloadHostConnections(val limit: Int, domainLimits: Map<String, Int> = emptyMap()) {
+    private val domainLimits = domainLimits.toMap()
+    init {
+        require(limit in downloadHostConnectionChoices)
+        require(limit > 0 || this.domainLimits.isNotEmpty())
+    }
+    private companion object { val unlimited = AutoCloseable { } }
 
     private class Host(val semaphore: Semaphore, var users: Int = 0)
     private val hosts = mutableMapOf<String, Host>()
@@ -40,9 +45,13 @@ internal class DownloadHostConnections(val limit: Int) {
     internal val activeHosts: Int get() = synchronized(hosts) { hosts.size }
 
     suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable {
-        val key = host.trimEnd('.').lowercase(Locale.ROOT)
+        val canonicalDomain = if (domainLimits.isEmpty()) null else DownloadDomainRatePolicy.canonicalHost(host)
+        val hostLimit = if (canonicalDomain == null) limit
+            else DownloadDomainConnectionRules.effectiveLimitForCanonicalHost(canonicalDomain, limit, domainLimits)
+        if (hostLimit == 0) return unlimited
+        val key = canonicalDomain ?: host.trimEnd('.').lowercase(Locale.ROOT)
         val entry = synchronized(hosts) {
-            hosts.getOrPut(key) { Host(Semaphore(limit)) }.also { it.users++ }
+            hosts.getOrPut(key) { Host(Semaphore(hostLimit)) }.also { it.users++ }
         }
         fun leave() = synchronized(hosts) {
             if (--entry.users == 0) hosts.remove(key)

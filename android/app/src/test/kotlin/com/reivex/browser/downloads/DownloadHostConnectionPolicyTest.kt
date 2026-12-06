@@ -29,6 +29,38 @@ class DownloadHostConnectionPolicyTest {
         assertEquals(0, cap.activeHosts)
     }
 
+    @Test fun exactCapDoesNotAllocateSlotsForUnlistedHostsWhenDefaultIsUnlimited() = runBlocking {
+        val cap = DownloadHostConnections(0, mapOf("xn--bcher-kva.test" to 1))
+        cap.acquire("Bücher.test.") { true }.use {
+            val waiting = async { cap.acquire("xn--bcher-kva.test") { true } }
+            repeat(3) {
+                cap.acquire("sub.xn--bcher-kva.test") { true }.use { assertEquals(1, cap.activeHosts) }
+            }
+            delay(25)
+            assertFalse(waiting.isCompleted)
+            waiting.cancelAndJoin()
+        }
+        assertEquals(0, cap.activeHosts)
+    }
+
+    @Test fun domainRulesCanTightenButNotRaiseTheGlobalFallback() = runBlocking {
+        val cap = DownloadHostConnections(2, mapOf("tight.test" to 1, "generous.test" to 16))
+        cap.acquire("tight.test") { true }.use {
+            cap.acquire("generous.test") { true }.use {
+                cap.acquire("generous.test") { true }.use {
+                    val onTight = async { cap.acquire("tight.test") { true } }
+                    val onGenerous = async { cap.acquire("generous.test") { true } }
+                    delay(25)
+                    assertFalse(onTight.isCompleted)
+                    assertFalse(onGenerous.isCompleted)
+                    onTight.cancelAndJoin()
+                    onGenerous.cancelAndJoin()
+                }
+            }
+        }
+        assertEquals(0, cap.activeHosts)
+    }
+
     @Test fun cancelledAndPausedWaitersCannotKeepSlotsOrLeakHostEntries() = runBlocking {
         val cap = DownloadHostConnections(1)
         cap.acquire("example.test") { true }.use {

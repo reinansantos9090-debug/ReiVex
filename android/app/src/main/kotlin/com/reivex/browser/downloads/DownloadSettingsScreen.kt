@@ -204,6 +204,9 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     var domainHostInput by remember(page) { mutableStateOf("") }
     var domainRateInput by remember(page) { mutableStateOf("256") }
     var domainRulesError by remember(page) { mutableStateOf<String?>(null) }
+    var domainCaps by remember(page) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var domainCapsError by remember(page) { mutableStateOf<String?>(null) }
+    var editDomainCap by remember(page) { mutableStateOf<String?>(null) }
     var failure by remember(page) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(prefs, page) {
@@ -221,6 +224,11 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 if (DownloadDomainRatePolicy.parse(rawDomainRules) == null)
                     domainRulesError = "As regras salvas não são válidas; a fila continua usando os limites total e por arquivo."
                 else domainRulesError = null
+                val caps = withContext(Dispatchers.IO) {
+                    DownloadDomainConnectionRules.parse(prefs.getPreference(DOWNLOAD_DOMAIN_CONNECTION_RULES, ""))
+                }
+                domainCaps = caps.orEmpty()
+                domainCapsError = if (caps == null) "As regras salvas não são válidas; aplica-se apenas o limite padrão." else null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -293,6 +301,30 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
         }
     }
 
+    fun saveDomainCaps(next: Map<String, Int>) {
+        if (loading || saving) return
+        val encoded = DownloadDomainConnectionRules.encode(next)
+        if (encoded == null) {
+            domainCapsError = "Confira até ${DownloadDomainConnectionRules.MAX_RULES} domínios exatos e os limites disponíveis."
+            return
+        }
+        saving = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.setPreference(DOWNLOAD_DOMAIN_CONNECTION_RULES, encoded)
+                }
+                domainCaps = DownloadDomainConnectionRules.parse(encoded).orEmpty()
+                domainCapsError = null
+                editDomainCap = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                domainCapsError = "Não foi possível salvar o limite de conexões."
+            } finally { saving = false }
+        }
+    }
+
     val enabled = !loading && !saving
     fun back() { if (!saving) onBack() }
     BackHandler(enabled = saving) { }
@@ -351,7 +383,40 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(hostConnectionOption, values[hostConnectionOption.key], enabled) {
                     selected = hostConnectionOption
                 }
-                SettingsSectionLabel("Limite por domínio exato")
+                SettingsSectionLabel("Conexões HTTP por domínio exato")
+                Text(
+                    "Cada servidor usa o menor limite entre a sua regra e o limite padrão. O ajuste entra em vigor quando não houver downloads ativos.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (domainCaps.isEmpty()) Text("Nenhuma regra de conexões.", style = MaterialTheme.typography.bodySmall)
+                domainCaps.forEach { (host, cap) ->
+                    ListItem(
+                        headlineContent = { Text(host) },
+                        supportingContent = { Text("Limite configurado: $cap") },
+                        modifier = Modifier.clickable(enabled = enabled) {
+                            domainCapsError = null
+                            editDomainCap = host
+                        },
+                    )
+                }
+                OutlinedButton(onClick = { domainCapsError = null; editDomainCap = "" }, enabled = enabled) {
+                    Text("Adicionar limite de conexões")
+                }
+                if (editDomainCap == null) domainCapsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                editDomainCap?.let { existing ->
+                    DomainConnectionRuleDialog(
+                        existing, domainCaps[existing] ?: 2, domainCapsError, !saving,
+                        dismiss = { if (!saving) { editDomainCap = null; domainCapsError = null } },
+                        save = { host, cap ->
+                            if (existing.isEmpty() && host in domainCaps) {
+                                domainCapsError = "Já existe uma regra para este domínio. Abra a regra existente para editar."
+                            } else saveDomainCaps(domainCaps + (host to cap))
+                        },
+                        remove = if (existing.isEmpty()) null else ({ saveDomainCaps(domainCaps - existing) }),
+                    )
+                }
+
+                SettingsSectionLabel("Velocidade por domínio exato")
                 Text("Vale para o corpo de arquivos HTTP diretos. O limite total e o limite do arquivo ainda prevalecem. Em redirecionamentos, aplica os limites de todos os domínios atravessados; não altera as novas tentativas.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
@@ -429,6 +494,56 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun DomainConnectionRuleDialog(
+    existing: String,
+    initialLimit: Int,
+    error: String?,
+    enabled: Boolean,
+    dismiss: () -> Unit,
+    save: (String, Int) -> Unit,
+    remove: (() -> Unit)?,
+) {
+    var host by remember(existing) { mutableStateOf(existing) }
+    var limit by remember(existing, initialLimit) { mutableIntStateOf(initialLimit) }
+    val canonicalHost = DownloadDomainRatePolicy.canonicalHost(host)
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(if (existing.isEmpty()) "Novo limite de conexões" else "Limite de conexões") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = host, onValueChange = { host = it.take(253) },
+                    singleLine = true, enabled = enabled && existing.isEmpty(),
+                    label = { Text("Domínio exato") },
+                    supportingText = { Text("Ex.: downloads.example.org, sem porta nem caminho.") },
+                )
+                Column(Modifier.selectableGroup()) {
+                    downloadDomainConnectionChoices.forEach { candidate ->
+                        Row(
+                            Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                .selectable(limit == candidate, enabled = enabled, role = Role.RadioButton) { limit = candidate },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = limit == candidate, onClick = null, enabled = enabled)
+                            Text(if (candidate == 1) "1 requisição em andamento" else "$candidate requisições em andamento")
+                        }
+                    }
+                }
+                if (remove != null) TextButton(onClick = remove, enabled = enabled) { Text("Remover regra") }
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { canonicalHost?.let { save(it, limit) } },
+                enabled = enabled && canonicalHost != null,
+            ) { Text("Salvar") }
+        },
+        dismissButton = { TextButton(onClick = dismiss, enabled = enabled) { Text("Cancelar") } },
+    )
 }
 
 @Composable
