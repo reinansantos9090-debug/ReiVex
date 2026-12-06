@@ -1,6 +1,7 @@
 package com.reivex.browser.filehub.ftps
 
 import android.content.ContentResolver
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.text.format.Formatter
@@ -37,10 +38,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.downloads.DownloadScheduling
+import com.reivex.browser.downloads.DownloadStore
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +54,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private class FtpsBrowseQueueScope(val endpoint: FtpsEndpoint, val username: String, val scope: UUID) {
+    override fun toString(): String = "FtpsBrowseQueueScope([redacted])"
+}
 
 @Composable
 internal fun FtpsBrowserScreen(onBack: () -> Unit) {
@@ -61,6 +69,10 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var current by remember { mutableStateOf<FtpsReadClient?>(null) }
+    var reviewedQueueScope by remember { mutableStateOf<FtpsBrowseQueueScope?>(null) }
+    var queueDraft by remember { mutableStateOf<FtpsQueuedSource?>(null) }
+    var queuePassword by remember { mutableStateOf("") }
+    var pendingQueueRequest by remember { mutableStateOf<FtpsQueuedSecret?>(null) }
     var children by remember { mutableStateOf(emptyList<String>()) }
     var rows by remember { mutableStateOf(emptyList<FtpsEntry>()) }
     var selected by remember { mutableStateOf<FtpsFile?>(null) }
@@ -72,6 +84,10 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
     fun disconnect() {
         current?.close()
         current = null
+        reviewedQueueScope = null
+        queueDraft = null
+        queuePassword = ""
+        pendingQueueRequest = null
         children = emptyList()
         rows = emptyList()
         password = ""
@@ -160,6 +176,21 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
         }
     }
 
+    val queueDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = pendingQueueRequest
+        pendingQueueRequest = null
+        if (uri != null && request != null && reviewedQueueScope?.scope == request.source.credentialScope) {
+            perform("Adicionando à fila…", endSessionOnFailure = false) {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                DownloadStore(context).enqueueReviewedFtps(request, uri.toString())
+                DownloadScheduling.schedule(context, userInitiated = true, ensureSuccessor = true)
+                status = "Arquivo FTPS na fila de downloads."
+            }
+        }
+    }
+
     fun connect() {
         val endpoint = FtpsEndpoint.parse(host, port, root)
         if (endpoint == null || !ftpsCredential(username) || !ftpsCredential(password)) {
@@ -175,6 +206,7 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
             try {
                 rows = client.connect(user, secret)
                 current = client
+                reviewedQueueScope = FtpsBrowseQueueScope(endpoint, user, UUID.randomUUID())
                 handedOff = true
                 username = ""
             } finally {
@@ -221,7 +253,7 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
         }
     }
 
-    val available = operation == null && pending == null
+    val available = operation == null && pending == null && pendingQueueRequest == null
     Column(Modifier.fillMaxSize().imePadding()) {
         VexScreenHeader("FTPS", "Navegue e salve arquivos de um servidor autorizado", onBack = ::back)
         if (operation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -294,7 +326,52 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
             title = { Text("Salvar arquivo por FTPS?") },
             text = { Text("${reviewed.name}\n${Formatter.formatFileSize(context, reviewed.size)}") },
             confirmButton = { TextButton(onClick = { stage(reviewed) }) { Text("Receber arquivo") } },
-            dismissButton = { TextButton(onClick = { selected = null }) { Text("Cancelar") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { selected = null }) { Text("Cancelar") }
+                    val login = reviewedQueueScope
+                    if (reviewed.size > 0 && login != null) TextButton(onClick = {
+                        val source = FtpsQueuedSource.review(login.endpoint, children, reviewed, login.scope)
+                        if (source == null) error = "O arquivo selecionado não pode ser colocado na fila."
+                        queueDraft = source
+                        queuePassword = ""
+                        selected = null
+                    }) { Text("Adicionar à fila") }
+                }
+            },
+        )
+    }
+    queueDraft?.let { source ->
+        fun dismissQueue() { queuePassword = ""; queueDraft = null }
+        AlertDialog(
+            onDismissRequest = ::dismissQueue,
+            title = { Text("Autorizar download FTPS em segundo plano") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("O ReiVex guarda esta credencial criptografada para esta tarefa e remove ao concluir ou cancelar. Se interrompido, o arquivo será baixado desde o início.")
+                    OutlinedTextField(
+                        value = queuePassword, onValueChange = { queuePassword = it.take(256) },
+                        singleLine = true, label = { Text("Senha da sessão FTPS") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = ftpsCredential(queuePassword), onClick = {
+                    val login = reviewedQueueScope
+                    val request = login?.takeIf { it.scope == source.credentialScope }?.let {
+                        FtpsQueuedSecret.create(source, it.username, queuePassword)
+                    }
+                    dismissQueue()
+                    if (request == null) error = "Não foi possível confirmar a autorização desta sessão."
+                    else {
+                        pendingQueueRequest = request
+                        queueDestination.launch(null)
+                    }
+                }) { Text("Escolher pasta") }
+            },
+            dismissButton = { TextButton(onClick = ::dismissQueue) { Text("Cancelar") } },
         )
     }
 }

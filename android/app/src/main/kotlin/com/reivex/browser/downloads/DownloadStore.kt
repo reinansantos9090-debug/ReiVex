@@ -1,10 +1,13 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.filehub.ftps.FtpsQueuedSecret
+
 import com.reivex.browser.activity.ActivityKind
 import com.reivex.browser.activity.LocalActivityLog
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -145,6 +148,17 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val file = verifiedMetalinkFile(item.id)
         !file.exists() || file.delete()
     }.getOrDefault(false)
+
+    internal fun ftpsPrivateStage(item: DownloadItem): File {
+        require(item.json.optBoolean(DOWNLOAD_FTPS_SOURCE) && item.id.matches(Regex("[a-f0-9-]{36}")) &&
+            item.generation >= 0L && item.json.optString("transferUri").isBlank())
+        val root = File(context.filesDir.canonicalFile, "ftps-queue")
+        if (!root.exists()) root.mkdir()
+        check(root.canonicalFile == root && root.isDirectory) { "Armazenamento temporário FTPS indisponível." }
+        val file = File(root, "${item.id}.${item.generation}.ftps.part")
+        check(file.canonicalFile == file && (!file.exists() || file.isFile)) { "Arquivo temporário FTPS indisponível." }
+        return file
+    }
 
     suspend fun ready() = withContext(Dispatchers.IO) {
         db.read { Unit }
@@ -430,7 +444,58 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         if (recordQueueActivity) LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
+    /** Called only after the user authorizes holding this reviewed FTPS request for the queue. */
+    internal suspend fun enqueueReviewedFtps(request: FtpsQueuedSecret, destination: String): DownloadItem =
+        withContext(Dispatchers.IO) {
+            ready()
+            val reviewed = request.source.reviewed
+            require(reviewed.size > 0L) { "Para arquivos FTPS vazios, use o envio imediato." }
+            require(destination.isNotBlank() && Uri.parse(destination).scheme == "content" &&
+                DocumentsContract.isTreeUri(Uri.parse(destination))) { "Escolha uma pasta autorizada." }
+            val name = reviewed.name
+            require(name.length in 1..200) { "O nome de arquivo é longo demais para a fila." }
+            val id = UUID.randomUUID().toString()
+            val created = System.currentTimeMillis()
+            val signature = request.source.queueSignature()
+            val encrypted = request.encryptForStorage { encoded ->
+                secretCodec.encrypt(JSONObject().put("id", id).put("ftps", JSONObject(encoded)).toString())
+            }
+            val data = JSONObject().put("id", id).put("name", name).put("state", "QUEUED")
+                .put("created", created).put("destination", destination).put("generation", 0)
+                .put("bytes", 0).put("total", -1).put("detectedSize", reviewed.size).put("detectedSizeExact", true)
+                .put("hashType", "SHA-256").put("secret", encrypted).put("signature", signature)
+                .put(DOWNLOAD_FTPS_SOURCE, true).put(DOWNLOAD_TIMEOUTS_OTHER_SOURCE, true)
+                .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                    ?: "application/octet-stream")
+                .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(name)}")
+            val startsAt = DownloadAdvancedPreferences(context).queueStart(created)
+            if (startsAt > 0L) data.put("earliestStart", startsAt)
+            val prior = db.transaction { connection ->
+                findExistingDownloadId(connection, signature) ?: run {
+                    connection.insertOrThrow("native_downloads", null, ContentValues().apply {
+                        put("id", id); put("data", data.toString()); put("signature", signature)
+                    })
+                    null
+                }
+            }
+            if (prior != null) requireNotNull(get(prior)) else {
+                LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download FTPS adicionado")
+                DownloadItem(data)
+            }
+        }
+
+    internal fun reviewedFtpsRequest(item: DownloadItem): FtpsQueuedSecret? {
+        if (!item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) return null
+        val envelope = try { secret(item) } catch (_: Exception) { return null }
+        if (envelope.length() != 2 || envelope.optString("id") != item.id) return null
+        val request = envelope.optJSONObject("ftps")?.let(FtpsQueuedSecret::decode) ?: return null
+        if (request.source.reviewed.name != item.name ||
+            request.source.queueSignature() != item.json.optString("signature")) return null
+        return request
+    }
+
     internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
+        require(!selection.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) { "Selecione o arquivo na ferramenta FTPS para criar outra tarefa." }
         val original = get(selection.id) ?: throw IllegalArgumentException("A tarefa não está mais na fila.")
         require(original.generation == selection.generation &&
             original.json.optString("signature") == selection.json.optString("signature") &&
@@ -481,7 +546,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) }
     }
     fun secret(item: DownloadItem): JSONObject = JSONObject(secretCodec.decrypt(item.json.getString("secret")))
-    internal fun sessionBinding(item:DownloadItem):DownloadSessionBinding = downloadSessionBinding(secret(item))
+    internal fun sessionBinding(item:DownloadItem):DownloadSessionBinding =
+        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) DownloadSessionBinding(DEFAULT_BROWSER_PROFILE_ID, false)
+        else downloadSessionBinding(secret(item))
     fun sessionWorkspaceId(item: DownloadItem): String = sessionBinding(item).workspaceId
     fun browserProfileBound(item: DownloadItem): Boolean = sessionBinding(item).browserProfileBound
     fun complete(id: String, output: Uri, finalBytes: Long = -1L) {
@@ -491,6 +558,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
                 .put("completedAtEpochMillis", System.currentTimeMillis())
                 .put("name", DownloadItem(data).name)
+            if (data.optBoolean(DOWNLOAD_FTPS_SOURCE)) data.remove("secret")
             // PR #296: the exported MP4 can have a different byte length from its TS source.
             if (finalBytes > 0L) data.put("bytes", finalBytes).put("total", finalBytes)
             connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
@@ -714,10 +782,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 }
                 if(cancelled.state!="CANCELLED") return
                 if(output.isNotBlank()) {
-                    val removed=runCatching { val uri=Uri.parse(output)
-                        if(uri.scheme=="file") File(uri.path!!).delete() else context.contentResolver.delete(uri,null,null)>0
+                    val ftps = cancelled.json.optBoolean(DOWNLOAD_FTPS_SOURCE)
+                    val removed = runCatching {
+                        val uri = Uri.parse(output)
+                        if (ftps) confirmedFtpsPendingOutput(context, cancelled, uri)?.delete() == true
+                        else if (uri.scheme == "file") File(uri.path!!).delete()
+                        else context.contentResolver.delete(uri, null, null) > 0
                     }.getOrDefault(false)
-                    mutate(id) { if(removed) it.put("output","") else it.put("message","Autorize novamente a pasta para remover o arquivo temporário.") }
+                    mutate(id) {
+                        if (removed) it.put("output", "")
+                        else it.put("message", if (ftps) "A saída anterior foi preservada. Confira a pasta."
+                            else "Autorize novamente a pasta para remover o arquivo temporário.")
+                    }
                 }
                 if (DownloadEngine.isTransferActive(id)) {
                     mutate(id) {
@@ -735,6 +811,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 require(before.state !in setOf("DOWNLOADING","SAVING","VERIFYING","COMPLETE"))
                 check(!DownloadEngine.isTransferActive(id)) {
                     "Aguarde o worker encerrar a pausa antes de reiniciar."
+                }
+                if (before.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
+                    check(reviewedFtpsRequest(before) != null) { "Revise o arquivo na ferramenta FTPS para autorizar outra tarefa." }
+                    val stage = ftpsPrivateStage(before)
+                    check(!stage.exists() || stage.delete()) { "Não foi possível limpar o arquivo FTPS anterior." }
                 }
                 if (shouldRetryCancelledTransferCleanup(before.state,
                         before.json.optBoolean("transferCleanupPending"), active = false)) {
@@ -759,6 +840,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     ) {
         val validatedUrl = DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
+        require(!item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) { "Revise a origem novamente na ferramenta FTPS." }
         require(!item.json.hasVerifiedMetalinkOutput()) {
             "Para trocar as fontes, cancele e importe o manifesto Metalink novamente."
         }
@@ -846,6 +928,16 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     private fun cleanupCancelledTransferLocked(id: String) {
         val item = get(id) ?: return
         if (item.state != "CANCELLED" || !item.json.optBoolean("transferCleanupPending")) return
+        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
+            if (DownloadEngine.isTransferActive(id)) return
+            val removed = runCatching { ftpsPrivateStage(item).let { !it.exists() || it.delete() } }.getOrDefault(false)
+            mutateTransferIfPresent(id) {
+                if (it.optString("state") != "CANCELLED" || it.optLong("generation") != item.generation) return@mutateTransferIfPresent
+                if (removed) it.remove("transferCleanupPending")
+                else it.put("message", "Não foi possível limpar o arquivo temporário FTPS.")
+            }
+            return
+        }
         if (item.json.hasVerifiedMetalinkOutput()) {
             val removed = deleteVerifiedMetalinkPartial(item)
             mutate(id) {
@@ -981,8 +1073,14 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     private fun forgetLocked(id: String) {
         val item=get(id) ?: return
         require(item.state in setOf("COMPLETE", "CANCELLED", "ERROR", "CORRUPT"))
-        require(item.state=="COMPLETE" || item.output.isBlank()) { "Conclua ou retome o salvamento antes de remover o registro" }
+        require(item.state=="COMPLETE" || item.output.isBlank() || item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
+            "Conclua ou retome o salvamento antes de remover o registro"
+        }
         check(!DownloadEngine.isTransferActive(id)) { "Aguarde o worker liberar o arquivo antes de remover o registro." }
+        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
+            val stage = ftpsPrivateStage(item)
+            check(!stage.exists() || stage.delete()) { "Não foi possível limpar o arquivo temporário FTPS." }
+        }
         if (item.json.hasVerifiedMetalinkOutput()) {
             check(deleteVerifiedMetalinkPartial(item)) {
                 "Não foi possível confirmar ou limpar o arquivo Metalink temporário."
@@ -1037,9 +1135,13 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 }
 
 /** Mark pending even before a worker has created and attached its destination URI. */
+internal fun JSONObject.canFinishFtpsAttempt(generation: Long, vararg states: String): Boolean =
+    optBoolean(DOWNLOAD_FTPS_SOURCE) && optLong("generation") == generation && optString("state") in states
+
 internal fun markDownloadCancelled(row: JSONObject): Boolean {
     if (row.optString("state") in setOf("SAVING", "COMPLETE")) return false
     row.put("state", "CANCELLED").put("speed", 0).put("transferCleanupPending", true)
+    if (row.optBoolean(DOWNLOAD_FTPS_SOURCE)) row.remove("secret")
     return true
 }
 

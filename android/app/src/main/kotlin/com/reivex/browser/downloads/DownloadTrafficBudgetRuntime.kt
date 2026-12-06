@@ -3,6 +3,8 @@ package com.reivex.browser.downloads
 import android.content.Context
 import java.io.IOException
 
+internal const val DOWNLOAD_FTPS_SOURCE = "reviewedFtpsSource"
+
 internal const val DOWNLOAD_HTTP_TARGET_DAY_MIB = "downloads.body_budget_day_mib"
 internal const val DOWNLOAD_HTTP_TARGET_MONTH_MIB = "downloads.body_budget_month_mib"
 internal const val MAX_HTTP_TARGET_MIB = 1_048_576L
@@ -40,7 +42,7 @@ internal fun downloadTrafficBudgetStatus(
 
 /** Known HLS/DASH have separate bodies and no byte meter. Unknown manifests are covered at admission. */
 internal fun DownloadItem.isSubjectToHttpTarget(): Boolean =
-    !json.optBoolean("hls") && !json.optBoolean("adaptiveDash")
+    !json.optBoolean("hls") && !json.optBoolean("adaptiveDash") && !json.optBoolean(DOWNLOAD_FTPS_SOURCE)
 
 internal fun List<DownloadItem>.filteredForHttpTarget(status: DownloadTrafficBudgetStatus): List<DownloadItem> =
     if (status.deferUntil == null) this else filterNot(DownloadItem::isSubjectToHttpTarget)

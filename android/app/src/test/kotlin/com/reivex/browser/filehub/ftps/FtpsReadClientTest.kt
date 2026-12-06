@@ -16,7 +16,14 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertArrayEquals
@@ -50,6 +57,81 @@ class FtpsReadClientTest {
                 // Data listeners accept only loopback and the fixture's verified server identity.
                 assertEquals(4, server.dataPeers().size)
                 assertTrue(server.dataPeers().all(InetAddress::isLoopbackAddress))
+            }
+        }
+    }
+
+    @Test fun pacedFetchHonorsReadBudgetWithOneOutstandingBuffer() = runBlocking {
+        Fixture(expected).use { server ->
+            FtpsReadClient(server.endpoint(), server.trust).use { client ->
+                val file = client.connect("fixture-user", "fixture-secret")
+                    .filterIsInstance<FtpsFile>().single()
+                val output = ByteArrayOutputStream()
+                val observedMaximum = mutableListOf<Int>()
+                var delivered = 0
+                client.fetchPaced(emptyList(), file, permittedReadSize = { maximum ->
+                    assertEquals(observedMaximum.size, delivered)
+                    observedMaximum += maximum
+                    1
+                }) { buffer, count ->
+                    assertEquals(1, count)
+                    yield()
+                    output.write(buffer, 0, count)
+                    delivered++
+                }
+                assertEquals(listOf(3, 2, 1), observedMaximum)
+                assertArrayEquals(expected, output.toByteArray())
+                assertEquals(listOf("AUTH", "USER", "PASS", "PBSZ", "PROT", "TYPE",
+                    "CWD", "PWD", "EPSV", "MLSD",
+                    "CWD", "PWD", "EPSV", "MLSD", "EPSV", "RETR"), server.verbs())
+                assertEquals(3, server.dataPeers().size)
+            }
+        }
+    }
+
+    @Test fun cancelledPacingClosesDataAndControlWhileSuspendedInConsumer() {
+        cancellationClosesTransports(awaitingConsumer = true)
+    }
+
+    @Test fun cancelledPacedReadClosesDataAndControlWhileSocketIsBlocked() {
+        cancellationClosesTransports(awaitingConsumer = false)
+    }
+
+    private fun cancellationClosesTransports(awaitingConsumer: Boolean) = runBlocking {
+        Fixture(expected, waitForClientAfterFirstByte = true).use { server ->
+            FtpsReadClient(server.endpoint(), server.trust).use { client ->
+                val file = client.connect("fixture-user", "fixture-secret")
+                    .filterIsInstance<FtpsFile>().single()
+                val waiting = CompletableDeferred<Unit>()
+                var readBudgetRequests = 0
+                var completed = false
+                val transfer = launch {
+                    client.fetchPaced(emptyList(), file, permittedReadSize = {
+                        if (++readBudgetRequests == 2 && !awaitingConsumer) waiting.complete(Unit)
+                        1
+                    }) { _, count ->
+                        assertEquals(1, count)
+                        if (awaitingConsumer) {
+                            waiting.complete(Unit)
+                            awaitCancellation()
+                        }
+                    }
+                    completed = true
+                }
+                withTimeout(4_000) {
+                    waiting.await()
+                    if (!awaitingConsumer) {
+                        // The fixture never sends the remaining bytes. Let the read start so
+                        // cancellation must interrupt the socket rather than skip a pending read.
+                        delay(150)
+                        assertTrue(transfer.isActive)
+                    }
+                    transfer.cancelAndJoin()
+                }
+                assertTrue(server.awaitClientClose())
+                assertTrue(server.awaitControlClose())
+                assertTrue(transfer.isCancelled)
+                assertFalse(completed)
             }
         }
     }
@@ -146,6 +228,7 @@ class FtpsReadClientTest {
         differentDataCertificate: Boolean = false,
         private val refuseTls: Boolean = false,
         private val transferCompletion: Int = 226,
+        private val waitForClientAfterFirstByte: Boolean = false,
     ) : Closeable {
         private val loopback = InetAddress.getByName("127.0.0.1")
         private val ca = HeldCertificate.Builder().commonName("FTPS Test CA").certificateAuthority(0).build()
@@ -157,6 +240,7 @@ class FtpsReadClientTest {
         private val peers = Collections.synchronizedList(mutableListOf<InetAddress>())
         private val failure = AtomicReference<Throwable?>()
         private val done = CountDownLatch(1)
+        private val dataClosedByClient = CountDownLatch(1)
         private val listener = listener()
         private val worker = thread(name = "ftps-local-fixture", isDaemon = true) {
             try {
@@ -175,6 +259,8 @@ class FtpsReadClientTest {
         fun endpoint(): FtpsEndpoint = requireNotNull(FtpsEndpoint.parse("127.0.0.1", listener.localPort.toString(), "/offers"))
         fun verbs(): List<String> = synchronized(commands) { commands.toList() }
         fun dataPeers(): List<InetAddress> = synchronized(peers) { peers.toList() }
+        fun awaitClientClose(): Boolean = dataClosedByClient.await(2, TimeUnit.SECONDS)
+        fun awaitControlClose(): Boolean = done.await(2, TimeUnit.SECONDS)
 
         private fun listener() = ServerSocket(0, 4, loopback).apply { soTimeout = 5_000 }
 
@@ -268,12 +354,27 @@ class FtpsReadClientTest {
                                             ("type=file;size=3;modify=20261205150000; sample.bin\r\n" +
                                                 "type=dir; Diretório\r\n").toByteArray(Charsets.UTF_8)
                                         else body
-                                        data.outputStream.write(result)
-                                        data.outputStream.flush()
+                                        if (method == "RETR" && waitForClientAfterFirstByte) {
+                                            data.outputStream.write(result.first().toInt())
+                                            data.outputStream.flush()
+                                            try {
+                                                check(data.inputStream.read() == -1)
+                                            } catch (_: SocketException) {
+                                                // A cancelled peer may reset instead of sending TLS close-notify.
+                                            } catch (_: SSLException) {
+                                                // The test still requires the protected control transport to close.
+                                            }
+                                            dataClosedByClient.countDown()
+                                        } else {
+                                            data.outputStream.write(result)
+                                            data.outputStream.flush()
+                                        }
                                     }
                                 }
                             }
-                            reply(output, if (method == "MLSD") "226 Listing complete" else "$transferCompletion Transfer result")
+                            if (method != "RETR" || !waitForClientAfterFirstByte) {
+                                reply(output, if (method == "MLSD") "226 Listing complete" else "$transferCompletion Transfer result")
+                            }
                         }
                         else -> error("Unexpected fixture command: $method")
                     }

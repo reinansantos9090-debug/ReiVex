@@ -1015,9 +1015,10 @@ onBack: (() -> Unit)? = null) {
                     val mime = item.mime
                     val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
                     val httpStatus = item.json.optInt("lastHttpStatus", -1)
+                    val ftpsSource = item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)
                     val webDavSource = item.json.optBoolean(DOWNLOAD_WEBDAV_SOURCE)
                     val primary = downloadCardAction(state, httpStatus)
-                        .takeUnless { webDavSource && it == DownloadCardAction.RENEW_LINK }
+                        .takeUnless { (webDavSource || ftpsSource) && it == DownloadCardAction.RENEW_LINK }
                     val retryDeadline = protectedDownloadRetryUntil(state,item.json.optLong("nextAttempt"),
                         httpStatus,item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL))
                     val retryAllowed = retryDeadline <= System.currentTimeMillis()
@@ -1063,7 +1064,7 @@ onBack: (() -> Unit)? = null) {
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                        if (!ftpsSource) DropdownMenuItem(text = { Text("Partes e conexões") },
                                             onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
@@ -1078,7 +1079,7 @@ onBack: (() -> Unit)? = null) {
                                             onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
                                         )
                                     }
-                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
+                                    if (!ftpsSource && item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
                                         !item.json.optBoolean("hls")) {
                                         DropdownMenuItem(text = { Text("Conexões deste download") },
                                             onClick = { menu = false; connectionTarget = item })
@@ -1158,7 +1159,7 @@ onBack: (() -> Unit)? = null) {
                                                 }
                                         },
                                     )
-                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                    if(!webDavSource && !ftpsSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
                                 }
                             }
                         }),

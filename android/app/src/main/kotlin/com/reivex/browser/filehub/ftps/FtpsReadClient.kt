@@ -62,25 +62,72 @@ internal class FtpsReadClient(
     suspend fun list(children: List<String>): List<FtpsEntry> = io { listNow(children) }
 
     /** The caller supplies a private staging stream, never an already published SAF document. */
-    suspend fun fetch(children: List<String>, reviewed: FtpsFile, output: OutputStream) = io(10 * 60_000L) {
-        if (!ftpsLiteralName(reviewed.name) || reviewed.size !in 0..FTPS_MAX_FILE) fail(FtpsProblem.CHANGED)
-        if (listNow(children).filterIsInstance<FtpsFile>().singleOrNull { it.name == reviewed.name } != reviewed) {
-            fail(FtpsProblem.CHANGED)
-        }
-        transfer("RETR ${reviewed.name}") { source ->
-            val buffer = ByteArray(64 * 1024)
-            var left = reviewed.size
-            while (left > 0) {
-                val count = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                if (count <= 0) fail(FtpsProblem.CHANGED)
+    suspend fun fetch(children: List<String>, reviewed: FtpsFile, output: OutputStream) {
+        fetchPaced(children, reviewed) { buffer, count ->
+            blockingIo {
                 try {
                     output.write(buffer, 0, count)
                 } catch (_: java.io.IOException) {
                     fail(FtpsProblem.STORAGE)
                 }
-                left -= count
             }
-            if (source.read() != -1) fail(FtpsProblem.CHANGED)
+        }
+    }
+
+    /**
+     * Receives one bounded chunk at a time. The caller may suspend in [writeChunk] for a rate
+     * limiter and must consume the shared buffer before returning. Nothing is complete until
+     * exact data EOF and the protected control-channel completion reply have both succeeded.
+     * The destination must remain private until then.
+     */
+    suspend fun fetchPaced(
+        children: List<String>,
+        reviewed: FtpsFile,
+        permittedReadSize: (maximum: Int) -> Int = { it },
+        writeChunk: suspend (buffer: ByteArray, count: Int) -> Unit,
+    ) = commands.withLock {
+        withTimeout(10 * 60_000L) {
+            withContext(Dispatchers.IO) {
+                var opened: OpenDataTransfer? = null
+                var completed = false
+                try {
+                    val transfer = blockingIo {
+                        recheckFile(children, reviewed)
+                        openTransfer("RETR ${reviewed.name}")
+                    }
+                    opened = transfer
+                    val source = blockingIo { transfer.secured.inputStream }
+                    val buffer = ByteArray(64 * 1024)
+                    var left = reviewed.size
+                    while (left > 0) {
+                        val maximum = minOf(buffer.size.toLong(), left).toInt()
+                        val requested = permittedReadSize(maximum)
+                        require(requested in 1..maximum) { "Invalid FTPS read budget" }
+                        val count = blockingIo { source.read(buffer, 0, requested) }
+                        if (count <= 0) fail(FtpsProblem.CHANGED)
+                        writeChunk(buffer, count)
+                        left -= count
+                    }
+                    blockingIo {
+                        if (source.read() != -1) fail(FtpsProblem.CHANGED)
+                        source.close()
+                        finishTransfer(transfer)
+                    }
+                    completed = true
+                } finally {
+                    // Also close if cancellation happens in the suspending consumer, where no
+                    // blocking socket operation has a cancellation handler installed.
+                    if (!completed) close()
+                    opened?.let { releaseData(it.raw) }
+                }
+            }
+        }
+    }
+
+    private fun recheckFile(children: List<String>, reviewed: FtpsFile) {
+        if (!ftpsLiteralName(reviewed.name) || reviewed.size !in 0..FTPS_MAX_FILE) fail(FtpsProblem.CHANGED)
+        if (listNow(children).filterIsInstance<FtpsFile>().singleOrNull { it.name == reviewed.name } != reviewed) {
+            fail(FtpsProblem.CHANGED)
         }
     }
 
@@ -110,12 +157,26 @@ internal class FtpsReadClient(
         }
     }
 
+    private data class OpenDataTransfer(val raw: Socket, val secured: SSLSocket)
+
     private fun <T> transfer(transferCommand: String, body: (InputStream) -> T): T {
+        val opened = openTransfer(transferCommand)
+        try {
+            val result = opened.secured.inputStream.use(body)
+            finishTransfer(opened)
+            return result
+        } finally {
+            releaseData(opened.raw)
+        }
+    }
+
+    private fun openTransfer(transferCommand: String): OpenDataTransfer {
         val parent = control ?: fail(FtpsProblem.TRANSFER)
         val passive = command("EPSV", 229).last
         val port = parseEpsv(passive)?.takeIf { ftpsPassivePort(it, parent.port) } ?: fail(FtpsProblem.TRANSFER)
         // EPSV supplies a port only. The already verified control peer is the only possible address.
         val socket = attach(Socket(Proxy.NO_PROXY), isData = true)
+        var opened = false
         try {
             socket.connect(InetSocketAddress(parent.inetAddress, port), CONNECT_TIMEOUT)
             socket.soTimeout = SOCKET_TIMEOUT
@@ -124,13 +185,17 @@ internal class FtpsReadClient(
             if (parent.inetAddress != secured.inetAddress || !MessageDigest.isEqual(verifiedLeaf, leaf(secured))) {
                 fail(FtpsProblem.TLS)
             }
-            val result = secured.getInputStream().use(body)
-            secured.close()
-            accept(226, 250)
-            return result
+            val transfer = OpenDataTransfer(socket, secured)
+            opened = true
+            return transfer
         } finally {
-            releaseData(socket)
+            if (!opened) releaseData(socket)
         }
+    }
+
+    private fun finishTransfer(transfer: OpenDataTransfer) {
+        transfer.secured.close()
+        accept(226, 250)
     }
 
     private fun tls(socket: Socket, port: Int, isData: Boolean): SSLSocket {
@@ -193,26 +258,26 @@ internal class FtpsReadClient(
 
     private suspend fun <T> io(timeout: Long = 45_000L, action: () -> T): T =
         commands.withLock {
-            withTimeout(timeout) {
-                withContext(Dispatchers.IO) {
-                    suspendCancellableCoroutine { continuation ->
-                        continuation.invokeOnCancellation { close() }
-                        if (!continuation.isActive) return@suspendCancellableCoroutine
-                        val result = try {
-                            Result.success(action())
-                        } catch (failure: Exception) {
-                            close()
-                            Result.failure(when (failure) {
-                                is FtpsReadException -> failure
-                                is SSLException, is java.security.GeneralSecurityException -> FtpsReadException(FtpsProblem.TLS)
-                                is SocketTimeoutException -> FtpsReadException(FtpsProblem.TIMEOUT)
-                                else -> FtpsReadException(FtpsProblem.TRANSFER)
-                            })
-                        }
-                        continuation.resumeWith(result)
-                    }
-                }
+            withTimeout(timeout) { withContext(Dispatchers.IO) { blockingIo(action) } }
+        }
+
+    /** Install cancellation before starting the synchronous socket operation on Dispatchers.IO. */
+    private suspend fun <T> blockingIo(action: () -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { close() }
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            val result = try {
+                Result.success(action())
+            } catch (failure: Exception) {
+                close()
+                Result.failure(when (failure) {
+                    is FtpsReadException -> failure
+                    is SSLException, is java.security.GeneralSecurityException -> FtpsReadException(FtpsProblem.TLS)
+                    is SocketTimeoutException -> FtpsReadException(FtpsProblem.TIMEOUT)
+                    else -> FtpsReadException(FtpsProblem.TRANSFER)
+                })
             }
+            continuation.resumeWith(result)
         }
 
     private fun command(text: String, vararg expected: Int, problem: FtpsProblem = FtpsProblem.TRANSFER): Reply {

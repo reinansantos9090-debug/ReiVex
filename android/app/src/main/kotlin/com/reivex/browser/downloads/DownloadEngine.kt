@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
+import com.reivex.browser.filehub.ftps.FtpsReadClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
@@ -222,6 +223,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,queueLimiter,
             )
             val pacer=pacerFactory.forHost(null)
+            if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
+                receiveReviewedFtps(item, target, pacer)
+                return
+            }
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val ownsVerifiedPrivate = item.json.hasVerifiedMetalinkOutput()
             val verifiedPlan = if (ownsVerifiedPrivate || advanced.enabled(AdvancedDownloadFlag.VERIFIED_METALINK))
@@ -897,6 +902,106 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
         }
     }
+    /** Explicit FTPS is replayed from zero, and bytes never reach SAF before final protocol confirmation. */
+    private suspend fun receiveReviewedFtps(item: DownloadItem, target: DownloadTransferFile, pacer: DownloadChunkPacer) {
+        val id = item.id
+        var stage: File? = null
+        fun requireManualRetry(message: String) {
+            store.mutateTransferIfPresent(id) { row ->
+                if (row.canFinishFtpsAttempt(item.generation, "DOWNLOADING", "VERIFYING", "SAVING")) {
+                    row.put("state", "ERROR").put("bytes", 0).put("speed", 0).put("message", message)
+                }
+            }
+        }
+        try {
+            if (!ftpsMayCreateNewOutput(item)) {
+                requireManualRetry("Uma saída FTPS anterior foi preservada. Confira a pasta e crie outra tarefa se necessário.")
+                return
+            }
+            val request = store.reviewedFtpsRequest(item)
+                ?: throw IOException("A autorização FTPS não está mais disponível.")
+            val destination = Uri.parse(item.json.optString("destination"))
+            if (context.contentResolver.persistedUriPermissions.none { it.uri == destination && it.isWritePermission }) {
+                throw IOException("A pasta FTPS precisa ser autorizada novamente.")
+            }
+            if (!isDownloading(id)) return
+            val file = store.ftpsPrivateStage(item)
+            stage = file
+            val source = request.source
+            val total = source.reviewed.size
+            require(total > 0L)
+            store.mutate(id) { row ->
+                if (row.optString("state") == "DOWNLOADING") {
+                    row.put("bytes", 0).put("total", total).put("speed", 0).remove("restart")
+                }
+            }
+            if (!isDownloading(id)) return
+            FtpsReadClient(source.endpoint).use { client ->
+                coroutineScope {
+                    val receiving = this
+                    val watch = launch(Dispatchers.IO) {
+                        while (isActive) {
+                            delay(250)
+                            if (store.get(id)?.state != "DOWNLOADING") {
+                                receiving.cancel(CancellationException("Transferência FTPS saiu do estado ativo."))
+                                return@launch
+                            }
+                        }
+                    }
+                    try {
+                        client.connect(request.username, request.password)
+                        var count = 0L
+                        var previous = 0L
+                        var last = android.os.SystemClock.elapsedRealtime()
+                        FileOutputStream(file, false).use { output ->
+                            client.fetchPaced(source.children, source.reviewed, pacer::readSize) { buffer, size ->
+                                currentCoroutineContext().ensureActive()
+                                pacer.consume(size)
+                                currentCoroutineContext().ensureActive()
+                                withDownloadStorageAccess { output.write(buffer, 0, size) }
+                                count += size
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - last >= 1_000) {
+                                    val delta = now - last
+                                    store.mutateTransferIfPresent(id) {
+                                        if (it.optString("state") == "DOWNLOADING") {
+                                            it.put("bytes", count).put("speed", (count - previous) * 1_000 / delta)
+                                        }
+                                    }
+                                    last = now
+                                    previous = count
+                                }
+                            }
+                            if (count != total) throw IOException("O servidor FTPS não entregou o tamanho revisado.")
+                            withDownloadStorageAccess { output.fd.sync() }
+                        }
+                    } finally {
+                        watch.cancelAndJoin()
+                    }
+                }
+            }
+            if (!isDownloading(id)) return
+            store.mutateTransferIfPresent(id) { row ->
+                if (row.optString("state") == "DOWNLOADING" && row.optLong("generation") == item.generation) {
+                    row.put("bytes", file.length()).put("total", total).put("speed", 0)
+                }
+            }
+            if (isDownloading(id)) verifyAndSave(id, target)
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            requireManualRetry("A transferência FTPS excedeu o tempo limite. Retome para baixar desde o início.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            requireManualRetry("A transferência FTPS não pôde ser concluída. Confira o servidor e o acesso à pasta.")
+        } finally {
+            stage?.let { runCatching { it.delete() } }
+            store.mutateTransferIfPresent(id) { row ->
+                if (row.optString("state") in setOf("PAUSED", "CANCELLED", "QUEUED")) row.put("bytes", 0).put("speed", 0)
+            }
+        }
+    }
+
     private suspend fun receiveHls(
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
@@ -948,9 +1053,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun verifyAndSave(id: String,target: DownloadTransferFile) {
         val file=target.legacyFile // Pre-Android 10 and previously started private downloads.
         val item=store.get(id) ?: return
+        val ftps = item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)
+        if (ftps && !item.json.canFinishFtpsAttempt(item.generation, "DOWNLOADING")) return
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
-        store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","VERIFYING") }
+        val verifying = store.mutate(id) { row ->
+            if (if (ftps) row.canFinishFtpsAttempt(item.generation, "DOWNLOADING")
+                else row.optString("state") in DownloadState.pending) row.put("state", "VERIFYING")
+        }
+        if (ftps && !verifying.json.canFinishFtpsAttempt(item.generation, "VERIFYING")) return
         // Hash only when the server supplied a digest or the user attached an
         // expected one. Read the partial once and compare every available hash.
         val expectedHashes=listOf(
@@ -1226,8 +1337,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 }
             }
             if(store.get(id)?.state !in DownloadState.pending) return
-            store.mutate(id){if(it.optString("state") in DownloadState.pending)it.put("state","SAVING")}
-            if(store.get(id)?.state!="SAVING") return
+            val saving = store.mutate(id) { row ->
+                if (if (ftps) row.canFinishFtpsAttempt(item.generation, "VERIFYING")
+                    else row.optString("state") in DownloadState.pending) row.put("state", "SAVING")
+            }
+            if (if (ftps) !saving.json.canFinishFtpsAttempt(item.generation, "SAVING")
+                else store.get(id)?.state != "SAVING") return
             val finalItem=store.get(id) ?: return
             if (!managedVideo && (finalItem.bytes <= 0L || finalItem.bytes != target.size()))
                 throw DownloadStorageFailure(IOException("O tamanho salvo não confere com os bytes recebidos"))
@@ -1294,6 +1409,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
 
     private suspend fun export(id: String,file: File): Uri {
         var item=store.get(id)!!
+        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) return publishVerifiedFtps(context, store, item, file)
         val tree=item.json.optString("destination")
         var output=item.output.takeIf { it.isNotBlank() }?.let(Uri::parse)
         if(output==null) {

@@ -15,7 +15,7 @@ internal data class DownloadCopySettings(
 
 internal fun downloadCopyEligibleState(row: JSONObject): Boolean =
     row.optString("state") in setOf("COMPLETE", "PAUSED", "ERROR", "CORRUPT", "QUEUED", "WAITING", "DOWNLOADING") &&
-        !row.optBoolean(DOWNLOAD_WEBDAV_SOURCE) && !row.optBoolean("hls") && !row.optBoolean("adaptiveDash") && !row.has("playerCapture")
+        !row.optBoolean(DOWNLOAD_WEBDAV_SOURCE) && !row.optBoolean(DOWNLOAD_FTPS_SOURCE) && !row.optBoolean("hls") && !row.optBoolean("adaptiveDash") && !row.has("playerCapture")
 
 internal fun downloadSourceMayBeCopied(row: JSONObject, source: JSONObject, profileBound: Boolean, url: String): Boolean {
     if (!downloadCopyEligibleState(row) || profileBound || source.has("metalinkSources") || source.has(DOWNLOAD_WEBDAV_SCOPE) ||

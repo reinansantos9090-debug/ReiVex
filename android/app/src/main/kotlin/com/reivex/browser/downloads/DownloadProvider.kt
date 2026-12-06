@@ -55,7 +55,9 @@ class DownloadProvider : ContentProvider() {
             val file = completedLegacyFile(requireNotNull(context), item) ?: throw FileNotFoundException()
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
-        if (item.state in setOf("CANCELLED", "CORRUPT") || item.json.blocksVerifiedMetalinkPartialAccess()) {
+        if (item.state in setOf("CANCELLED", "CORRUPT") || item.json.blocksVerifiedMetalinkPartialAccess() ||
+            (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE) && item.state != "COMPLETE")
+        ) {
             throw FileNotFoundException("Download indisponível")
         }
         if (item.state == "COMPLETE" && item.output.isNotBlank()) {

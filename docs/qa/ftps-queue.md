@@ -1,0 +1,7 @@
+# FTPS revisado na fila
+
+A ferramenta FTPS continua permitindo receber um arquivo imediatamente. Para colocar um arquivo na fila, revise o item de uma sessão autenticada, autorize guardar a senha criptografada para aquela tarefa e escolha uma pasta no Android. A tarefa não usa credenciais do navegador e não repassa dados de autenticação para notificações, agendamentos ou diagnósticos. A autorização é removida ao concluir ou cancelar.
+
+Usa FTPS explícito com a validação TLS e as verificações de dados e de diretório da ferramenta. Confirma novamente o item no servidor, exige o tamanho listado, EOF e resposta final do servidor antes de sincronizar a cópia privada e iniciar o salvamento Android. A pasta deve confirmar o tamanho e a identidade do novo documento. Se houver uma saída anterior de tentativa interrompida, o ReiVex não sobrescreve o arquivo e orienta conferir a pasta antes de criar outra tarefa. Não usa FTP sem TLS, PASV alternativo ou retomada por tamanho e data. Se for interrompido, retome para baixar desde o início. Arquivos vazios continuam na ferramenta imediata; a fila aceita arquivos revisados de até 256 MiB. Os limites gerais, do grupo e do item continuam aplicados; a meta exclusiva de tráfego HTTP não inclui FTPS.
+
+No celular, verifique adicionar da sessão, pausar durante recebimento, revogar a permissão de pasta, retomar com o mesmo servidor e confirmar que o original remoto não foi alterado. Em caso de falha, o botão de retomar reinicia a tarefa; a fila não repete automaticamente uma falha de autenticação ou de TLS.

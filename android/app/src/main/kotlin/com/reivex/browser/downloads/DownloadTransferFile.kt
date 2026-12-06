@@ -56,6 +56,7 @@ internal inline fun deleteTransferUri(
 internal class DownloadTransferFile(private val context: Context, private val store: DownloadStore, val id: String) {
     val legacyFile: File get() {
         val item = store.get(id)
+        if (item != null && item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) return store.ftpsPrivateStage(item)
         if (item?.json?.hasVerifiedMetalinkOutput() != true) return store.partial(id)
         if (item.json.verifiedMetalinkOwnerGeneration() != item.generation ||
             item.json.optString("transferUri").isNotBlank() || item.json.optString("destination").isNotBlank()
