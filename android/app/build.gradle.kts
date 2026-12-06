@@ -158,6 +158,10 @@ dependencies {
 
 // Keep the failing assertion and stack trace in CI, not just the test name.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Gradle's JDK fixture worker may load Conscrypt through Robolectric. Loopback TLS
+    // uses its InetAddress hostname accessor. This opens only the JVM test processes;
+    // all fixture TLS trust and hostname checks, and production Android settings, remain intact.
+    jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
     // Fetch instrumented test SDKs from Apache Maven's documented Central endpoint.
     // Robolectric resolves its Android SDK test fixtures separately from Gradle.
     systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
