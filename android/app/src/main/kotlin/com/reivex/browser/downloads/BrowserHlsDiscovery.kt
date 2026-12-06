@@ -1,0 +1,71 @@
+package com.reivex.browser.downloads
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
+
+/** Expand a playlist already declared by the visible player, without playing media. */
+internal object BrowserHlsDiscovery {
+    private const val MAX_BYTES=1024*1024
+
+    fun variants(text:String,baseUrl:String,source:BrowserMediaOption):List<BrowserMediaOption> {
+        if(!text.trimStart().startsWith("#EXTM3U") || text.length>MAX_BYTES)return emptyList()
+        val lines=text.lineSequence().map(String::trim).toList()
+        return lines.indices.asSequence().filter {lines[it].startsWith("#EXT-X-STREAM-INF:")}
+            .take(32).mapNotNull { index ->
+                val attrs=DownloadHls.attributes(lines[index])
+                val next=lines.drop(index+1).asSequence()
+                    .takeWhile {!it.startsWith("#EXT-X-STREAM-INF:")}
+                    .firstOrNull {it.isNotBlank() && !it.startsWith('#')} ?: return@mapNotNull null
+                val link=runCatching {URL(URL(baseUrl),next).toString()}.getOrNull()
+                    ?: return@mapNotNull null
+                val height=attrs["RESOLUTION"]?.substringAfter('x',"")?.toIntOrNull()
+                    ?: qualityNumber(attrs["NAME"])
+                    ?: qualityNumber(link)
+                    ?: return@mapNotNull null
+                if(height !in 90..4320)return@mapNotNull null
+                source.copy(url=link,quality="${height}p",format="hls",origin="master",
+                    mimeHint="application/vnd.apple.mpegurl",masterUrl=source.url,
+                    separateAudio=attrs.containsKey("AUDIO"),estimatedBytes=null,
+                    receivedAt=System.nanoTime()/1_000_000)
+                    .takeIf(BrowserMediaOption::eligible)
+            }.distinctBy {it.url}.toList()
+    }
+
+    suspend fun inspect(source:BrowserMediaOption,headers:Map<String,String>,
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):List<BrowserMediaOption> =
+        withContext(Dispatchers.IO) {
+            if(!isProbeCandidate(source) || !BrowserMediaOption.eligible(source))return@withContext emptyList()
+            val prefixProbe = source.format != "hls" && !source.mimeHint.contains("mpegurl", true)
+            // An extensionless source can still be a playlist. Probe its
+            // prefix, and do not read a file body unless it actually starts
+            // with the playlist signature. Both modes cancel on navigation.
+            val playlist = BrowserHlsSize.fetchPlaylist(source.url, headers, prefixProbe,
+                cookieProvider,browserProfileBound)
+                ?: return@withContext emptyList()
+            variants(playlist.text.orEmpty(), playlist.url, source)
+        }
+
+    fun isProbeCandidate(source:BrowserMediaOption):Boolean {
+        if(!BrowserMediaOption.eligible(source) || source.masterUrl.isNotBlank())return false
+        if(source.format=="hls" || source.mimeHint.contains("mpegurl",true))return true
+        if(source.format!="video")return false
+        val path=runCatching {URL(source.url).path.lowercase()}.getOrDefault("")
+        return listOf(".mp4",".mkv",".webm",".mov",".m4v",".ts",".m2ts",".mpd")
+            .none(path::endsWith)
+    }
+
+    private fun qualityNumber(value:String?):Int? {
+        if(value.isNullOrBlank())return null
+        val pattern=Regex("""(?:^|[^0-9])(2160|1440|1080|720|480|360|240)\s*p?(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
+        pattern.find(value)?.groupValues?.get(1)?.toIntOrNull()?.let{return it}
+        val url=runCatching {URL(value)}.getOrNull() ?: return null
+        val pathPattern=Regex("""(?:^|[/_.-])(2160|1440|1080|720|480|360|240)(?:p|[/_.?&#-]|$)""",RegexOption.IGNORE_CASE)
+        pathPattern.find(url.path)?.groupValues?.get(1)?.toIntOrNull()?.let{return it}
+        return url.query.orEmpty().split('&').asSequence().mapNotNull { parameter ->
+            val parts=parameter.split('=',limit=2)
+            if(parts.size!=2 || parts[0].lowercase() !in setOf("quality","resolution","res","height","q","label"))null
+            else pattern.find(parts[1])?.groupValues?.get(1)?.toIntOrNull()
+        }.firstOrNull()
+    }
+}

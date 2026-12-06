@@ -1,0 +1,517 @@
+package com.reivex.browser.dashboard
+
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import android.view.HapticFeedbackConstants
+import com.reivex.browser.downloads.CopiedLinkAction
+import com.reivex.browser.downloads.copiedLinkAction
+import com.reivex.browser.downloads.smartBrowserIntent
+import com.reivex.browser.downloads.smartEditorIntent
+import com.reivex.browser.downloads.queueCopiedFile
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.reivex.browser.downloads.DownloadBrowserActivity
+import com.reivex.browser.activity.ActivityScreen
+import com.reivex.browser.archives.RemoteZipPreviewScreen
+import com.reivex.browser.nearby.LocalTransferScreen
+import com.reivex.browser.filehub.peer.NearbyPeerScreen
+import com.reivex.browser.settings.PlatformSettingsScreen
+import com.reivex.browser.settings.ReiVexSettingsStyle
+import com.reivex.browser.downloads.CompletedFilesScreen
+import com.reivex.browser.medialibrary.video.RetiredVideoMetadataCleanup
+import com.reivex.browser.medialibrary.video.LocalVideoPip
+import com.reivex.browser.medialibrary.video.WithVideoPip
+import com.reivex.browser.downloads.DownloadsScreen
+import com.reivex.browser.downloads.SmartDownloadClipboard
+import com.reivex.browser.downloads.SmartDownloadSuggestion
+import com.reivex.browser.downloads.SmartDownloadNotifications
+import com.reivex.browser.downloads.DownloadBatchScreen
+import com.reivex.browser.downloads.DownloadIntegrityScreen
+import com.reivex.browser.downloads.DownloadLinkCheckScreen
+import com.reivex.browser.portability.BrowserFavoritesBackupScreen
+import com.reivex.browser.downloads.TransferCenterScreen
+import com.reivex.browser.ui.theme.ReiVexApplyLightSystemBars
+import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.ui.theme.ReiVexTokens
+import com.reivex.browser.ui.motion.startReiVexPane
+import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexNavigationRow
+
+class ReiVexHomeActivity : ComponentActivity() {
+    private val smartClipboard by lazy { SmartDownloadClipboard(applicationContext) }
+    private val shellMessages = SnackbarHostState()
+    private var copiedDownload by mutableStateOf<String?>(null)
+    private var clipboardShortcut by mutableIntStateOf(0)
+    private var copiedLinkAction by mutableStateOf(CopiedLinkAction.REVIEW)
+
+    private var listeningForCopy = false
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener { updateCopiedDownload() }
+
+    private fun stopClipboardObserver() {
+        if (listeningForCopy) smartClipboard.removeListener(clipboardListener)
+        listeningForCopy = false
+    }
+
+    private fun updateCopiedDownload() {
+        val link = smartClipboard.suggestion(hasFocus = hasWindowFocus())
+        val newLink = link != null && copiedDownload != link
+        copiedLinkAction = link?.let(::chooseCopiedLinkAction) ?: CopiedLinkAction.REVIEW
+        copiedDownload = link
+        if (link != null) {
+            if (newLink && smartClipboard.vibrates()) {
+                window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+            SmartDownloadNotifications.offer(this, link)
+        }
+    }
+
+    private fun smartDownloadSettingsChanged() {
+        SmartDownloadNotifications.sync(this)
+        stopClipboardObserver()
+        if (hasWindowFocus() && smartClipboard.isEnabled()) {
+            smartClipboard.addListener(clipboardListener)
+            listeningForCopy = true
+        }
+        updateCopiedDownload()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            if (!listeningForCopy && smartClipboard.isEnabled()) {
+                smartClipboard.addListener(clipboardListener)
+                listeningForCopy = true
+            }
+            updateCopiedDownload()
+        } else {
+            stopClipboardObserver()
+            copiedDownload = null
+        }
+    }
+
+    override fun onDestroy() {
+        stopClipboardObserver()
+        super.onDestroy()
+    }
+
+    private fun chooseCopiedLinkAction(url: String): CopiedLinkAction =
+        copiedLinkAction(url, smartClipboard.opensBrowser(), smartClipboard.skipsEditor())
+
+    private fun handleCopiedDownload(openEditor: Boolean) {
+        val url = copiedDownload ?: return
+        smartClipboard.handled(url)
+        SmartDownloadNotifications.clearOffer(this)
+        copiedDownload = null
+        if (!openEditor) return
+        when (chooseCopiedLinkAction(url)) {
+            CopiedLinkAction.BROWSER -> startReiVexPane(this, smartBrowserIntent(this, url))
+            CopiedLinkAction.REVIEW -> startReiVexPane(this, smartEditorIntent(this, url))
+            CopiedLinkAction.QUEUE -> lifecycleScope.launch {
+                val added = try {
+                    queueCopiedFile(this@ReiVexHomeActivity, url)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (!hasWindowFocus() || isFinishing) return@launch
+                if (!added) startReiVexPane(this@ReiVexHomeActivity, smartEditorIntent(this@ReiVexHomeActivity, url))
+                else if (!smartClipboard.silencesStatus()) {
+                    shellMessages.showSnackbar("Link disponível em Downloads", duration = SnackbarDuration.Short)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == SmartDownloadNotifications.ACTION_CHECK_CLIPBOARD) {
+            clipboardShortcut++
+            updateCopiedDownload()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { RetiredVideoMetadataCleanup.run(applicationContext) }
+        }
+        if (intent.action == SmartDownloadNotifications.ACTION_CHECK_CLIPBOARD) clipboardShortcut++
+        SmartDownloadNotifications.sync(this)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        setContent {
+            ReiVexComposeTheme {
+                ReiVexApplyLightSystemBars(window)
+                WithVideoPip(this@ReiVexHomeActivity) {
+                    ReiVexShell(
+                        shellMessages = shellMessages,
+                        copiedDownload = copiedDownload,
+                        copiedLinkAction = copiedLinkAction,
+                        clipboardShortcut = clipboardShortcut,
+                        reviewCopiedDownload = { handleCopiedDownload(openEditor = true) },
+                        ignoreCopiedDownload = { handleCopiedDownload(openEditor = false) },
+                        onSmartDownloadChange = ::smartDownloadSettingsChanged,
+                        openBrowser = { startReiVexPane(this, Intent(this, DownloadBrowserActivity::class.java)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal enum class Destination(val label: String, val icon: ImageVector) {
+    HOME("Início", Icons.Filled.Dashboard),
+    DOWNLOADS("Downloads", Icons.Filled.Download),
+    BROWSER("Navegador", Icons.Filled.Language),
+    FILES("Arquivos", Icons.Filled.FolderOpen),
+    TRANSFER("Fila", Icons.Filled.Speed),
+    SCHEDULED("Agendados", Icons.Filled.Schedule),
+    BATCH("Importar links", Icons.Filled.PlaylistAdd),
+    INTEGRITY("Integridade", Icons.Filled.Verified),
+    LINK_CHECK("Checar link", Icons.Filled.Link),
+    MEDIA_CONVERSION("Converter mídia", Icons.Filled.Build),
+    MEDIA_INSPECTION("Informações da mídia", Icons.Filled.Info),
+    TEXT_EDITOR("Editor de texto", Icons.Filled.Edit),
+    REMOTE_ZIP("Prévia de ZIP remoto", Icons.Filled.FolderOpen),
+    WEBDAV_TOOL("WebDAV", Icons.Filled.FolderOpen),
+    SFTP_TOOL("SFTP", Icons.Filled.FolderOpen),
+    FTPS_TOOL("FTPS", Icons.Filled.FolderOpen),
+    ACTIVITY("Atividades", Icons.Filled.History),
+    DEVICES("Entre dispositivos", Icons.Filled.Devices),
+    DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
+    SETTINGS("Configurações", Icons.Filled.Settings),
+    BACKUP("Backup de favoritos", Icons.Filled.Backup),
+    TOOLS("Ferramentas", Icons.Filled.Build),
+    MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
+
+    // Retain serialized enum names so Android can restore a process saved before
+    // this product change. No retired workspace screen is composed or linked.
+    LEGACY("", Icons.Filled.Dashboard),
+    LEGACY_DASHBOARD("", Icons.Filled.Dashboard),
+    LEGACY_ACTIVITY("", Icons.Filled.History),
+    PROJECTS("", Icons.Filled.Dashboard),
+    GITHUB("", Icons.Filled.Dashboard),
+    UPDATES("", Icons.Filled.History),
+    SEARCH("", Icons.Filled.Search),
+    CUSTOMIZE("", Icons.Filled.Settings),
+}
+
+private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOARD,
+    Destination.LEGACY_ACTIVITY, Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES,
+    Destination.SEARCH, Destination.CUSTOMIZE)
+
+internal fun visibleDownloadRoute(route: Destination): Destination = when {
+    route == Destination.MORE -> Destination.TOOLS
+    route in retiredRoutes || route == Destination.HOME || route == Destination.TRANSFER -> Destination.DOWNLOADS
+    else -> route
+}
+
+internal val primaryRoutes = listOf(
+    Destination.DOWNLOADS, Destination.BROWSER, Destination.TOOLS, Destination.FILES, Destination.SETTINGS,
+)
+
+internal fun selectedPrimaryRoute(route: Destination, toolParent: Destination? = null): Destination? =
+    when (val visible = visibleDownloadRoute(route)) {
+        in primaryRoutes -> visible
+        Destination.BACKUP -> Destination.SETTINGS
+        else -> when (toolParent?.let(::visibleDownloadRoute)) {
+            Destination.SETTINGS -> Destination.SETTINGS
+            Destination.DOWNLOADS -> Destination.DOWNLOADS
+            else -> Destination.TOOLS
+        }
+    }
+
+internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
+    when (visibleDownloadRoute(route)) {
+        Destination.BACKUP -> Destination.SETTINGS
+        Destination.DEVICE_PEER -> Destination.DEVICES
+        Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
+        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
+        Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
+        else -> Destination.DOWNLOADS
+    }
+
+@Composable
+private fun ReiVexShell(
+    shellMessages: SnackbarHostState,
+    openBrowser: () -> Unit,
+    copiedDownload: String?,
+    copiedLinkAction: CopiedLinkAction,
+    clipboardShortcut: Int,
+    reviewCopiedDownload: () -> Unit,
+    ignoreCopiedDownload: () -> Unit,
+    onSmartDownloadChange: () -> Unit,
+) {
+    val videoPip = LocalVideoPip.current
+    val videoPresentation = videoPip?.inPip == true || videoPip?.fullscreen == true
+    var savedDestination by rememberSaveable { mutableStateOf(Destination.DOWNLOADS) }
+    val destination = visibleDownloadRoute(savedDestination)
+    var openQueueInDownloads by rememberSaveable {
+        mutableStateOf(savedDestination == Destination.TRANSFER)
+    }
+    var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
+    var settingsParent by rememberSaveable { mutableStateOf<Destination?>(null) }
+    val holder = rememberSaveableStateHolder()
+    LaunchedEffect(Unit) {
+        if (savedDestination == Destination.TRANSFER) savedDestination = Destination.DOWNLOADS
+    }
+    LaunchedEffect(clipboardShortcut) {
+        if (clipboardShortcut != 0) {
+            savedDestination = Destination.DOWNLOADS
+            toolParent = null
+            settingsParent = null
+        }
+    }
+
+    fun route(requested: Destination) {
+        if (requested == Destination.TRANSFER) {
+            openQueueInDownloads = true
+            savedDestination = Destination.DOWNLOADS
+            toolParent = null
+            return
+        }
+        val next = visibleDownloadRoute(requested)
+        if (destination == next) return
+        when (next) {
+            Destination.BROWSER -> openBrowser()
+            else -> {
+                if (next == Destination.SETTINGS) settingsParent = destination
+                if (next != Destination.DEVICE_PEER) {
+                    toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
+                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES)) destination else null
+                }
+                savedDestination = next
+            }
+        }
+    }
+    fun goBack() { savedDestination = shellParentRoute(destination, if (destination == Destination.SETTINGS) settingsParent else toolParent) }
+    BackHandler(enabled = destination != Destination.DOWNLOADS, onBack = ::goBack)
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val rail = maxWidth >= 720.dp
+            val labels = maxWidth >= 360.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
+            val active = selectedPrimaryRoute(destination, toolParent)
+            val body: @Composable (Modifier) -> Unit = { modifier ->
+                Box(modifier) {
+                    ReiVexPageTransition(destination, label = "ReiVex page", modifier = Modifier.fillMaxSize()) { page ->
+                        holder.SaveableStateProvider(page.name) {
+                            when (page) {
+                                Destination.DOWNLOADS -> Column(Modifier.fillMaxSize().imePadding()) {
+                                    copiedDownload?.let { url ->
+                                        SmartDownloadSuggestion(url, when (copiedLinkAction) {
+                                            CopiedLinkAction.BROWSER -> "Abrir no navegador"
+                                            CopiedLinkAction.QUEUE -> "Adicionar a Downloads"
+                                            CopiedLinkAction.REVIEW -> "Revisar download"
+                                        }, reviewCopiedDownload, ignoreCopiedDownload)
+                                    }
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        DownloadsScreen(
+                                            isActive = page == destination,
+                                            workspaceRequest = if (openQueueInDownloads) 1 else 0,
+                                            onWorkspaceRequestConsumed = { openQueueInDownloads = false },
+                                            onImportLinks = { route(Destination.BATCH) },
+                                            onOpenSettings = { route(Destination.SETTINGS) },
+                                        )
+                                    }
+                                }
+                                Destination.FILES -> Box(Modifier.fillMaxSize().imePadding()) {
+                                    CompletedFilesScreen(isActive = page == destination)
+                                }
+                                Destination.TOOLS -> ToolDirectory(onBack = ::goBack, go = ::route)
+                                Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
+                                Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
+                                Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
+                                Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
+                                Destination.MEDIA_CONVERSION -> if (page == destination) {
+                                    com.reivex.browser.medialibrary.conversion.MediaConversionScreen(onBack = ::goBack)
+                                }
+                                Destination.MEDIA_INSPECTION -> if (page == destination) {
+                                    com.reivex.browser.medialibrary.inspection.MediaInspectionScreen(onBack = ::goBack)
+                                }
+                                Destination.TEXT_EDITOR -> if (page == destination) {
+                                    com.reivex.browser.editor.PlainTextEditorScreen(onBack = ::goBack)
+                                }
+                                Destination.REMOTE_ZIP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    RemoteZipPreviewScreen(isActive = page == destination, onBack = ::goBack)
+                                }
+                                Destination.FTPS_TOOL -> if (page == destination) {
+                                    com.reivex.browser.filehub.ftps.FtpsBrowserScreen(onBack = ::goBack)
+                                }
+                                Destination.SFTP_TOOL -> if (page == destination) {
+                                    com.reivex.browser.filehub.sftp.SftpBrowserScreen(onBack = ::goBack)
+                                }
+                                Destination.WEBDAV_TOOL -> if (page == destination) {
+                                    com.reivex.browser.filehub.webdav.WebDavBrowserScreen(onBack = ::goBack)
+                                }
+                                Destination.DEVICES -> if (page == destination) {
+                                    // Never retain a live network session in an outgoing animated page.
+                                    LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
+                                }
+                                Destination.DEVICE_PEER -> if (page == destination) {
+                                    NearbyPeerScreen(onBack = ::goBack)
+                                }
+                                Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
+                                Destination.BACKUP -> ReiVexSettingsStyle { BrowserFavoritesBackupScreen(onBack = ::goBack) }
+                                Destination.SETTINGS -> PlatformSettingsScreen(
+                                    onBack = ::goBack, onTool = ::route,
+                                    onSmartDownloadChange = onSmartDownloadChange,
+                                )
+                                else -> Unit // Browser Activity keeps its own lifecycle.
+                            }
+                        }
+                    }
+                    if (!videoPresentation) SnackbarHost(shellMessages, Modifier.align(Alignment.BottomCenter)) { item ->
+                        Snackbar(
+                            item,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+            val colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // Keep the player composition alive when the host resizes into a PiP window.
+            val latestBody by rememberUpdatedState(body)
+            val movableBody = remember { movableContentOf<Modifier> { modifier -> latestBody(modifier) } }
+            if (rail && !videoPresentation) {
+                Row(Modifier.fillMaxSize()) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
+                        primaryRoutes.forEach { entry ->
+                            NavigationRailItem(
+                                selected = active == entry, onClick = { route(entry) },
+                                icon = { Icon(entry.icon, contentDescription = entry.label) },
+                                label = { PrimaryRouteLabel(entry) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            )
+                        }
+                    }
+                    movableBody(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    movableBody(Modifier.weight(1f).fillMaxWidth())
+                    // Keep editors/scanners focused, especially while the keyboard is open.
+                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
+                        NavigationBar(
+                            modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            tonalElevation = 0.dp,
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                        ) {
+                            primaryRoutes.forEach { entry ->
+                                NavigationBarItem(
+                                    selected = active == entry, onClick = { route(entry) },
+                                    icon = { Icon(entry.icon, contentDescription = if (labels) null else entry.label) },
+                                    label = if (labels) ({ PrimaryRouteLabel(entry) }) else null,
+                                    colors = colors,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrimaryRouteLabel(entry: Destination) {
+    val style = MaterialTheme.typography.labelMedium
+    Text(entry.label, style = if (entry == Destination.SETTINGS) style.copy(fontSize = 11.sp) else style,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
+    title = "Ferramentas",
+    subtitle = "Cada tarefa abre em sua própria tela",
+    tools = listOf(
+        Destination.SCHEDULED to "Consulte os próximos downloads agendados",
+        Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
+        Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
+        Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
+        Destination.MEDIA_CONVERSION to "Recorte vídeo MP4 ou extraia áudio M4A de um arquivo local",
+        Destination.MEDIA_INSPECTION to "Consulte formato, duração e faixas de um arquivo local",
+        Destination.TEXT_EDITOR to "Abra um texto UTF-8 e salve uma cópia editada",
+        Destination.REMOTE_ZIP to "Liste o conteúdo de um ZIP a partir de um link HTTPS",
+        Destination.WEBDAV_TOOL to "Navegue por uma pasta HTTPS e salve arquivos que você escolher",
+        Destination.SFTP_TOOL to "Abra um servidor verificado e salve os arquivos escolhidos",
+        Destination.FTPS_TOOL to "Navegue e salve arquivos de um servidor FTP com TLS",
+        Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
+        Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
+    ).filterNot { (entry, _) -> entry == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O },
+    onBack = onBack, go = go,
+)
+
+@Composable
+private fun Directory(
+    title: String, subtitle: String, tools: List<Pair<Destination, String>>,
+    onBack: () -> Unit, go: (Destination) -> Unit,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item { VexScreenHeader(title, subtitle, onBack = onBack) }
+            items(tools, key = { it.first.name }) { (entry, description) ->
+                VexNavigationRow(entry.icon, entry.label, description) { go(entry) }
+            }
+        }
+    }
+}
