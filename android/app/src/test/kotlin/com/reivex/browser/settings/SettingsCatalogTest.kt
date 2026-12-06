@@ -1,0 +1,52 @@
+package com.reivex.browser.settings
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsCatalogTest {
+    @Test fun browserSearchUsesOnlyExistingBrowserRoutes() {
+        assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
+        assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
+        assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
+        assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
+        assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
+    }
+
+    @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
+        assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
+            "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })
+        val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
+        assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
+        assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })
+
+        val generalTargets = SettingsGroup.GENERAL.sections.flatMap(SettingsSection::targets)
+        val browserTargets = SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets)
+        val storageTargets = SettingsGroup.STORAGE.sections.flatMap(SettingsSection::targets)
+        assertFalse(SettingsTarget.SITE_DISPLAY in generalTargets)
+        assertTrue(SettingsTarget.SITE_DISPLAY in browserTargets)
+        assertTrue(SettingsTarget.HTTPS_FIRST in browserTargets)
+        assertTrue(SettingsTarget.PASSWORD_GENERATOR in browserTargets)
+        assertFalse(SettingsTarget.FAVORITES_BACKUP in browserTargets)
+        assertTrue(SettingsTarget.FAVORITES_BACKUP in storageTargets)
+    }
+
+    @Test fun searchPreservesLabelsAndTheUnambiguousFormerSectionAlias() {
+        assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("visualizacao de sites"))
+        assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findSettingsTargets("sessao e visualizacao"))
+        assertEquals(listOf(SettingsTarget.FAVORITES_BACKUP), findSettingsTargets("backup de favoritos"))
+        assertTrue(SettingsTarget.TORRENT in findSettingsTargets("criptografia portas"))
+        assertTrue(SettingsTarget.QUEUE in findSettingsTargets("conexoes buffer"))
+        assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("preto amoled"))
+        assertTrue(SettingsTarget.BATCH in findSettingsTargets("lote txt"))
+        assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("gestos pip"))
+        listOf("miniaturas", "ordenação", "cache de miniaturas", "continuar assistindo", "restaurar padrões")
+            .forEach { assertTrue("Player não encontrado para $it", SettingsTarget.VIDEO_PLAYER in findSettingsTargets(it)) }
+        listOf("retomar", "orientação", "margem", "zoom", "picture-in-picture", "pip")
+            .forEach { assertTrue("Player não encontrado para $it", SettingsTarget.VIDEO_PLAYER in findSettingsTargets(it)) }
+        assertTrue(SettingsTarget.CLEANUP in findSettingsTargets("limpar itens locais"))
+        assertTrue(SettingsTarget.HTTPS_FIRST in findSettingsTargets("priorizar https"))
+        assertFalse(findSettingsTargets("    ").isNotEmpty())
+    }
+}
