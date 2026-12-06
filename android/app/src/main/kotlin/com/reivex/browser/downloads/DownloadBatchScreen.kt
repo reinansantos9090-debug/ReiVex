@@ -69,6 +69,8 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     var folderName by remember { mutableStateOf("") }
     var destinationReady by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
+    // Only this instance can accept the camera result; a recreated screen has no pending capture.
+    var qrDraftSnapshot by remember { mutableStateOf<String?>(null) }
     var numberedTemplateOpen by remember { mutableStateOf(false) }
     var numberedDraft by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
@@ -78,6 +80,38 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     var highPriority by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val batchQrCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        val snapshot = qrDraftSnapshot
+        qrDraftSnapshot = null
+        if (bitmap == null) return@rememberLauncherForActivityResult
+        if (snapshot == null || text != snapshot || reading || submitting ||
+            review != null || result != null || numberedTemplateOpen) {
+            bitmap.recycle()
+            return@rememberLauncherForActivityResult
+        }
+        reading = true
+        scope.launch {
+            try {
+                val imported = withContext(Dispatchers.Default) {
+                    appendDownloadBatchQr(snapshot, BrowserQrReaderPolicy.decodeQr(bitmap))
+                }
+                if (text != snapshot || review != null || result != null || numberedTemplateOpen) return@launch
+                when (imported) {
+                    is DownloadBatchQrResult.Appended -> {
+                        text = imported.draft
+                        numberedDraft = false
+                    }
+                    DownloadBatchQrResult.Invalid -> error = "O QR code não contém um único endereço HTTPS válido."
+                    DownloadBatchQrResult.Duplicate -> error = "Este link já está na lista."
+                    DownloadBatchQrResult.OverLimit -> error = "A lista está no limite de texto ou de links."
+                }
+            } finally {
+                reading = false
+            }
+        }.invokeOnCompletion {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
     val batchFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             reading = true
@@ -339,6 +373,22 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             },
                             enabled = !reading,
                         ) { Text("Abrir TXT ou CSV") }
+                        TextButton(onClick = {
+                            if (qrDraftSnapshot != null || reading || submitting) return@TextButton
+                            focus.clearFocus()
+                            error = ""
+                            qrDraftSnapshot = text
+                            try {
+                                batchQrCapture.launch(null)
+                            } catch (_: Exception) {
+                                qrDraftSnapshot = null
+                                error = "Não foi possível abrir a câmera para ler o QR code."
+                            }
+                        }, enabled = qrDraftSnapshot == null && !reading && !submitting) {
+                            Text("Ler link por QR code")
+                        }
+                        Text("O QR code só acrescenta um endereço HTTPS editável à lista.",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                     item {
                         TextButton(onClick = {
