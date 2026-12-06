@@ -11,6 +11,9 @@ import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.filehub.ftps.FtpsReadClient
+import com.reivex.browser.filehub.sftp.SftpFailure
+import com.reivex.browser.filehub.sftp.SftpReadException
+import com.reivex.browser.filehub.sftp.receiveReviewedSftp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
@@ -223,6 +226,18 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,queueLimiter,
             )
             val pacer=pacerFactory.forHost(null)
+            if (item.json.has(DOWNLOAD_SFTP_SOURCE)) {
+                if (!ReviewedRemoteSource.SFTP.matches(item.json)) {
+                    store.mutateTransferIfPresent(id) { row ->
+                        if (row.optLong("generation") == item.generation && row.optString("state") == "DOWNLOADING")
+                            row.put("state", "ERROR").put("speed", 0)
+                                .put("message", "O tipo da transferência não pôde ser confirmado.")
+                    }
+                    return
+                }
+                receivePinnedSftp(item, target, pacer)
+                return
+            }
             if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
                 receiveReviewedFtps(item, target, pacer)
                 return
@@ -1007,6 +1022,120 @@ class DownloadEngine internal constructor(private val context: Context, private 
         }
     }
 
+    /**
+     * The remote path is re-opened from byte zero after pin verification. Pacing never runs
+     * on the SSH executor and the selected SAF tree does not see unverified transfer bytes.
+     */
+    private suspend fun receivePinnedSftp(
+        item: DownloadItem, target: DownloadTransferFile, pacer: DownloadChunkPacer,
+    ) {
+        val id = item.id
+        val kind = ReviewedRemoteSource.SFTP
+        var stage: File? = null
+        fun requireManualRetry(message: String) {
+            store.mutateTransferIfPresent(id) { row ->
+                if (kind.matchesAttempt(row, item.generation, "DOWNLOADING", "VERIFYING", "SAVING")) {
+                    row.put("state", "ERROR").put("bytes", 0).put("speed", 0).put("message", message)
+                }
+            }
+        }
+        fun owned() = store.get(id)?.json?.let { kind.matchesAttempt(it, item.generation, "DOWNLOADING") } == true
+        try {
+            if (item.output.isNotBlank()) {
+                requireManualRetry("Uma saída SFTP anterior foi preservada. Confira a pasta antes de criar outra tarefa.")
+                return
+            }
+            val request = store.reviewedSftpRequest(item)
+                ?: throw IOException("A autorização SFTP não está mais disponível. Selecione o arquivo novamente na ferramenta SFTP.")
+            val destination = Uri.parse(item.json.optString("destination"))
+            if (context.contentResolver.persistedUriPermissions.none {
+                    it.uri == destination && it.isReadPermission && it.isWritePermission
+                }) throw IOException("A pasta SFTP precisa ser autorizada novamente.")
+            if (DocumentFile.fromTreeUri(context, destination)?.let { it.isDirectory && it.canWrite() } != true)
+                throw IOException("A pasta SFTP escolhida não está disponível.")
+            if (!owned()) return
+            val total = requireNotNull(request.source.reviewed.size)
+            val file = store.sftpPrivateStage(item)
+            stage = file
+            store.mutateTransferIfPresent(id) { row ->
+                if (kind.matchesAttempt(row, item.generation, "DOWNLOADING")) {
+                    row.put("bytes", 0).put("total", total).put("speed", 0).remove("restart")
+                }
+            }
+            if (!owned()) return
+            val copied = coroutineScope {
+                val receiving = this
+                val watch = launch(Dispatchers.IO) {
+                    while (isActive) {
+                        delay(250)
+                        if (!owned()) {
+                            receiving.cancel(CancellationException("O download SFTP não está ativo."))
+                            break
+                        }
+                    }
+                }
+                try {
+                    var written = 0L
+                    var previous = 0L
+                    var last = android.os.SystemClock.elapsedRealtime()
+                    FileOutputStream(file, false).use { output ->
+                        val count = receiveReviewedSftp(request, pacer::readSize) { buffer, size ->
+                            currentCoroutineContext().ensureActive()
+                            pacer.consume(size)
+                            currentCoroutineContext().ensureActive()
+                            withDownloadStorageAccess { output.write(buffer, 0, size) }
+                            written += size
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - last >= 1_000L) {
+                                val speed = (written - previous) * 1_000L / (now - last)
+                                store.mutateTransferIfPresent(id) { row ->
+                                    if (kind.matchesAttempt(row, item.generation, "DOWNLOADING"))
+                                        row.put("bytes", written).put("speed", speed)
+                                }
+                                last = now
+                                previous = written
+                            }
+                        }
+                        if (count != written || count != total) throw SftpReadException(SftpFailure.CHANGED)
+                        withDownloadStorageAccess { output.fd.sync() }
+                        count
+                    }
+                } finally {
+                    watch.cancelAndJoin()
+                }
+            }
+            if (!owned()) return
+            store.mutateTransferIfPresent(id) { row ->
+                if (kind.matchesAttempt(row, item.generation, "DOWNLOADING"))
+                    row.put("bytes", copied).put("total", total).put("speed", 0)
+            }
+            if (owned()) verifyAndSave(id, target)
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            requireManualRetry("O servidor SFTP não respondeu a tempo. Retome para baixar desde o início.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: SftpReadException) {
+            val safe = when (failure.reason) {
+                SftpFailure.KEY_MISMATCH -> "A chave do servidor SFTP não corresponde à aprovada. Confira a impressão digital antes de criar outra tarefa."
+                SftpFailure.CHANGED, SftpFailure.PATH -> "O arquivo ou a pasta SFTP mudou. Revise o arquivo novamente."
+                SftpFailure.SIGN_IN -> "O servidor SFTP recusou a conta. Autorize uma nova tarefa com a senha correta."
+                SftpFailure.TIMEOUT -> "O servidor SFTP não respondeu a tempo. Retome para baixar desde o início."
+                SftpFailure.STORAGE -> "Não foi possível gravar o arquivo SFTP. Confira a pasta e o espaço."
+                else -> "A transferência SFTP foi interrompida. Confira o servidor antes de retomar."
+            }
+            requireManualRetry(safe)
+        } catch (_: Exception) {
+            requireManualRetry("Não foi possível concluir a transferência SFTP. Confira a conta, a pasta escolhida e o espaço disponível.")
+        } finally {
+            stage?.let { runCatching { it.delete() } }
+            store.mutateTransferIfPresent(id) { row ->
+                if (kind.matchesAttempt(row, item.generation, "PAUSED", "CANCELLED", "QUEUED"))
+                    row.put("bytes", 0).put("speed", 0)
+            }
+        }
+    }
+
     private suspend fun receiveHls(
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
@@ -1058,15 +1187,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun verifyAndSave(id: String,target: DownloadTransferFile) {
         val file=target.legacyFile // Pre-Android 10 and previously started private downloads.
         val item=store.get(id) ?: return
-        val ftps = item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)
-        if (ftps && !item.json.canFinishFtpsAttempt(item.generation, "DOWNLOADING")) return
+        val reviewedRemote = ReviewedRemoteSource.entries.firstOrNull { it.matches(item.json) }
+        if (item.json.hasReviewedRemoteMarker() &&
+            reviewedRemote?.matchesAttempt(item.json, item.generation, "DOWNLOADING") != true) return
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
         val verifying = store.mutate(id) { row ->
-            if (if (ftps) row.canFinishFtpsAttempt(item.generation, "DOWNLOADING")
+            if (if (reviewedRemote != null) reviewedRemote.matchesAttempt(row, item.generation, "DOWNLOADING")
                 else row.optString("state") in DownloadState.pending) row.put("state", "VERIFYING")
         }
-        if (ftps && !verifying.json.canFinishFtpsAttempt(item.generation, "VERIFYING")) return
+        if (reviewedRemote != null && !reviewedRemote.matchesAttempt(verifying.json, item.generation, "VERIFYING")) return
         // Hash only when the server supplied a digest or the user attached an
         // expected one. Read the partial once and compare every available hash.
         val expectedHashes=listOf(
@@ -1126,7 +1256,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
         }.getOrDefault(byteArrayOf())
         val actualContainer=if (managedVideo) DownloadContainerDetector.sniff(header) else null
-        val inferDirectName = !managedVideo && DownloadPublicationPolicy.canInferNewName(
+        val inferDirectName = reviewedRemote != ReviewedRemoteSource.SFTP && !managedVideo && DownloadPublicationPolicy.canInferNewName(
             beforePublication.json.optBoolean("automaticName"), originalName,
         )
         val directContainer = if (!managedVideo)
@@ -1343,10 +1473,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             if(store.get(id)?.state !in DownloadState.pending) return
             val saving = store.mutate(id) { row ->
-                if (if (ftps) row.canFinishFtpsAttempt(item.generation, "VERIFYING")
+                if (if (reviewedRemote != null) reviewedRemote.matchesAttempt(row, item.generation, "VERIFYING")
                     else row.optString("state") in DownloadState.pending) row.put("state", "SAVING")
             }
-            if (if (ftps) !saving.json.canFinishFtpsAttempt(item.generation, "SAVING")
+            if (if (reviewedRemote != null) !reviewedRemote.matchesAttempt(saving.json, item.generation, "SAVING")
                 else store.get(id)?.state != "SAVING") return
             val finalItem=store.get(id) ?: return
             if (!managedVideo && (finalItem.bytes <= 0L || finalItem.bytes != target.size()))
@@ -1414,7 +1544,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
 
     private suspend fun export(id: String,file: File): Uri {
         var item=store.get(id)!!
-        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) return publishVerifiedFtps(context, store, item, file)
+        if (item.json.hasReviewedRemoteMarker()) {
+            val source = ReviewedRemoteSource.entries.firstOrNull { it.matches(item.json) }
+                ?: throw IOException("Não foi possível confirmar a origem desta transferência.")
+            return publishVerifiedReviewedRemote(context, store, item, file, source)
+        }
         val tree=item.json.optString("destination")
         var output=item.output.takeIf { it.isNotBlank() }?.let(Uri::parse)
         if(output==null) {

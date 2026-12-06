@@ -839,7 +839,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
                         store.saveProfile(address, profile)
                         val headersToSave = downloadProfileHeaders(profile)
                         var partialFailure = false
-                        store.all().filter { it.state in setOf("ERROR", "PAUSED") && !it.json.optBoolean(DOWNLOAD_FTPS_SOURCE) }.forEach { item ->
+                        store.all().filter { it.state in setOf("ERROR", "PAUSED") && !it.json.hasReviewedRemoteMarker() }.forEach { item ->
                             try {
                                 val source = store.secret(item)
                                 if (source.getString("url") == address) {

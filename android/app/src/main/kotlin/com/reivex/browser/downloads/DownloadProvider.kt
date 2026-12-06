@@ -56,7 +56,7 @@ class DownloadProvider : ContentProvider() {
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         if (item.state in setOf("CANCELLED", "CORRUPT") || item.json.blocksVerifiedMetalinkPartialAccess() ||
-            (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE) && item.state != "COMPLETE")
+            (item.json.hasReviewedRemoteMarker() && item.state != "COMPLETE")
         ) {
             throw FileNotFoundException("Download indisponível")
         }

@@ -30,7 +30,7 @@ internal fun buildVideoDownloadIndex(
     partialUri: (DownloadItem) -> Uri?,
 ): List<VideoDownloadIndexRow> {
     val completed = uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output })
-    val partial = snapshots.filter { it.state in videoLibraryVisiblePartialStates && !it.json.optBoolean(DOWNLOAD_FTPS_SOURCE) }
+    val partial = snapshots.filter { it.state in videoLibraryVisiblePartialStates && !it.json.hasReviewedRemoteMarker() }
     return (completed + partial).mapNotNull { item ->
         if (FileLibraryCategory.classify(item.mime, item.name) != FileLibraryCategory.VIDEOS) return@mapNotNull null
         val uri = (if (item.state == "COMPLETE") completedUri(item) else partialUri(item))

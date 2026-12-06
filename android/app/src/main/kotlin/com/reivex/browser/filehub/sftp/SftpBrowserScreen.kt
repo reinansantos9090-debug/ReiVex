@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +47,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.reivex.browser.downloads.DownloadScheduling
+import com.reivex.browser.downloads.DownloadStore
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -55,7 +61,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+
+private class SftpQueueSession(val username: String, val scope: UUID)
+private class SftpQueueDraft(val source: SftpQueuedSource, val tree: Uri)
+
+private const val SFTP_TREE_GRANTS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
+/** Only a successful result granting both operations may become an SFTP queue destination. */
+internal fun sftpQueueDestination(resultCode: Int, data: Intent?): Uri? {
+    if (resultCode != Activity.RESULT_OK || data == null || (data.flags and SFTP_TREE_GRANTS) != SFTP_TREE_GRANTS) {
+        return null
+    }
+    return data.data?.takeIf {
+        it.scheme == "content" && !it.authority.isNullOrBlank() && it.query == null && it.fragment == null &&
+            it.pathSegments.size == 2 && DocumentsContract.isTreeUri(it)
+    }
+}
 
 @Composable
 internal fun SftpBrowserScreen(onBack: () -> Unit) {
@@ -76,6 +99,12 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
     var listing by remember { mutableStateOf(SftpListing(emptyList(), false)) }
     var selected by remember { mutableStateOf<SftpEntry?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
+    // Never retain the login password or restore queue authorization after recreation.
+    var queueSession by remember { mutableStateOf<SftpQueueSession?>(null) }
+    var pickingQueueSource by remember { mutableStateOf<SftpQueuedSource?>(null) }
+    var queueDraft by remember { mutableStateOf<SftpQueueDraft?>(null) }
+    var queuePassword by remember { mutableStateOf("") }
+    var addingToQueue by remember { mutableStateOf(false) }
     var operation by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -95,11 +124,24 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
         }
     }
 
+    fun dismissQueueDraft() {
+        queueDraft = null
+        queuePassword = ""
+    }
+
+    // Leaving the foreground discards a draft consent dialog and any password entered in it.
+    // The folder picker may survive while its password-free source selection is pending.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dismissQueueDraft() }
+
     fun disconnect() {
         active?.close()
         active = null
         verified = null
         authorizedRoot = null
+        queueSession = null
+        if (pickingQueueSource != null) pickerOpen = false
+        pickingQueueSource = null
+        dismissQueueDraft()
         username = ""
         password = ""
         selected = null
@@ -153,10 +195,12 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
             return
         }
         perform("Abrindo a pasta autorizada…") {
+            val account = username
             val temporaryPassword = password.toByteArray(Charsets.UTF_8)
             password = ""
-            val (connection, initialListing) = SftpReadConnection.connect(identity, root, username, temporaryPassword)
+            val (connection, initialListing) = SftpReadConnection.connect(identity, root, account, temporaryPassword)
             active = connection
+            queueSession = SftpQueueSession(account, UUID.randomUUID())
             currentFolder = root
             listing = initialListing
             username = ""
@@ -213,7 +257,67 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
         }
     }
 
+    val pickQueueDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val source = pickingQueueSource
+        pickingQueueSource = null
+        // An old picker result after rotation or disconnect doesn't grant access or add a task.
+        if (source == null || queueSession?.scope != source.credentialScope || active == null) {
+            return@rememberLauncherForActivityResult
+        }
+        pickerOpen = false
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val tree = sftpQueueDestination(result.resultCode, result.data)
+        if (tree == null) {
+            error = "Escolha uma pasta que permita leitura e gravação."
+            return@rememberLauncherForActivityResult
+        }
+        queueDraft = SftpQueueDraft(source, tree)
+    }
+
+    fun addToQueue(draft: SftpQueueDraft) {
+        if (operation != null || queueDraft !== draft) return
+        val login = queueSession
+        val request = login?.takeIf { active != null && it.scope == draft.source.credentialScope }
+            ?.let { SftpQueuedSecret.create(draft.source, it.username, queuePassword) }
+        if (request == null) {
+            queuePassword = ""
+            error = "Confira a senha da conta SFTP ou reconecte para autorizar esta tarefa."
+            if (login?.scope != draft.source.credentialScope || active == null) dismissQueueDraft()
+            return
+        }
+        dismissQueueDraft()
+        addingToQueue = true
+        perform("Adicionando à fila…") {
+            try {
+                withContext(Dispatchers.IO) {
+                    val folder = DocumentFile.fromTreeUri(context, draft.tree)
+                    if (folder == null || !folder.isDirectory || !folder.canRead() || !folder.canWrite()) {
+                        throw SftpReadException(SftpFailure.STORAGE)
+                    }
+                    try {
+                        context.contentResolver.takePersistableUriPermission(draft.tree, SFTP_TREE_GRANTS)
+                    } catch (_: SecurityException) {
+                        throw SftpReadException(SftpFailure.STORAGE)
+                    }
+                }
+                if (queueSession?.scope != request.source.credentialScope || active == null) return@perform
+                DownloadStore(context).enqueueReviewedSftp(request, draft.tree.toString())
+                status = "Arquivo SFTP na fila de Downloads."
+                try {
+                    DownloadScheduling.schedule(context, userInitiated = true, ensureSuccessor = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    status = "Arquivo SFTP na fila. Abra Downloads para iniciar a tarefa."
+                }
+            } finally {
+                addingToQueue = false
+            }
+        }
+    }
+
     fun leaveOrCancel() {
+        if (addingToQueue) return
         if (operation != null) {
             val saveWasActive = saving != null
             operation?.cancel()
@@ -230,6 +334,8 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
         val parent = active?.root?.let { root -> currentFolder?.parentWithin(root) }
         when {
             operation != null -> leaveOrCancel()
+            queueDraft != null -> dismissQueueDraft()
+            pickerOpen -> Unit
             selected != null -> selected = null
             parent != null -> openFolder(parent)
             else -> leaveOrCancel()
@@ -286,7 +392,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Identidade confirmada para " + verified?.endpoint?.pinScope + ". A senha não será salva.")
+                Text("Identidade confirmada para " + verified?.endpoint?.pinScope + ". Esta conexão não salva sua senha.")
                 SftpField(username, { username = it.take(256) }, "Usuário", blocked)
                 OutlinedTextField(
                     value = password,
@@ -331,7 +437,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (saving == null) CircularProgressIndicator()
                 Text(label, Modifier.weight(1f))
-                TextButton(onClick = ::leaveOrCancel) { Text("Cancelar") }
+                if (!addingToQueue) TextButton(onClick = ::leaveOrCancel) { Text("Cancelar") }
             }
             saving?.size?.takeIf { it > 0 }?.let { size ->
                 LinearProgressIndicator(progress = { (visibleBytes.toDouble() / size).toFloat().coerceIn(0f, 1f) },
@@ -342,11 +448,47 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
         status?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
     }
 
-    selected?.takeUnless { pickerOpen || operation != null }?.let { item ->
+    selected?.takeUnless { pickerOpen || operation != null || queueDraft != null }?.let { item ->
+        val login = queueSession
+        val connection = active
+        val endpoint = verified?.endpoint
+        val queueSource = if (login != null && connection != null && endpoint != null) {
+            SftpQueuedSource.review(endpoint, connection.root, item, login.scope)
+        } else null
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text("Salvar arquivo") },
-            text = { Text(item.name + "\n\nEscolha onde guardar uma cópia. A transferência é direta, fora da fila de Downloads.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(item.name + "\n\nEscolha um destino para salvar agora, sem usar a fila de Downloads.")
+                    if (queueSource != null) {
+                        TextButton(onClick = {
+                            pickingQueueSource = queueSource
+                            pickerOpen = true
+                            selected = null
+                            error = null
+                            status = null
+                            try {
+                                pickQueueDestination.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                    addFlags(SFTP_TREE_GRANTS or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+                                })
+                            } catch (_: ActivityNotFoundException) {
+                                pickingQueueSource = null
+                                pickerOpen = false
+                                error = "O seletor de pastas do Android não está disponível."
+                            } catch (_: SecurityException) {
+                                pickingQueueSource = null
+                                pickerOpen = false
+                                error = "O Android não permitiu abrir o seletor de pastas."
+                            }
+                        }) { Text("Adicionar à fila") }
+                    } else {
+                        Text("A fila aceita arquivos não vazios de até 256 MiB, com tamanho e modificação conhecidos.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pickerOpen = true
@@ -367,6 +509,38 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 }) { Text("Escolher destino") }
             },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("Cancelar") } },
+        )
+    }
+
+    queueDraft?.takeUnless { pickerOpen || operation != null }?.let { draft ->
+        AlertDialog(
+            onDismissRequest = ::dismissQueueDraft,
+            title = { Text("Autorizar download SFTP na fila") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(draft.source.reviewed.name)
+                    Text("O ReiVex guarda a senha criptografada apenas para esta tarefa e a descarta ao concluir ou cancelar. Se a transferência for interrompida, o arquivo será baixado desde o início.")
+                    OutlinedTextField(
+                        value = queuePassword,
+                        onValueChange = { queuePassword = it.take(1_024); error = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Digite novamente a senha SFTP") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    )
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = queuePassword.isNotEmpty(), onClick = { addToQueue(draft) }) {
+                    Text("Autorizar e adicionar")
+                }
+            },
+            dismissButton = { TextButton(onClick = ::dismissQueueDraft) { Text("Cancelar") } },
         )
     }
 }

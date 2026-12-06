@@ -20,13 +20,17 @@ internal enum class ReviewedRemoteSource(val marker: String, val slug: String, v
     SFTP(DOWNLOAD_SFTP_SOURCE, "sftp", "SFTP");
 
     fun matches(row: JSONObject): Boolean =
-        row.optBoolean(marker) && entries.none { it != this && row.optBoolean(it.marker) }
+        row.opt(marker) == true && entries.none { it != this && row.has(it.marker) }
 
     fun pendingName(id: String, generation: Long): String = ".reivex-$slug-$id.$generation.part"
 
     fun matchesAttempt(row: JSONObject, generation: Long, vararg states: String): Boolean =
         matches(row) && row.optLong("generation") == generation && row.optString("state") in states
 }
+
+/** Includes ambiguous rows so generic readers and editors still refuse them. */
+internal fun JSONObject.hasReviewedRemoteMarker(): Boolean =
+    optBoolean(DOWNLOAD_FTPS_SOURCE) || has(DOWNLOAD_SFTP_SOURCE)
 
 internal fun ftpsPendingDocumentName(id: String, generation: Long): String =
     ReviewedRemoteSource.FTPS.pendingName(id, generation)

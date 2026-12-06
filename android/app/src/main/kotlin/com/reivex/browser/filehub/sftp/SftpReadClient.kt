@@ -12,6 +12,8 @@ import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
@@ -111,6 +113,33 @@ internal class SftpReadConnection private constructor(
         result
     }
 
+    /** A dedicated queue session is never shared with directory browsing. */
+    internal suspend fun receiveReviewed(
+        entry: SftpEntry,
+        permittedReadSize: (Int) -> Int,
+        writeChunk: suspend (ByteArray, Int) -> Unit,
+    ): Long {
+        val source = queuedIo { files.openReviewed(entry, socket::requireOpen) }
+        return copyReviewedSftpBody(
+            source.size, permittedReadSize,
+            read = { buffer, length -> queuedIo { source.read(buffer, length) } },
+            finish = { queuedIo { source.use { it.verifyEnd() } } },
+            writeChunk = writeChunk,
+        )
+    }
+
+    // Only blocking SSH operations use the bounded executor and have a network deadline.
+    private suspend fun <T : Any> queuedIo(action: () -> T): T =
+        runSftp(socket, OPERATION_TIMEOUT) {
+            try {
+                action()
+            } catch (_: SftpException) {
+                throw SftpReadException(SftpFailure.TRANSFER)
+            } catch (_: IOException) {
+                throw SftpReadException(SftpFailure.TRANSFER)
+            }
+        }
+
     /** Closing the transport socket unblocks both JSch's session thread and pending channel reads. */
     override fun close() = socket.close()
 
@@ -120,7 +149,23 @@ internal class SftpReadConnection private constructor(
             root: SftpPath,
             username: String,
             password: ByteArray,
-        ): Pair<SftpReadConnection, SftpListing> {
+        ): Pair<SftpReadConnection, SftpListing> =
+            connectPrepared(verified, root, username, password) { files ->
+                try {
+                    files.list(root)
+                } catch (_: SftpException) {
+                    throw SftpReadException(SftpFailure.PATH)
+                }
+            }
+
+        internal suspend fun connectForQueue(
+            verified: VerifiedSftpEndpoint, root: SftpPath, username: String, password: ByteArray,
+        ): SftpReadConnection = connectPrepared(verified, root, username, password) {}.first
+
+        private suspend fun <T : Any> connectPrepared(
+            verified: VerifiedSftpEndpoint, root: SftpPath, username: String, password: ByteArray,
+            prepare: (SftpScopedFiles) -> T,
+        ): Pair<SftpReadConnection, T> {
             try {
                 if (username.isBlank() || username.toByteArray(Charsets.UTF_8).size > 256 ||
                     username.any(Char::isISOControl) || password.isEmpty() || password.size > 1024
@@ -150,12 +195,7 @@ internal class SftpReadConnection private constructor(
                         val channel = session.openChannel("sftp") as ChannelSftp
                         channel.connect(READ_TIMEOUT)
                         val files = SftpScopedFiles(JschReadTransport(channel), root)
-                        val listing = try {
-                            files.list(root)
-                        } catch (_: SftpException) {
-                            throw SftpReadException(SftpFailure.PATH)
-                        }
-                        SftpReadConnection(socket, files) to listing
+                        SftpReadConnection(socket, files) to prepare(files)
                     } catch (error: Exception) {
                         socket.close()
                         session?.disconnect()
@@ -168,6 +208,48 @@ internal class SftpReadConnection private constructor(
             }
         }
     }
+}
+
+/**
+ * Receives a reviewed queued file from offset zero. The callback must write only to this
+ * attempt's private stage (not a public or append-mode output), and may suspend for pacing.
+ * The buffer is reused and must not be retained. Publish only after this returns successfully.
+ */
+internal suspend fun receiveReviewedSftp(
+    request: SftpQueuedSecret,
+    permittedReadSize: (Int) -> Int,
+    writeChunk: suspend (ByteArray, Int) -> Unit,
+): Long {
+    val source = request.source
+    val verified = VerifiedSftpEndpoint.verify(source.endpoint)
+    return SftpReadConnection.connectForQueue(verified, source.root, request.username, request.passwordBytes())
+        .use { it.receiveReviewed(source.reviewed, permittedReadSize, writeChunk) }
+}
+
+internal suspend fun copyReviewedSftpBody(
+    expectedSize: Long,
+    permittedReadSize: (Int) -> Int,
+    read: suspend (ByteArray, Int) -> Int,
+    finish: suspend () -> Unit,
+    writeChunk: suspend (ByteArray, Int) -> Unit,
+): Long {
+    require(expectedSize in 1L..SFTP_QUEUE_MAX_FILE_BYTES)
+    val buffer = ByteArray(128 * 1024)
+    var saved = 0L
+    while (saved < expectedSize) {
+        currentCoroutineContext().ensureActive()
+        val maximum = minOf(buffer.size.toLong(), expectedSize - saved).toInt()
+        val requested = permittedReadSize(maximum)
+        require(requested in 1..maximum) { "Invalid SFTP read budget" }
+        val count = read(buffer, requested)
+        if (count !in 1..requested) throw SftpReadException(SftpFailure.CHANGED)
+        currentCoroutineContext().ensureActive()
+        writeChunk(buffer, count)
+        saved += count
+    }
+    currentCoroutineContext().ensureActive()
+    finish()
+    return saved
 }
 
 private class SftpLocalOutput(private val output: OutputStream) : OutputStream() {

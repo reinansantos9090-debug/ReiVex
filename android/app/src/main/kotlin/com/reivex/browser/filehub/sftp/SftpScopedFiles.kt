@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.sftp
 
+import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.min
@@ -18,6 +19,21 @@ internal interface SftpReadTransport {
     fun canonicalPath(path: String): String
     fun list(path: String, visit: (name: String, attributes: SftpAttributes) -> Boolean)
     fun openRead(path: String): InputStream
+}
+
+/** The scoped read starts at zero. The owner serializes reads and explicitly confirms its end. */
+internal class SftpOpenedFile(
+    val size: Long,
+    private val source: InputStream,
+    private val unchanged: () -> Boolean,
+) : Closeable {
+    fun read(buffer: ByteArray, size: Int): Int = source.read(buffer, 0, size)
+
+    fun verifyEnd() {
+        if (source.read() != -1 || !unchanged()) throw SftpReadException(SftpFailure.CHANGED)
+    }
+
+    override fun close() = source.close()
 }
 
 internal class SftpScopedFiles(
@@ -64,7 +80,34 @@ internal class SftpScopedFiles(
         checkActive: () -> Unit,
         progress: (Long) -> Unit,
         activity: () -> Unit = {},
-    ): Long {
+    ): Long = openReviewed(entry, checkActive).use { source ->
+        checkActive()
+        openDestination().use { destination ->
+            val buffer = ByteArray(128 * 1024)
+            var saved = 0L
+            var lastReported = 0L
+            while (saved < source.size) {
+                checkActive()
+                val count = source.read(buffer, min(buffer.size.toLong(), source.size - saved).toInt())
+                if (count <= 0) throw SftpReadException(SftpFailure.CHANGED)
+                checkActive()
+                destination.write(buffer, 0, count)
+                saved += count
+                activity()
+                if (saved - lastReported >= REPORT_INTERVAL_BYTES) {
+                    progress(saved)
+                    lastReported = saved
+                }
+            }
+            checkActive()
+            source.verifyEnd()
+            checkActive()
+            progress(saved)
+            saved
+        }
+    }
+
+    fun openReviewed(entry: SftpEntry, checkActive: () -> Unit): SftpOpenedFile {
         if (entry.isDirectory) throw SftpReadException(SftpFailure.PATH)
         val attributes = checked(entry.path, SftpAttributes.Type.FILE)
         val expected = attributes.size ?: throw SftpReadException(SftpFailure.CHANGED)
@@ -72,36 +115,18 @@ internal class SftpScopedFiles(
             entry.modified != null && entry.modified != attributes.modified
         ) throw SftpReadException(SftpFailure.CHANGED)
         checkActive()
-        transport.openRead(entry.path.absolute).use { source ->
+        val source = transport.openRead(entry.path.absolute)
+        try {
             if (attributes != checked(entry.path, SftpAttributes.Type.FILE)) {
                 throw SftpReadException(SftpFailure.CHANGED)
             }
             checkActive()
-            openDestination().use { destination ->
-                val buffer = ByteArray(128 * 1024)
-                var saved = 0L
-                var lastReported = 0L
-                while (saved < expected) {
-                    checkActive()
-                    val count = source.read(buffer, 0, min(buffer.size.toLong(), expected - saved).toInt())
-                    if (count <= 0) throw SftpReadException(SftpFailure.CHANGED)
-                    checkActive()
-                    destination.write(buffer, 0, count)
-                    saved += count
-                    activity()
-                    if (saved - lastReported >= REPORT_INTERVAL_BYTES) {
-                        progress(saved)
-                        lastReported = saved
-                    }
-                }
-                checkActive()
-                if (source.read() != -1 || attributes != checked(entry.path, SftpAttributes.Type.FILE)) {
-                    throw SftpReadException(SftpFailure.CHANGED)
-                }
-                checkActive()
-                progress(saved)
-                return saved
+            return SftpOpenedFile(expected, source) {
+                attributes == checked(entry.path, SftpAttributes.Type.FILE)
             }
+        } catch (failure: Exception) {
+            try { source.close() } catch (closing: Exception) { failure.addSuppressed(closing) }
+            throw failure
         }
     }
 

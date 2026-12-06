@@ -42,7 +42,7 @@ internal fun downloadTrafficBudgetStatus(
 
 /** Known HLS/DASH have separate bodies and no byte meter. Unknown manifests are covered at admission. */
 internal fun DownloadItem.isSubjectToHttpTarget(): Boolean =
-    !json.optBoolean("hls") && !json.optBoolean("adaptiveDash") && !json.optBoolean(DOWNLOAD_FTPS_SOURCE)
+    !json.optBoolean("hls") && !json.optBoolean("adaptiveDash") && !json.hasReviewedRemoteMarker()
 
 internal fun List<DownloadItem>.filteredForHttpTarget(status: DownloadTrafficBudgetStatus): List<DownloadItem> =
     if (status.deferUntil == null) this else filterNot(DownloadItem::isSubjectToHttpTarget)
