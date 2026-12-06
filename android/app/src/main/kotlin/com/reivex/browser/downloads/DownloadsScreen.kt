@@ -327,6 +327,9 @@ onBack: (() -> Unit)? = null) {
         mutableStateOf(initialCandidates.size>1)
     }
     var edit by remember { mutableStateOf<DownloadItem?>(null) }
+    val reviewScreenActive by rememberUpdatedState(isActive)
+    var freshLinkSelection by remember { mutableStateOf<ReviewedFreshLink?>(null) }
+    LaunchedEffect(isActive) { if (!isActive) freshLinkSelection = null }
     var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
     var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
@@ -743,10 +746,31 @@ onBack: (() -> Unit)? = null) {
     }
     val byFilter = mapOf(AdvancedDownloadFilter.ALL to allDownloads, AdvancedDownloadFilter.PENDING to inProgress,
         AdvancedDownloadFilter.COMPLETE to completed, AdvancedDownloadFilter.FAILED to failed, AdvancedDownloadFilter.SCHEDULED to scheduled)
-    val matching = byFilter.getValue(selectedFilter)
+    val freshLinkFilter = selectedTab == FRESH_LINK_TAB
+    val freshLinks = remember(allDownloads) { allDownloads.filter { BrowserLinkRenewalPolicy.needsFreshLink(it.json) } }
+    val freshFilterLabel = if (showCounts) "Links a atualizar (${freshLinks.size})" else "Links a atualizar"
+    val matching = if (freshLinkFilter) freshLinks else byFilter.getValue(selectedFilter)
     val visible = if (newestFirst) matching else matching.asReversed()
     fun label(filter: AdvancedDownloadFilter) =
         if (showCounts) "${filter.label} (${byFilter.getValue(filter).size})" else filter.label
+    fun openLinkReview(item: DownloadItem) {
+        if (!freshLinkFilter) { edit = item; add = true; return }
+        if (busy || !reviewScreenActive) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val reviewed = withContext(Dispatchers.IO) { reviewFreshLink(context, store, item) }
+                if (reviewScreenActive) freshLinkSelection = reviewed
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = FRESH_LINK_UNAVAILABLE
+            } finally {
+                busy = false
+            }
+        }
+    }
     fun newDownload() {
         usingIncoming = false; selectedSource = ""; sourcePicker = false; edit = null; error = ""; add = true
     }
@@ -896,10 +920,14 @@ onBack: (() -> Unit)? = null) {
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        Text(label(selectedFilter))
+                        Text(if (freshLinkFilter) freshFilterLabel else label(selectedFilter))
                         Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
+                        DropdownMenuItem(text = { Text(freshFilterLabel) }, onClick = {
+                            selectedTab = FRESH_LINK_TAB
+                            showStatusMenu = false
+                        })
                         availableFilters.forEach { filter ->
                             DropdownMenuItem(text = { Text(label(filter)) }, onClick = {
                                 selectedTab = filter.ordinal; showStatusMenu = false
@@ -993,7 +1021,7 @@ onBack: (() -> Unit)? = null) {
                 if (initialized && visible.isEmpty()) item {
                     val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
                         (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
-                        selectedFilter != AdvancedDownloadFilter.ALL
+                        (freshLinkFilter || selectedFilter != AdvancedDownloadFilter.ALL)
                     Column(
                         Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1045,7 +1073,7 @@ onBack: (() -> Unit)? = null) {
                                 DownloadCardAction.RESUME -> DownloadCardPrimaryAction(onClick = { action(item, "resume") }, enabled = retryAllowed) {
                                     Icon(Icons.Filled.PlayArrow, "Retomar download")
                                 }
-                                DownloadCardAction.RENEW_LINK -> DownloadCardPrimaryAction(onClick = { edit=item; add=true }) {
+                                DownloadCardAction.RENEW_LINK -> DownloadCardPrimaryAction(onClick = { openLinkReview(item) }, enabled = !busy) {
                                     Icon(Icons.Filled.Link, "Atualizar link")
                                 }
                                 DownloadCardAction.RESTART -> DownloadCardPrimaryAction(onClick = { action(item, "restart") }, enabled = retryAllowed) {
@@ -1159,7 +1187,7 @@ onBack: (() -> Unit)? = null) {
                                                 }
                                         },
                                     )
-                                    if(!webDavSource && !reviewedRemote && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                    if(!webDavSource && !reviewedRemote && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;openLinkReview(item)})
                                 }
                             }
                         }),
@@ -1307,6 +1335,65 @@ onBack: (() -> Unit)? = null) {
     )
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
+    freshLinkSelection?.let { reviewed ->
+        var replacement by remember(reviewed) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { if (!busy) freshLinkSelection = null },
+            title = { Text("Atualizar link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Cole um link novo para o mesmo arquivo. A troca reinicia a transferência; a espera do servidor continua valendo.")
+                    OutlinedTextField(replacement, { replacement = it.take(16_384) },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Novo endereço HTTP ou HTTPS") },
+                        singleLine = true, enabled = !busy)
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = reviewScreenActive && !busy && reviewed.permits(replacement),
+                    onClick = {
+                        val newUrl = replacement.trim()
+                        busy = true
+                        error = ""
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val current = reviewFreshLink(context, store, reviewed.item)
+                                    check(reviewed.sameSourceAndBinding(current) && current.permits(newUrl))
+                                    store.updateSource(
+                                        current.item.id, newUrl, emptyMap(), current.item.json.optString("expectedHash"),
+                                        current.item.json.optString("hashType", "SHA-256"),
+                                        current.item.json.optString("destination"), selectedTask = current.item,
+                                    )
+                                }
+                                freshLinkSelection = null
+                                withContext(Dispatchers.IO) {
+                                    val refresh = runCatching { DownloadSnapshots.refresh(context) }
+                                    val wake = runCatching { DownloadScheduling.schedule(context) }
+                                    if (refresh.isFailure || wake.isFailure) {
+                                        withContext(Dispatchers.Main) {
+                                            error = "Link salvo. Confira a tarefa e a janela de retentativa na fila."
+                                        }
+                                    }
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = FRESH_LINK_UNAVAILABLE
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text("Salvar novo link") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = {
+                freshLinkSelection = null
+                error = ""
+            }) { Text("Cancelar") } },
+        )
+    }
     if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id) {
         val sameOrigin=runCatching {
             DownloadHttp.sameOrigin(java.net.URL(initialUrl),java.net.URL(selectedSource))
@@ -1348,6 +1435,40 @@ onBack: (() -> Unit)? = null) {
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
         initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
+}
+
+private const val FRESH_LINK_TAB = -1
+private const val FRESH_LINK_UNAVAILABLE =
+    "Não foi possível revisar o link. Selecione o perfil que iniciou o download e tente novamente."
+
+private class ReviewedFreshLink(
+    val item: DownloadItem,
+    private val binding: DownloadSessionBinding,
+    private val previousUrlDigest: String,
+) {
+    fun permits(url: String): Boolean = runCatching {
+        url.length <= 16_384 && freshLinkDigest(url) != previousUrlDigest
+    }.getOrDefault(false)
+
+    fun sameSourceAndBinding(other: ReviewedFreshLink): Boolean =
+        binding == other.binding && previousUrlDigest == other.previousUrlDigest
+}
+
+private fun freshLinkDigest(url: String): String =
+    DownloadStore.digest(DownloadHttp.validateUrl(url.trim()).toASCIIString().toByteArray(Charsets.UTF_8))
+
+/** Called only after selecting one visible failed row, never to populate a list. */
+private fun reviewFreshLink(context: android.content.Context, store: DownloadStore, selected: DownloadItem): ReviewedFreshLink {
+    val current = requireNotNull(store.get(selected.id))
+    require(BrowserLinkRenewalPolicy.needsFreshLink(current.json))
+    require(BrowserLinkRenewalPolicy.hasSameSourceAndGeneration(
+        current.json.optString("signature"), current.generation,
+        selected.json.optString("signature"), selected.generation,
+    ))
+    val payload = store.secret(current)
+    val binding = downloadSessionBinding(payload)
+    require(binding.workspaceId == BrowserProfileRepository(context.applicationContext).selectedId())
+    return ReviewedFreshLink(current, binding, freshLinkDigest(payload.getString("url")))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
