@@ -41,9 +41,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.util.Locale
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.downloads.DOWNLOAD_DEFAULT_DESTINATION
@@ -94,17 +94,11 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                 status = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        try {
-                            val output = context.contentResolver.openOutputStream(uri, "wt")
-                                ?: return@withContext WebDavTransferResult.Failure(
-                                    WebDavTransferFailure.INVALID_RESPONSE
-                                )
-                            output.use { activeSession.downloadTo(handoff, it) }
-                        } catch (_: IOException) {
-                            WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
-                        } catch (_: SecurityException) {
-                            WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
-                        }
+                        activeSession.downloadTo(
+                            handoff,
+                            openOutput = { context.contentResolver.openOutputStream(uri, "wt") },
+                            checkCancellation = { ensureActive() }
+                        )
                     }
                     busy = false
                     selected = null
@@ -112,7 +106,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                         is WebDavTransferResult.Success ->
                             status = "Salvo no destino escolhido (" + result.bytesWritten + " bytes)."
                         is WebDavTransferResult.Failure ->
-                            error = transferFailureMessage(result.reason)
+                            error = transferFailureMessage(result)
                     }
                 }
             }
@@ -392,15 +386,18 @@ private fun listingFailureMessage(reason: WebDavFailure): String = when (reason)
     WebDavFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "A pasta está fora do diretório autorizado."
 }
 
-private fun transferFailureMessage(reason: WebDavTransferFailure): String = when (reason) {
-    WebDavTransferFailure.CONNECTION_FAILED ->
-        "A transferência não terminou. O documento escolhido pode conter um arquivo parcial."
-    WebDavTransferFailure.REDIRECT_REFUSED ->
-        "O servidor pediu redirecionamento. Nenhuma credencial foi enviada a outro endereço."
-    WebDavTransferFailure.SERVER_REJECTED -> "O servidor recusou o download."
-    WebDavTransferFailure.SIZE_CHANGED ->
-        "O tamanho mudou desde a revisão. O documento escolhido pode estar incompleto."
-    WebDavTransferFailure.INVALID_RESPONSE -> "A resposta do servidor não pôde ser salva."
-    WebDavTransferFailure.INVALID_OR_USED_REVIEW -> "A revisão expirou. Revise o arquivo novamente."
-    WebDavTransferFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "O arquivo está fora do diretório autorizado."
+private fun transferFailureMessage(failure: WebDavTransferResult.Failure): String {
+    val message = when (failure.reason) {
+        WebDavTransferFailure.CONNECTION_FAILED -> "A transferência foi interrompida."
+        WebDavTransferFailure.REDIRECT_REFUSED -> "O servidor pediu redirecionamento. O download foi interrompido."
+        WebDavTransferFailure.SERVER_REJECTED -> "O servidor recusou o download."
+        WebDavTransferFailure.SIZE_CHANGED -> "O tamanho mudou desde a revisão."
+        WebDavTransferFailure.INVALID_RESPONSE -> "A resposta do servidor não pôde ser salva."
+        WebDavTransferFailure.DESTINATION_UNAVAILABLE -> "Não foi possível abrir o documento escolhido para gravação."
+        WebDavTransferFailure.INVALID_OR_USED_REVIEW -> "A revisão expirou. Revise o arquivo novamente."
+        WebDavTransferFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "O arquivo está fora do diretório autorizado."
+    }
+    return if (failure.destinationMayHaveChanged) {
+        "$message O documento escolhido pode ter sido alterado ou estar incompleto."
+    } else message
 }

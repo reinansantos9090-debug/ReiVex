@@ -1,6 +1,7 @@
 package com.reivex.browser.filehub.webdav
 
 import android.util.Xml
+import kotlinx.coroutines.CancellationException
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.Response
@@ -25,10 +26,14 @@ import java.util.concurrent.TimeUnit
  * in-memory session. An explicit queue handoff can place credentials in the
  * protected download store only after the user selects that alternative.
  */
-class WebDavBrowserSession(
+class WebDavBrowserSession internal constructor(
     authorizedDirectoryUrl: String,
-    credentials: WebDavCredentials? = null
+    credentials: WebDavCredentials?,
+    downloadCallFactory: Call.Factory?
 ) : Closeable {
+    constructor(authorizedDirectoryUrl: String, credentials: WebDavCredentials? = null) :
+        this(authorizedDirectoryUrl, credentials, null)
+
     private val sessionToken = Any()
     private val queueScope = java.util.UUID.randomUUID().toString()
     private val rootUrl: HttpUrl
@@ -43,7 +48,7 @@ class WebDavBrowserSession(
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
-    private val downloadClient = client.newBuilder()
+    private val downloadCalls = downloadCallFactory ?: client.newBuilder()
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .followRedirects(false)
@@ -82,7 +87,7 @@ class WebDavBrowserSession(
         credentials?.let { requestBuilder.header("Authorization", it.authorizationValue()) }
 
         return try {
-            execute(client, requestBuilder.build()) { response ->
+            execute(client, requestBuilder.build()) { response, _ ->
                 if (response.isRedirect) return WebDavListing.Failure(WebDavFailure.REDIRECT_REFUSED)
                 if (response.code != 207 && response.code != 200) {
                     return WebDavListing.Failure(WebDavFailure.SERVER_REJECTED)
@@ -156,11 +161,15 @@ class WebDavBrowserSession(
         }
 
     /**
-     * Streams only a reviewed item to the caller's already-selected local
-     * destination. Credentials never leave this session or enter DownloadStore.
+     * Opens the selected destination only after validating the reviewed response.
+     * This method owns the returned stream and closes it before reporting success.
      */
-    fun downloadTo(handoff: WebDavDownloadHandoff, output: OutputStream): WebDavTransferResult {
-        ensureOpen()
+    fun downloadTo(
+        handoff: WebDavDownloadHandoff,
+        openOutput: () -> OutputStream?,
+        checkCancellation: () -> Unit = {}
+    ): WebDavTransferResult {
+        if (closed) return WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
         if (!handoff.claim(sessionToken)) {
             return WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_OR_USED_REVIEW)
         }
@@ -172,44 +181,74 @@ class WebDavBrowserSession(
             .header("Accept-Encoding", "identity")
             .get()
         credentials?.let { requestBuilder.header("Authorization", it.authorizationValue()) }
+        var destinationMayHaveChanged = false
         return try {
-            execute(downloadClient, requestBuilder.build()) { response ->
+            execute(downloadCalls, requestBuilder.build()) { response, call ->
                 if (response.isRedirect) {
-                    return WebDavTransferResult.Failure(WebDavTransferFailure.REDIRECT_REFUSED)
+                    return@execute WebDavTransferResult.Failure(WebDavTransferFailure.REDIRECT_REFUSED)
                 }
                 if (response.code != 200) {
-                    return WebDavTransferResult.Failure(WebDavTransferFailure.SERVER_REJECTED)
+                    return@execute WebDavTransferResult.Failure(WebDavTransferFailure.SERVER_REJECTED)
                 }
                 val body = response.body
-                    ?: return WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
+                    ?: return@execute WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
                 val expected = handoff.sizeBytes
                 val declared = body.contentLength()
                 if (expected != null && declared >= 0L && declared != expected) {
-                    return WebDavTransferResult.Failure(WebDavTransferFailure.SIZE_CHANGED)
+                    return@execute WebDavTransferResult.Failure(WebDavTransferFailure.SIZE_CHANGED)
                 }
+                val input = body.byteStream()
+                checkCancellation()
+                if (closed || call.isCanceled()) {
+                    return@execute WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
+                }
+                // A provider may truncate during the open attempt even if it returns no stream.
+                destinationMayHaveChanged = true
+                val output = try {
+                    openOutput()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: return@execute WebDavTransferResult.Failure(
+                    WebDavTransferFailure.DESTINATION_UNAVAILABLE, destinationMayHaveChanged = true
+                )
                 var written = 0L
-                body.byteStream().use { input ->
+                output.use { destination ->
+                    checkCancellation()
                     val buffer = ByteArray(32 * 1024)
                     while (true) {
                         val count = input.read(buffer)
+                        checkCancellation()
+                        if (closed || call.isCanceled()) {
+                            return@execute WebDavTransferResult.Failure(
+                                WebDavTransferFailure.CONNECTION_FAILED, destinationMayHaveChanged = true
+                            )
+                        }
                         if (count < 0) break
                         written += count
                         if (expected != null && written > expected) {
-                            return WebDavTransferResult.Failure(WebDavTransferFailure.SIZE_CHANGED)
+                            return@execute WebDavTransferResult.Failure(
+                                WebDavTransferFailure.SIZE_CHANGED, destinationMayHaveChanged = true
+                            )
                         }
-                        output.write(buffer, 0, count)
+                        destination.write(buffer, 0, count)
                     }
+                    if (expected != null && written != expected) {
+                        return@execute WebDavTransferResult.Failure(
+                            WebDavTransferFailure.SIZE_CHANGED, destinationMayHaveChanged = true
+                        )
+                    }
+                    destination.flush()
                 }
-                if (expected != null && written != expected) {
-                    return WebDavTransferResult.Failure(WebDavTransferFailure.SIZE_CHANGED)
-                }
-                output.flush()
                 WebDavTransferResult.Success(written)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: IOException) {
-            WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
+            WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED, destinationMayHaveChanged)
         } catch (_: Exception) {
-            WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
+            WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE, destinationMayHaveChanged)
         }
     }
 
@@ -223,13 +262,17 @@ class WebDavBrowserSession(
         client.connectionPool.evictAll()
     }
 
-    private inline fun <T> execute(client: OkHttpClient, request: Request, block: (Response) -> T): T {
+    private inline fun <T> execute(callsFactory: Call.Factory, request: Request, block: (Response, Call) -> T): T {
         val call = synchronized(callsLock) {
             if (closed) throw IOException("WebDAV session closed")
-            client.newCall(request).also(calls::add)
+            callsFactory.newCall(request).also(calls::add)
         }
-        return try { call.execute().use(block) }
-            finally { synchronized(callsLock) { calls.remove(call) } }
+        return try {
+            val response = call.execute()
+            response.body.use { block(response, call) }
+        } finally {
+            synchronized(callsLock) { calls.remove(call) }
+        }
     }
 
     private fun ensureOpen() {
@@ -316,7 +359,10 @@ enum class WebDavFailure {
 
 sealed interface WebDavTransferResult {
     data class Success(val bytesWritten: Long) : WebDavTransferResult
-    data class Failure(val reason: WebDavTransferFailure) : WebDavTransferResult
+    data class Failure(
+        val reason: WebDavTransferFailure,
+        val destinationMayHaveChanged: Boolean = false
+    ) : WebDavTransferResult
 }
 
 enum class WebDavTransferFailure {
@@ -325,6 +371,7 @@ enum class WebDavTransferFailure {
     SERVER_REJECTED,
     SIZE_CHANGED,
     INVALID_RESPONSE,
+    DESTINATION_UNAVAILABLE,
     INVALID_OR_USED_REVIEW,
     OUTSIDE_AUTHORIZED_DIRECTORY
 }
