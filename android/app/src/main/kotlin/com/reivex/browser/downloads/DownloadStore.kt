@@ -753,6 +753,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     internal fun createDownloadQueue(name: String, held: Boolean = false): DownloadQueueGroup = queueGroups.create(name, held)
 
+    internal fun downloadQueueTemplate(id: String): DownloadQueueTemplate = queueGroups.template(id)
+
+    internal fun createDownloadQueueFromTemplate(name: String, template: DownloadQueueTemplate): DownloadQueueGroup =
+        queueGroups.createHeldFromTemplate(name, template)
+
     internal fun renameDownloadQueue(id: String, name: String) = queueGroups.rename(id, name)
 
     internal fun setDownloadQueueHeld(id: String, held: Boolean) = queueGroups.setHeld(id, held)

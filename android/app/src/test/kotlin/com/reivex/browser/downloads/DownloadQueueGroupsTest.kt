@@ -290,4 +290,35 @@ class DownloadQueueGroupsTest {
         }
         assertEquals(queue.id, store.get(id)?.queueGroupId)
     }
+    @Test fun templateCreatesNewHeldEmptyQueueAndLeavesOriginalRowAndPolicyUntouched() {
+        val store = DownloadStore(app, object : DownloadSecretCodec {
+            override fun encrypt(text: String): String = error("Unexpected secret access")
+            override fun decrypt(text: String): String = error("Unexpected secret access")
+        })
+        val original = store.createDownloadQueue("Nome local privado")
+        val job = seed("PAUSED", retryAt = 700L)
+        store.assignDownloadQueue(job, original.id)
+        val window = DownloadQueueWindow(65, 1380, 90)
+        store.setDownloadQueueWindow(original.id, window)
+        store.setDownloadQueueScheduling(original.id, 3, true, 2048)
+        val oldQueues = store.downloadQueues()
+        val oldRow = store.get(job)?.json.toString()
+        val template = store.downloadQueueTemplate(original.id)
+        val data = DownloadQueueTemplateCodec.encode(template)
+        assertFalse(data.toString(Charsets.UTF_8).contains(original.name))
+        assertFalse(data.toString(Charsets.UTF_8).contains(original.id))
+        assertEquals(oldQueues, store.downloadQueues())
+        assertThrows(IllegalArgumentException::class.java) {
+            store.createDownloadQueueFromTemplate(original.name.lowercase(java.util.Locale.ROOT), template)
+        }
+        assertEquals(oldQueues, store.downloadQueues())
+        val restored = store.createDownloadQueueFromTemplate("Nova fila", DownloadQueueTemplateCodec.decode(data.inputStream()))
+        assertTrue(restored.held)
+        assertTrue(restored.id != original.id)
+        assertEquals(window, restored.window)
+        assertEquals(template, store.downloadQueueTemplate(restored.id))
+        assertEquals(oldQueues + restored, DownloadStore(app).downloadQueues())
+        assertEquals(oldRow, store.get(job)?.json.toString())
+        assertFalse(store.all().any { it.queueGroupId == restored.id })
+    }
 }

@@ -92,6 +92,22 @@ internal class DownloadQueueGroups(context: Context) {
         group
     }
 
+    fun template(id: String): DownloadQueueTemplate = withState { groups ->
+        require(id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) { "Escolha uma fila personalizada." }
+        requireNotRegistering(id)
+        val group = requireNotNull(groups.firstOrNull { it.id == id }) { "Fila não encontrada." }
+        DownloadQueueTemplate(group.parallelLimit, group.highPriority, group.rateKiB, group.window)
+    }
+
+    fun createHeldFromTemplate(name: String, template: DownloadQueueTemplate): DownloadQueueGroup = withState { groups ->
+        require(groups.size < MAX_GROUPS) { "Limite de $MAX_GROUPS filas atingido." }
+        val group = DownloadQueueGroup(UUID.randomUUID().toString(), validatedName(name, groups), held = true,
+            parallelLimit = template.parallelLimit, highPriority = template.highPriority,
+            rateKiB = template.rateKiB, window = template.window)
+        save(groups + group)
+        group
+    }
+
     fun rename(id: String, name: String) = withState { groups ->
         require(id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) { "A fila padrão não pode ser renomeada." }
         require(groups.any { it.id == id }) { "Fila não encontrada." }

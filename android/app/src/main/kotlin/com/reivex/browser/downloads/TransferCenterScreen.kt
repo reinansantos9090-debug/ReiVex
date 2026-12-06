@@ -3,6 +3,8 @@ package com.reivex.browser.downloads
 import android.content.Context
 import android.text.format.DateFormat
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -347,6 +350,17 @@ internal fun TransferCenterScreen(
     var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showQueues by remember { mutableStateOf(false) }
+    val queueTemplateActive by rememberUpdatedState(isActive && !scheduledOnly)
+    var queueTemplateMenu by remember { mutableStateOf(false) }
+    var pendingQueueTemplateExport by rememberSaveable { mutableStateOf<String?>(null) }
+    var queueTemplatePreview by remember { mutableStateOf<DownloadQueueTemplate?>(null) }
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            queueTemplateMenu = false
+            pendingQueueTemplateExport = null
+            queueTemplatePreview = null
+        }
+    }
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
     var editQueueScheduling by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var editQueueWindow by remember { mutableStateOf<DownloadQueueGroup?>(null) }
@@ -446,7 +460,7 @@ internal fun TransferCenterScreen(
         }
     }
 
-    fun executeQueue(requestWake: Boolean = false, operation: () -> Unit) {
+    fun executeQueue(requestWake: Boolean = false, refreshDownloads: Boolean = true, operation: () -> Unit) {
         if (busy || loading || loadFailed) return
         if (!queueActionLock.tryLock()) {
             notice = "Já há outra ação em andamento. Aguarde e tente novamente."
@@ -474,7 +488,7 @@ internal fun TransferCenterScreen(
                         try {
                             queueGroups = withContext(Dispatchers.IO) {
                                 val groups = store.downloadQueues()
-                                DownloadSnapshots.items.value = store.all()
+                                if (refreshDownloads) DownloadSnapshots.items.value = store.all()
                                 groups
                             }
                             loaded = true
@@ -495,6 +509,42 @@ internal fun TransferCenterScreen(
     }
 
     val queueControlsEnabled = loaded && !loadFailed && !loading && !busy
+    fun handleQueueTemplateFile(problem: String, operation: suspend () -> Unit) {
+        if (!queueTemplateActive || busy) return
+        busy = true
+        notice = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = problem
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val importQueueTemplate = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handleQueueTemplateFile("O arquivo não é um modelo de fila do ReiVex válido (até 4 KiB).") {
+            val template = withContext(Dispatchers.IO) {
+                requireNotNull(app.contentResolver.openInputStream(uri)).use(DownloadQueueTemplateCodec::decode)
+            }
+            if (queueTemplateActive) queueTemplatePreview = template
+        }
+    }
+    val exportQueueTemplate = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val payload = pendingQueueTemplateExport
+        pendingQueueTemplateExport = null
+        if (uri != null && payload != null) handleQueueTemplateFile("Não foi possível salvar o modelo de fila.") {
+            withContext(Dispatchers.IO) {
+                requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
+                }
+            }
+            notice = "Modelo de fila salvo sem tarefas, links ou credenciais."
+        }
+    }
     BackHandler(enabled = isActive && busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
@@ -581,6 +631,37 @@ internal fun TransferCenterScreen(
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
+                        Box {
+                            TextButton(enabled = isActive && queueControlsEnabled, onClick = { queueTemplateMenu = true }) {
+                                Text("Modelo de fila")
+                            }
+                            DropdownMenu(expanded = isActive && queueTemplateMenu, onDismissRequest = { queueTemplateMenu = false }) {
+                                DropdownMenuItem(text = { Text("Importar modelo") }, enabled = queueControlsEnabled, onClick = {
+                                    queueTemplateMenu = false
+                                    try { importQueueTemplate.launch(arrayOf("*/*")) }
+                                    catch (_: android.content.ActivityNotFoundException) {
+                                        notice = "Não há um seletor de arquivos disponível."
+                                    }
+                                })
+                                val group = selectedQueue?.takeUnless { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }
+                                if (group != null) DropdownMenuItem(text = { Text("Exportar configuração desta fila") },
+                                    enabled = queueControlsEnabled, onClick = {
+                                        queueTemplateMenu = false
+                                        handleQueueTemplateFile("Não foi possível preparar o modelo. Escolha uma fila disponível.") {
+                                            val payload = withContext(Dispatchers.IO) {
+                                                DownloadQueueTemplateCodec.encode(store.downloadQueueTemplate(group.id)).toString(Charsets.UTF_8)
+                                            }
+                                            if (!queueTemplateActive) return@handleQueueTemplateFile
+                                            pendingQueueTemplateExport = payload
+                                            try { exportQueueTemplate.launch("reivex-modelo-fila.json") }
+                                            catch (_: android.content.ActivityNotFoundException) {
+                                                pendingQueueTemplateExport = null
+                                                notice = "Não há um seletor de arquivos disponível."
+                                            }
+                                        }
+                                    })
+                            }
+                        }
                         if (queueGroups.size > 1 && view.entries.any {
                             (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state)
                         }) {
@@ -646,6 +727,37 @@ internal fun TransferCenterScreen(
                 }
             }
         }
+    }
+    if (isActive) queueTemplatePreview?.let { template ->
+        var name by remember(template) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { queueTemplatePreview = null },
+            title = { Text("Importar modelo de fila") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val parallel = template.parallelLimit.takeIf { it > 0 }?.toString() ?: "Usar global"
+                    val rate = template.rateKiB.takeIf { it > 0 }?.let { "$it KiB/s" } ?: "Sem limite adicional"
+                    Text("Simultaneidade: $parallel")
+                    Text("Prioridade: ${if (template.highPriority) "Alta" else "Normal"}")
+                    Text("Velocidade: $rate")
+                    Text("Janela semanal: ${template.window?.summary() ?: "Sem janela"}")
+                    if (template.window != null) Text("Os horários seguem o fuso deste aparelho.")
+                    Text("Será criada uma fila vazia, com inícios suspensos. Nenhum download será importado ou iniciado.")
+                    OutlinedTextField(name, { name = it.take(40) }, label = { Text("Nome da nova fila") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = queueControlsEnabled && name.isNotBlank(), onClick = {
+                    val cleanName = name.trim()
+                    queueTemplatePreview = null
+                    executeQueue(requestWake = false, refreshDownloads = false) {
+                        store.createDownloadQueueFromTemplate(cleanName, template)
+                    }
+                }) { Text("Criar fila suspensa") }
+            },
+            dismissButton = { TextButton(onClick = { queueTemplatePreview = null }) { Text("Cancelar") } },
+        )
     }
     editQueueName?.let { edit ->
         var name by remember(edit) { mutableStateOf(edit.group?.name.orEmpty()) }
