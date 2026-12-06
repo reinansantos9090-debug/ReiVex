@@ -157,6 +157,38 @@ class FtpsSafPublicationTest {
         assertEquals(uri(temp).toString(), store.get(item.id)?.output)
     }
 
+    @Test fun reviewedSftpPublishesOnlyItsOwnPendingDocument() = runBlocking<Unit> {
+        val regular = saving()
+        val stage = store.ftpsPrivateStage(regular)
+        val unrelated = provider.add(ftpsPendingDocumentName(regular.id, regular.generation), previous)
+        val sftp = store.mutate(regular.id) { row ->
+            row.remove(DOWNLOAD_FTPS_SOURCE)
+            row.put(DOWNLOAD_SFTP_SOURCE, true)
+        }
+        val otherPending = uri(unrelated)
+        assertEquals(null, confirmedReviewedRemotePendingOutput(context, sftp, otherPending, ReviewedRemoteSource.SFTP))
+        assertEquals(null, confirmedFtpsPendingOutput(context, sftp, otherPending))
+        val documented = publishVerifiedReviewedRemote(context, store, sftp, stage, ReviewedRemoteSource.SFTP)
+        val renamed = provider.renames.single()
+        assertEquals(".reivex-sftp-${sftp.id}.${sftp.generation}.part", renamed.from)
+        assertArrayEquals(expected, renamed.contents)
+        assertArrayEquals(previous, provider.read(unrelated))
+        assertEquals(documented.toString(), store.get(sftp.id)?.output)
+    }
+
+    @Test fun ambiguousProtocolCannotOpenOrModifyDocuments() = runBlocking<Unit> {
+        val regular = saving()
+        val stage = store.ftpsPrivateStage(regular)
+        val ambiguous = store.mutate(regular.id) { it.put(DOWNLOAD_SFTP_SOURCE, true) }
+        ReviewedRemoteSource.entries.forEach { source ->
+            val result = runCatching { publishVerifiedReviewedRemote(context, store, ambiguous, stage, source) }
+            assertTrue(result.exceptionOrNull() is IOException)
+        }
+        assertTrue(provider.created.isEmpty())
+        assertTrue(provider.opened.isEmpty())
+        assertTrue(provider.deleted.isEmpty())
+    }
+
     private suspend fun saving(output: Uri? = null): DownloadItem {
         val endpoint = requireNotNull(FtpsEndpoint.parse("files.example.org", "21", "/base"))
         val source = requireNotNull(FtpsQueuedSource.review(
