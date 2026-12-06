@@ -369,6 +369,79 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         if (recordQueueActivity) LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download adicionado à fila")
         created
     }
+    /** Export a non-mutating projection, never the raw database or encrypted session payload. */
+    internal suspend fun portableQueueSnapshot(): PortableDownloadSnapshot = withContext(Dispatchers.IO) {
+        val items = db.read { connection ->
+            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val row = JSONObject(cursor.getString(0))
+                        if (!row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) add(DownloadItem(row))
+                        require(size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
+                    }
+                }
+            }
+        }
+        require(items.size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
+        var excluded = 0
+        val tasks = items.mapNotNull { item ->
+            currentCoroutineContext().ensureActive()
+            val task = runCatching { DownloadQueuePortable.task(item, secret(item)) }.getOrNull()
+            if (task == null) excluded++
+            task
+        }
+        PortableDownloadSnapshot(tasks, excluded)
+    }
+
+    /** All rows are validated/prepared before one transaction. Nothing starts or touches partial/output files. */
+    internal suspend fun importPortableQueue(tasks: List<PortableDownloadTask>): PortableDownloadImportResult =
+        withContext(Dispatchers.IO) {
+            require(tasks.size <= DownloadQueuePortable.MAX_TASKS)
+            tasks.forEach(DownloadQueuePortable::validate)
+            val streamFormat = DownloadAdvancedPreferences(context).streamOutputFormat.name
+            val prepared = tasks.map { task ->
+                currentCoroutineContext().ensureActive()
+                val id = UUID.randomUUID().toString()
+                val payload = JSONObject().put("url", task.url).put("headers", JSONObject())
+                    .put("workspaceId", DEFAULT_BROWSER_PROFILE_ID).put("browserProfileBound", false)
+                val signature = downloadSourceSignature(task.url, DEFAULT_BROWSER_PROFILE_ID, false)
+                val data = JSONObject().put("id", id).put("name", task.name).put("state", "PAUSED")
+                    .put("bytes", 0).put("total", -1).put("generation", 0).put("destination", "")
+                    .put("expectedHash", task.expectedHash).put("hashType", task.hashType)
+                    .put("secret", secretCodec.encrypt(payload.toString())).put("signature", signature)
+                    .put("created", System.currentTimeMillis()).put("automaticName", false).put("hls", false)
+                    .put(DOWNLOAD_STREAM_OUTPUT_FORMAT, streamFormat)
+                    .put("sourceHost", DownloadHttp.validateUrl(task.url).host.orEmpty().take(255))
+                    .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(task.name)}")
+                    .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(task.name.substringAfterLast('.', "").lowercase())
+                        ?: "application/octet-stream")
+                if (task.connections != 0) data.put(DOWNLOAD_ITEM_CONNECTIONS, task.connections)
+                if (task.rateKiB != 0) data.put(DOWNLOAD_ITEM_RATE, task.rateKiB)
+                if (task.highPriority) data.put("priority", 1)
+                data
+            }
+            val caller = currentCoroutineContext()
+            db.transaction { connection ->
+                var added = 0
+                var duplicates = 0
+                prepared.forEach { data ->
+                    caller.ensureActive()
+                    val alreadyPresent = connection.rawQuery(
+                        "SELECT 1 FROM native_downloads WHERE signature=? LIMIT 1",
+                        arrayOf(data.getString("signature")),
+                    ).use { it.moveToFirst() }
+                    if (alreadyPresent) duplicates++
+                    else {
+                        connection.insertOrThrow("native_downloads", null, ContentValues().apply {
+                            put("id", data.getString("id")); put("data", data.toString()); put("signature", queueSignature(data))
+                        })
+                        added++
+                    }
+                }
+                PortableDownloadImportResult(added, duplicates)
+            }
+        }
+
     internal suspend fun duplicatePaused(selection: DownloadItem): DownloadItem = withContext(Dispatchers.IO) {
         val original = get(selection.id) ?: throw IllegalArgumentException("A tarefa não está mais na fila.")
         require(original.generation == selection.generation &&

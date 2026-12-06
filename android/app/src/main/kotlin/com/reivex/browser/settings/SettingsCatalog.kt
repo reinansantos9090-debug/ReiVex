@@ -32,7 +32,7 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     DEVICES("Entre dispositivos", "Transferências pela rede local", "Entre dispositivos Envie arquivos e links pela rede local e consulte o histórico. envie arquivos links histórico wifi wi-fi transferência qr pareamento"),
     SPACE("Espaço do ReiVex", "Aplicativo, dados e cache", "Espaço do ReiVex Aplicativo, dados locais, cache e downloads. downloads espaço volume armazenamento arquivos ícones navegador"),
     CLEANUP("Limpeza", "Limpar itens locais", "Limpar itens locais Remova os ícones de sites guardados neste aparelho. ícones de sites guardados limpeza cache armazenamento"),
-    TRANSFER_BACKUP("Backup da transferência", "Preferências de downloads", "Backup da transferência Exporte ou restaure as preferências de download. exporte restaure preferências conexões partes limites tentativas exportar importar"),
+    TRANSFER_BACKUP("Backup da transferência", "Preferências e tarefas públicas", "Backup da transferência Exporte ou restaure as preferências de download e tarefas públicas protegidas por senha. fila tarefas senha exporte restaure preferências conexões partes limites tentativas exportar importar"),
     ABOUT("Sobre o ReiVex", "Versão, licenças, créditos e avisos.", "compilação código termos privacidade"),
     ;
 
