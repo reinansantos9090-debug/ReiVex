@@ -29,6 +29,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         runner.lock()
         val guards = DownloadPowerGuards(context)
         val bodyHistory = DownloadBodyStats.local(context)
+        val activeHttpTarget = DownloadActiveHttpTarget()
         try {
             val advancedRequirements = DownloadAdvancedPreferences(context)
             store.ready()
@@ -126,6 +127,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         .coerceIn(1, MAX_QUEUE_SIMULTANEOUS)
                     val queueTime = System.currentTimeMillis()
                     val trafficBudget = downloadTrafficBudgetStatus(context, queueTime)
+                    activeHttpTarget.update(
+                        runCatching { advancedRequirements.store.getBoolean(DOWNLOAD_HTTP_TARGET_HOLD_ACTIVE, false) }
+                            .getOrDefault(false),
+                        trafficBudget, android.os.SystemClock.elapsedRealtime(),
+                    )
                     val admissible = jobs.filteredForHttpTarget(trafficBudget)
                     val plannedAdmissions = chooseDownloadQueueAdmissions(admissible, groups, activeQueueIds, limit, queueTime)
                     val thermalAdmission = thermalDownloadAdmission(
@@ -152,7 +158,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                         activeQueueIds[planned.id] = planned.groupId
                         active[planned.id]=launch {
-                            transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory)
+                            transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory, activeHttpTarget)
                         }
                     }
                     // Don't keep a user-initiated foreground notification alive
@@ -196,7 +202,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun transfer(
         planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch,
         hostConnections: DownloadHostConnections?, queueLimiter: DownloadGlobalLimiter,
-        bodyHistory: DownloadBodyByteHistory,
+        bodyHistory: DownloadBodyByteHistory, activeHttpTarget: DownloadActiveHttpTarget,
     ) {
         val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
@@ -642,6 +648,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 }
                 return
             }
+            val encoding = connection.getHeaderField("Content-Encoding")
+            val trafficCheckpoint = DownloadHttpTargetCheckpoint.forResponse(
+                ordinaryLocalSingleStream = !ordinaryOnly && progressiveSession == null && savedSparse == null &&
+                    !item.json.has("playerCapture") && volumePath != null &&
+                    (encoding.isNullOrBlank() || encoding.equals("identity", ignoreCase = true)),
+                status = code, endExclusive = responseEnd, total = total, validator = newValidator,
+                resource = responseResourceFingerprint, item = item,
+            )
             val bufferSize=(prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256).coerceIn(64,512)*1024
             var count=resume; var committedAt=android.os.SystemClock.elapsedRealtime(); var previous=resume; var checkedAt=0L
             target.open().use { output ->
@@ -662,6 +676,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                     progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
                                 }
                                 return
+                            }
+                            if (trafficCheckpoint?.canHold(count) == true && activeHttpTarget.shouldHold(controlNow)) {
+                                output.sync()
+                                var committed = false
+                                store.mutateTransferIfPresent(id) { row -> committed = trafficCheckpoint.commit(row, count) }
+                                val current = if (committed) null else store.get(id)
+                                if (committed || current == null || current.state != "DOWNLOADING" ||
+                                    !trafficCheckpoint.stillOwns(current.json) || current.bytes > count) return
                             }
                         }
                         val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))

@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -75,6 +76,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
     var delayText by remember { mutableStateOf("") }
     var dailyTarget by remember { mutableStateOf("0") }
     var monthlyTarget by remember { mutableStateOf("0") }
+    var activeTargetHold by remember { mutableStateOf(false) }
     val trafficTargets = remember(revision) { downloadTrafficBudgetTargets(context) }
     val trafficStatus by produceState(DownloadTrafficBudgetStatus(), revision, menu) {
         if (trafficTargets.enabled) value = withContext(Dispatchers.IO) { downloadTrafficBudgetStatus(context, System.currentTimeMillis(), trafficTargets) }
@@ -180,6 +182,8 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                         if (!busy) {
                             dailyTarget = (trafficTargets.dayBytes / 1_048_576L).toString()
                             monthlyTarget = (trafficTargets.monthBytes / 1_048_576L).toString()
+                            activeTargetHold = runCatching { prefs.store.getBoolean(DOWNLOAD_HTTP_TARGET_HOLD_ACTIVE, false) }
+                                .getOrDefault(false)
                             menu = "traffic-target"
                         }
                     }
@@ -275,7 +279,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
             title = { Text("Metas de tráfego HTTP") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ao atingir uma meta, o ReiVex deixa de iniciar novos downloads medidos. Os que já começaram continuam e podem ultrapassar a meta. Não é um limite geral de internet e não abrange transmissões HLS/DASH já identificadas, torrents, SFTP ou FTPS.")
+                    Text("A meta adia novos downloads HTTP medidos. A opção abaixo também pode adiar um fluxo direto cuja retomada já foi confirmada. Outras transferências podem continuar e ultrapassar a meta. Não é um limite geral de internet.")
                     Text("A contagem inclui bytes lidos novamente e vira ao início do dia ou do mês em UTC. Use 0 para desativar a meta.")
                     trafficStatus.usage?.let { usage ->
                         Text("Hoje: ${android.text.format.Formatter.formatFileSize(context, usage.todayBytes)} · Mês: ${android.text.format.Formatter.formatFileSize(context, usage.monthBytes)}")
@@ -287,6 +291,19 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     OutlinedTextField(monthlyTarget, { monthlyTarget = it.filter { c -> c in '0'..'9' }.take(7) },
                         label = { Text("Meta mensal (MiB)") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                            value = activeTargetHold, role = Role.Checkbox, onValueChange = { activeTargetHold = it },
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(activeTargetHold, onCheckedChange = null)
+                        Text("Adiar HTTP retomável em andamento")
+                    }
+                    Text("Somente fluxo único com faixa confirmada, em armazenamento local. Não interrompe partes paralelas, transmissões ou outros protocolos.",
+                        style = MaterialTheme.typography.bodySmall)
+
                 }
             },
             confirmButton = {
@@ -294,11 +311,13 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     (monthlyTarget.toLongOrNull() ?: -1L) in 0..MAX_HTTP_TARGET_MIB, onClick = {
                     val day = dailyTarget.toLong().toString()
                     val month = monthlyTarget.toLong().toString()
+                    val hold = activeTargetHold
                     menu = ""
                     task("Não foi possível aplicar as metas de tráfego.") {
                         withContext(Dispatchers.IO) {
                             check(prefs.store.edit().putString(DOWNLOAD_HTTP_TARGET_DAY_MIB, day)
-                                .putString(DOWNLOAD_HTTP_TARGET_MONTH_MIB, month).commit())
+                                .putString(DOWNLOAD_HTTP_TARGET_MONTH_MIB, month)
+                                .putBoolean(DOWNLOAD_HTTP_TARGET_HOLD_ACTIVE, hold).commit())
                         }
                         revision++
                         DownloadScheduling.schedule(context, userInitiated = false, ensureSuccessor = true)
