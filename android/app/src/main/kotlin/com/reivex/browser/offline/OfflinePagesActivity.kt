@@ -32,6 +32,7 @@ import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import java.io.ByteArrayInputStream
 import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -138,11 +139,20 @@ private fun OfflinePages(
     val usage by produceState<OfflineStorageUsage?>(null, workspace, updates) {
         value = withContext(Dispatchers.IO) { runCatching { store.usage() }.getOrNull() }
     }
-    var duplicateScan by remember(workspace) { mutableIntStateOf(0) }
-    val duplicatePages by produceState<List<List<OfflinePage>>?>(null, duplicateScan, updates) {
-        value = null
-        if (duplicateScan > 0) value = withContext(Dispatchers.IO) {
-            store.possibleDuplicatePages { ensureActive() }
+    // Invalidate stale results after a library mutation, but never start another scan without a tap.
+    var duplicateScan by remember(workspace, updates) { mutableIntStateOf(0) }
+    var duplicateResult by remember(workspace, updates) { mutableStateOf<OfflineDuplicateScanResult?>(null) }
+    var duplicateScanFailed by remember(workspace, updates) { mutableStateOf(false) }
+    var showDuplicateGroups by remember(workspace, updates) { mutableStateOf(true) }
+    val scanningDuplicates = duplicateScan > 0 && duplicateResult == null && !duplicateScanFailed
+    LaunchedEffect(workspace, updates, duplicateScan) {
+        if (duplicateScan == 0) return@LaunchedEffect
+        try {
+            duplicateResult = withContext(Dispatchers.IO) { store.scanDuplicatePages { ensureActive() } }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            duplicateScanFailed = true
         }
     }
     val collections = remember(pages) { pages.orEmpty().map { it.collection }.distinct().sorted() }
@@ -225,28 +235,52 @@ private fun OfflinePages(
                     Text("O limite vale para este perfil. Reduzi-lo não apaga páginas salvas; novas cópias não serão salvas até liberar espaço ou aumentar o limite.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!pages.isNullOrEmpty()) TextButton(
-                        onClick = { duplicateScan++ }, enabled = duplicateScan == 0 || duplicatePages != null,
-                    ) { Text(if (duplicateScan > 0 && duplicatePages == null) "Comparando cópias…" else "Buscar páginas duplicadas") }
-                    if (duplicateScan > 0 && duplicatePages?.isEmpty() == true) {
-                        Text("Nenhuma cópia com o mesmo texto compatível foi encontrada.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (!duplicatePages.isNullOrEmpty()) {
-                        Text("Possíveis páginas repetidas", Modifier.padding(top = 12.dp),
-                            style = MaterialTheme.typography.titleSmall)
-                        Text("Compare estas cópias antes de excluir. Nada é removido automaticamente.",
+                        onClick = {
+                            duplicateResult = null
+                            duplicateScanFailed = false
+                            showDuplicateGroups = true
+                            duplicateScan++
+                        },
+                        enabled = !scanningDuplicates,
+                    ) { Text(if (scanningDuplicates) "Comparando cópias…" else "Buscar páginas duplicadas") }
+                    if (duplicateScanFailed) Text("Não foi possível comparar as cópias. Tente novamente.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    duplicateResult?.let { result ->
+                        Text("Páginas com texto comparável: ${result.comparableCount}",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("Sem texto suficiente ou legível: ${result.unavailableCount}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        duplicatePages.orEmpty().take(12).forEach { group ->
-                            Text("${group.size} cópias com texto parecido", Modifier.padding(top = 4.dp),
-                                style = MaterialTheme.typography.bodySmall)
-                            group.forEach { candidate ->
-                                TextButton(onClick = { preview = candidate }) {
-                                    Text(listOf(candidate.title, candidate.site).filter(String::isNotBlank).joinToString(" · "), maxLines = 2)
-                                }
+                        if (result.groups.isEmpty()) {
+                            val outcome = when {
+                                result.comparableCount > 0 -> "Nenhuma cópia com o mesmo texto foi encontrada entre as páginas comparáveis."
+                                result.unavailableCount > 0 -> "Nenhuma página tinha texto suficiente para a comparação."
+                                else -> "Não há páginas salvas para comparar."
+                            }
+                            Text(outcome, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            val count = result.groups.size
+                            Text("Possíveis páginas repetidas · $count ${if (count == 1) "grupo" else "grupos"}",
+                                Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall)
+                            Text("Compare estas cópias antes de excluir. Nada é removido automaticamente.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { showDuplicateGroups = !showDuplicateGroups }) {
+                                Text(if (showDuplicateGroups) "Ocultar grupos" else "Mostrar grupos")
                             }
                         }
                     }
                 }
                 message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error) }
+            }
+            if (showDuplicateGroups) duplicateResult?.groups?.forEach { group ->
+                item(key = "duplicate-group:${group.first().id}") {
+                    Text("${group.size} cópias com o mesmo texto comparável",
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                items(group, key = { "duplicate-page:${it.id}" }) { candidate ->
+                    TextButton(onClick = { preview = candidate }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Text(listOf(candidate.title, candidate.site).filter(String::isNotBlank).joinToString(" · "), maxLines = 2)
+                    }
+                }
             }
             when {
                 pages == null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }

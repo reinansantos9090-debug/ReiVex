@@ -98,3 +98,12 @@ horário inventado. A ordenação por recebimento usa somente o relógio
 monotônico local dos registros recebidos, põe itens sem horário por último
 e não muda a seleção. Nenhum filtro consulta a rede ou muda a forma de
 enfileirar. Um registro de outra página não empresta origem ou horário.
+
+## Cobertura da busca offline por páginas duplicadas
+
+A busca é manual e restrita às cópias locais do perfil ativo. Mostra quantas
+páginas tinham texto comparável e quantas eram curtas ou não puderam ser
+lidas. Em vez de ocultar resultados acima dos primeiros 12 grupos, a lista
+permite visualizar todos os grupos encontrados. Mudanças na biblioteca
+invalidam os resultados sem iniciar uma nova varredura. A comparação usa
+texto normalizado, não identidade binária ou visual, e não remove arquivos.

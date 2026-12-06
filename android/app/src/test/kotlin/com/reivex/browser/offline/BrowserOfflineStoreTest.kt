@@ -132,12 +132,59 @@ class BrowserOfflineStoreTest {
         }, "Second title", "two.example", isArticle = true)
         val full = a.finish(a.reserve().apply { writeText(article(body)) }, "Full page", "three.example")
         b.finish(b.reserve().apply { writeText(article(body)) }, "Other profile", "four.example", isArticle = true)
-        assertEquals(setOf(first.id, second.id, full.id), a.possibleDuplicatePages().single().map { it.id }.toSet())
-        assertTrue(b.possibleDuplicatePages().isEmpty())
+        val inFirstProfile = a.scanDuplicatePages()
+        assertEquals(setOf(first.id, second.id, full.id), inFirstProfile.groups.single().map { it.id }.toSet())
+        assertEquals(3, inFirstProfile.comparableCount)
+        assertEquals(0, inFirstProfile.unavailableCount)
+        val inOtherProfile = b.scanDuplicatePages()
+        assertTrue(inOtherProfile.groups.isEmpty())
+        assertEquals(1, inOtherProfile.comparableCount)
+        assertEquals(0, inOtherProfile.unavailableCount)
         val metadata = File(temp.root, "${profileDir("articles")}/${first.id}.json").readText()
         assertFalse(metadata.contains("fingerprint", ignoreCase = true))
         assertFalse(metadata.contains("https://", ignoreCase = true))
         assertEquals(3, a.usage().pageCount)
+    }
+
+    @Test fun duplicateScanReturnsAllTwentyFiveGroupsAtTheProfileLimitWithoutChangingFiles() {
+        val profile = "full-duplicate-scan"
+        val store = BrowserOfflineStore(temp.root, profile)
+        val expected = (1..25).map { number ->
+            val body = "Page $number has a deliberately distinct lead and enough words to be compared. ".repeat(3)
+            (1..2).map { copy ->
+                store.finish(store.reserve().apply { writeText(article(body)) }, "Page $number, copy $copy", "example.test").id
+            }.toSet()
+        }.toSet()
+        val dir = File(temp.root, profileDir(profile))
+        fun snapshot() = dir.listFiles()!!.associate { it.name to it.readText() }
+        val before = snapshot()
+        var visited = 0
+        val result = store.scanDuplicatePages { visited++ }
+        assertEquals(50, visited)
+        assertEquals(50, result.comparableCount)
+        assertEquals(0, result.unavailableCount)
+        assertEquals(25, result.groups.size)
+        assertEquals(expected, result.groups.map { group -> group.map { it.id }.toSet() }.toSet())
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun duplicateScanDistinguishesShortAndUnextractablePagesFromComparablePagesWithoutMatches() {
+        val store = BrowserOfflineStore(temp.root, "duplicate-scan-coverage")
+        repeat(2) { copy ->
+            store.finish(store.reserve().apply { writeText(article("Too short")) }, "Short $copy", "example.test")
+            store.finish(store.reserve().apply { writeText("Malformed archive, no MIME/HTML") }, "Invalid $copy", "example.test")
+        }
+        val noComparablePages = store.scanDuplicatePages()
+        assertTrue(noComparablePages.groups.isEmpty())
+        assertEquals(0, noComparablePages.comparableCount)
+        assertEquals(4, noComparablePages.unavailableCount)
+
+        val visible = "A readable page with enough text to compare, but without any matching saved copy. ".repeat(2)
+        store.finish(store.reserve().apply { writeText(article(visible)) }, "Comparable", "example.test")
+        val partialCoverage = store.scanDuplicatePages()
+        assertTrue(partialCoverage.groups.isEmpty())
+        assertEquals(1, partialCoverage.comparableCount)
+        assertEquals(4, partialCoverage.unavailableCount)
     }
 
     @Test fun recognizesPreQuotaOfflineArticleArchivesWithoutChangingTheirMetadata() {
