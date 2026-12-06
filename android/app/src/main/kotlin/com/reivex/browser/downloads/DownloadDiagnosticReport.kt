@@ -41,8 +41,14 @@ internal object DownloadDiagnosticReport {
         val confirmed = row.optLong("bytes", -1L).takeIf { it >= 0L }
         val total = row.optLong("total", -1L).takeIf { it >= 0L && (confirmed == null || it >= confirmed) }
         val retries = row.optInt("attempts", -1).takeIf { it >= 0 }
-        return listOf(
-            "ReiVex — diagnóstico de download (v1)",
+        val generation = when (val value = row.opt("generation")) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> -1L
+        }
+        val recent = DownloadRetryHistoryPolicy.read(row.opt(DOWNLOAD_RETRY_HISTORY) as? String, generation)
+        val summary = listOf(
+            "ReiVex — diagnóstico de download (v2)",
             "Estado: $state",
             "Etapa: $phase",
             "Categoria da falha: $failure",
@@ -50,6 +56,38 @@ internal object DownloadDiagnosticReport {
             "Tentativas com falha: ${retries ?: "Não informadas"}",
             "Bytes confirmados: ${confirmed ?: "Não informados"}",
             "Total conhecido: ${total ?: "Não informado"}",
-        ).joinToString("\n", postfix = "\n")
+        )
+        val history = if (recent.isEmpty()) {
+            listOf("Falhas recentes nesta transferência: sem registros.")
+        } else {
+            listOf("Falhas recentes nesta transferência (da mais antiga à mais recente):") +
+                recent.map { (_, event) ->
+                    val http = event.httpStatus?.let { " · HTTP $it" }.orEmpty()
+                    val retry = if (event.retryAtMs != null) " · retentativa automática programada" else ""
+                    "- ${historyPhase(event.phase)} · ${historyFailure(event.failure)}$http$retry"
+                }
+        }
+        return (summary + "" + history).joinToString("\n", postfix = "\n")
+    }
+
+    private fun historyPhase(phase: DownloadFailureMessage.Phase): String = when (phase) {
+        DownloadFailureMessage.Phase.DESTINATION -> "Preparação do destino"
+        DownloadFailureMessage.Phase.CONNECTION -> "Conexão"
+        DownloadFailureMessage.Phase.TRANSFER -> "Transferência"
+        DownloadFailureMessage.Phase.FINISHING -> "Finalização"
+    }
+
+    private fun historyFailure(failure: DownloadRetryHistoryPolicy.Failure): String = when (failure) {
+        DownloadRetryHistoryPolicy.Failure.STORAGE -> "Armazenamento indisponível"
+        DownloadRetryHistoryPolicy.Failure.HTTP_STATUS -> "Resposta HTTP"
+        DownloadRetryHistoryPolicy.Failure.DNS -> "Servidor não localizado"
+        DownloadRetryHistoryPolicy.Failure.TIMEOUT -> "Tempo limite excedido"
+        DownloadRetryHistoryPolicy.Failure.TLS -> "Conexão segura recusada"
+        DownloadRetryHistoryPolicy.Failure.CONNECTION -> "Falha na conexão"
+        DownloadRetryHistoryPolicy.Failure.EARLY_EOF -> "Transferência interrompida"
+        DownloadRetryHistoryPolicy.Failure.INTEGRITY -> "Integridade do arquivo"
+        DownloadRetryHistoryPolicy.Failure.SESSION -> "Sessão indisponível"
+        DownloadRetryHistoryPolicy.Failure.POLICY -> "Bloqueio de segurança"
+        DownloadRetryHistoryPolicy.Failure.OTHER -> "Falha não classificada"
     }
 }
