@@ -136,8 +136,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val batteryMinimum = parseDownloadBatteryStartMinimum(
                         preferences.getPreference(DOWNLOAD_MIN_BATTERY_TO_START, "0"),
                     )
-                    batteryAdmission.observeIfEnabled(batteryMinimum)
                     val trafficAdmissible = jobs.filteredForHttpTarget(trafficBudget)
+                    val groupById = groups.associateBy { it.id }
+                    val hasBatteryCandidate = batteryMinimum > 0 && trafficAdmissible.any {
+                        it.id !in active && it.isSubjectToBatteryStartMinimum() &&
+                            groupById[it.queueGroupId].allowsQueueStart(queueTime) && downloadQueueEligible(it.json, queueTime)
+                    }
+                    batteryAdmission.observeIfEligible(hasBatteryCandidate)
                     val heldForBattery = batteryAdmission.holdsHttp(batteryMinimum)
                     val admissible = trafficAdmissible.filteredForBatteryStart(heldForBattery)
                     val plannedAdmissions = chooseDownloadQueueAdmissions(admissible, groups, activeQueueIds, limit, queueTime)
@@ -166,20 +171,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         activeQueueIds[planned.id] = planned.groupId
                         active[planned.id]=launch {
                             transfer(planned, itemDomainBatch, itemHostConnections, itemQueueLimiter, bodyHistory,
-                                activeHttpTarget, batteryAdmission, batteryMinimum)
+                                activeHttpTarget, batteryAdmission, batteryMinimum, hasBatteryCandidate)
                         }
                     }
                     // Don't keep a user-initiated foreground notification alive
                     // indefinitely with "0 downloads" while all retryable jobs
                     // are sleeping. WorkManager/JobScheduler will resume the queue.
                     if (active.isEmpty()) {
-                        val groupById = groups.associateBy { it.id }
                         if (admissible.none { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
                                 downloadQueueEligible(it.json, queueTime) }) {
-                            if (heldForBattery && trafficAdmissible.any {
-                                    it.isSubjectToBatteryStartMinimum() && groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
-                                        downloadQueueEligible(it.json, queueTime)
-                                }) {
+                            if (heldForBattery && hasBatteryCandidate) {
                                 guards.update(false)
                                 DownloadSnapshots.items.value = jobs
                                 onProgress("Aguardando bateria suficiente para iniciar downloads HTTP")
@@ -221,7 +222,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         planned: DownloadQueueAdmission, domainRateBatch: DownloadDomainRateBatch,
         hostConnections: DownloadHostConnections?, queueLimiter: DownloadGlobalLimiter,
         bodyHistory: DownloadBodyByteHistory, activeHttpTarget: DownloadActiveHttpTarget,
-        batteryAdmission: DownloadBatteryAdmission, batteryMinimum: Int,
+        batteryAdmission: DownloadBatteryAdmission, batteryMinimum: Int, hasBatteryCandidate: Boolean,
     ) {
         val id = planned.id
         val advanced = DownloadAdvancedPreferences(context)
@@ -246,7 +247,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 canAdmit = { row ->
                     val candidate = DownloadItem(row)
                     (claimBudget.deferUntil == null || !candidate.isSubjectToHttpTarget()) &&
-                        (!candidate.isSubjectToBatteryStartMinimum() || !batteryAdmission.holdsHttp(batteryMinimum))
+                        (!candidate.isSubjectToBatteryStartMinimum() ||
+                            batteryAdmission.canAdmitHttp(batteryMinimum, hasBatteryCandidate))
                 },
             ) ?: return
             val prefs=ReiVexPreferences(context)

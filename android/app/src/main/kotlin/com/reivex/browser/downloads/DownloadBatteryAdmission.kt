@@ -56,8 +56,8 @@ internal class DownloadBatteryAdmission(context: Context) : AutoCloseable {
         }
     }
 
-    fun observeIfEnabled(minimum: Int) {
-        if (minimum <= 0 || attempted) return
+    fun observeIfEligible(hasBatteryCandidate: Boolean) {
+        if (!hasBatteryCandidate || attempted) return
         attempted = true
         try {
             // Android 14+ exempts receivers registered solely for a protected system broadcast
@@ -71,6 +71,11 @@ internal class DownloadBatteryAdmission(context: Context) : AutoCloseable {
     }
 
     fun holdsHttp(minimum: Int): Boolean = reading.latest?.holdsNewDownload(minimum) == true
+
+    // If a row no longer matches the ungoverned protocol seen by the planner, leave
+    // a governed claim for the next observed pass, not an unobserved transaction.
+    fun canAdmitHttp(minimum: Int, observedForPlan: Boolean): Boolean =
+        minimum <= 0 || (observedForPlan && !holdsHttp(minimum))
 
     override fun close() {
         if (registered) {
