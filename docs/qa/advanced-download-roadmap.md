@@ -280,7 +280,8 @@ e é cancelável entre leituras; um provedor pode demorar a retornar
 de uma operação bloqueada.
 
 A opção separada **Escolher pasta de arquivos próprios** usa o seletor de
-pastas do Android e a autorização temporária dessa escolha. Depois de listar
+pastas do Android 10 ou posterior e a autorização temporária dessa escolha.
+Em versões mais antigas use a seleção plana. Depois de listar
 a pasta, mostra os caminhos e pede confirmação antes de abrir os arquivos.
 O .torrent preserva subpastas com arquivos, não pastas vazias. A listagem
 aceita até 128 arquivos não vazios, 512 itens visitados e 16 componentes

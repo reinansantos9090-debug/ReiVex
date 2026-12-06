@@ -3,6 +3,7 @@ package com.reivex.browser.torrent
 import android.content.ContentResolver
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import java.io.IOException
@@ -24,6 +25,9 @@ private val treeProjection = arrayOf(
 /** Uses only the temporary read grant for the folder explicitly picked by the user. */
 internal suspend fun readTorrentCreationTree(resolver: ContentResolver, tree: Uri): TorrentCreationTree =
     withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            throw TorrentTreeReadFailure("Escolher uma pasta exige Android 10 ou posterior. Você ainda pode escolher arquivos.")
+        }
         if (tree.scheme != ContentResolver.SCHEME_CONTENT || tree.authority.isNullOrBlank() ||
             !DocumentsContract.isTreeUri(tree)) throw TorrentTreeReadFailure("A pasta selecionada não é válida.")
         val rootId = validTreeDocumentId(DocumentsContract.getTreeDocumentId(tree))

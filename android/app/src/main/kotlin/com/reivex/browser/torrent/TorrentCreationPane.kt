@@ -149,6 +149,10 @@ internal fun TorrentCreationPane() {
         }
         TextButton(onClick = {
             notice = null
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+                notice = "Escolher uma pasta exige Android 10 ou posterior. Você ainda pode escolher arquivos."
+                return@TextButton
+            }
             picking = true
             runCatching { chooseTree.launch(null) }.onFailure {
                 picking = false
