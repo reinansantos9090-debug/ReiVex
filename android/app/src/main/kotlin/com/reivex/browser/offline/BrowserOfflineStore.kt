@@ -46,13 +46,17 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
 
     internal val exportOwner: String get() = dir.name
 
-    fun exportCollection(collection: String?, destination: File, staging: File, includeHighlights: Boolean = false) {
+    fun exportCollection(
+        collection: String?, destination: File, staging: File, includeHighlights: Boolean = false,
+        checkpoint: () -> Unit = {},
+    ) {
+        checkpoint()
         val items = synchronized(lock) {
             listUnlocked().filter { collection == null || it.collection == collection }.map { page ->
                 OfflinePackageCodec.ExportItem(page, File(dir, "${page.id}.mhtml"))
             }
         }
-        OfflinePackageCodec.encode(items, dir, destination, staging,
+        OfflinePackageCodec.encode(items, dir, destination, staging, checkpoint = checkpoint,
             makeHighlights = if (includeHighlights) ::exportArticleHighlights else null)
     }
 
@@ -71,7 +75,8 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
     }
 
     /** Decoded archive files live in a private staging directory until this succeeds. */
-    fun importPages(bundle: OfflinePackageCodec.DecodedPackage): Int = synchronized(lock) {
+    fun importPages(bundle: OfflinePackageCodec.DecodedPackage, checkpoint: () -> Unit = {}): Int = synchronized(lock) {
+        checkpoint()
         val current = listUnlocked()
         val global = root.listFiles()?.asSequence().orEmpty()
             .filter { it.isDirectory && it.name.length == 64 }.flatMap { it.listFiles()?.asSequence().orEmpty() }
@@ -86,6 +91,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
         val created = mutableListOf<File>()
         try {
             val imports = bundle.pages.map { item ->
+                checkpoint()
                 val id = UUID.randomUUID().toString().replace("-", "")
                 val index = File(dir, "$id.json")
                 val archive = File(dir, "$id.mhtml")
@@ -104,6 +110,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                     part.outputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
+                            checkpoint()
                             val count = input.read(buffer)
                             if (count < 0) break
                             copied += count
@@ -125,6 +132,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                     marks.ranges.map { (start, end) -> OfflineArticleHighlightPolicy.create(key, text, start, end)
                         ?: throw IOException("Invalid article highlight") }
                 } else emptyList()
+                checkpoint()
                 if (part.length() != item.bytes || !part.renameTo(archive)) {
                     throw IOException("Cannot move offline page")
                 }
@@ -134,11 +142,13 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                 Triple(page, index, restored)
             }
             for ((page, index, marks) in imports) {
+                checkpoint()
                 val meta = metadata(page)
                 if (marks.isNotEmpty()) meta.put("articleMarks", encodeArticleMarks(marks))
                 if (!writeJsonAtomically(index, meta)) throw IOException("Cannot save offline page index")
                 created.add(index)
             }
+            checkpoint()
             imports.size
         } catch (failure: Exception) {
             created.asReversed().forEach(File::delete)

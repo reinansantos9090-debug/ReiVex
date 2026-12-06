@@ -444,7 +444,9 @@ original não é alterada. O limite é 24 destaques de até 400 caracteres.
 Artigos longos mostram apenas o início na tela de destaque.
 
 Os destaques ficam no perfil e na versão do artigo que os recebeu.
-Não são copiados para revisões ou exportados em ZIP. Uma seleção
+Não são copiados automaticamente para revisões. Para exportá-los no ZIP,
+marque **Incluir destaques de artigos** ao confirmar a exportação.
+Na importação, só reaparecem se corresponderem à cópia salva. Uma seleção
 sobreposta ou incompatível não desloca destaques já salvos.
 No Galaxy A15, testar toque longo, seleção com os marcadores, remoção,
 rotação e leitura depois de reabrir a biblioteca.

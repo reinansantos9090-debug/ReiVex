@@ -49,6 +49,9 @@ internal fun OfflineCollectionTransfer(
     var requestedHighlights by rememberSaveable { mutableStateOf(false) }
     var requestedImportOwner by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val pickerPending = requestedOwner != null || requestedImportOwner != null
+    val canTransfer = !busy && !pickerPending
+
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val collection = requestedCollection
         val owner = requestedOwner
@@ -64,6 +67,8 @@ internal fun OfflineCollectionTransfer(
                 message = "Pacote offline exportado."
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: OfflineManifestTooLarge) {
+                message = "O pacote tem muitos detalhes. Exporte uma coleção menor ou desmarque os destaques."
             } catch (_: Exception) {
                 message = "Não foi possível exportar o pacote. O arquivo de destino pode estar incompleto."
             } finally {
@@ -93,18 +98,22 @@ internal fun OfflineCollectionTransfer(
         }
     }
     Box {
-        TextButton(enabled = !busy, onClick = { menu = true }) {
-            Text(if (busy) "Processando pacote…" else "Transferir coleções")
+        TextButton(enabled = canTransfer, onClick = { menu = true }) {
+            Text(when {
+                busy -> "Processando pacote…"
+                pickerPending -> "Aguardando seletor…"
+                else -> "Transferir coleções"
+            })
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(expanded = menu && canTransfer, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (activeCollection == null) "Exportar toda a biblioteca" else "Exportar esta coleção") },
-                enabled = hasPages, onClick = {
+                enabled = canTransfer && hasPages, onClick = {
                     menu = false
                     chosenCollection = activeCollection
                     includeHighlights = false
                     question = "export"
                 })
-            DropdownMenuItem(text = { Text("Importar pacote") }, onClick = { menu = false; question = "import" })
+            DropdownMenuItem(text = { Text("Importar pacote") }, enabled = canTransfer, onClick = { menu = false; question = "import" })
         }
     }
     message?.let { Text(it) }
@@ -125,7 +134,7 @@ internal fun OfflineCollectionTransfer(
                     }
                 } else Text("Use um pacote de origem confiável. As páginas serão copiadas para este perfil. Cópias repetidas podem ser adicionadas, mas nenhuma página atual será substituída.")
             },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { TextButton(enabled = canTransfer, onClick = {
                 question = null
                 message = null
                 if (exporting) {
@@ -150,7 +159,7 @@ private suspend fun exportOfflinePackage(
         val temporary = offlineTransferDirectory(context, "export")
         try {
             val file = File(temporary, "library.zip")
-            store.exportCollection(collection, file, temporary, includeHighlights)
+            store.exportCollection(collection, file, temporary, includeHighlights) { ensureActive() }
             ensureActive()
             val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output")
             stream.use { output ->
@@ -191,9 +200,9 @@ private suspend fun importOfflinePackage(context: Context, store: BrowserOffline
                     }
                 }
             }
-            val data = OfflinePackageCodec.decode(file, payloads)
+            val data = OfflinePackageCodec.decode(file, payloads) { ensureActive() }
             ensureActive()
-            store.importPages(data)
+            store.importPages(data) { ensureActive() }
         } finally {
             temporary.deleteRecursively()
         }
