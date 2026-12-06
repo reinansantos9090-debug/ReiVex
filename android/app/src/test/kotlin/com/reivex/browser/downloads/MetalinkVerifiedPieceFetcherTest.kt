@@ -163,7 +163,7 @@ class MetalinkVerifiedPieceFetcherTest {
 
     private fun fetch(fixture: Fixture, directory: java.io.File, check: () -> Unit = {}) =
         MetalinkVerifiedPieceFetcher.fetchWithTransport(
-            fixture.url, setOf(fixture.url), table, 1, directory, 2, fixture.client, check,
+            fixture.url, setOf(fixture.url), table, 1, directory, 2, fixture.client, checkActive = check,
         )
 
     private fun hexSha256(bytes: ByteArray): String =
