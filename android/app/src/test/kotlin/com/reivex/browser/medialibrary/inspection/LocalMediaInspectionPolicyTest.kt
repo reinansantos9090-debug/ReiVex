@@ -124,4 +124,47 @@ class LocalMediaInspectionPolicyTest {
         assertNull(policy.durationMs(null, emptyList()))
         assertNull(policy.durationMs(-1L, emptyList()))
     }
+    @Test
+    fun trackKeepsOnlyReportedLanguageAndFractionalVideoRate() {
+        val video = policy.track(0, "video/hevc", 1920, 1080, null, null, null, null,
+            language = "pt-BR", frameRate = 23.976, colorTransfer = 6)!!
+        assertEquals("pt-BR", video.language)
+        assertEquals(23.976, video.frameRate!!, 0.00001)
+        assertEquals(LocalMediaInspectionPolicy.ColorTransfer.PQ, video.colorTransfer)
+        val audio = policy.track(1, "audio/opus", null, null, null, 2, 48_000, null,
+            language = "jpn", frameRate = 30.0, colorTransfer = 7)!!
+        assertEquals("jpn", audio.language)
+        assertNull(audio.frameRate)
+        assertNull(audio.colorTransfer)
+    }
+
+    @Test
+    fun missingAndInvalidTechnicalValuesAreNeverInferred() {
+        for (rate in listOf(null, 0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY, policy.MAX_FRAME_RATE + 1.0)) {
+            val track = policy.track(0, "video/hevc", 3840, 2160, null, null, null, null,
+                frameRate = rate)!!
+            assertNull(track.frameRate)
+            // HEVC and 4K alone do not prove HDR, bit depth or a transfer function.
+            assertNull(track.colorTransfer)
+            assertNull(track.language)
+        }
+        for (tag in listOf(null, "", "und", "UND", "pt BR", "pt-BR\n", "\u202Ept", "x".repeat(64))) {
+            assertNull(policy.language(tag))
+        }
+        assertEquals("zh-Hant-TW", policy.language("zh-Hant-TW"))
+    }
+
+    @Test
+    fun codecsAndTransferFunctionsUseActualKnownIdentifiersOnly() {
+        assertEquals("H.264 / AVC", policy.codecLabel("video/avc"))
+        assertEquals("H.265 / HEVC", policy.codecLabel("VIDEO/HEVC"))
+        assertEquals("MPEG Audio", policy.codecLabel("audio/mpeg"))
+        assertNull(policy.codecLabel("video/unknown-vendor-codec"))
+        assertEquals(LocalMediaInspectionPolicy.ColorTransfer.HLG, policy.colorTransfer(7))
+        assertEquals(LocalMediaInspectionPolicy.ColorTransfer.SDR, policy.colorTransfer(3))
+        assertEquals(LocalMediaInspectionPolicy.ColorTransfer.LINEAR, policy.colorTransfer(1))
+        assertNull(policy.colorTransfer(0))
+        assertNull(policy.colorTransfer(999))
+    }
+
 }

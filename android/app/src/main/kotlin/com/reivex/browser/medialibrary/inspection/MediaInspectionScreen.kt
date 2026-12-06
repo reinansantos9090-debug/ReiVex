@@ -118,6 +118,17 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
                             val kind = if (track.mime.startsWith("video/", ignoreCase = true)) "Vídeo" else "Áudio"
                             Text("$kind • Faixa ${track.index + 1}", style = MaterialTheme.typography.titleSmall)
                             Text(track.mime)
+                            LocalMediaInspectionPolicy.codecLabel(track.mime)?.let { Text("Codec: $it") }
+                            track.language?.let { Text("Idioma informado: $it") }
+                            track.frameRate?.let { Text("Taxa de quadros informada: ${displayInspectionFrameRate(it)} fps") }
+                            track.colorTransfer?.let { transfer ->
+                                Text("Transferência de cor: " + when (transfer) {
+                                    LocalMediaInspectionPolicy.ColorTransfer.LINEAR -> "Linear"
+                                    LocalMediaInspectionPolicy.ColorTransfer.SDR -> "SDR"
+                                    LocalMediaInspectionPolicy.ColorTransfer.PQ -> "PQ / ST 2084 (sinal HDR)"
+                                    LocalMediaInspectionPolicy.ColorTransfer.HLG -> "HLG (sinal HDR)"
+                                })
+                            }
                             if (track.width != null && track.height != null) Text("${track.width} × ${track.height} px")
                             track.channels?.let { Text("Canais: $it") }
                             track.sampleRateHz?.let { Text("Taxa de amostragem: $it Hz") }
@@ -138,3 +149,7 @@ private fun displayInspectionDuration(ms: Long): String {
     val seconds = ms / 1_000
     return "${seconds / 3_600}:${(seconds / 60 % 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}"
 }
+
+internal fun displayInspectionFrameRate(value: Double): String =
+    java.math.BigDecimal.valueOf(value).setScale(3, java.math.RoundingMode.HALF_UP)
+        .stripTrailingZeros().toPlainString()
