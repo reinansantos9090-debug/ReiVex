@@ -137,3 +137,12 @@ válida, só o rascunho do pacote é substituído, com seleção vazia. Links oc
 e os que exigem credenciais já observadas continuam excluídos. Falha na leitura
 mantém a seleção e o rascunho anteriores; mudar de página invalida a operação.
 A lista não reproduz capturas anteriores de rede nem links de outros quadros.
+
+## Nomes de arquivo consistentes no pacote
+
+A prévia, a busca por nome ou extensão e a entrada na fila usam a mesma
+sugestão local. Cabeçalhos de nome aproveitados são da URL exata e da
+observação da página atual; uma consulta diferente ou outra página não
+empresta o nome. MIME genérico não inventa extensão. Sem nome confiável,
+a lista mostra um rótulo genérico e a tarefa parte de `download`, até o
+motor receber uma identificação melhor. A sugestão não consulta o servidor.

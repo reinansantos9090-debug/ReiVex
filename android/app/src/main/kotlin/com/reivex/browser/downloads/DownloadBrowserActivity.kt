@@ -4323,6 +4323,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 currentBrowserWebView !== browser || activeTabId != tab.id || tab.url != page ||
                                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                             ) return@packageClick
+                            val namingByUrl = BrowserMediaPackagePolicy.capturedNames(page, sourceOptions.available())
                             val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
                                 item.url, item.page, item.format,
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
@@ -4331,6 +4332,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 mime = item.reportedMime,
                                 durationSeconds = item.capture?.duration,
                                 captureEvidence = item.captureEvidence,
+                                namingEvidence = namingByUrl[item.url].takeIf { item.page == page },
                                 targetAllowed = BrowserDownloadTargetPolicy.allows(
                                     item.url, item.mimeHint, item.disposition, item.confirmedResponse,
                                     item.capture != null, item.declaredAudio,
@@ -4534,18 +4536,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     val item = selected[index]
                                     if (!requestStillCurrent()) break@packageLoop
                                     val choice = request.choices[item.url]
-                                    if (choice == null || hasObservedExportCredential(item.url)) {
+                                    if (choice == null || choice.page != item.page || hasObservedExportCredential(item.url)) {
                                         skipped++
                                         continue
                                     }
                                     val input = withContext(Dispatchers.Default) {
-                                        val mime = when (item.format) {
-                                            "hls" -> "application/vnd.apple.mpegurl"
-                                            "dash" -> "application/dash+xml"
-                                            else -> choice.mimeHint.takeIf(String::isNotBlank)
-                                        }
-                                        val disposition = choice.disposition.takeIf(String::isNotBlank)
-                                        val filename = DownloadIdentity.browserOfferName("", item.url, disposition, mime, capturedVideo = false)
+                                        val filename = BrowserMediaPackagePolicy.enqueueFileName(item)
                                         val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
                                         BrowserMediaPackageInput(item, filename, evidence)
                                     }

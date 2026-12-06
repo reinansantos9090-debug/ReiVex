@@ -13,7 +13,60 @@ internal object BrowserMediaPackagePolicy {
         val mime: String? = null,
         val durationSeconds: Double? = null,
         val captureEvidence: BrowserCaptureSourceEvidence? = null,
+        val namingEvidence: NamingEvidence? = null,
     )
+
+    class NamingEvidence private constructor(
+        val disposition: String?,
+        val mime: String?,
+    ) {
+        companion object {
+            private val mediaType = Regex("[a-zA-Z0-9][a-zA-Z0-9!_.+-]*/[a-zA-Z0-9][a-zA-Z0-9!_.+-]*")
+
+            fun fromOption(option: BrowserMediaOption): NamingEvidence? {
+                val observation = option.unmergedPackageNameObservation()
+                val disposition = observation.disposition.takeIf {
+                    option.fromObservedResponse && it.length in 1..512 && it.none(Char::isISOControl) &&
+                        it.substringBefore(';').trim().equals("attachment", ignoreCase = true)
+                }
+                val mime = observation.mimeHint.takeIf { it.length in 1..80 && it.none(Char::isISOControl) }
+                    ?.substringBefore(';')?.trim()?.takeIf(mediaType::matches)
+                return if (disposition == null && mime == null) null else NamingEvidence(disposition, mime)
+            }
+        }
+    }
+
+    /**
+     * Use the same-page shelf snapshot, not the picker's URL-only merged choices.
+     * Keep the header and MIME together from one usable option; never match
+     * signed variants or a different page by a shortened URL.
+     */
+    fun capturedNames(
+        page: String,
+        options: List<BrowserMediaOption>,
+    ): Map<String, NamingEvidence> {
+        val names = mutableMapOf<String, NamingEvidence>()
+        // Response reports take priority over page hints for name suggestions.
+        // The native timestamp resolves newer reports within the same tier.
+        options.asSequence().filter { it.page == page }
+            .sortedWith(compareByDescending<BrowserMediaOption> { it.fromObservedResponse }.thenByDescending { it.receivedAt })
+            .forEach { option ->
+                if (option.url !in names) NamingEvidence.fromOption(option)?.let { names[option.url] = it }
+            }
+        return names
+    }
+
+    /** The package preview, name/extension filters, and enqueue use one local suggestion. */
+    fun fileName(candidate: Candidate): String? {
+        val mime = when (candidate.format) {
+            "hls" -> "application/vnd.apple.mpegurl"
+            "dash" -> "application/dash+xml"
+            else -> candidate.namingEvidence?.mime
+        }
+        return DownloadResourceIdentity.bestName(candidate.namingEvidence?.disposition, candidate.url, mime)
+    }
+
+    fun enqueueFileName(candidate: Candidate): String = fileName(candidate) ?: "download"
 
     data class Review(
         val page: String,
@@ -97,7 +150,7 @@ internal object BrowserMediaPackagePolicy {
         nameQuery: String,
         sizeFilter: SizeFilter = SizeFilter.ALL,
         sortOrder: SortOrder = SortOrder.DETECTED,
-        displayName: (Candidate) -> String? = { DownloadResourceIdentity.bestName(null, it.url, null) },
+        displayName: (Candidate) -> String? = ::fileName,
     ): List<Candidate> {
         val query = nameQuery.trim()
         val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL && query.isEmpty()) {

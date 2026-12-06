@@ -64,10 +64,10 @@ internal fun BrowserMediaPackageDialog(
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
     // all candidate URLs on every keystroke or issue a network request.
-    val names = remember(reviewId) { mutableMapOf<String, String?>() }
+    val names = remember(reviewId, selectionRevision) { mutableMapOf<String, String?>() }
     fun displayName(candidate: BrowserMediaPackagePolicy.Candidate): String? {
         if (!names.containsKey(candidate.url)) {
-            names[candidate.url] = DownloadResourceIdentity.bestName(null, candidate.url, null)
+            names[candidate.url] = BrowserMediaPackagePolicy.fileName(candidate)
         }
         return names[candidate.url]
     }

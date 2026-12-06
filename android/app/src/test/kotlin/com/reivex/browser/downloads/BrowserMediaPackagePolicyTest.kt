@@ -54,6 +54,22 @@ class BrowserMediaPackagePolicyTest {
         assertFalse(emptyAfterCompleteReread.candidatesMayBeTruncated)
     }
 
+    @Test fun shelfFallbackCannotDonateAnAttachmentNameFromAnotherPage() {
+        val url = "https://cdn.test/opaque?sig=retained"
+        val old = BrowserMediaOption(url, "https://example.test/old", "frame", "", "file",
+            "attachment", mimeHint = "application/pdf", receivedAt = 100L,
+            disposition = "attachment; filename=old-report.pdf")
+        val current = old.copy(page = page, origin = "response-file", receivedAt = 110L, disposition = "")
+        val shelf = BrowserMediaShelf()
+        shelf.record(old)
+        shelf.record(current)
+        val snapshot = shelf.available(120L)
+        assertEquals(page, snapshot.single().page)
+        val evidence = BrowserMediaPackagePolicy.capturedNames(page, snapshot).getValue(url)
+        assertNull(evidence.disposition)
+        assertEquals("application/pdf", evidence.mime)
+    }
+
     @Test fun reviewKeepsSupportedSamePageCandidatesAndDeduplicatesExactUrls() {
         val review = BrowserMediaPackagePolicy.review(listOf(
             candidate(),
@@ -71,6 +87,106 @@ class BrowserMediaPackagePolicyTest {
             "https://cdn.test/video.mp4?token=other", "https://cdn.test/huge.mp4"),
             review!!.candidates.map { it.url })
         assertEquals(4, review.skipped)
+    }
+
+    private fun fileOption(
+        url: String,
+        header: String = "",
+        mimeHint: String = "",
+        pageUrl: String = page,
+        receipt: Long = 10L,
+        origin: String = "attachment",
+    ) = BrowserMediaOption(url, pageUrl, "frame", "", "file", origin,
+        mimeHint = mimeHint, receivedAt = receipt, disposition = header)
+
+    private fun namedCandidate(option: BrowserMediaOption): BrowserMediaPackagePolicy.Candidate =
+        candidate(url = option.url, pageUrl = option.page, format = "file").copy(
+            namingEvidence = BrowserMediaPackagePolicy.capturedNames(page, listOf(option))[option.url],
+        )
+
+    @Test fun attachmentFilenameControlsPackageDisplayEnqueueAndFilters() {
+        val row = namedCandidate(fileOption(
+            "https://cdn.test/object?sig=a%2Bb",
+            "attachment; filename=download.bin; filename*=UTF-8'pt'Manual%20de%20instala%C3%A7%C3%A3o.pdf",
+            "application/octet-stream",
+        ))
+        assertEquals("Manual de instalação.pdf", BrowserMediaPackagePolicy.fileName(row))
+        assertEquals("Manual de instalação.pdf", BrowserMediaPackagePolicy.enqueueFileName(row))
+        assertEquals(listOf(row), BrowserMediaPackagePolicy.visible(
+            listOf(row), BrowserMediaPackagePolicy.Filter.FILE, "instalação",
+        ))
+        val filter = BrowserPackageAdvancedFilters.parse(
+            "pdf", "", false, "", "", BrowserPackageAdvancedFilters.SizeUnit.MB,
+        )
+        assertEquals(listOf(row), BrowserPackageAdvancedFilters.visible(
+            listOf(row), filter, BrowserPackageAdvancedFilters.Order.DETECTED, BrowserMediaPackagePolicy::fileName,
+        ))
+    }
+
+    @Test fun anExplicitFilenameSurvivesGenericBadOrConflictingTypeEvidence() {
+        val apk = fileOption(
+            "https://cdn.test/ReiVex-demo.apk?sig=exact",
+            "attachment; filename=download.bin",
+            "application/pdf",
+        )
+        assertEquals("ReiVex-demo.apk", BrowserMediaPackagePolicy.fileName(namedCandidate(apk)))
+        val wrongHeaders = listOf(
+            "attachment; filename*=UNSUPPORTED''not-the-app.pdf",
+            "inline; filename=not-the-app.pdf",
+            "attachment; filename=not-the-app.pdf\r\nX-Unrelated: injected",
+        )
+        wrongHeaders.forEach { header ->
+            assertEquals(header, "ReiVex-demo.apk", BrowserMediaPackagePolicy.enqueueFileName(
+                namedCandidate(apk.copy(disposition = header)),
+            ))
+        }
+        val unobserved = apk.copy(disposition = "attachment; filename=not-the-app.pdf", origin = "download-link")
+        assertEquals("ReiVex-demo.apk", BrowserMediaPackagePolicy.fileName(namedCandidate(unobserved)))
+    }
+
+    @Test fun opaqueUrlsUseOnlyRecognizedMimeAndNoNameHasNeutralFallback() {
+        val opaque = fileOption("https://cdn.test/object?proof=exact")
+        val declared = namedCandidate(opaque.copy(mimeHint = "application/pdf; charset=utf-8"))
+        assertEquals("download.pdf", BrowserMediaPackagePolicy.fileName(declared))
+        val docx = namedCandidate(opaque.copy(
+            mimeHint = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ))
+        assertEquals("download.docx", BrowserMediaPackagePolicy.fileName(docx))
+        for (noType in listOf("", "application/octet-stream", "binary/octet-stream", "application/zip\n")) {
+            val unknown = namedCandidate(opaque.copy(mimeHint = noType))
+            assertNull(BrowserMediaPackagePolicy.fileName(unknown))
+            assertEquals("download", BrowserMediaPackagePolicy.enqueueFileName(unknown))
+        }
+        val signed = namedCandidate(fileOption(
+            "https://cdn.test/object?response-content-disposition=attachment%3B+filename%3DReport.pdf",
+            mimeHint = "application/octet-stream",
+        ))
+        assertEquals("Report.pdf", BrowserMediaPackagePolicy.fileName(signed))
+    }
+
+    @Test fun observedNamesCannotCrossPageOrSignedResourceBoundaries() {
+        val expected = fileOption(
+            "https://cdn.test/object?sig=first", "attachment; filename=SamePage.pdf", "application/pdf",
+        )
+        val foreign = expected.copy(
+            page = "https://example.test/elsewhere",
+            disposition = "attachment; filename=OtherPage.pdf",
+            receivedAt = 90L,
+        )
+        val otherSignature = expected.copy(
+            url = "https://cdn.test/object?sig=second",
+            disposition = "attachment; filename=OtherSignature.epub",
+            mimeHint = "application/epub+zip",
+        )
+        val hints = BrowserMediaPackagePolicy.capturedNames(page, listOf(foreign, expected, otherSignature))
+        assertEquals("SamePage.pdf", BrowserMediaPackagePolicy.fileName(
+            candidate(url = expected.url).copy(namingEvidence = hints[expected.url]),
+        ))
+        assertEquals("OtherSignature.epub", BrowserMediaPackagePolicy.fileName(
+            candidate(url = otherSignature.url).copy(namingEvidence = hints[otherSignature.url]),
+        ))
+        assertFalse(hints.containsKey("https://cdn.test/object?sig=third"))
+        assertTrue(BrowserMediaPackagePolicy.capturedNames(page, listOf(foreign)).isEmpty())
     }
 
     @Test fun reviewRejectsInvalidContextAndRetainsLargeReview() {

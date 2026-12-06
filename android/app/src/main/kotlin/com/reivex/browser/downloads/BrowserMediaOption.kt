@@ -23,7 +23,14 @@ internal data class BrowserMediaOption(
     val disposition: String = "",
     val reportedMime: String? = null,
     val captureEvidence: BrowserCaptureSourceEvidence? = null,
+    // Shelf hint merges are useful for discovery, but package labels must come from one observation.
+    val packageNameObservation: PackageNameObservation? = null,
 ) {
+    data class PackageNameObservation(val disposition: String, val mimeHint: String)
+
+    fun unmergedPackageNameObservation(): PackageNameObservation =
+        packageNameObservation ?: PackageNameObservation(disposition, mimeHint)
+
     fun presentationEvidence(): BrowserCaptureSourceEvidence =
         captureEvidence ?: BrowserCaptureSourceEvidence.fromCapture(origin, receivedAt)
 
@@ -212,6 +219,7 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
             mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
             reportedMime = preferred.reportedMime ?: fallback?.reportedMime,
             separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
+            packageNameObservation = preferred.unmergedPackageNameObservation(),
             captureEvidence = BrowserCaptureSourceEvidence.mostRecent(listOf(
                 preferred.presentationEvidence(),
                 fallback?.takeIf { it.page == preferred.page }?.presentationEvidence(),
