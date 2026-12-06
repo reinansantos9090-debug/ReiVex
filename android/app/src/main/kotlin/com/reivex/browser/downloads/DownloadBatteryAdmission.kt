@@ -25,6 +25,17 @@ internal data class DownloadBatteryReading(val percent: Int?, val charging: Bool
     }
 }
 
+internal fun downloadBatterySystemReading(level: Int, scale: Int, status: Int, plugged: Int): DownloadBatteryReading {
+    val externallyPowered = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        status == BatteryManager.BATTERY_STATUS_FULL || plugged > 0
+    if (externallyPowered) return DownloadBatteryReading.from(level, scale, charging = true)
+    if (plugged == 0 || status == BatteryManager.BATTERY_STATUS_DISCHARGING)
+        return DownloadBatteryReading.from(level, scale, charging = false)
+    // Without explicit unplugged/discharging information, even a valid level
+    // is insufficient. NOT_CHARGING can mean connected but not charging.
+    return DownloadBatteryReading(null, charging = false)
+}
+
 internal fun DownloadItem.isSubjectToBatteryStartMinimum(): Boolean = !json.hasReviewedRemoteMarker()
 
 internal fun List<DownloadItem>.filteredForBatteryStart(holdHttp: Boolean): List<DownloadItem> =
@@ -87,13 +98,11 @@ internal class DownloadBatteryAdmission(context: Context) : AutoCloseable {
     private fun read(intent: Intent?): DownloadBatteryReading? {
         if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return null
         return try {
-            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
-            DownloadBatteryReading.from(
+            downloadBatterySystemReading(
                 level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
                 scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
-                charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL ||
-                    intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) > 0,
+                status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+                plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1),
             )
         } catch (_: RuntimeException) {
             DownloadBatteryReading.from(-1, -1, charging = false)

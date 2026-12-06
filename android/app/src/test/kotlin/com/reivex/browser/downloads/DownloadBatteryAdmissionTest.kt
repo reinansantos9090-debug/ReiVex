@@ -38,6 +38,19 @@ class DownloadBatteryReadingTest {
         assertEquals(100, DownloadBatteryReading.from(Int.MAX_VALUE, Int.MAX_VALUE, false).percent)
     }
 
+    @Test fun unknownPowerDoesNotBlockEvenWithValidLevel() {
+        fun holds(status: Int, plugged: Int) = downloadBatterySystemReading(10, 100, status, plugged)
+            .holdsNewDownload(40)
+        assertFalse(holds(BatteryManager.BATTERY_STATUS_UNKNOWN, -1))
+        assertFalse(holds(Int.MIN_VALUE, -1))
+        assertFalse(holds(BatteryManager.BATTERY_STATUS_NOT_CHARGING, -1))
+        assertTrue(holds(BatteryManager.BATTERY_STATUS_UNKNOWN, 0))
+        assertTrue(holds(BatteryManager.BATTERY_STATUS_DISCHARGING, -1))
+        assertFalse(holds(BatteryManager.BATTERY_STATUS_CHARGING, 0))
+        assertFalse(holds(BatteryManager.BATTERY_STATUS_FULL, -1))
+        assertFalse(holds(BatteryManager.BATTERY_STATUS_DISCHARGING, BatteryManager.BATTERY_PLUGGED_USB))
+    }
+
     @Test fun newerCallbackOverridesEvenIfStickySeedArrivesLater() {
         val cache = DownloadBatteryReadingCache()
         val stale = DownloadBatteryReading.from(10, 100, false)

@@ -9,8 +9,8 @@ ou esperas do servidor. A configuração anterior de pausa com bateria
 baixa continua independente e, se ativada, ainda pode pausar transferências.
 
 O Android deve informar valor válido abaixo do limite e o aparelho não pode
-estar ligado à energia. A igualdade permite começar; leitura indisponível
-não impede a fila. Enquanto o motor estiver ativo, uma única escuta do
+estar ligado à energia. A igualdade permite começar; a fila não fica
+impedida se a leitura ou o estado de alimentação for desconhecido. Enquanto o motor estiver ativo, uma única escuta do
 [sinal protegido de bateria do Android](https://developer.android.com/reference/android/content/Intent#ACTION_BATTERY_CHANGED)
 atualiza a leitura sem sondagem. Se só restarem trabalhos adiados pela
 bateria, o motor encerra usando a retentativa já existente do Android; a
