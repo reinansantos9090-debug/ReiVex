@@ -4764,52 +4764,63 @@ class DownloadBrowserActivity: ComponentActivity() {
                 request.webView.url.orEmpty(), activeProfileId, mainFrameEpoch, request.webView,
                 isMainFrame = true, privateMode = privateOpen,
             )
+            fun localReadBlock(): BrowserPackageLinkPaging.ReadBlock? {
+                if (mediaPackageRequest?.reviewId != request.reviewId || !requestStillCurrent()) {
+                    return BrowserPackageLinkPaging.ReadBlock.CONTEXT
+                }
+                return pager.readBlock(pagingContext(), tab.headers.isNotEmpty(), request.webView.settings.javaScriptEnabled)
+                    ?: BrowserPackageLinkPaging.ReadBlock.HTTPS.takeIf {
+                        BrowserPrivacyPolicy.secureOrigin(request.review.page) == null
+                    }
+            }
             fun loadMorePackageLinks(replaceDraft: Boolean = false) {
-                if (pagingBusy || (pagingDone && !replaceDraft) || !requestStillCurrent() || !detectionAllowed(request.review.page) ||
-                    mediaPackageRequest?.reviewId != request.reviewId ||
-                    tab.headers.isNotEmpty() || !request.webView.settings.javaScriptEnabled) return
+                if (pagingBusy || (pagingDone && !replaceDraft)) return
+                localReadBlock()?.let { pagingStatus = it.description; return }
                 if (replaceDraft) {
                     // Rotate the pager session. An old callback cannot publish into the new cursor.
                     closePagingCursor()
-                    pagingDone = false
                 }
                 val context = pagingContext()
                 val start = cursor ?: pager.begin(context, userGesture = true) ?: return
                 val script = pager.script(context, start, userGesture = true) ?: return
                 cursor = start
                 pagingBusy = true
+                pagingStatus = null
                 pagingJob = scope.launch {
                     try {
+                        // Pair distinguishes a completed callback containing null from the timeout itself.
                         val result = withTimeoutOrNull(2_500L) {
-                            suspendCancellableCoroutine<String?> { waiter ->
+                            val raw = suspendCancellableCoroutine<String?> { waiter ->
                                 try {
-                                    request.webView.evaluateJavascript(script) { raw ->
-                                        if (waiter.isActive) waiter.resume(raw)
+                                    request.webView.evaluateJavascript(script) { value ->
+                                        if (waiter.isActive) waiter.resume(value)
                                     }
                                 } catch (_: RuntimeException) {
                                     if (waiter.isActive) waiter.resume(null)
                                 }
                             }
+                            Pair(Unit, raw)
                         }
-                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
-                            mediaPackageRequest?.reviewId != request.reviewId) {
+                        fun discardIfBlocked(): Boolean {
+                            val block = localReadBlock() ?: return false
                             closePagingCursor()
-                            pagingStatus = "A página ou o perfil mudou. Reabra o pacote para continuar."
-                            pagingDone = true
+                            if (mediaPackageRequest?.reviewId == request.reviewId) pagingStatus = block.description
+                            return true
+                        }
+                        if (discardIfBlocked()) return@launch
+                        if (result == null) {
+                            closePagingCursor()
+                            pagingStatus = "A leitura local demorou demais. A lista e a seleção foram mantidas."
                             return@launch
                         }
                         val page = withContext(Dispatchers.Default) {
-                            pager.decode(context, start, userGesture = true, rawResult = result)
+                            pager.decode(context, start, userGesture = true, rawResult = result.second)
                         }
-                        if (!requestStillCurrent() || !detectionAllowed(request.review.page) ||
-                            mediaPackageRequest?.reviewId != request.reviewId) {
-                            closePagingCursor()
-                            return@launch
-                        }
+                        if (discardIfBlocked()) return@launch
                         if (page == null || page.invalidated) {
                             closePagingCursor()
-                            pagingStatus = if (page?.invalidated == true) "Os links da página mudaram. Você pode recomeçar a leitura."
-                                else "Não foi possível ler este bloco. Você pode tentar novamente."
+                            pagingStatus = if (page?.invalidated == true) "O documento mudou durante a leitura. Você pode recomeçar."
+                                else "Não foi possível ler este bloco. A lista e a seleção foram mantidas."
                             return@launch
                         }
                         cursor = page.next
@@ -4842,13 +4853,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 selectionRevision = latest.selectionRevision + if (replaceDraft) 1L else 0L,
                             )
                         }
-                        pagingStatus = when {
-                            replaceDraft -> "Lista refeita com links desta página. Selecione o que deseja baixar." +
-                                if (!page.finished) " Você pode carregar mais links." else ""
-                            page.finished -> "Fim dos links desta página. Confira a seleção antes de confirmar."
-                            newCount == 0 -> "Nenhum link novo neste bloco. Ainda há conteúdo para ler."
-                            else -> "+$newCount links disponíveis. A seleção anterior foi mantida."
-                        }
+                        pagingStatus = pager.completionMessage(replaceDraft, page.finished, newCount)
                     } finally {
                         pagingBusy = false
                     }
@@ -4880,16 +4885,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // or skip the final queue transaction if the advisory is unavailable.
                 }
             }
-            val canReadLocalLinks = tab.headers.isEmpty() && requestStillCurrent() &&
-                BrowserPrivacyPolicy.secureOrigin(request.review.page) != null &&
-                request.webView.settings.javaScriptEnabled
+            val localReadBlock = localReadBlock()
+            val canReadLocalLinks = localReadBlock == null
             BrowserMediaPackageDialog(
                 request.review,
                 reviewId = request.reviewId,
                 selectionRevision = request.selectionRevision,
                 preselectInitialLinks = request.selectionRevision == 0L,
                 pagingLabel = if (!pagingDone && canReadLocalLinks) "Carregar mais links" else null,
-                pagingStatus = pagingStatus,
+                pagingStatus = localReadBlock?.description ?: pagingStatus,
                 pagingBusy = pagingBusy,
                 exactExistingLinks = if (requestStillCurrent()) exactExistingLinks else emptySet(),
                 existingLookupLimited = request.review.candidates.size > BrowserPackageDuplicateAdvisory.MAX_LINKS,

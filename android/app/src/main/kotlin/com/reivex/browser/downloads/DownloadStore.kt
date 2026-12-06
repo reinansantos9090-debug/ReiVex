@@ -797,6 +797,13 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     if(it.optString("state") in setOf("PAUSED", "ERROR", "WAITING")) {
                         check(!it.optBoolean("transferCleanupPending")) { "Aguarde a limpeza antes de retomar." }
                         checkServerRetryDeadline(it)
+                        // Pause commits the row before the worker has finished using the partial file.
+                        // Check here, inside the row transaction and maintenance stripe: a worker
+                        // marks itself active before its transactional claim, so a new claim can
+                        // only use this queued state after the previous worker has drained.
+                        check(!DownloadEngine.isTransferActive(id)) {
+                            "Aguarde a transferência anterior encerrar antes de retomar."
+                        }
                         it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
                             .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     }

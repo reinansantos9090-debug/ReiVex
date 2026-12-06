@@ -228,7 +228,10 @@ internal fun BrowserMediaPackageDialog(
                         }) { Text("Limpar filtros") }
                     }
                 }
-                if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
+                if (review.candidates.isEmpty()) {
+                    Text(if (pagingLabel != null) "Ainda não há links compatíveis na lista."
+                        else "Nenhum link compatível com o pacote.")
+                }
                 else if (visible.isEmpty()) Text("Nenhum arquivo corresponde aos filtros.")
                 val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
                     val checked = candidate.url in selected
