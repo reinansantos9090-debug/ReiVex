@@ -39,6 +39,7 @@ internal fun TorrentCreationPane() {
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<TorrentCreationDocument?>(null) }
     var pendingMultiple by remember { mutableStateOf<List<TorrentCreationDocument>>(emptyList()) }
+    var pendingTree by remember { mutableStateOf<TorrentCreationTree?>(null) }
     var artifact by remember { mutableStateOf<TorrentCreationArtifact?>(null) }
     var work by remember { mutableStateOf<Job?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -89,6 +90,24 @@ internal fun TorrentCreationPane() {
             }
         }
     }
+    val chooseTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        picking = false
+        if (uri != null && work == null) {
+            work = scope.launch {
+                try {
+                    pendingTree = readTorrentCreationTree(resolver, uri)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: TorrentTreeReadFailure) {
+                    notice = failure.message
+                } catch (_: Exception) {
+                    notice = "Não foi possível usar esta pasta. Confira a permissão, os nomes e o provedor."
+                } finally {
+                    work = null
+                }
+            }
+        }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-bittorrent")) { destination ->
         val output = artifact
         if (destination == null || output == null) {
@@ -117,7 +136,7 @@ internal fun TorrentCreationPane() {
                 picking = false
                 notice = "Não foi possível abrir o seletor de arquivos."
             }
-        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty()) { Text("Escolher arquivo próprio") }
+        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty() && pendingTree == null) { Text("Escolher arquivo próprio") }
         TextButton(onClick = {
             notice = null
             picking = true
@@ -125,8 +144,18 @@ internal fun TorrentCreationPane() {
                 picking = false
                 notice = "Não foi possível abrir o seletor de arquivos."
             }
-        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty()) {
+        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty() && pendingTree == null) {
             Text("Escolher vários arquivos próprios")
+        }
+        TextButton(onClick = {
+            notice = null
+            picking = true
+            runCatching { chooseTree.launch(null) }.onFailure {
+                picking = false
+                notice = "Não foi possível abrir o seletor de pastas."
+            }
+        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty() && pendingTree == null) {
+            Text("Escolher pasta de arquivos próprios")
         }
         if (work != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -168,6 +197,30 @@ internal fun TorrentCreationPane() {
                 }
             }
         })
+    }
+    pendingTree?.let { tree ->
+        ConfirmTorrentCreationCollection(
+            paths = tree.files.map { it.path.joinToString("/") },
+            initialName = tree.rootName,
+            keepsFolders = true,
+            onDismiss = { pendingTree = null },
+            onConfirm = { name ->
+                pendingTree = null
+                work = scope.launch {
+                    try {
+                        artifact = createTreeTorrentArtifact(resolver, tree, name)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: IllegalArgumentException) {
+                        notice = "Confira se os caminhos são distintos e o tamanho total é compatível."
+                    } catch (_: Exception) {
+                        notice = "Não foi possível criar o torrent. Confira se a pasta continua acessível e não foi alterada."
+                    } finally {
+                        work = null
+                    }
+                }
+            },
+        )
     }
     artifact?.let { output ->
         TorrentCreationResult(output.outputName, exporting, notice,
@@ -221,4 +274,20 @@ private suspend fun createMultiTorrentArtifact(
     val outputName = (name + ".torrent").takeIf { it.toByteArray(Charsets.UTF_8).size <= 255 }
         ?: "Arquivos ReiVex.torrent"
     TorrentCreationArtifact(sources, outputName, created.magnetUri, output.toByteArray())
+}
+
+private suspend fun createTreeTorrentArtifact(
+    resolver: ContentResolver, tree: TorrentCreationTree, name: String,
+): TorrentCreationArtifact = withContext(Dispatchers.IO) {
+    val output = ByteArrayOutputStream()
+    val coroutine = currentCoroutineContext()
+    val selected = tree.files.map { entry ->
+        TorrentCreateMetainfo.TreeInput(entry.path, entry.size) {
+            resolver.openInputStream(entry.uri) ?: throw IOException("Selected file is unavailable")
+        }
+    }
+    val created = TorrentCreateMetainfo.createTree(selected, name, output) { !coroutine.isActive }
+    val outputName = (name + ".torrent").takeIf { it.toByteArray(Charsets.UTF_8).size <= 255 }
+        ?: "Arquivos ReiVex.torrent"
+    TorrentCreationArtifact(tree.files.map { it.uri }, outputName, created.magnetUri, output.toByteArray())
 }

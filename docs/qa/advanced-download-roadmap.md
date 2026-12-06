@@ -278,3 +278,24 @@ mesmo tamanho no provedor nem consegue identificar todos os aliases
 que um provedor de documentos pode esconder. A geração lê em partes
 e é cancelável entre leituras; um provedor pode demorar a retornar
 de uma operação bloqueada.
+
+A opção separada **Escolher pasta de arquivos próprios** usa o seletor de
+pastas do Android e a autorização temporária dessa escolha. Depois de listar
+a pasta, mostra os caminhos e pede confirmação antes de abrir os arquivos.
+O .torrent preserva subpastas com arquivos, não pastas vazias. A listagem
+aceita até 128 arquivos não vazios, 512 itens visitados e 16 componentes
+por caminho. Provedores que retornam listas parciais ou não confirmam a
+filiação do arquivo são recusados. A confirmação não inicia semeadura,
+conexões nem compartilhamento. A mesma verificação de destino protege os
+documentos de origem identificáveis. A forma plana e o torrent de arquivo
+único continuam disponíveis.
+
+Validar no Android: uma pasta com pelo menos duas subpastas; uma pasta
+com um único arquivo; cancelamento durante cálculo; falha por documento
+indisponível; exportação com nome novo sem alterar as origens. Em um cliente
+BitTorrent compatível com v1, conferir caminhos e revalidar as peças a partir
+de uma cópia dos documentos autorizados. O teste JVM verifica a codificação
+e hashes sem rede, além de colisões e caminhos inválidos.
+
+Referências: [BEP 3](https://www.bittorrent.org/beps/bep_0003.html) e
+[DocumentsContract](https://developer.android.com/reference/android/provider/DocumentsContract).

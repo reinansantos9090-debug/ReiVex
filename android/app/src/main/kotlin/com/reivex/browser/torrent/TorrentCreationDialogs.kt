@@ -73,11 +73,22 @@ internal fun ConfirmMultipleTorrentCreation(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember(documents) { mutableStateOf("Arquivos ReiVex") }
+    ConfirmTorrentCreationCollection(documents.map { it.name }, "Arquivos ReiVex", false, onConfirm, onDismiss)
+}
+
+@Composable
+internal fun ConfirmTorrentCreationCollection(
+    paths: List<String>,
+    initialName: String,
+    keepsFolders: Boolean,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember(paths, initialName) { mutableStateOf(initialName) }
     val validName = remember(name) { runCatching { TorrentCreateMetainfo.portableLeaf(name) }.getOrNull() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Criar torrent de ${documents.size} arquivos?") },
+        title = { Text("Criar torrent de ${paths.size} arquivos?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -85,9 +96,13 @@ internal fun ConfirmMultipleTorrentCreation(
                     label = { Text("Pasta do torrent") }, singleLine = true, isError = validName == null,
                 )
                 LazyColumn(Modifier.heightIn(max = 125.dp)) {
-                    items(documents) { Text(it.name, maxLines = 2) }
+                    items(paths) { Text(it, maxLines = 2) }
                 }
-                Text("Os arquivos serão listados juntos, sem subpastas. Criar o torrent não publica nem semeia os arquivos.")
+                Text(if (keepsFolders) {
+                    "A estrutura das subpastas será preservada. Criar o torrent não publica nem semeia os arquivos."
+                } else {
+                    "Os arquivos serão listados juntos, sem subpastas. Criar o torrent não publica nem semeia os arquivos."
+                })
             }
         },
         confirmButton = { TextButton(onClick = { validName?.let(onConfirm) }, enabled = validName != null) { Text("Criar") } },
