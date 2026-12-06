@@ -10,6 +10,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLContext
 import kotlin.concurrent.thread
 import okhttp3.Call
 import okhttp3.Dns
@@ -174,7 +175,12 @@ class MetalinkVerifiedPieceFetcherTest {
         private val certificate = HeldCertificate.Builder().addSubjectAlternativeName("example.org").build()
         private val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         private val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        private val server = serverTls.sslContext().serverSocketFactory.createServerSocket(0, 4, address) as SSLServerSocket
+        // JVM fixtures share a Gradle worker with Android/Robolectric security providers.
+        // Explicit JSSE prevents a globally installed provider from changing the test socket implementation.
+        private fun jsse(keys: HandshakeCertificates): SSLContext = SSLContext.getInstance("TLS", "SunJSSE").apply {
+            init(arrayOf(keys.keyManager), arrayOf(keys.trustManager), null)
+        }
+        private val server = jsse(serverTls).serverSocketFactory.createServerSocket(0, 4, address) as SSLServerSocket
         private val requests = CopyOnWriteArrayList<List<String>>()
         private val error = AtomicReference<IOException?>()
         val url = "https://example.org:${server.localPort}/video.bin?approved=fixture"
@@ -186,7 +192,7 @@ class MetalinkVerifiedPieceFetcherTest {
                     return listOf(address)
                 }
             })
-            .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+            .sslSocketFactory(jsse(clientTls).socketFactory, clientTls.trustManager)
             .build()
 
         private val reader = thread(isDaemon = true) {
