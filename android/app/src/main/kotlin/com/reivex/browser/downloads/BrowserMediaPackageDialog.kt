@@ -57,9 +57,13 @@ internal fun BrowserMediaPackageDialog(
     var mime by remember(reviewId) { mutableStateOf("") }
     var durationMin by remember(reviewId) { mutableStateOf("") }
     var durationMax by remember(reviewId) { mutableStateOf("") }
-    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax, captureSource) {
+    var hlsPeakMin by remember(reviewId) { mutableStateOf("") }
+    var hlsPeakMax by remember(reviewId) { mutableStateOf("") }
+    val hasHlsPeak = remember(review) { review.candidates.any { BrowserPackageAdvancedFilters.knownHlsPeak(it) != null } }
+    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax,
+        captureSource, hlsPeakMin, hlsPeakMax) {
         BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit,
-            mime, durationMin, durationMax, source = captureSource)
+            mime, durationMin, durationMax, source = captureSource, hlsPeakMin = hlsPeakMin, hlsPeakMax = hlsPeakMax)
     }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
@@ -150,12 +154,15 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Extensão, domínio, MIME, tamanho e duração") }, onClick = {
+                                DropdownMenuItem(text = { Text("Filtros avançados") }, onClick = {
                                     filterMenu = false
                                     advancedOpen = true
                                 })
                                 PackageMenuHeading("Ordenar por")
                                 BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
+                                    if (!hasHlsPeak && order != sortOrder &&
+                                        (order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_HIGH ||
+                                            order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_LOW)) return@forEach
                                     PackageMenuOption(order.label, sortOrder == order) {
                                         sortOrder = order
                                         filterMenu = false
@@ -183,6 +190,7 @@ internal fun BrowserMediaPackageDialog(
                             extensions = ""; domain = ""; includeSubdomains = false
                             minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
                             mime = ""; durationMin = ""; durationMax = ""
+                            hlsPeakMin = ""; hlsPeakMax = ""
                             captureSource = null
                             sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
                         }) { Text("Limpar filtros") }
@@ -219,6 +227,13 @@ internal fun BrowserMediaPackageDialog(
                                             else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
                                         Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
                                     }
+                                BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
+                                    val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                                        maximumFractionDigits = 3
+                                    }
+                                    val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
+                                    Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
+                                }
                                 Text(
                                     BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
                                     style = MaterialTheme.typography.bodySmall,
@@ -290,6 +305,21 @@ internal fun BrowserMediaPackageDialog(
                         modifier = Modifier.weight(1f), singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         label = { Text("Duração máx. (s)") })
+                }
+                if (hasHlsPeak || hlsPeakMin.isNotEmpty() || hlsPeakMax.isNotEmpty()) {
+                    Text("Taxa de pico declarada no HLS (kb/s)", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = hlsPeakMin, onValueChange = { hlsPeakMin = it.take(13) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("Taxa mín.") })
+                        OutlinedTextField(value = hlsPeakMax, onValueChange = { hlsPeakMax = it.take(13) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("Taxa máx.") })
+                    }
+                    Text("Usa apenas o manifesto já lido. Não é a velocidade do download.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 Text("KB = 1.000 bytes. Os filtros usam só os dados disponíveis. Tamanhos estimados são marcados, e itens sem o dado filtrado ficam fora da lista. A seleção não é alterada.",
                     style = MaterialTheme.typography.bodySmall)

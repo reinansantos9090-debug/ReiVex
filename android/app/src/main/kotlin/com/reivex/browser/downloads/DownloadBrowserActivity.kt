@@ -4323,7 +4323,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 currentBrowserWebView !== browser || activeTabId != tab.id || tab.url != page ||
                                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                             ) return@packageClick
-                            val namingByUrl = BrowserMediaPackagePolicy.capturedNames(page, sourceOptions.available())
+                            val capturedAt = System.nanoTime() / 1_000_000
+                            val packageOptions = sourceOptions.available(capturedAt)
+                            val namingByUrl = BrowserMediaPackagePolicy.capturedNames(page, packageOptions)
+                            val hlsPeaksByUrl = BrowserMediaPackagePolicy.capturedHlsPeaks(page, packageOptions, capturedAt)
                             val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
                                 item.url, item.page, item.format,
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
@@ -4333,6 +4336,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 durationSeconds = item.capture?.duration,
                                 captureEvidence = item.captureEvidence,
                                 namingEvidence = namingByUrl[item.url].takeIf { item.page == page },
+                                hlsPeakBitsPerSecond = hlsPeaksByUrl[item.url].takeIf { item.page == page && item.format == "hls" },
                                 targetAllowed = BrowserDownloadTargetPolicy.allows(
                                     item.url, item.mimeHint, item.disposition, item.confirmedResponse,
                                     item.capture != null, item.declaredAudio,

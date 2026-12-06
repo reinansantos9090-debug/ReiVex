@@ -172,3 +172,13 @@ WebView para a imagem carregada; não são medidas de tela. A proporção 16:9,
 reais aparecem normalmente e só são excluídos quando o filtro precisa
 dessas medidas. O filtro não consulta servidores, mantém a seleção e
 mostra quantos itens selecionados ficaram fora do filtro.
+
+## Pacotes: banda de pico declarada no HLS
+
+Quando a descoberta nativa já leu um manifesto HLS e encontrou uma
+declaração válida de `BANDWIDTH`, o pacote permite ver, filtrar e ordenar
+por essa taxa declarada. Não representa velocidade medida, média ou
+bitrate observado e não faz consultas extras. A declaração pertence
+à variante e à página exatas, expira antes de ser usada em novos
+rascunhos e não é importada da mensagem JavaScript. Valores desconhecidos
+ficam no fim e não atendem a um filtro numérico ativo.

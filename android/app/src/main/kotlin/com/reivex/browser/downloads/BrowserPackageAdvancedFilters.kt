@@ -17,6 +17,7 @@ internal object BrowserPackageAdvancedFilters {
         SIZE_DESCENDING("Maior tamanho primeiro"), SIZE_ASCENDING("Menor tamanho primeiro"),
         DOMAIN("Domínio (A–Z)"),
         LONGEST("Maior duração primeiro"), SHORTEST("Menor duração primeiro"),
+        HLS_PEAK_HIGH("Maior taxa de pico HLS"), HLS_PEAK_LOW("Menor taxa de pico HLS"),
     }
 
     data class Parsed(
@@ -30,10 +31,13 @@ internal object BrowserPackageAdvancedFilters {
         val minimumDuration: Double? = null,
         val maximumDuration: Double? = null,
         val source: Source? = null,
+        val minimumHlsPeak: Long? = null,
+        val maximumHlsPeak: Long? = null,
     ) {
         val active: Boolean get() = extensions.isNotEmpty() || domain != null ||
             minimumBytes != null || maximumBytes != null || mime != null ||
-            minimumDuration != null || maximumDuration != null || source != null
+            minimumDuration != null || maximumDuration != null || source != null ||
+            minimumHlsPeak != null || maximumHlsPeak != null
 
         fun accepts(candidate: BrowserMediaPackagePolicy.Candidate, name: String?): Boolean =
             acceptsWithoutName(candidate) && matchesExtension(name)
@@ -64,6 +68,11 @@ internal object BrowserPackageAdvancedFilters {
                 if (minimumDuration != null && duration < minimumDuration) return false
                 if (maximumDuration != null && duration > maximumDuration) return false
             }
+            if (minimumHlsPeak != null || maximumHlsPeak != null) {
+                val peak = knownHlsPeak(candidate) ?: return false
+                if (minimumHlsPeak != null && peak < minimumHlsPeak) return false
+                if (maximumHlsPeak != null && peak > maximumHlsPeak) return false
+            }
             return true
         }
     }
@@ -73,6 +82,7 @@ internal object BrowserPackageAdvancedFilters {
         minimum: String, maximum: String, unit: SizeUnit,
         mimeType: String = "", durationMin: String = "", durationMax: String = "",
         source: Source? = null,
+        hlsPeakMin: String = "", hlsPeakMax: String = "",
     ): Parsed {
         val tokens = extensions.trim().split(Regex("[,;\\s]+"))
             .filter(String::isNotEmpty).map { it.removePrefix(".").lowercase(Locale.ROOT) }.toSet()
@@ -100,7 +110,15 @@ internal object BrowserPackageAdvancedFilters {
             error = "Informe a duração em segundos, maior ou igual a zero."
         if (error == null && shortest != null && longest != null && shortest > longest)
             error = "A duração mínima não pode ser maior que a máxima."
-        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest, source)
+        val minimumHlsPeak = parseHlsPeak(hlsPeakMin)
+        val maximumHlsPeak = parseHlsPeak(hlsPeakMax)
+        if (error == null && ((hlsPeakMin.isNotBlank() && minimumHlsPeak == null) ||
+                (hlsPeakMax.isNotBlank() && maximumHlsPeak == null)))
+            error = "Informe uma taxa HLS válida em kb/s, com até três casas decimais."
+        if (error == null && minimumHlsPeak != null && maximumHlsPeak != null && minimumHlsPeak > maximumHlsPeak)
+            error = "A taxa de pico mínima não pode ser maior que a máxima."
+        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest, source,
+            minimumHlsPeak, maximumHlsPeak)
     }
 
     private fun parseDuration(input: String): Double? {
@@ -119,6 +137,15 @@ internal object BrowserPackageAdvancedFilters {
         }.getOrNull()
     }
 
+    private fun parseHlsPeak(text: String): Long? {
+        val value = text.trim()
+        if (!value.matches(Regex("[0-9]{1,9}(?:[.,][0-9]{1,3})?"))) return null
+        return runCatching {
+            BigDecimal(value.replace(',', '.')).movePointRight(3).longValueExact()
+                .takeIf { it in 0L..BrowserHlsPeakBandwidth.MAX_BITS_PER_SECOND }
+        }.getOrNull()
+    }
+
     private fun normalizeDomain(value: String): String? = runCatching {
         if (value.length !in 1..253 || value.any { it.isWhitespace() || it in "/\\:@?#*" }) return null
         val ascii = IDN.toASCII(value.trimEnd('.'), IDN.USE_STD3_ASCII_RULES).lowercase(Locale.ROOT)
@@ -133,6 +160,11 @@ internal object BrowserPackageAdvancedFilters {
 
     fun knownDuration(candidate: BrowserMediaPackagePolicy.Candidate): Double? =
         candidate.durationSeconds?.takeIf { it.isFinite() && it > 0.0 }
+
+    fun knownHlsPeak(candidate: BrowserMediaPackagePolicy.Candidate): Long? =
+        candidate.hlsPeakBitsPerSecond?.takeIf {
+            candidate.format == "hls" && it in 1L..BrowserHlsPeakBandwidth.MAX_BITS_PER_SECOND
+        }
 
     fun captureSource(candidate: BrowserMediaPackagePolicy.Candidate): Source =
         candidate.captureEvidence?.source ?: Source.UNKNOWN
@@ -160,6 +192,8 @@ internal object BrowserPackageAdvancedFilters {
             Order.DOMAIN -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER)) { host(it.url) })
             Order.LONGEST -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Double>()), ::knownDuration))
             Order.SHORTEST -> filtered.sortedWith(compareBy(nullsLast<Double>(), ::knownDuration))
+            Order.HLS_PEAK_HIGH -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Long>()), ::knownHlsPeak))
+            Order.HLS_PEAK_LOW -> filtered.sortedWith(compareBy(nullsLast<Long>(), ::knownHlsPeak))
         }
     }
 }

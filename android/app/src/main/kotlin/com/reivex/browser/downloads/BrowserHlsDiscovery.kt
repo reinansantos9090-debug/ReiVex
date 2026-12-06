@@ -24,13 +24,22 @@ internal object BrowserHlsDiscovery {
                     ?: qualityNumber(link)
                     ?: return@mapNotNull null
                 if(height !in 90..4320)return@mapNotNull null
+                val receivedAt = System.nanoTime()/1_000_000
                 source.copy(url=link,quality="${height}p",format="hls",origin="master",
                     mimeHint="application/vnd.apple.mpegurl",masterUrl=source.url,
                     separateAudio=attrs.containsKey("AUDIO"),estimatedBytes=null,
-                    receivedAt=System.nanoTime()/1_000_000, reportedMime=null, packageNameObservation=null,
+                    receivedAt=receivedAt, reportedMime=null, packageNameObservation=null,
+                    hlsPeakBandwidth=BrowserHlsPeakBandwidth.fromNativeMaster(lines[index], source.page, link, source.url, receivedAt),
                     captureEvidence=BrowserCaptureSourceEvidence.fromCapture(null, null, derivedVariant = true))
                     .takeIf(BrowserMediaOption::eligible)
-            }.distinctBy {it.url}.toList()
+            }.groupBy { it.url }.values.map { sameUrl ->
+                val first = sameUrl.first()
+                val peak = first.hlsPeakBandwidth
+                // The picker keeps one row. Contradictory declarations for its exact URL are unknown.
+                if (sameUrl.any { it.hlsPeakBandwidth?.bitsPerSecond != peak?.bitsPerSecond }) {
+                    first.copy(hlsPeakBandwidth = peak?.withoutDeclaration())
+                } else first
+            }
     }
 
     suspend fun inspect(source:BrowserMediaOption,headers:Map<String,String>,

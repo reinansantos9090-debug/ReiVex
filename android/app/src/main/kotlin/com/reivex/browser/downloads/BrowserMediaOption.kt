@@ -25,6 +25,8 @@ internal data class BrowserMediaOption(
     val captureEvidence: BrowserCaptureSourceEvidence? = null,
     // Shelf hint merges are useful for discovery, but package labels must come from one observation.
     val packageNameObservation: PackageNameObservation? = null,
+    // Native parser evidence only. Never populate from a WebMessage or a quality label.
+    val hlsPeakBandwidth: BrowserHlsPeakBandwidth? = null,
 ) {
     data class PackageNameObservation(val disposition: String, val mimeHint: String)
 
@@ -210,16 +212,20 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
         // as a generic file or extend the original response's lifetime.
         val preferred = previous?.takeIf { it.fromResponse() && !item.fromResponse() } ?: item
         val fallback = if (preferred === item) previous else item
+        val masterUrl = preferred.masterUrl.ifBlank { fallback?.masterUrl.orEmpty() }
         val merged = preferred.copy(
             quality = preferred.quality.takeUnless { it.isBlank() || it == "Qualidade não informada" }
                 ?: fallback?.quality ?: preferred.quality,
-            masterUrl = preferred.masterUrl.ifBlank { fallback?.masterUrl.orEmpty() },
+            masterUrl = masterUrl,
             estimatedBytes = preferred.estimatedBytes ?: fallback?.estimatedBytes,
             disposition = preferred.disposition.ifBlank { fallback?.disposition.orEmpty() },
             mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
             reportedMime = preferred.reportedMime ?: fallback?.reportedMime,
             separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
             packageNameObservation = preferred.unmergedPackageNameObservation(),
+            hlsPeakBandwidth = (preferred.hlsPeakBandwidth ?: fallback?.hlsPeakBandwidth)?.takeIf {
+                preferred.format == "hls" && it.belongsTo(preferred.page, preferred.url, masterUrl)
+            },
             captureEvidence = BrowserCaptureSourceEvidence.mostRecent(listOf(
                 preferred.presentationEvidence(),
                 fallback?.takeIf { it.page == preferred.page }?.presentationEvidence(),

@@ -14,6 +14,7 @@ internal object BrowserMediaPackagePolicy {
         val durationSeconds: Double? = null,
         val captureEvidence: BrowserCaptureSourceEvidence? = null,
         val namingEvidence: NamingEvidence? = null,
+        val hlsPeakBitsPerSecond: Long? = null,
     )
 
     class NamingEvidence private constructor(
@@ -54,6 +55,22 @@ internal object BrowserMediaPackagePolicy {
                 if (option.url !in names) NamingEvidence.fromOption(option)?.let { names[option.url] = it }
             }
         return names
+    }
+
+    /** Scope the native declaration to the exact current page and signed variant URL. */
+    fun capturedHlsPeaks(page: String, options: List<BrowserMediaOption>, now: Long): Map<String, Long> {
+        val rates = mutableMapOf<String, Long?>()
+        for (option in options) {
+            if (option.page != page || option.format != "hls") continue
+            val receipt = option.hlsPeakBandwidth?.takeIf {
+                it.freshAt(now) && it.belongsTo(option.page, option.url, option.masterUrl)
+            } ?: continue
+            val peak = receipt.bitsPerSecond
+            // Several manifests or observations can describe one variant; don't choose a conflicting value.
+            if (!rates.containsKey(option.url)) rates[option.url] = peak
+            else if (rates[option.url] != peak) rates[option.url] = null
+        }
+        return rates.mapNotNull { (url, peak) -> peak?.let { url to it } }.toMap()
     }
 
     /** The package preview, name/extension filters, and enqueue use one local suggestion. */
