@@ -380,8 +380,13 @@ internal class DownloadStoreFileManagerCatalog(
     override fun reviewBatchOwners(uris: Set<Uri>): Map<Uri, SafRenameOwnership> =
         store.reviewSafBatchOwners(uris.associateWith { DownloadFileKeys.fileKeys(context, it.toString()) })
 
-    override fun withBatchFileOwnership(owner: SafRenameOwnership, action: () -> Unit): Boolean =
-        store.withSafBatchOwner(owner, action)
+    override fun withBatchFileOwnership(owner: SafRenameOwnership, action: () -> Unit): Boolean {
+        val liveKeys = DownloadFileKeys.fileKeys(context, owner.output)
+        val reviewedInode = owner.keys.firstOrNull { it.startsWith("inode:") }
+        // Fail closed if a formerly available physical identity changed/disappeared.
+        if (reviewedInode != null && reviewedInode !in liveKeys) return false
+        return store.withSafBatchOwner(owner, action)
+    }
 
     override fun rebindBatchFile(owner: SafRenameOwnership, newUri: Uri, actualName: String) {
         val keys = DownloadFileKeys.fileKeys(context, newUri.toString())

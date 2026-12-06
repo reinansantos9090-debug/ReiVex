@@ -215,20 +215,23 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun reviewSafBatchOwners(candidates: Map<Uri, Set<String>>): Map<Uri, SafRenameOwnership> {
         require(candidates.size <= SAF_BATCH_RENAME_LIMIT)
         if (candidates.isEmpty()) return emptyMap()
+        val candidateRefs = candidates.map { (uri, keys) -> SafBatchCandidateReference(uri, keys) }
         return db.read { connection ->
             val owner = mutableMapOf<Uri, SafRenameOwnership>()
             val ambiguous = hashSetOf<Uri>()
             connection.rawQuery("SELECT id,data FROM native_downloads", null).use { rows ->
                 while (rows.moveToNext()) {
                     val row = JSONObject(rows.getString(1))
-                    for ((uri, keys) in candidates) {
-                        if (uri in ambiguous || !safBatchRowHasReference(row, setOf(uri), keys)) continue
-                        val output = uri.toString()
+                    val refs = SafBatchRowReferences(row)
+                    for (candidate in candidateRefs) {
+                        val uri = candidate.uri
+                        if (uri in ambiguous || !refs.hasReference(candidate)) continue
+                        val output = candidate.raw
                         if (uri in owner || !safBatchRowIsCompleteOwner(row, output)) {
                             ambiguous.add(uri)
                             owner.remove(uri)
                         } else {
-                            owner[uri] = SafRenameOwnership(rows.getString(0), row.optLong("generation"), output, keys)
+                            owner[uri] = SafRenameOwnership(rows.getString(0), row.optLong("generation"), output, candidate.keys)
                         }
                     }
                 }
@@ -254,18 +257,19 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         newKeys: Set<String>,
     ): Boolean = db.transaction { connection ->
         val oldUri = Uri.parse(owner.output)
+        val checkedKeys = owner.keys + newKeys
+        val checked = listOf(oldUri, newUri).distinct().map { SafBatchCandidateReference(it, checkedKeys) }
         var completeRow: JSONObject? = null
         connection.rawQuery("SELECT id,data FROM native_downloads", null).use { rows ->
-            val checkedUris = setOf(oldUri, newUri)
-            val checkedKeys = owner.keys + newKeys
             while (rows.moveToNext()) {
                 val row = JSONObject(rows.getString(1))
                 if (rows.getString(0) == owner.downloadId) {
                     if (row.optLong("generation") != owner.generation || !safBatchRowIsCompleteOwner(row, owner.output))
                         return@transaction false
                     completeRow = row
-                } else if (safBatchRowHasReference(row, checkedUris, checkedKeys)) {
-                    return@transaction false
+                } else {
+                    val refs = SafBatchRowReferences(row)
+                    if (checked.any(refs::hasReference)) return@transaction false
                 }
             }
         }
