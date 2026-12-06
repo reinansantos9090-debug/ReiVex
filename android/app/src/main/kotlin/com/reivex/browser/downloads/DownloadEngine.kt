@@ -235,7 +235,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     }
                     return
                 }
-                receivePinnedSftp(item, target, pacer)
+                receivePinnedSftp(item, pacer)
                 return
             }
             if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) {
@@ -1026,9 +1026,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
      * The remote path is re-opened from byte zero after pin verification. Pacing never runs
      * on the SSH executor and the selected SAF tree does not see unverified transfer bytes.
      */
-    private suspend fun receivePinnedSftp(
-        item: DownloadItem, target: DownloadTransferFile, pacer: DownloadChunkPacer,
-    ) {
+    private suspend fun receivePinnedSftp(item: DownloadItem, pacer: DownloadChunkPacer) {
         val id = item.id
         val kind = ReviewedRemoteSource.SFTP
         var stage: File? = null
@@ -1046,13 +1044,19 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 return
             }
             val request = store.reviewedSftpRequest(item)
-                ?: throw IOException("A autorização SFTP não está mais disponível. Selecione o arquivo novamente na ferramenta SFTP.")
+            if (request == null) {
+                requireManualRetry("A autorização SFTP não está mais disponível. Selecione o arquivo novamente na ferramenta SFTP.")
+                return
+            }
             val destination = Uri.parse(item.json.optString("destination"))
-            if (context.contentResolver.persistedUriPermissions.none {
-                    it.uri == destination && it.isReadPermission && it.isWritePermission
-                }) throw IOException("A pasta SFTP precisa ser autorizada novamente.")
-            if (DocumentFile.fromTreeUri(context, destination)?.let { it.isDirectory && it.canWrite() } != true)
-                throw IOException("A pasta SFTP escolhida não está disponível.")
+            if (!store.sftpQueueDestinationPermitted(item)) {
+                requireManualRetry("A pasta SFTP precisa ser autorizada novamente.")
+                return
+            }
+            if (DocumentFile.fromTreeUri(context, destination)?.let { it.isDirectory && it.canWrite() } != true) {
+                requireManualRetry("A pasta SFTP escolhida não está disponível.")
+                return
+            }
             if (!owned()) return
             val total = requireNotNull(request.source.reviewed.size)
             val file = store.sftpPrivateStage(item)
@@ -1105,11 +1109,20 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 }
             }
             if (!owned()) return
+            if (copied != total || file.length() != total) throw SftpReadException(SftpFailure.STORAGE)
+            // Only the reviewed private stage goes to SAF. The HTTP/media pipeline can
+            // rename/remux/discard generic URIs, none of which are allowed for this source.
             store.mutateTransferIfPresent(id) { row ->
-                if (kind.matchesAttempt(row, item.generation, "DOWNLOADING"))
-                    row.put("bytes", copied).put("total", total).put("speed", 0)
+                if (kind.matchesAttempt(row, item.generation, "DOWNLOADING") && row.optString("output").isBlank())
+                    row.put("bytes", copied).put("total", total).put("speed", 0).put("state", "SAVING")
             }
-            if (owned()) verifyAndSave(id, target)
+            val saving = store.get(id) ?: return
+            if (!kind.matchesAttempt(saving.json, item.generation, "SAVING") || saving.output.isNotBlank()) return
+            currentCoroutineContext().ensureActive()
+            val published = publishVerifiedReviewedRemote(context, store, saving, file, kind)
+            if (store.completeReviewedSftp(id, item.generation, published, total)) {
+                DownloadAutomaticZip.schedule(context, store, DownloadAdvancedPreferences(context), id, saving.name)
+            }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             requireManualRetry("O servidor SFTP não respondeu a tempo. Retome para baixar desde o início.")
@@ -1187,16 +1200,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
     private suspend fun verifyAndSave(id: String,target: DownloadTransferFile) {
         val file=target.legacyFile // Pre-Android 10 and previously started private downloads.
         val item=store.get(id) ?: return
-        val reviewedRemote = ReviewedRemoteSource.entries.firstOrNull { it.matches(item.json) }
-        if (item.json.hasReviewedRemoteMarker() &&
-            reviewedRemote?.matchesAttempt(item.json, item.generation, "DOWNLOADING") != true) return
+        val ftps = item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)
+        if (item.json.has(DOWNLOAD_SFTP_SOURCE)) return
+        if (ftps && !item.json.canFinishFtpsAttempt(item.generation, "DOWNLOADING")) return
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
         val verifying = store.mutate(id) { row ->
-            if (if (reviewedRemote != null) reviewedRemote.matchesAttempt(row, item.generation, "DOWNLOADING")
+            if (if (ftps) row.canFinishFtpsAttempt(item.generation, "DOWNLOADING")
                 else row.optString("state") in DownloadState.pending) row.put("state", "VERIFYING")
         }
-        if (reviewedRemote != null && !reviewedRemote.matchesAttempt(verifying.json, item.generation, "VERIFYING")) return
+        if (ftps && !verifying.json.canFinishFtpsAttempt(item.generation, "VERIFYING")) return
         // Hash only when the server supplied a digest or the user attached an
         // expected one. Read the partial once and compare every available hash.
         val expectedHashes=listOf(
@@ -1256,7 +1269,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
         }.getOrDefault(byteArrayOf())
         val actualContainer=if (managedVideo) DownloadContainerDetector.sniff(header) else null
-        val inferDirectName = reviewedRemote != ReviewedRemoteSource.SFTP && !managedVideo && DownloadPublicationPolicy.canInferNewName(
+        val inferDirectName = !managedVideo && DownloadPublicationPolicy.canInferNewName(
             beforePublication.json.optBoolean("automaticName"), originalName,
         )
         val directContainer = if (!managedVideo)
@@ -1473,10 +1486,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             if(store.get(id)?.state !in DownloadState.pending) return
             val saving = store.mutate(id) { row ->
-                if (if (reviewedRemote != null) reviewedRemote.matchesAttempt(row, item.generation, "VERIFYING")
+                if (if (ftps) row.canFinishFtpsAttempt(item.generation, "VERIFYING")
                     else row.optString("state") in DownloadState.pending) row.put("state", "SAVING")
             }
-            if (if (reviewedRemote != null) !reviewedRemote.matchesAttempt(saving.json, item.generation, "SAVING")
+            if (if (ftps) !saving.json.canFinishFtpsAttempt(item.generation, "SAVING")
                 else store.get(id)?.state != "SAVING") return
             val finalItem=store.get(id) ?: return
             if (!managedVideo && (finalItem.bytes <= 0L || finalItem.bytes != target.size()))
@@ -1544,11 +1557,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
 
     private suspend fun export(id: String,file: File): Uri {
         var item=store.get(id)!!
-        if (item.json.hasReviewedRemoteMarker()) {
-            val source = ReviewedRemoteSource.entries.firstOrNull { it.matches(item.json) }
-                ?: throw IOException("Não foi possível confirmar a origem desta transferência.")
-            return publishVerifiedReviewedRemote(context, store, item, file, source)
-        }
+        if (item.json.has(DOWNLOAD_SFTP_SOURCE)) throw IOException("A origem SFTP precisa de publicação própria.")
+        if (item.json.optBoolean(DOWNLOAD_FTPS_SOURCE)) return publishVerifiedFtps(context, store, item, file)
         val tree=item.json.optString("destination")
         var output=item.output.takeIf { it.isNotBlank() }?.let(Uri::parse)
         if(output==null) {
