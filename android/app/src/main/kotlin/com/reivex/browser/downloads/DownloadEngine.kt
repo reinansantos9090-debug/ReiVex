@@ -1122,6 +1122,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val published = publishVerifiedReviewedRemote(context, store, saving, file, kind)
             if (store.completeReviewedSftp(id, item.generation, published, total)) {
                 DownloadAutomaticZip.schedule(context, store, DownloadAdvancedPreferences(context), id, saving.name)
+            } else {
+                requireManualRetry("O arquivo SFTP foi preservado, mas a conclusão não pôde ser confirmada. Confira a pasta.")
             }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
