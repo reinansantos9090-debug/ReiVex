@@ -95,12 +95,19 @@ private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryU
 
 /** Use the same eligibility for the runner's candidate scan and transaction. */
 internal fun downloadQueueEligible(row: JSONObject, now: Long): Boolean =
-    row.optString("state") in DownloadState.pending && downloadQueueNextAt(row) <= now
+    row.optString("state") in DownloadState.pending && downloadQueueNextAt(row, now) <= now
 
 /** Earliest durable wake for a queued start, retry backoff, or server Retry-After. */
-internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineAt(
-    row.optLong("earliestStart"),row.optLong("nextAttempt"),serverRetryDeadline(row),
-)
+internal fun downloadQueueNextAt(row: JSONObject, now: Long = System.currentTimeMillis()): Long {
+    val scheduled = downloadQueueDeadlineAt(row.optLong("earliestStart"), row.optLong("nextAttempt"), serverRetryDeadline(row))
+    val hold = row.capacityQueueHold() ?: return scheduled
+    return maxOf(scheduled, hold.nextCheckAtMillis.takeIf { hold.delayUntilCheck(now) > 0L } ?: 0L)
+}
+
+/** Stable identity for a registered alarm, including a capacity deadline after it becomes due. */
+internal fun downloadQueueWakeIdentity(row: JSONObject): Long =
+    maxOf(downloadQueueDeadlineAt(row.optLong("earliestStart"), row.optLong("nextAttempt"), serverRetryDeadline(row)),
+        row.capacityQueueHold()?.nextCheckAtMillis ?: 0L)
 
 internal const val NATIVE_DOWNLOADS_DIRECTORY = "native-downloads"
 
@@ -211,12 +218,22 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
         }
     }
-    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem {
+    fun mutate(id: String, change: (JSONObject) -> Unit): DownloadItem =
+        checkNotNull(mutateTransfer(id, skipMissing = false, change))
+
+    internal fun mutateTransferIfPresent(id: String, change: (JSONObject) -> Unit): DownloadItem? =
+        mutateTransfer(id, skipMissing = true, change)
+
+    private fun mutateTransfer(id: String, skipMissing: Boolean, change: (JSONObject) -> Unit): DownloadItem? {
         var oldState = ""
         val item = db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-                check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+                if (it.moveToFirst()) JSONObject(it.getString(0)) else null
             }
+            if (skipMissing && (data == null || data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY))) {
+                return@transaction null
+            }
+            checkNotNull(data) { "Download não encontrado" }
             check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
             val previousSignature = data.optString("signature")
@@ -226,7 +243,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 if (data.optString("signature") != previousSignature) put("signature", queueSignature(data))
             }, "id=?", arrayOf(id))
             DownloadItem(data)
-        }
+        } ?: return null
         if (oldState != item.state) {
             val title = when (item.state) {
                 "DOWNLOADING" -> "Download iniciado"
@@ -583,7 +600,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val planStillValid = planned == null || (planned.id == id && planned.groupId == groupId &&
                 ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
             val admittedAt = liveClock?.invoke() ?: now
-            if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt) && canAdmit(it)) {
+            if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt) &&
+                it.capacityQueueHold() == null && canAdmit(it)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
                 claimed = true
             }
@@ -789,10 +807,12 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 destinationChanged=true
                 previousOutput=it.optString("output")
                 previousTransfer=it.optString("transferUri")
+                it.setCapacityQueueHold(null)
                 it.put("destination",destination).put("output","").remove("transferUri")
                 it.put("restart",true).put("bytes",0).put("total",-1)
             }
             if(sourceChanged) {
+                it.setCapacityQueueHold(null)
                 it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")

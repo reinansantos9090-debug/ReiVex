@@ -46,7 +46,7 @@ object DownloadScheduling {
                 if (item.state != "QUEUED" && item.state != "WAITING") continue
                 val group = groups[item.queueGroupId]
                 if (group?.held == true) continue
-                val at = downloadQueueNextAt(item.json)
+                val at = downloadQueueNextAt(item.json, now)
                 val window = group?.window
                 val earliest = maxOf(now, at)
                 val next = if (window == null) earliest else {
@@ -376,7 +376,9 @@ class DownloadScheduledWake(context: Context, parameters: WorkerParameters): Cor
                 val heldQueues = store.heldDownloadQueueIds()
                 store.get(id)?.takeUnless { it.queueGroupId in heldQueues }
             } ?: return Result.success()
-            if (item.state !in DownloadState.pending || downloadQueueNextAt(item.json) != at) {
+            if (item.state !in DownloadState.pending ||
+                downloadQueueWakeIdentity(item.json) != at
+            ) {
                 return Result.success()
             }
             // A manual system clock change can make Android's elapsed-time wake early.
@@ -470,7 +472,8 @@ class DownloadQueueClockReconciler(context: Context, parameters: WorkerParameter
             val store = DownloadStore(applicationContext)
             store.ready()
             if (store.downloadQueues().any { it.window != null } ||
-                downloadTrafficBudgetTargets(applicationContext).enabled) {
+                downloadTrafficBudgetTargets(applicationContext).enabled ||
+                store.all().any { it.state in setOf("QUEUED", "WAITING") && it.json.capacityQueueHold() != null }) {
                 DownloadScheduling.schedule(applicationContext, userInitiated = false,
                     ensureSuccessor = true, rebaseQueueWindowWakes = true)
             }

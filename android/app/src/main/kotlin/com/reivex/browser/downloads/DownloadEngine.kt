@@ -59,7 +59,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         hostConnections = if (cap > 0 || domainCaps.isNotEmpty())
                             DownloadHostConnections(cap, domainCaps) else null
                     }
-                    val jobs=store.all()
+                    val jobs = refreshDownloadCapacityHolds(store, store.all(), System.currentTimeMillis()) {
+                        readKnownTransferFreeSpace(context, it)
+                    }
                     val groups = store.downloadQueues()
                     val queueRates = groups.associate { it.id to it.rateKiB }
                     val queueRateIterator = queueRateLimiters.iterator()
@@ -201,6 +203,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             bodyHistory.record(bytes)
             speedAttempt?.record(bytes)
         }
+        var capacityBinding: DownloadStorageCapacityHold.Binding? = null
+        var capacityTotal = -1L
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         var verifiedMetalinkAttempt = false
@@ -441,6 +445,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
                 else -> null
             }
+            if (!ordinaryOnly && volumePath != null) {
+                capacityBinding = store.get(id)?.json?.let(::knownCapacityBinding)
+                capacityTotal = total
+            }
             val space = volumePath?.let { path ->
                 DownloadSpaceGuard(elapsed, { runCatching { StatFs(path).availableBytes }.getOrNull() }).also {
                     it.preflight(if (total > 0) (total - resume).coerceAtLeast(0L) else 0L)
@@ -673,7 +681,26 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             }
                         }
                         if(total>=0 && count+read>total) throw PermanentFailure("O servidor enviou mais dados que o tamanho informado")
-                        space?.beforeWrite(read)
+                        try {
+                            space?.beforeWrite(read)
+                        } catch (failure: DownloadStorageFailure) {
+                            if (capacityBinding != null && failure.cause is DownloadInsufficientSpace) {
+                                // This chunk was not written. Preserve only already written and synced data.
+                                runCatching {
+                                    output.sync()
+                                    publishProgressivePrefix(progressiveSession, count, total)
+                                    store.mutate(id) { row ->
+                                        if (knownCapacityBinding(row) == capacityBinding &&
+                                            row.optString("state") in setOf("DOWNLOADING", "PAUSED")
+                                        ) {
+                                            row.put("bytes", count).put("speed", 0)
+                                            progressiveSession?.let { row.putProgressiveCheckpoint(it) }
+                                        }
+                                    }
+                                }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                            }
+                            throw failure
+                        }
                         output.write(buffer,0,read); count+=read
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-committedAt>=1000) {
@@ -730,6 +757,24 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val retryResponse = error as? DownloadRetryableHttpFailure
             val confirmedStatus = retryResponse?.status ?: (error as? PermanentFailure)?.httpStatus ?: -1
             val now = System.currentTimeMillis()
+            val needed = ((error as? DownloadStorageFailure)?.cause as? DownloadInsufficientSpace)?.requiredFreeBytes
+            val stoppedBinding = capacityBinding
+            if (needed != null && stoppedBinding != null && knownCapacityBinding(item.json) == stoppedBinding) {
+                val remaining = if (capacityTotal > 0L)
+                    capacityTotal - item.bytes.coerceIn(0L, capacityTotal) else 0L
+                val required = maxOf(needed, DownloadStorageCapacityHold.requiredFreeBytes(remaining, DOWNLOAD_SPACE_RESERVE_BYTES))
+                val hold = DownloadStorageCapacityHold.create(stoppedBinding, required, now)
+                store.mutateTransferIfPresent(id) { row ->
+                    if (knownCapacityBinding(row) == stoppedBinding &&
+                        row.optString("state") in setOf("DOWNLOADING", "PAUSED")
+                    ) {
+                        if (row.optString("state") == "DOWNLOADING") row.put("state", "WAITING")
+                        row.setCapacityQueueHold(hold)
+                        row.put("speed", 0).put("message", "Aguardando espaço livre no armazenamento.")
+                    }
+                }
+                return
+            }
             val serverDeadline = DownloadRetryPolicy.retryAfterDelay(retryResponse?.retryAfter,now)
                 ?.takeIf { it > 0L }?.let { now + it } ?: 0L
             val attempts=item.json.optInt("attempts")+1

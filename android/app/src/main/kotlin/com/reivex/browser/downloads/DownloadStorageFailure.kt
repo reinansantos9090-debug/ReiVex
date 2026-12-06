@@ -21,7 +21,8 @@ internal inline fun <T> withDownloadStorageAccess(block: () -> T): T = try {
     throw error
 }
 
-internal class DownloadInsufficientSpace : IOException("Espaço insuficiente para baixar o arquivo")
+internal class DownloadInsufficientSpace(val requiredFreeBytes: Long? = null) :
+    IOException("Espaço insuficiente para baixar o arquivo")
 
 internal fun isConfirmedStorageCapacityFailure(error: Throwable): Boolean {
     var current: Throwable? = error
@@ -53,11 +54,13 @@ internal fun isDownloadStorageFailure(error: Throwable, phase: DownloadFailureMe
 }
 
 
+internal const val DOWNLOAD_SPACE_RESERVE_BYTES = 16L * 1024 * 1024
+
 /** A bounded free-space check for a known local volume. SAF stays on actual write errors. */
 internal class DownloadSpaceGuard(
     private val elapsed: () -> Long,
     private val available: () -> Long?,
-    private val reserveBytes: Long = 16L * 1024 * 1024,
+    private val reserveBytes: Long = DOWNLOAD_SPACE_RESERVE_BYTES,
 ) {
     private var observedAt: Long? = null
     private var estimatedFree: Long? = null
@@ -86,6 +89,8 @@ internal class DownloadSpaceGuard(
     } ?: true
 
     private fun checkFree(bytes: Long) {
-        if (!hasSpace(bytes)) throw DownloadStorageFailure(DownloadInsufficientSpace())
+        if (!hasSpace(bytes)) throw DownloadStorageFailure(
+            DownloadInsufficientSpace(DownloadStorageCapacityHold.requiredFreeBytes(bytes, reserveBytes)),
+        )
     }
 }
