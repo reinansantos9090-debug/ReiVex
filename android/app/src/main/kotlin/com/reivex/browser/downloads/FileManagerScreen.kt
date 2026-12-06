@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class FileManagerEntryTarget(val entry: SafFileEntry, val parentDirectory: Uri)
 
@@ -81,6 +84,69 @@ fun FileManagerScreen(
     var renameTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var renameText by rememberSaveable(renameTarget?.entry?.uri?.toString()) { mutableStateOf(renameTarget?.entry?.name.orEmpty()) }
+    val batchCurrent = remember(repository, directory, revision) { AtomicBoolean(true) }
+    DisposableEffect(batchCurrent) { onDispose { batchCurrent.set(false) } }
+    var batchSelecting by remember(batchCurrent) { mutableStateOf(false) }
+    var batchSelected by remember(batchCurrent) { mutableStateOf<Set<Uri>>(emptySet()) }
+    var batchRuleOpen by remember(batchCurrent) { mutableStateOf(false) }
+    var batchPlan by remember(batchCurrent) { mutableStateOf<SafBatchRenamePlan?>(null) }
+    var batchResult by remember(repository, directory) { mutableStateOf<String?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var singleMutation by remember { mutableStateOf(false) }
+
+    fun prepareBatch(operation: DownloadRenameRule.Operation) {
+        val repo = repository ?: return
+        val parent = directory?.let(Uri::parse) ?: return
+        if (batchBusy || batchSelected.isEmpty()) return
+        val selected = entries.filter { it.uri in batchSelected }
+        if (selected.size != batchSelected.size) return
+        batchRuleOpen = false
+        batchBusy = true
+        batchResult = null
+        scope.launch {
+            try {
+                val plan = withContext(Dispatchers.IO) { repo.previewBatchRename(parent, selected, operation) }
+                if (batchCurrent.get()) batchPlan = plan
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (batchCurrent.get()) batchResult = "Não foi possível revisar a seleção. Atualize a pasta e tente novamente."
+            } finally {
+                batchBusy = false
+            }
+        }
+    }
+
+    fun applyBatch(plan: SafBatchRenamePlan) {
+        val repo = repository ?: return
+        if (batchBusy || !batchCurrent.get() || plan.repository !== repo || plan.directory.toString() != directory) return
+        batchPlan = null
+        batchBusy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { repo.applyBatchRename(plan, batchCurrent::get) }
+                if (batchCurrent.get()) {
+                    batchResult = buildString {
+                        append("${result.completed} renomeados")
+                        if (result.remaining > 0) append(" · ${result.remaining} não executados")
+                        append(".")
+                        result.problem?.let { append(" "); append(it) }
+                    }
+                    revision++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (batchCurrent.get()) {
+                    batchResult = "Não foi possível confirmar o lote. Confira o estado atual da pasta."
+                    revision++
+                }
+            } finally {
+                batchBusy = false
+            }
+        }
+    }
+
 
     fun openWithAnotherApp(entry: SafFileEntry) {
         val target = Intent.createChooser(
@@ -146,12 +212,17 @@ fun FileManagerScreen(
             loading = false
         }
     }
-    BackHandler(enabled = navigation.size > 1) { navigation = navigation.dropLast(1) }
+    BackHandler(enabled = navigation.size > 1 || batchSelecting || batchBusy) {
+        if (!batchBusy) {
+            if (batchSelecting) { batchSelecting = false; batchSelected = emptySet() }
+            else navigation = navigation.dropLast(1)
+        }
+    }
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (treeUri != null && navigation.size > 1) {
-                IconButton(onClick = { navigation = navigation.dropLast(1) }) {
+                IconButton(enabled = !batchBusy, onClick = { navigation = navigation.dropLast(1) }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar à pasta anterior")
                 }
             }
@@ -160,7 +231,7 @@ fun FileManagerScreen(
                 Text("Arquivos da pasta escolhida", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onChooseFolder) { Text("Escolher pasta") }
+            TextButton(enabled = !batchBusy, onClick = onChooseFolder) { Text("Escolher pasta") }
         }
         if (treeUri == null) {
             Text("Escolha uma pasta para ver e organizar os arquivos autorizados.")
@@ -172,6 +243,25 @@ fun FileManagerScreen(
         } else {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val ready = !loading && loadedDirectory == directory
+            val browseEnabled = ready && !batchBusy && !singleMutation
+            batchResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (batchBusy) Text("Processando renomeação…", style = MaterialTheme.typography.bodyMedium)
+            if (catalog is SafBatchRenameCatalog && entries.any { !it.isDirectory && it.canBatchRename }) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (!batchSelecting) {
+                        TextButton(enabled = browseEnabled && openingUri == null,
+                            onClick = { batchSelecting = true; batchResult = null }) { Text("Renomear em lote") }
+                    } else {
+                        Text("${batchSelected.size}/$SAF_BATCH_RENAME_LIMIT selecionados", Modifier.weight(1f))
+                        TextButton(enabled = !batchBusy, onClick = { batchSelecting = false; batchSelected = emptySet() }) {
+                            Text("Sair da seleção")
+                        }
+                        TextButton(enabled = browseEnabled && batchSelected.isNotEmpty(), onClick = { batchRuleOpen = true }) {
+                            Text("Revisar")
+                        }
+                    }
+                }
+            }
             if (!ready && entries.isEmpty()) CircularProgressIndicator()
             if (ready && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -180,9 +270,21 @@ fun FileManagerScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
                             contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        val selected = entry.uri in batchSelected
+                        val selectable = batchSelecting && !entry.isDirectory && entry.canBatchRename &&
+                            (selected || batchSelected.size < SAF_BATCH_RENAME_LIMIT)
+                        fun toggleSelection() {
+                            batchSelected = if (selected) batchSelected - entry.uri else batchSelected + entry.uri
+                        }
+                        if (batchSelecting && !entry.isDirectory && entry.canBatchRename) {
+                            Checkbox(checked = selected, onCheckedChange = { toggleSelection() },
+                                enabled = browseEnabled && selectable)
+                        }
                         Column(Modifier.weight(1f)
-                            .clickable(enabled = ready && openingUri != entry.uri.toString()) {
-                                if (entry.isDirectory) {
+                            .clickable(enabled = browseEnabled &&
+                                (if (batchSelecting) selectable else openingUri != entry.uri.toString())) {
+                                if (batchSelecting) toggleSelection()
+                                else if (entry.isDirectory) {
                                     loading = true
                                     navigation = navigation + entry.uri.toString()
                                 } else openFile(entry)
@@ -208,7 +310,7 @@ fun FileManagerScreen(
                                 menuOpen = false
                                 deleteTarget = FileManagerEntryTarget(entry, Uri.parse(directory ?: requireNotNull(treeUri).toString()))
                             },
-                            enabled = ready && !entry.isDirectory,
+                            enabled = browseEnabled && !batchSelecting && !entry.isDirectory,
                         )
                     }
                 }
@@ -216,6 +318,11 @@ fun FileManagerScreen(
             Text("O registro do download permanece no histórico quando o arquivo físico é apagado.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    if (batchRuleOpen) SafBatchRenameRuleDialog(onDismiss = { batchRuleOpen = false }, onPreview = ::prepareBatch)
+    batchPlan?.let { plan ->
+        SafBatchRenameConfirmDialog(plan, onDismiss = { batchPlan = null }, onConfirm = { applyBatch(plan) })
     }
 
     renameTarget?.let { target ->
@@ -237,6 +344,7 @@ fun FileManagerScreen(
                     val parentDirectory = target.parentDirectory
                     val newName = renameText
                     renameTarget = null
+                    singleMutation = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { repo.rename(oldTarget.uri, parentDirectory, newName) }
@@ -251,6 +359,8 @@ fun FileManagerScreen(
                             revision++
                         } catch (failure: Exception) {
                             error = failure.message ?: "Não foi possível renomear o arquivo."
+                        } finally {
+                            singleMutation = false
                         }
                     }
                 }) { Text("Renomear") }
@@ -267,6 +377,7 @@ fun FileManagerScreen(
                 TextButton(onClick = {
                     val repo = repository ?: return@TextButton
                     deleteTarget = null
+                    singleMutation = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { repo.delete(target.entry.uri, target.parentDirectory) }
@@ -275,6 +386,8 @@ fun FileManagerScreen(
                             throw cancelled
                         } catch (failure: Exception) {
                             error = failure.message ?: "Não foi possível apagar o arquivo."
+                        } finally {
+                            singleMutation = false
                         }
                     }
                 }) { Text("Apagar arquivo") }
