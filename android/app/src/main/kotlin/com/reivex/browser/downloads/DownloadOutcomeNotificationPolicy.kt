@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import java.util.UUID
+
 /** Pure routing/suppression policy for the existing download notification channels. */
 internal object DownloadOutcomeNotificationPolicy {
     const val ACTIVE_CHANNEL_ID = "downloads"
@@ -56,16 +58,13 @@ internal object DownloadOutcomeNotificationPolicy {
         else -> null
     }
 
-    /** Split only a newly observed failure from a running task, never a historical error. */
-    fun separateFailureAllowed(
-        optedIn: Boolean,
-        previousState: String?,
-        oldChannelAllows: Boolean,
-        appAllows: Boolean,
-        quiet: Boolean,
-        alreadySplit: Boolean = false,
-    ): Boolean = optedIn && splitBlock(quiet, appAllows, oldChannelAllows) == null &&
-        (alreadySplit || previousState in setOf("DOWNLOADING", "VERIFYING", "SAVING"))
+    /** Channel for a verified, unhandled failure occurrence. Android still controls delivery. */
+    fun liveFailureChannel(optedIn: Boolean, oldChannelAllows: Boolean, appAllows: Boolean, quiet: Boolean): String? =
+        when (splitBlock(quiet, appAllows, oldChannelAllows)) {
+            SplitBlock.QUIET_STATUS, SplitBlock.APP_NOTIFICATIONS_DISABLED -> null
+            SplitBlock.LEGACY_CHANNEL_RESTRICTED -> ACTIVE_CHANNEL_ID
+            null -> if (optedIn) FAILURE_CHANNEL_ID else ACTIVE_CHANNEL_ID
+        }
 
     /** The original completion and progress channels are never replaced. */
     fun settingsChannelId(outcome: Outcome): String? = channelFor(outcome)
@@ -79,4 +78,39 @@ internal object DownloadOutcomeNotificationPolicy {
     private fun suppressed(channel: String, reason: Suppression) =
         Delivery(false, channel, suppression = reason,
             independentlyCustomizable = channel == SUCCESS_CHANNEL_ID)
+}
+
+/**
+ * Evidence is committed alongside ERROR, but only the worker's current process can consume it.
+ * The default WorkManager worker, UIDT service and notification receiver share the app process.
+ */
+internal class DownloadFailureNoticeSession(private val process: UUID = UUID.randomUUID()) {
+    data class Key(val taskId: String, val generation: Long, val occurrence: UUID)
+    data class Stamp(val key: Key, val handled: Boolean)
+
+    fun newKey(taskId: String, generation: Long): Key = Key(taskId, generation, UUID.randomUUID())
+
+    fun encode(key: Key, handled: Boolean): String =
+        "$process|${key.taskId}|${key.generation}|${key.occurrence}|${if (handled) 1 else 0}"
+
+    fun read(encoded: String, taskId: String, generation: Long): Stamp? {
+        if (generation < 0L || encoded.length !in 1..160) return null
+        val fields = encoded.split('|')
+        if (fields.size != 5 || fields[0] != process.toString() ||
+            fields[1] != taskId || fields[2] != generation.toString()) return null
+        val occurrence = runCatching { UUID.fromString(fields[3]) }.getOrNull()
+            ?.takeIf { it.toString() == fields[3] } ?: return null
+        val handled = when (fields[4]) {
+            "0" -> false
+            "1" -> true
+            else -> return null
+        }
+        return Stamp(Key(taskId, generation, occurrence), handled)
+    }
+
+    companion object {
+        const val ROW_KEY = "failureNoticeV1"
+        val current = DownloadFailureNoticeSession()
+        val activeStates = setOf("DOWNLOADING", "VERIFYING", "SAVING")
+    }
 }

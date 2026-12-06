@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -66,33 +67,36 @@ class DownloadOutcomeNotificationPolicyTest {
             DownloadOutcomeNotificationPolicy.Outcome.IN_PROGRESS))
         assertFalse(decide(DownloadOutcomeNotificationPolicy.Outcome.FAILED).independentlyCustomizable)
     }
-    @Test fun splitBlockExplainsTheSameConditionsUsedToRouteNewFailures() {
+    @Test fun verifiedFailuresUseTheSeparateChannelOnlyWhenAllowed() {
         val policy = DownloadOutcomeNotificationPolicy
         for (quiet in listOf(false, true)) {
             for (appAllows in listOf(false, true)) {
                 for (oldAllows in listOf(false, true)) {
                     val expected = when {
-                        quiet -> DownloadOutcomeNotificationPolicy.SplitBlock.QUIET_STATUS
-                        !appAllows -> DownloadOutcomeNotificationPolicy.SplitBlock.APP_NOTIFICATIONS_DISABLED
-                        !oldAllows -> DownloadOutcomeNotificationPolicy.SplitBlock.LEGACY_CHANNEL_RESTRICTED
-                        else -> null
+                        quiet || !appAllows -> null
+                        oldAllows -> policy.FAILURE_CHANNEL_ID
+                        else -> policy.ACTIVE_CHANNEL_ID
                     }
-                    assertEquals(expected, policy.splitBlock(quiet, appAllows, oldAllows))
-                    assertEquals(expected == null,
-                        policy.separateFailureAllowed(true, "DOWNLOADING", oldAllows, appAllows, quiet))
+                    assertEquals(expected, policy.liveFailureChannel(true, oldAllows, appAllows, quiet))
                 }
             }
         }
+        assertEquals(policy.ACTIVE_CHANNEL_ID, policy.liveFailureChannel(false, true, true, false))
     }
 
-    @Test fun separatesOnlyFreshOptedInFailuresWithoutOverrideOfTheLegacyMute() {
-        val policy = DownloadOutcomeNotificationPolicy
-        org.junit.Assert.assertTrue(policy.separateFailureAllowed(true, "DOWNLOADING", true, true, false))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(true, null, true, true, false))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(true, "ERROR", true, true, false))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(true, "DOWNLOADING", false, true, false))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(true, "DOWNLOADING", true, true, true))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(false, "DOWNLOADING", true, true, false))
-        org.junit.Assert.assertFalse(policy.separateFailureAllowed(true, "DOWNLOADING", true, false, false))
+    @Test fun failureEvidenceMatchesOnlyItsProcessTaskGenerationAndHandlingState() {
+        val session = DownloadFailureNoticeSession(UUID.fromString("20000000-0000-0000-0000-000000000000"))
+        val otherSession = DownloadFailureNoticeSession(UUID.fromString("30000000-0000-0000-0000-000000000000"))
+        val key = session.newKey("task", 7L)
+        val unhandled = session.encode(key, handled = false)
+        assertEquals(DownloadFailureNoticeSession.Stamp(key, handled = false), session.read(unhandled, "task", 7L))
+        assertEquals(DownloadFailureNoticeSession.Stamp(key, handled = true),
+            session.read(session.encode(key, handled = true), "task", 7L))
+        assertNull(otherSession.read(unhandled, "task", 7L))
+        assertNull(session.read(unhandled, "other-task", 7L))
+        assertNull(session.read(unhandled, "task", 8L))
+        assertNull(session.read(unhandled.dropLast(1) + "2", "task", 7L))
+        assertNull(session.read("", "task", 7L))
+        assertTrue(key != session.newKey("task", 7L))
     }
 }

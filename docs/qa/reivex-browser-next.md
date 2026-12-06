@@ -561,8 +561,11 @@ de nome após o servidor responder.
 Em **Configurações → Notificações**, abra os ajustes do Android para
 downloads concluídos. Para configurar falhas separadamente, ative
 **Separar notificações de falha**; esse canal começa sem som nem
-vibração e só é usado para novas falhas observadas durante uma
-transferência. O canal anterior e o padrão de conclusão não mudam.
+vibração e só é usado para novas falhas registradas durante uma
+transferência. Falhas imediatas não dependem de a notificação de
+progresso aparecer primeiro. Cada ocorrência é tratada uma vez pela
+sessão que a registrou: abrir o aplicativo ou liberar avisos depois
+não recria alertas de falhas antigas. O padrão de conclusão não muda.
 Avisos silenciados na configuração existente, permissões e Não
 Perturbe continuam valendo. Em versões em que não for possível saber
 se o silêncio foi escolhido pelo usuário, vale a configuração mais

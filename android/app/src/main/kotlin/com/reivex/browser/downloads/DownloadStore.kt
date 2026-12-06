@@ -77,6 +77,11 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
+internal fun DownloadItem.currentFailureNotice(): DownloadFailureNoticeSession.Stamp? =
+    if (state == "ERROR") DownloadFailureNoticeSession.current.read(
+        json.optString(DownloadFailureNoticeSession.ROW_KEY), id, generation,
+    ) else null
+
 internal data class DownloadSessionBinding(val workspaceId:String,val browserProfileBound:Boolean)
 
 /** Parse one already-decrypted request secret without silently downgrading a damaged binding. */
@@ -264,7 +269,19 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
             val previousSignature = data.optString("signature")
+            val previousGeneration = data.optLong("generation")
             change(data)
+            val newState = data.optString("state", "QUEUED")
+            val sameTransfer = data.optString("signature") == previousSignature &&
+                data.optLong("generation") == previousGeneration
+            if (newState == "ERROR" && oldState in DownloadFailureNoticeSession.activeStates &&
+                sameTransfer && previousGeneration >= 0L) {
+                val session = DownloadFailureNoticeSession.current
+                data.put(DownloadFailureNoticeSession.ROW_KEY,
+                    session.encode(session.newKey(id, previousGeneration), handled = false))
+            } else if (newState != "ERROR" || !sameTransfer || oldState != "ERROR") {
+                data.remove(DownloadFailureNoticeSession.ROW_KEY)
+            }
             connection.update("native_downloads", ContentValues().apply {
                 put("data", data.toString())
                 if (data.optString("signature") != previousSignature) put("signature", queueSignature(data))
@@ -283,6 +300,34 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
         return item
     }
+    /** Claims one outcome even when permission or quiet settings suppress its delivery. */
+    internal fun handleFailureNotice(
+        key: DownloadFailureNoticeSession.Key,
+        deliver: (DownloadItem) -> Unit,
+    ): Unit = withTransferMaintenanceLock(key.taskId) {
+        // Commit the claim before touching NotificationManager. No binder operations run in SQLite.
+        val claimed = db.transaction { connection ->
+            val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(key.taskId)).use {
+                if (it.moveToFirst()) JSONObject(it.getString(0)) else return@transaction false
+            }
+            if (row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) ||
+                DownloadItem(row).currentFailureNotice() != DownloadFailureNoticeSession.Stamp(key, handled = false)) {
+                return@transaction false
+            }
+            row.put(DownloadFailureNoticeSession.ROW_KEY,
+                DownloadFailureNoticeSession.current.encode(key, handled = true))
+            connection.update("native_downloads", ContentValues().apply { put("data", row.toString()) },
+                "id=?", arrayOf(key.taskId)) == 1
+        }
+        if (claimed) {
+            // Validate again against e.g. replaced source. The same lock also protects resume/cancel.
+            val item = get(key.taskId)
+            if (item != null && item.currentFailureNotice() == DownloadFailureNoticeSession.Stamp(key, handled = true)) {
+                deliver(item)
+            }
+        }
+    }
+
     internal suspend fun enqueue(url: String, name: String, destination: String, expectedHash: String, hashType: String,
         headers: Map<String, String>, automaticName: Boolean = false,
         playerCapture: JSONObject? = null, hlsHint: Boolean = false,
