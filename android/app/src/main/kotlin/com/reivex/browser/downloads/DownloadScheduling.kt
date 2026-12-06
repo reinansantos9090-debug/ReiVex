@@ -1,0 +1,534 @@
+package com.reivex.browser.downloads
+
+import android.app.*
+import android.app.job.*
+import android.content.*
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.reivex.browser.R
+import androidx.work.*
+import kotlinx.coroutines.*
+import java.util.concurrent.TimeUnit
+
+object DownloadScheduling {
+    const val NOTICE=8701
+    private const val JOB=8702
+    // Completed notifications must outlive the temporary WorkManager/UIDT
+    // foreground group, which Android removes when the transfer job ends.
+    private const val COMPLETED_CHANNEL = DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID
+    fun hasUserJob(context: Context): Boolean = Build.VERSION.SDK_INT>=34 &&
+        context.getSystemService(JobScheduler::class.java).getPendingJob(JOB)!=null
+    suspend fun reconfigure(context: Context) = withContext(Dispatchers.IO) {
+        if(Build.VERSION.SDK_INT>=34) context.getSystemService(JobScheduler::class.java).cancel(JOB)
+        WorkManager.getInstance(context).cancelUniqueWork("reivex.native-downloads").result.get()
+        schedule(context)
+    }
+    suspend fun scheduleWakes(context: Context, rebaseQueueWindowWakes: Boolean = false) {
+        val store = DownloadStore(context)
+        store.ready()
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val manager = WorkManager.getInstance(context)
+            // A clock adjustment can leave the wall deadline unchanged while
+            // invalidating the already-registered relative JobScheduler delay.
+            // Replace only delayed wakes controlled by a weekly window, never
+            // the transfer worker, UIDT, or unrelated scheduled downloads.
+            val windowWakePolicy = if (rebaseQueueWindowWakes) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+            val groups = store.downloadQueues().associateBy { it.id }
+            val trafficTarget = downloadTrafficBudgetStatus(context, now)
+            var needsBudgetReset = false
+            val recurring = mutableMapOf<String, Long>()
+            val zone = java.util.TimeZone.getDefault()
+            val queueTimeCache = mutableMapOf<Pair<String, Long>, Long?>()
+            for (item in store.all()) {
+                if (item.state != "QUEUED" && item.state != "WAITING") continue
+                val group = groups[item.queueGroupId]
+                if (group?.held == true) continue
+                val at = downloadQueueNextAt(item.json)
+                val window = group?.window
+                val earliest = maxOf(now, at)
+                val next = if (window == null) earliest else {
+                    val key = item.queueGroupId to earliest
+                    if (key in queueTimeCache) queueTimeCache[key]
+                    else window.nextAllowed(earliest, zone).also { queueTimeCache[key] = it }
+                } ?: continue
+                val budgetAt = trafficTarget.deferUntil
+                if (budgetAt != null && item.isSubjectToHttpTarget() && next < budgetAt) {
+                    needsBudgetReset = true
+                    continue
+                }
+                if (next <= now) continue
+                if (next != at && window != null) {
+                    recurring.merge(item.queueGroupId, next, ::minOf)
+                } else {
+                    val wake = OneTimeWorkRequestBuilder<DownloadScheduledWake>()
+                        .setInputData(workDataOf("id" to item.id, "at" to next))
+                        .setInitialDelay((next - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                        .build()
+                    manager.enqueueUniqueWork("reivex.download-wake.${item.id}.$next",
+                        if (window == null) ExistingWorkPolicy.KEEP else windowWakePolicy, wake).await()
+                }
+            }
+            if (needsBudgetReset) trafficTarget.deferUntil?.let { at ->
+                val reset = OneTimeWorkRequestBuilder<DownloadHttpBudgetResetWake>()
+                    .setInputData(workDataOf("at" to at))
+                    .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                    .build()
+                manager.enqueueUniqueWork("reivex.http-target-reset.$at", windowWakePolicy, reset).await()
+            }
+            for ((group, at) in recurring) {
+                val wake = OneTimeWorkRequestBuilder<DownloadQueueWindowWake>()
+                    .setInputData(workDataOf("group" to group, "at" to at))
+                    .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                    .build()
+                manager.enqueueUniqueWork("reivex.queue-window.$group.$at", windowWakePolicy, wake).await()
+            }
+        }
+    }
+    suspend fun schedule(
+        context: Context,
+        userInitiated: Boolean = true,
+        ensureSuccessor: Boolean = false,
+        rebaseQueueWindowWakes: Boolean = false,
+    ) {
+        scheduleWakes(context, rebaseQueueWindowWakes)
+        val preferences=ReiVexPreferences(context)
+        val unmetered=preferences.getPreference("downloads.wifi_only","false")=="true"
+        val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
+        // WorkManager/JobScheduler can represent charging and unmetered-network
+        // constraints, but not this app's exact 20% threshold or active-VPN
+        // transport check. DownloadEngine enforces those before starting and
+        // while transfers run, cancelling HTTP work when a condition is lost.
+        var uidt=hasUserJob(context)
+        if(Build.VERSION.SDK_INT>=34 && userInitiated && !uidt) {
+            try {
+                val job=JobInfo.Builder(JOB,ComponentName(context,DownloadTransferJob::class.java))
+                    .setUserInitiated(true)
+                    .setRequiredNetworkType(if(unmetered)JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiresCharging(chargingOnly).build()
+                uidt=context.getSystemService(JobScheduler::class.java).schedule(job)==JobScheduler.RESULT_SUCCESS
+            } catch (_: Exception) { /* Durable framework fallback below. */ }
+        }
+        val request=OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setConstraints(Constraints.Builder()
+                .setRequiredNetworkType(if(unmetered)NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiresCharging(chargingOnly).build())
+            .setInitialDelay(0,TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.SECONDS).build()
+        // A successor closes the enqueue-versus-runner-finish race. A KEEP-only queue can
+        // strand a new download when a previous worker is just returning success.
+        val enqueue = WorkManager.getInstance(context).enqueueUniqueWork("reivex.native-downloads",
+            if(userInitiated || ensureSuccessor) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,request)
+        if (rebaseQueueWindowWakes) enqueue.await()
+    }
+
+    // The active small icon is a monochrome version of the official ReiVex R.
+    // Preserve the existing state-specific indicators for paused, failed and
+    // completed transfers. The expanded notification also gets the full-color
+    // launcher artwork through setLargeIcon().
+    internal fun downloadStateIcon(state: String?): Int = when (state) {
+        "COMPLETE" -> R.drawable.ic_reivex_download_done
+        "PAUSED" -> R.drawable.ic_reivex_download_paused
+        "ERROR", "CORRUPT" -> R.drawable.ic_reivex_download_error
+        else -> R.drawable.ic_reivex_download_active
+    }
+
+    @Volatile private var cachedOfficialIcon: Bitmap? = null
+
+    // Decode the current launcher artwork once, at notification scale.
+    // The full-size 432px image is unnecessary for frequently updated progress
+    // notifications and would waste memory and binder transaction space.
+    private fun officialLargeIcon(context: Context): Bitmap? {
+        cachedOfficialIcon?.let { return it }
+        return synchronized(this) {
+            cachedOfficialIcon ?: BitmapFactory.decodeResource(context.resources,R.drawable.ic_reivex_launcher)?.let { original ->
+                val size=(64f*context.resources.displayMetrics.density).toInt().coerceIn(64,256)
+                val scaled=Bitmap.createScaledBitmap(original,size,size,true)
+                if(scaled !== original) original.recycle()
+                cachedOfficialIcon=scaled
+                scaled
+            }
+        }
+    }
+
+    private fun itemNotification(context: Context,item: DownloadItem?,text: String, separateFailure: Boolean = false): Notification {
+        DownloadOutcomeChannels.ensureOriginal(context)
+        val open=PendingIntent.getActivity(context,0,Intent(context,DownloadsActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val completed=item?.state=="COMPLETE"
+        val channel = when {
+            completed -> COMPLETED_CHANNEL
+            separateFailure -> DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID
+            else -> DownloadOutcomeNotificationPolicy.ACTIVE_CHANNEL_ID
+        }
+        val builder=NotificationCompat.Builder(context,channel)
+            .setSmallIcon(downloadStateIcon(item?.state))
+            .setContentIntent(open).setOnlyAlertOnce(true)
+            .setCategory(if(completed) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_PROGRESS)
+        officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
+        // Active transfers belong to the foreground-job group. Completion must
+        // not: the OS may dismiss grouped children when it stops that job.
+        if(!completed && !separateFailure) builder.setGroup("reivex.downloads")
+        if(item==null) return builder.setContentTitle("Downloads do ReiVex").setContentText(text).setOngoing(true).build()
+        val active=item.state in DownloadState.pending
+        val progress=downloadPercent(item)
+        val speed=item.json.optLong("speed")
+        val size=android.text.format.Formatter.formatFileSize(context,item.bytes)
+        // Reuse the size already discovered in the download editor. The
+        // transfer's authoritative 'total' takes precedence as soon as the
+        // server supplies it; HLS estimates are always marked approximate.
+        val displayTotal=downloadDisplaySize(item)
+        val total=displayTotal?.let {
+            val shown=if(it.exact)it.bytes else DownloadSizeIntelligence.roundedForDisplay(it.bytes)
+            (if(it.exact) "" else "≈ ")+android.text.format.Formatter.formatFileSize(context,shown)
+        } ?: "tamanho a confirmar"
+        val eta=if(speed>0 && displayTotal?.exact==true && displayTotal.bytes>item.bytes) {
+            val seconds=(displayTotal.bytes-item.bytes)/speed; " • ${seconds/60}m ${seconds%60}s"
+        } else ""
+        val detail="${DownloadState.labels[item.state] ?: item.state} • "+(progress?.let {"$it% • "} ?: "")+"$size / $total"+
+            (if(speed>0) " • ${android.text.format.Formatter.formatFileSize(context,speed)}/s" else "")+eta
+        builder.setContentTitle(item.name)
+            .setContentText(item.name).setStyle(NotificationCompat.BigTextStyle().bigText(item.name+"\n"+detail))
+            .setSubText(if(active && progress!=null) "$progress%" else DownloadState.labels[item.state])
+            .setOngoing(active)
+        if(active) {
+            builder.setProgress(100,progress ?: 0,progress==null)
+        } else {
+            // A completed file is not an active foreground transfer. Do not
+            // leave a 100% "downloading" progress indicator on Android.
+            builder.setProgress(0,0,false).setAutoCancel(item.state!="COMPLETE")
+            if(item.state=="COMPLETE") {
+                // Completed notifications stay visible until the user dismisses
+                // them. An automatic timeout hid the only completion feedback.
+                // Completion keeps its checkmark small icon and the official
+                // ReiVex launcher artwork as its full-color large icon.
+                builder.setContentText("Download concluído • ${item.name}")
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .setOngoing(false)
+            }
+        }
+        if(item.state!="SAVING" && item.state!="COMPLETE" && item.state!="CANCELLED" && item.state!="CORRUPT") {
+            val command=if(active)"pause" else "resume"
+            fun action(action: String)=PendingIntent.getBroadcast(context,(item.id+action).hashCode(),Intent(context,DownloadPauseReceiver::class.java)
+                .setData(android.net.Uri.parse("reivex-download://"+item.id+"/"+action)).putExtra("id",item.id).putExtra("command",action),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(if(active)android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,if(active)"Pausar" else "Retomar",action(command))
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel,"Cancelar",action("cancel"))
+        }
+        return builder.build()
+    }
+    fun notification(context: Context,text: String): Notification {
+        itemNotification(context,null,text) // Ensure the channel exists before foreground startup.
+        val builder=NotificationCompat.Builder(context,"downloads").setSmallIcon(downloadStateIcon(null))
+            .setContentTitle("Downloads do ReiVex").setContentText(text).setOnlyAlertOnce(true).setOngoing(true)
+            .setGroup("reivex.downloads").setGroupSummary(true)
+        officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
+        return builder.build()
+    }
+    private val posted=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val separateFailures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun publish(context: Context) {
+        val rows=DownloadSnapshots.items.value
+        val quiet = SmartDownloadClipboard(context).silencesStatus()
+        rows.forEach { item ->
+            val marker=item.state+":"+item.bytes+":"+item.total+":"+item.json.optLong("detectedSize")+
+                ":"+item.json.optBoolean("detectedSizeExact")+":"+item.json.optLong("hlsEstimatedTotal")+
+                ":"+item.json.optLong("speed")+":"+quiet
+            val previous = posted[item.id]
+            if(previous==marker)return@forEach
+            val manager=context.getSystemService(NotificationManager::class.java)
+            fun clearSeparateFailure() {
+                if (separateFailures.remove(item.id) || previous == null) {
+                    manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id))
+                }
+            }
+            if (item.state != "ERROR" || quiet) clearSeparateFailure()
+            if(item.state in setOf("CANCELLED","CORRUPT")) {
+                manager.cancel(noticeId(item.id))
+                manager.cancel(completedNoticeId(item.id))
+                posted[item.id]=marker
+                return@forEach
+            }
+            if (quiet && item.state in setOf("QUEUED", "ERROR")) {
+                manager.cancel(noticeId(item.id))
+                posted[item.id] = marker
+                return@forEach
+            }
+            val splitFailure = item.state == "ERROR" && Build.VERSION.SDK_INT >= 26 &&
+                DownloadOutcomeNotificationPolicy.separateFailureAllowed(
+                    optedIn = DownloadOutcomeChannels.userOptedIn(context),
+                    previousState = previous?.substringBefore(':'),
+                    oldChannelAllows = DownloadOutcomeChannels.legacyAllowsSplit(manager),
+                    appAllows = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
+                        context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                    quiet = quiet,
+                    alreadySplit = item.id in separateFailures,
+                )
+            if (splitFailure) {
+                runCatching {
+                    DownloadOutcomeChannels.ensureFailure(context)
+                    manager.cancel(noticeId(item.id))
+                    manager.cancel(completedNoticeId(item.id))
+                    manager.notify(DownloadOutcomeChannels.FAILURE_TAG, noticeId(item.id),
+                        itemNotification(context, item, "", separateFailure = true))
+                }.onSuccess {
+                    separateFailures.add(item.id)
+                    posted[item.id] = marker
+                }
+            } else if(item.state=="COMPLETE") {
+                // An independent, non-foreground notification survives jobFinished()
+                // and ForegroundInfo teardown. It stays until user dismissal.
+                runCatching {
+                    manager.cancel(noticeId(item.id))
+                    manager.notify(completedNoticeId(item.id),itemNotification(context,item,""))
+                }.onSuccess {posted[item.id]=marker}
+            } else {
+                clearSeparateFailure()
+                runCatching {
+                    manager.cancel(completedNoticeId(item.id))
+                    manager.notify(noticeId(item.id),itemNotification(context,item,""))
+                }.onSuccess {posted[item.id]=marker}
+            }
+        }
+    }
+    fun clear(context: Context,id: String) {
+        posted.remove(id)
+        separateFailures.remove(id)
+        context.getSystemService(NotificationManager::class.java).let {
+            it.cancel(DownloadOutcomeChannels.FAILURE_TAG, noticeId(id))
+            it.cancel(noticeId(id))
+            it.cancel(completedNoticeId(id))
+        }
+    }
+    private fun noticeId(id: String)=10000+(id.hashCode() and 0x3fffffff)
+    // Negative IDs cannot collide with transfer notifications or NOTICE=8701.
+    private fun completedNoticeId(id: String)=Int.MIN_VALUE or (id.hashCode() and 0x3fffffff)
+
+}
+
+/** API 34+: user-initiated transfers avoid Android 16 long-worker quota for an explicit download. */
+class DownloadTransferJob: JobService() {
+    private var running: Job?=null
+    @Volatile private var stopped=false
+    override fun onStartJob(params: JobParameters): Boolean {
+        if(Build.VERSION.SDK_INT<34) return false
+        stopped=false
+        setNotification(params,DownloadScheduling.NOTICE,DownloadScheduling.notification(this,"Preparando downloads"),JOB_END_NOTIFICATION_POLICY_REMOVE)
+        running=CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
+            var retry=false
+            try {
+                retry=DownloadEngine(applicationContext).run({ text ->
+                    setNotification(params,DownloadScheduling.NOTICE,DownloadScheduling.notification(this@DownloadTransferJob,text),JOB_END_NOTIFICATION_POLICY_REMOVE)
+                    DownloadScheduling.publish(this@DownloadTransferJob)
+                })
+            } catch(cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { retry=true }
+            finally { withContext(NonCancellable+Dispatchers.Main) { if(!stopped) jobFinished(params,retry) } }
+        }
+        return true
+    }
+    override fun onStopJob(params: JobParameters): Boolean {
+        stopped=true
+        running?.cancel()
+        running=null
+        // Android may defer this user-initiated job under competing network/system
+        // work. Start the durable fallback immediately, without waiting for an
+        // unrelated browser download to finish.
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { DownloadScheduling.schedule(applicationContext,userInitiated=false) }
+        }
+        return true
+    }
+    override fun onDestroy() { stopped=true; running?.cancel(); super.onDestroy() }
+}
+
+@androidx.annotation.Keep
+class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWorker(context,parameters) {
+    override suspend fun doWork(): Result {
+        // A merely pending JobScheduler entry does not mean an actual transfer
+        // is running. Do not block the foreground fallback behind it.
+        if(DownloadScheduling.hasUserJob(applicationContext) && DownloadEngine.isRunning()) return Result.retry()
+        return try {
+            // On modern Android the durable fallback uses bounded, resumable work. Explicit
+            // user transfers use UIDT above; older Android uses WorkManager's foreground API.
+            if(Build.VERSION.SDK_INT<34) setForeground(ForegroundInfo(DownloadScheduling.NOTICE,
+                DownloadScheduling.notification(applicationContext,"Preparando downloads")))
+            val again=DownloadEngine(applicationContext).run({ text ->
+                runCatching { applicationContext.getSystemService(NotificationManager::class.java)
+                    .notify(DownloadScheduling.NOTICE,DownloadScheduling.notification(applicationContext,text)) }
+                DownloadScheduling.publish(applicationContext)
+            }, if(Build.VERSION.SDK_INT>=34) 8*60_000L else Long.MAX_VALUE)
+            if(again) Result.retry() else Result.success()
+        } catch(cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { Result.retry() }
+        finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
+    }
+}
+
+@androidx.annotation.Keep
+class DownloadScheduledWake(context: Context, parameters: WorkerParameters): CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        return try {
+            val id = inputData.getString("id") ?: return Result.success()
+            val at = inputData.getLong("at", -1L)
+            val item = withContext(Dispatchers.IO) {
+                val store = DownloadStore(applicationContext)
+                val heldQueues = store.heldDownloadQueueIds()
+                store.get(id)?.takeUnless { it.queueGroupId in heldQueues }
+            } ?: return Result.success()
+            if (item.state !in DownloadState.pending || downloadQueueNextAt(item.json) != at) {
+                return Result.success()
+            }
+            // A manual system clock change can make Android's elapsed-time wake early.
+            if (System.currentTimeMillis() < at) return Result.retry()
+            DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+@androidx.annotation.Keep
+class DownloadQueueWindowWake(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val groupId = inputData.getString("group") ?: return@withContext Result.success()
+            val now = System.currentTimeMillis()
+            if (now < inputData.getLong("at", Long.MAX_VALUE)) return@withContext Result.retry()
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            val group = store.downloadQueues().firstOrNull { it.id == groupId } ?: return@withContext Result.success()
+            if (group.allowsQueueStart(now) && store.all().any {
+                    it.queueGroupId == groupId && downloadQueueEligible(it.json, now)
+                }) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            } else {
+                // This can be a stale wake after changing the schedule or a
+                // wake delayed past today's allowed time by Android.
+                DownloadScheduling.scheduleWakes(applicationContext)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+/** Rechecks the current limit and queue at the UTC boundary without retrying each download. */
+@androidx.annotation.Keep
+class DownloadHttpBudgetResetWake(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val now = System.currentTimeMillis()
+            val scheduled = inputData.getLong("at", 0L)
+            if (scheduled <= 0L) return@withContext Result.success()
+            val current = downloadTrafficBudgetStatus(applicationContext, now)
+            if (current.deferUntil != null) {
+                if (current.deferUntil == scheduled && now < scheduled) {
+                    // A clock rollback can make an elapsed-time wake early. Let
+                    // a different worker replace the delay, rather than retrying
+                    // or trying to replace this currently running reset itself.
+                    val reconcile = OneTimeWorkRequestBuilder<DownloadQueueClockReconciler>().build()
+                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                        "reivex.queue-clock-reconcile", ExistingWorkPolicy.APPEND_OR_REPLACE, reconcile,
+                    ).await()
+                } else {
+                    DownloadScheduling.scheduleWakes(applicationContext)
+                }
+                return@withContext Result.success()
+            }
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            val groups = store.downloadQueues().associateBy { it.id }
+            if (store.all().any { it.isSubjectToHttpTarget() &&
+                    groups[it.queueGroupId].allowsQueueStart(now) && downloadQueueEligible(it.json, now)
+                }) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false, ensureSuccessor = true)
+            } else {
+                DownloadScheduling.scheduleWakes(applicationContext)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A synchronously failing scheduling/DB operation is distinct
+            // from reaching a target and may be retried by the platform.
+            if (runAttemptCount < 2) Result.retry() else Result.failure()
+        }
+    }
+}
+
+@androidx.annotation.Keep
+class DownloadQueueClockReconciler(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val store = DownloadStore(applicationContext)
+            store.ready()
+            if (store.downloadQueues().any { it.window != null } ||
+                downloadTrafficBudgetTargets(applicationContext).enabled) {
+                DownloadScheduling.schedule(applicationContext, userInitiated = false,
+                    ensureSuccessor = true, rebaseQueueWindowWakes = true)
+            }
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+/** Only Android's protected clock-change broadcasts can trigger a recalculation. */
+class DownloadQueueClockReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_TIME_CHANGED && intent.action != Intent.ACTION_TIMEZONE_CHANGED) return
+        val pending = goAsync()
+        val appContext = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                withTimeout(8_000L) {
+                    // Keep the broadcast short; do not scan the database and
+                    // enqueue potentially many rescheduled wakes in this scope.
+                    // Serialize multiple clock events without stopping an
+                    // ongoing reconciliation halfway through.
+                    val request = OneTimeWorkRequestBuilder<DownloadQueueClockReconciler>().build()
+                    WorkManager.getInstance(appContext).enqueueUniqueWork("reivex.queue-clock-reconcile",
+                        ExistingWorkPolicy.APPEND_OR_REPLACE, request).await()
+                }
+            } catch (_: TimeoutCancellationException) {
+                // The persistent wakes still recheck wall time and the current window.
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The normal queue entry point can recalculate on return.
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+class DownloadPauseReceiver: BroadcastReceiver() {
+    override fun onReceive(context: Context,intent: Intent) {
+        val pending=goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val store=DownloadStore(context); store.ready()
+                val id=intent.getStringExtra("id")
+                if(id!=null) {
+                    val command=intent.getStringExtra("command") ?: "pause"
+                    if(command in setOf("pause","resume","cancel"))store.control(id,command)
+                    if(command=="resume")DownloadScheduling.schedule(context)
+                } else store.all().filter { it.state in DownloadState.pending && it.state!="SAVING" }.forEach { store.control(it.id,"pause") }
+                DownloadSnapshots.refresh(context)
+                DownloadScheduling.publish(context)
+            } catch (_: Exception) { /* No background callback may crash the application. */ }
+            finally { pending.finish() }
+        }
+    }
+}
