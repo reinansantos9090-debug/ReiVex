@@ -6,6 +6,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.CancellationException
 
 /** Creates a trackerless, single-file BitTorrent v1 metainfo file from an owner-selected stream. */
@@ -90,6 +92,102 @@ internal object TorrentCreateMetainfo {
 
         return Created(hashHex, magnetUri(hashHex, name), expectedSize, pieceCount)
     }
+
+    const val MAX_MULTI_FILES = 128
+
+    data class MultiInput(val name: String, val size: Long, val open: () -> InputStream)
+
+    /** Hash a trackerless v1 flat collection in canonical, stable order. */
+    fun createMultiple(
+        inputs: List<MultiInput>,
+        requestedName: String,
+        output: OutputStream,
+        isCancelled: () -> Boolean = { false },
+    ): Created {
+        require(inputs.size in 2..MAX_MULTI_FILES) { "Invalid file count." }
+        val name = portableLeaf(requestedName)
+        val files = inputs.map { it.copy(name = portableLeaf(it.name)) }.sortedBy { it.name }
+        require(files.map { it.name.uppercase(Locale.ROOT) }.toSet().size == files.size) { "Duplicate file name." }
+        var total = 0L
+        for (file in files) {
+            require(file.size in 1..(MAX_FILE_SIZE_BYTES - total)) { "Unsupported file size." }
+            total += file.size
+        }
+        val pieceCount = (total + PIECE_LENGTH_BYTES - 1) / PIECE_LENGTH_BYTES
+        val piecesLength = Math.toIntExact(pieceCount * 20)
+        val root = "d4:info".toByteArray(Charsets.US_ASCII)
+        val info = ByteArrayOutputStream()
+        fun ascii(value: String) = info.write(value.toByteArray(Charsets.US_ASCII))
+        ascii("d5:filesl")
+        for (file in files) {
+            ascii("d6:lengthi${file.size}e4:pathl")
+            writeBencodedBytes(info, file.name.toByteArray(Charsets.UTF_8))
+            ascii("ee")
+        }
+        ascii("e4:name")
+        writeBencodedBytes(info, name.toByteArray(Charsets.UTF_8))
+        ascii("12:piece lengthi${PIECE_LENGTH_BYTES}e6:pieces${piecesLength}:")
+        require(root.size + info.size() + piecesLength + 2 <= MAX_TORRENT_METADATA_BYTES) {
+            "Metainfo exceeds the supported size."
+        }
+
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val readBuffer = ByteArray(64 * 1024)
+        var inPiece = 0
+        for (file in files) {
+            checkCancellation(isCancelled)
+            file.open().use { input ->
+                var fileRemaining = file.size
+                while (fileRemaining > 0) {
+                    checkCancellation(isCancelled)
+                    val maxRead = minOf(fileRemaining, readBuffer.size.toLong(), (PIECE_LENGTH_BYTES - inPiece).toLong()).toInt()
+                    val read = input.read(readBuffer, 0, maxRead)
+                    if (read < 0) throw EOFException("Selected file ended before its reported size.")
+                    val consumed = if (read == 0) {
+                        val one = input.read()
+                        if (one < 0) throw EOFException("Selected file ended before its reported size.")
+                        sha1.update(one.toByte())
+                        1
+                    } else {
+                        sha1.update(readBuffer, 0, read)
+                        read
+                    }
+                    inPiece += consumed
+                    fileRemaining -= consumed
+                    if (inPiece == PIECE_LENGTH_BYTES) {
+                        info.write(sha1.digest())
+                        inPiece = 0
+                    }
+                }
+                checkCancellation(isCancelled)
+                if (input.read() != -1) throw IOException("Selected file is longer than its reported size.")
+            }
+        }
+        if (inPiece > 0) info.write(sha1.digest())
+        ascii("e")
+        val infoBytes = info.toByteArray()
+        val hash = MessageDigest.getInstance("SHA-1").digest(infoBytes).toHex()
+        checkCancellation(isCancelled)
+        output.write(root)
+        output.write(infoBytes)
+        output.write('e'.code)
+        output.flush()
+        return Created(hash, magnetUri(hash, name), total, pieceCount)
+    }
+
+    internal fun portableLeaf(value: String): String {
+        val name = Normalizer.normalize(value, Normalizer.Form.NFC)
+        require(name.isNotBlank() && name == name.trim() && !name.endsWith('.') &&
+            name.toByteArray(Charsets.UTF_8).size <= MAX_FILENAME_BYTES &&
+            name.none { it in "<>:\"/\\|?*" || Character.isISOControl(it) ||
+                Character.getType(it) == Character.FORMAT.toInt() } &&
+            Charsets.UTF_8.newEncoder().canEncode(name) &&
+            !reservedDevice.matches(name.substringBefore('.').trimEnd())
+        ) { "Invalid portable file name." }
+        return name
+    }
+
+    private val reservedDevice = Regex("""(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])""", RegexOption.IGNORE_CASE)
 
     /** Converts unsafe path/control characters to underscores and guarantees one UTF-8 leaf name. */
     internal fun sanitizeFilename(value: String): String {
