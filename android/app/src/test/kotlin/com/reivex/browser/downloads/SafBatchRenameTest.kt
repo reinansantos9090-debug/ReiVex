@@ -3,6 +3,8 @@ package com.reivex.browser.downloads
 import android.app.Application
 import android.net.Uri
 import android.provider.DocumentsContract
+import kotlinx.coroutines.runBlocking
+import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +74,48 @@ class SafBatchRenameTest {
         assertEquals(1, unexpected.remaining)
         assertTrue(catalog.updated.isEmpty())
         assertEquals(listOf(first.uri), gateway.calls)
+    }
+
+    @Test fun completedCatalogRetainsStableIdentityAndRejectsAliasesAndStaleGeneration() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val codec = object : DownloadSecretCodec {
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
+        }
+        val store = DownloadStore(context, codec)
+        val original = doc("guarded.mp4")
+        val renamed = doc("fixed.mp4")
+        val item = store.enqueue("https://example.test/guarded.mp4", "guarded.mp4", "", "", "SHA-256", emptyMap(),
+            recordQueueActivity = false)
+        store.mutate(item.id) {
+            it.put("output", original.toString()).put("state", "COMPLETE").put("generation", 3)
+                .put("bytes", 42L).put("total", 42L).put("name", "guarded.mp4").put("mime", "video/mp4")
+        }
+        val ownerKeys = setOf("uri:$original", "media:external:77")
+        val alias = store.enqueue("https://example.test/alias.mp4", "alias.mp4", "", "", "SHA-256", emptyMap(),
+            recordQueueActivity = false)
+        store.mutate(alias.id) { it.put("output", "content://media/external_primary/downloads/77").put("state", "PAUSED") }
+        assertTrue(store.reviewSafBatchOwners(mapOf(original to ownerKeys)).isEmpty())
+        store.mutate(alias.id) { it.put("output", "").put("state", "CANCELLED") }
+        val owner = checkNotNull(store.reviewSafBatchOwners(mapOf(original to ownerKeys))[original])
+        store.mutate(item.id) { it.put("generation", 4) }
+        assertFalse(store.rebindSafBatchOutput(owner, renamed, "fixed.mp4", setOf("uri:$renamed")))
+        assertFalse(store.withSafBatchOwner(owner) { error("stale generation reached provider") })
+
+        val fresh = checkNotNull(store.reviewSafBatchOwners(mapOf(original to ownerKeys))[original])
+        val before = checkNotNull(store.get(item.id))
+        assertTrue(store.withSafBatchOwner(fresh) {
+            assertTrue(store.rebindSafBatchOutput(fresh, renamed, "fixed.mp4", setOf("uri:$renamed")))
+        })
+        val updated = checkNotNull(DownloadStore(context, codec).get(item.id))
+        assertEquals("COMPLETE", updated.state)
+        assertEquals(renamed.toString(), updated.output)
+        assertEquals("fixed.mp4", updated.name)
+        assertEquals(42L, updated.bytes)
+        assertEquals(before.mime, updated.mime)
+        assertEquals(before.generation, updated.generation)
+        assertEquals(before.virtualUri, updated.virtualUri)
+        assertEquals(before.json.optString("signature"), updated.json.optString("signature"))
     }
 
     private class Catalog(vararg rows: SafFileEntry) : FileManagerDownloadCatalog, SafBatchRenameCatalog {
