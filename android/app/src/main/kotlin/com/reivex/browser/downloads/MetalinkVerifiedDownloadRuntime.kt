@@ -86,17 +86,20 @@ internal object MetalinkVerifiedDownloadRuntime {
     suspend fun run(
         context: Context, store: DownloadStore, item: DownloadItem, target: DownloadTransferFile, plan: Plan,
         pacers: DownloadDomainRatePacerFactory, hosts: DownloadHostConnections?, bodyHistory: DownloadBodyByteHistory,
+    ): MetalinkVerifiedTransfer.Result =
+        MetalinkScratchLease.open(context.cacheDir).use { lease ->
+            runWithLease(lease.directory, store, item, target, plan, pacers, hosts, bodyHistory)
+        }
+
+    private suspend fun runWithLease(
+        stageParent: File, store: DownloadStore, item: DownloadItem, target: DownloadTransferFile, plan: Plan,
+        pacers: DownloadDomainRatePacerFactory, hosts: DownloadHostConnections?, bodyHistory: DownloadBodyByteHistory,
     ): MetalinkVerifiedTransfer.Result {
         val caller = currentCoroutineContext()
         fun stillActive(): Boolean = store.get(item.id)?.json?.let { ownedBy(it, item) } == true
         fun checkActive() {
             caller.ensureActive()
             if (!stillActive()) throw DownloadHostWaitStopped()
-        }
-        val stageParent = File(context.cacheDir.canonicalFile, "metalink-verified-stages")
-        if (!stageParent.exists()) stageParent.mkdir()
-        check(stageParent.isDirectory && stageParent.canonicalFile == stageParent) {
-            "Não foi possível criar o espaço temporário privado."
         }
         val approved = plan.sources.toSet()
         val output = object : MetalinkVerifiedTransfer.OwnedOutput {
