@@ -17,7 +17,7 @@ class DownloadHttpNaviBehaviorTest {
     private data class Seen(val line:String,val headers:Map<String,String>) {
         fun get(name:String)=headers[name.lowercase()].orEmpty()
     }
-    private fun serve(responses:List<String>,client:(String,List<Seen>)->Unit) {
+    private fun serve(responses:List<String>,onRequest:()->Unit = {},client:(String,List<Seen>)->Unit) {
         ServerSocket(0,10,InetAddress.getByName("127.0.0.1")).use {server ->
             server.soTimeout=8_000
             val received=java.util.Collections.synchronizedList(mutableListOf<Seen>())
@@ -34,6 +34,7 @@ class DownloadHttpNaviBehaviorTest {
                             map[line.substringBefore(':').lowercase()]=line.substringAfter(':').trim()
                         }
                         received.add(Seen(request.orEmpty(),map))
+                        onRequest()
                         socket.getOutputStream().apply {
                             write(response.toByteArray(Charsets.ISO_8859_1))
                             flush()
@@ -49,6 +50,81 @@ class DownloadHttpNaviBehaviorTest {
                 if(worker.isAlive)worker.interrupt()
             }
         }
+    }
+
+    @Test fun transferRequestGaugeReleasesRedirectAndFallbackBeforeTheNextGet() {
+        for (useOkHttp in listOf(false, true)) {
+            val gauge = DownloadHttpRequestGauge()
+            val counts = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val cap = DownloadHostConnections(1)
+            serve(
+                listOf(
+                    "HTTP/1.1 302 Found\r\nLocation: /final.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA",
+                ),
+                onRequest = { counts.add(gauge.activeRequests) },
+            ) { url, seen ->
+                val response = runBlocking {
+                    withTimeout(4000) {
+                        DownloadHttp.connectTransfer(
+                            url, emptyMap(), 0, null, preferInitialRange = true,
+                            useOkHttp = useOkHttp, hostConnections = cap, requestGauge = gauge, stillActive = { true },
+                        )
+                    }
+                }
+                response.use {
+                    assertEquals(1, gauge.activeRequests)
+                    assertEquals("DATA", it.connection.inputStream.bufferedReader().use { body -> body.readText() })
+                }
+                response.close()
+                assertEquals(0, gauge.activeRequests)
+                assertEquals(0, cap.activeHosts)
+                assertEquals(listOf("bytes=0-", "bytes=0-", ""), seen.map { it.get("Range") })
+            }
+            assertEquals(listOf(1, 1, 1), counts.toList())
+        }
+    }
+
+    @Test fun failedRedirectAndRejectedHostWaitLeaveNoActiveRequests() {
+        val gauge = DownloadHttpRequestGauge()
+        val cap = DownloadHostConnections(1)
+        serve(listOf("HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")) { url, seen ->
+            runBlocking {
+                assertTrue(runCatching {
+                    DownloadHttp.connectTransfer(url, emptyMap(), 0, null,
+                        hostConnections = cap, requestGauge = gauge, stillActive = { true }).close()
+                }.exceptionOrNull() is java.io.IOException)
+                assertEquals(0, gauge.activeRequests)
+                assertEquals(0, cap.activeHosts)
+                cap.acquire("127.0.0.1") { true }.use {
+                    assertTrue(runCatching {
+                        withTimeout(250) {
+                            DownloadHttp.connectTransfer(url, emptyMap(), 0, null,
+                                hostConnections = cap, requestGauge = gauge, stillActive = { true }).close()
+                        }
+                    }.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException)
+                    assertEquals(0, gauge.activeRequests)
+                }
+            }
+            assertEquals(1, seen.size)
+        }
+    }
+
+    @Test fun metadataHeadAndGetProbeAreNotTransferRequests() {
+        val counts = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        serve(List(2) { "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
+            onRequest = { counts.add(DownloadHttp.transferRequestGauge.activeRequests) },
+        ) { url, seen ->
+            DownloadHttp.connect(url, emptyMap(), 0, null, method = "HEAD").withDisconnect {
+                assertEquals(200, it.responseCode)
+            }
+            DownloadHttp.connect(url, emptyMap(), 0, null, probeRange = "bytes=0-3").withDisconnect {
+                assertEquals(200, it.responseCode)
+            }
+            assertEquals(listOf("HEAD", "GET"), seen.map { it.line.substringBefore(' ') })
+        }
+        assertEquals(listOf(0, 0), counts.toList())
     }
 
     @Test fun sameHostRedirectsReleaseOldPermitBeforeTakingTheNextOne() = serve(

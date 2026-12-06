@@ -61,6 +61,8 @@ import com.reivex.browser.dashboard.Destination
 import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
+import com.reivex.browser.downloads.DownloadPartialStorageInventory
+import com.reivex.browser.downloads.readPrivatePartialInventory
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
@@ -467,6 +469,7 @@ private data class StorageDetails(
     val databases: Long,
     val platform: PlatformStorageUsage?,
     val externalFiles: Long?,
+    val partials: DownloadPartialStorageInventory.Result?,
 )
 
 @Composable
@@ -495,7 +498,20 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
                 DownloadSnapshots.refresh(context)
                 val icons = faviconDir.listFiles().orEmpty().filter { it.isFile && it.extension == "png" }.sumOf { it.length() }
                 val db = context.databaseList().sumOf { context.getDatabasePath(it).length() }
-                StorageDetails(icons, db, readOwnStorageUsage(context), if (Build.VERSION.SDK_INT >= 26) measureExternalAppFiles(context.getExternalFilesDirs(null).filterNotNull()) else null)
+                val partials = if (Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        readPrivatePartialInventory(context)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                StorageDetails(
+                    icons, db, readOwnStorageUsage(context),
+                    if (Build.VERSION.SDK_INT >= 26) measureExternalAppFiles(context.getExternalFilesDirs(null).filterNotNull()) else null,
+                    partials,
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -530,6 +546,18 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
 
             SettingsSectionLabel("Downloads e backups")
             StorageLine("Downloads concluídos (tamanho registrado)", formatted(completedBytes))
+            if (!loading && !measurementFailed) {
+                val partials = details?.partials
+                if (partials != null) {
+                    val measured = formatted(partials.logicalBytes)
+                    StorageLine("Arquivos parciais privados", if (partials.complete) measured else "Ao menos $measured")
+                    if (partials.filesWithoutQueueRecord > 0) {
+                        SettingsMessage("Há arquivos parciais sem registro na fila nesta medição. Nada foi excluído.")
+                    }
+                    if (!partials.complete) SettingsMessage("A medição não pôde incluir todos os arquivos.")
+                    SettingsMessage("O tamanho indicado pode incluir espaço reservado e não inclui parciais em pastas externas.")
+                } else StorageLine("Arquivos parciais privados", "Medição indisponível")
+            }
             SettingsMessage("O aplicativo não mede os backups fora do local escolhido para exportação.")
         } else {
             SettingsSectionLabel("Ícones dos sites")

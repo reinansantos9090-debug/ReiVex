@@ -673,6 +673,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                     }
                 }
+                httpResponse.endBodyMeasurement()
                 output.sync()
             }
             publishProgressivePrefix(progressiveSession,count,total)

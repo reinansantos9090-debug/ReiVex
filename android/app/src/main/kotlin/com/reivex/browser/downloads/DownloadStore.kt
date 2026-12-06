@@ -102,6 +102,8 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
     row.optLong("earliestStart"),row.optLong("nextAttempt"),serverRetryDeadline(row),
 )
 
+internal const val NATIVE_DOWNLOADS_DIRECTORY = "native-downloads"
+
 /** Queue records live in ReiVex's private download database. */
 internal class DownloadPackageDuplicateException : IllegalStateException()
 
@@ -111,7 +113,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     private val context = context.applicationContext
     private val db = ReiVexDownloadsDatabase(context)
     private val queueGroups = DownloadQueueGroups(context)
-    val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
+    val directory: File get() = File(context.filesDir, NATIVE_DOWNLOADS_DIRECTORY).apply { mkdirs() }
     fun partial(id: String): File {
         require(id.matches(Regex("[a-f0-9-]{36}")))
         return File(directory, "$id.part")
@@ -119,7 +121,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     /** A separate namespace from ordinary resumable downloads, reachable only through ownership checks. */
     internal fun verifiedMetalinkFile(id: String): File {
         require(id.matches(Regex("[a-f0-9-]{36}")))
-        val trusted = File(context.filesDir.canonicalFile, "native-downloads")
+        val trusted = File(context.filesDir.canonicalFile, NATIVE_DOWNLOADS_DIRECTORY)
         val dir = directory
         check(dir.canonicalFile == trusted && dir.isDirectory) { "Destino privado não está disponível." }
         val file = File(trusted, "$id.metalink.part")

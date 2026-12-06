@@ -19,9 +19,14 @@ internal class DownloadHostWaitStopped : IOException("A transferência não est�
 internal class DownloadHttpResponse(
     val connection: java.net.HttpURLConnection,
     private val permit: AutoCloseable?,
+    private val request: AutoCloseable?,
 ) : AutoCloseable {
+    fun endBodyMeasurement() { request?.close() }
+
     override fun close() {
-        try { connection.disconnect() } finally { permit?.close() }
+        try { connection.disconnect() } finally {
+            try { endBodyMeasurement() } finally { permit?.close() }
+        }
     }
 }
 

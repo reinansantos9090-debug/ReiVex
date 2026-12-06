@@ -9,6 +9,8 @@ internal class RestrictedDownloadRedirect : IOException("O servidor WebDAV pediu
 
 /** HTTP policy separated from Android so range/redirect behavior is independently reviewable. */
 object DownloadHttp {
+    internal val transferRequestGauge = DownloadHttpRequestGauge()
+
     fun validateUrl(value: String): URI {
         val uri=URI(value.trim())
         require(uri.scheme?.lowercase() in setOf("http","https") && !uri.host.isNullOrBlank() && uri.userInfo==null) { "Use um link HTTP/HTTPS válido; informe credenciais nos campos próprios" }
@@ -30,7 +32,7 @@ object DownloadHttp {
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, true, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, null, { null }) { connection, _, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -40,12 +42,13 @@ object DownloadHttp {
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
         hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
         followRedirects: Boolean = true, timeouts: DownloadHttpTimeoutOverrides = DownloadHttpTimeoutOverrides.Default,
+        requestGauge: DownloadHttpRequestGauge = transferRequestGauge,
         stillActive: () -> Boolean,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET",
             timeouts.connectMillis, timeouts.readMillis, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
-            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, requestGauge,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -54,8 +57,8 @@ object DownloadHttp {
         probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
-        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, acquire: (String) -> AutoCloseable?,
-        retain: (HttpURLConnection, AutoCloseable?) -> T,
+        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, requestGauge: DownloadHttpRequestGauge?,
+        acquire: (String) -> AutoCloseable?, retain: (HttpURLConnection, AutoCloseable?, AutoCloseable?) -> T,
     ): T {
         require(method in setOf("GET","HEAD"))
         if(browserProfileBound && redirectCookieProvider==null)
@@ -73,6 +76,7 @@ object DownloadHttp {
         repeat(12) {
             val permit = acquire(target.host)
             var opened: HttpURLConnection? = null
+            var request: AutoCloseable? = null
             var returned = false
             try {
                 val connection = (if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection)
@@ -107,6 +111,7 @@ object DownloadHttp {
                 if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
                     conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
                     connection.setRequestProperty("If-None-Match",conditionalEtag)
+                request = requestGauge?.begin()
                 val code = connection.responseCode
                 if(code in setOf(301,302,303,307,308)) {
                     if (!followRedirects) throw RestrictedDownloadRedirect()
@@ -136,12 +141,14 @@ object DownloadHttp {
                     initialRange=false
                     return@repeat
                 }
-                val result = retain(connection, permit)
+                val result = retain(connection, permit, request)
                 returned = true
                 return result
             } finally {
                 if (!returned) {
-                    try { opened?.disconnect() } finally { permit?.close() }
+                    try { opened?.disconnect() } finally {
+                        try { request?.close() } finally { permit?.close() }
+                    }
                 }
             }
         }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.portability.PortableBackupPage
 import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val store = remember(app) { DownloadStore(app) }
+    val requestCount by DownloadHttp.transferRequestGauge.activeRequestCount.collectAsStateWithLifecycle()
     var days by remember { mutableIntStateOf(7) }
     var bodyDays by remember { mutableIntStateOf(7) }
     var bodyTotals by remember { mutableStateOf<DownloadBodyByteTotals?>(null) }
@@ -68,6 +70,20 @@ internal fun TransferLocalStatsScreen(onBack: () -> Unit) {
         rows?.let { transferCatalogTotals(it, if (days == 0) null else now - days * 86_400_000L, now) }
     }
     PortableBackupPage("Estatísticas dos downloads", onBack) {
+        VexSectionLabel("Transferências HTTP ao vivo")
+        Text(
+            when (requestCount) {
+                0 -> "Nenhuma requisição em andamento"
+                1 -> "1 requisição em andamento"
+                else -> "$requestCount requisições em andamento"
+            },
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+            "Conta requisições e respostas de downloads HTTP diretos neste processo. " +
+                "Não mede sockets, itens aguardando na fila, torrents nem transmissões HLS/DASH.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         VexSectionLabel("Dados recebidos por HTTP")
         Text("Dados lidos pelo ReiVex durante downloads HTTP e HTTPS, incluindo WebDAV. Leituras repetidas contam novamente. Não inclui transmissões HLS/DASH, torrents, sondagens, cabeçalhos nem o tráfego de outros apps.")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
