@@ -27,6 +27,7 @@ internal data class BrowserMediaOption(
     val packageNameObservation: PackageNameObservation? = null,
     // Native parser evidence only. Never populate from a WebMessage or a quality label.
     val hlsPeakBandwidth: BrowserHlsPeakBandwidth? = null,
+    val hlsVariantMetadata: BrowserHlsVariantMetadata? = null,
 ) {
     data class PackageNameObservation(val disposition: String, val mimeHint: String)
 
@@ -226,6 +227,10 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
             hlsPeakBandwidth = (preferred.hlsPeakBandwidth ?: fallback?.hlsPeakBandwidth)?.takeIf {
                 preferred.format == "hls" && it.belongsTo(preferred.page, preferred.url, masterUrl)
             },
+            hlsVariantMetadata = if (preferred.format == "hls") BrowserHlsVariantMetadata.freshestQualified(
+                preferred.page, preferred.frame, preferred.url, masterUrl, item.receivedAt,
+                preferred.hlsVariantMetadata, fallback?.hlsVariantMetadata,
+            ) else null,
             captureEvidence = BrowserCaptureSourceEvidence.mostRecent(listOf(
                 preferred.presentationEvidence(),
                 fallback?.takeIf { it.page == preferred.page }?.presentationEvidence(),

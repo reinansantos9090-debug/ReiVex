@@ -12,3 +12,30 @@ O pacote não impõe máximo fixo de cinco links nem teto de bytes agregados. **
 2. Desmarque um link conhecido antes de carregar outro bloco. Confira que ele não volta a ser marcado. Use **Selecionar todos** e depois desmarque um item individual.
 3. Teste **Adicionar à fila** e **Baixar agora** com duas filas independentes. Somente o pacote liberado deve iniciar conforme as regras existentes.
 4. Repita links já registrados e confirme que não há novo download para a mesma origem identificada. Teste fechar o diálogo, alternar perfil e navegar enquanto o pacote está sendo montado; não deve iniciar um pacote interrompido.
+
+### Agrupamento visual por domínio
+
+Na revisão de um pacote com mais de um candidato, **Filtrar e ordenar → Agrupar por domínio**
+agrupa os resultados visíveis pelo host exato do endereço do arquivo. É opcional e começa desativado
+em cada revisão. Subdomínios têm cabeçalhos separados; endereços sem host reconhecido ficam em
+**Domínio não identificado**. O primeiro item visível determina a ordem dos grupos, e a ordenação
+selecionada continua valendo dentro de cada grupo.
+
+É apenas uma apresentação da mesma lista: seleção, filtros, nomes e endereços originais,
+deduplicação, paginação e enfileiramento continuam iguais. Agrupar não faz requisições.
+
+### FPS e codecs declarados
+
+Quando o ReiVex lê um manifesto mestre HLS que informa `FRAME-RATE` ou
+`CODECS` para uma variante, os dados aparecem junto do link exato no pacote.
+O FPS indicado é o **máximo declarado** pelo servidor, não a taxa medida
+durante a reprodução. Em **Filtros avançados**, use um intervalo de FPS ou
+informe um identificador de codec, como `avc1` ou `mp4a`. Uma parte da
+lista pode não ter declarações: os itens sem o dado exigido só somem
+enquanto o filtro estiver ativo. O filtro não muda a seleção ou o download.
+
+As indicações são obtidas do manifesto já lido, sem novas requisições.
+Elas não são emprestadas de outra página, janela ou URL, e valores
+ambíguos ou inválidos não são preenchidos. Não inferimos HDR, faixa ou
+codec de URLs, nem tratamos códigos do manifesto como compatibilidade
+comprovada do aparelho.

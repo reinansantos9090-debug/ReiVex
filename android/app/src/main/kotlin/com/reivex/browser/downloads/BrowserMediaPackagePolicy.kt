@@ -15,6 +15,7 @@ internal object BrowserMediaPackagePolicy {
         val captureEvidence: BrowserCaptureSourceEvidence? = null,
         val namingEvidence: NamingEvidence? = null,
         val hlsPeakBitsPerSecond: Long? = null,
+        val hlsVariantMetadata: BrowserHlsVariantMetadata.Hints? = null,
     )
 
     class NamingEvidence private constructor(

@@ -33,11 +33,12 @@ internal object BrowserPackageAdvancedFilters {
         val source: Source? = null,
         val minimumHlsPeak: Long? = null,
         val maximumHlsPeak: Long? = null,
+        val videoDeclarations: BrowserPackageVideoDeclarations.Filter = BrowserPackageVideoDeclarations.Filter(),
     ) {
         val active: Boolean get() = extensions.isNotEmpty() || domain != null ||
             minimumBytes != null || maximumBytes != null || mime != null ||
             minimumDuration != null || maximumDuration != null || source != null ||
-            minimumHlsPeak != null || maximumHlsPeak != null
+            minimumHlsPeak != null || maximumHlsPeak != null || videoDeclarations.active
 
         fun accepts(candidate: BrowserMediaPackagePolicy.Candidate, name: String?): Boolean =
             acceptsWithoutName(candidate) && matchesExtension(name)
@@ -48,6 +49,7 @@ internal object BrowserPackageAdvancedFilters {
         fun acceptsWithoutName(candidate: BrowserMediaPackagePolicy.Candidate): Boolean {
             if (error != null) return false
             if (source != null && captureSource(candidate) != source) return false
+            if (!videoDeclarations.accepts(candidate)) return false
             if (domain != null) {
                 val host = host(candidate.url) ?: return false
                 if (host != domain && !(includeSubdomains && host.endsWith(".$domain"))) return false
@@ -83,6 +85,7 @@ internal object BrowserPackageAdvancedFilters {
         mimeType: String = "", durationMin: String = "", durationMax: String = "",
         source: Source? = null,
         hlsPeakMin: String = "", hlsPeakMax: String = "",
+        hlsFpsMin: String = "", hlsFpsMax: String = "", hlsCodec: String = "",
     ): Parsed {
         val tokens = extensions.trim().split(Regex("[,;\\s]+"))
             .filter(String::isNotEmpty).map { it.removePrefix(".").lowercase(Locale.ROOT) }.toSet()
@@ -117,8 +120,9 @@ internal object BrowserPackageAdvancedFilters {
             error = "Informe uma taxa HLS válida em kb/s, com até três casas decimais."
         if (error == null && minimumHlsPeak != null && maximumHlsPeak != null && minimumHlsPeak > maximumHlsPeak)
             error = "A taxa de pico mínima não pode ser maior que a máxima."
-        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest, source,
-            minimumHlsPeak, maximumHlsPeak)
+        val declarations = BrowserPackageVideoDeclarations.parse(hlsFpsMin, hlsFpsMax, hlsCodec)
+        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error ?: declarations.error, mime, shortest, longest, source,
+            minimumHlsPeak, maximumHlsPeak, declarations)
     }
 
     private fun parseDuration(input: String): Double? {

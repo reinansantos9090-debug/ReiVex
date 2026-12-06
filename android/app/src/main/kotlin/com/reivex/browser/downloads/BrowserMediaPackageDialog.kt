@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +50,7 @@ internal fun BrowserMediaPackageDialog(
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
     var captureSource by remember(reviewId) { mutableStateOf<Source?>(null) }
     var sortOrder by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.Order.DETECTED) }
+    var groupByDomain by remember(reviewId) { mutableStateOf(false) }
     var advancedOpen by remember(reviewId) { mutableStateOf(false) }
     var extensions by remember(reviewId) { mutableStateOf("") }
     var domain by remember(reviewId) { mutableStateOf("") }
@@ -61,11 +63,18 @@ internal fun BrowserMediaPackageDialog(
     var durationMax by remember(reviewId) { mutableStateOf("") }
     var hlsPeakMin by remember(reviewId) { mutableStateOf("") }
     var hlsPeakMax by remember(reviewId) { mutableStateOf("") }
+    var hlsFpsMin by remember(reviewId) { mutableStateOf("") }
+    var hlsFpsMax by remember(reviewId) { mutableStateOf("") }
+    var hlsCodec by remember(reviewId) { mutableStateOf("") }
+    val hasHlsDeclarations = remember(review) {
+        review.candidates.any { BrowserPackageVideoDeclarations.known(it)?.available == true }
+    }
     val hasHlsPeak = remember(review) { review.candidates.any { BrowserPackageAdvancedFilters.knownHlsPeak(it) != null } }
     val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax,
-        captureSource, hlsPeakMin, hlsPeakMax) {
+        captureSource, hlsPeakMin, hlsPeakMax, hlsFpsMin, hlsFpsMax, hlsCodec) {
         BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit,
-            mime, durationMin, durationMax, source = captureSource, hlsPeakMin = hlsPeakMin, hlsPeakMax = hlsPeakMax)
+            mime, durationMin, durationMax, source = captureSource, hlsPeakMin = hlsPeakMin, hlsPeakMax = hlsPeakMax,
+            hlsFpsMin = hlsFpsMin, hlsFpsMax = hlsFpsMax, hlsCodec = hlsCodec)
     }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
@@ -81,6 +90,9 @@ internal fun BrowserMediaPackageDialog(
         val base = BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter,
             BrowserMediaPackagePolicy.SortOrder.DETECTED, ::displayName)
         BrowserPackageAdvancedFilters.visible(base, advanced, sortOrder, ::displayName)
+    }
+    val domainGroups = remember(visible, groupByDomain) {
+        if (groupByDomain) BrowserPackageDomainGrouping.group(visible) else emptyList()
     }
     val visibleSelected = remember(visible, selected) { visible.count { it.url in selected } }
     val selectedCandidates = remember(review, selected) {
@@ -166,6 +178,10 @@ internal fun BrowserMediaPackageDialog(
                                     filterMenu = false
                                     advancedOpen = true
                                 })
+                                PackageMenuOption("Agrupar por domínio", groupByDomain) {
+                                    groupByDomain = !groupByDomain
+                                    filterMenu = false
+                                }
                                 PackageMenuHeading("Ordenar por")
                                 BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
                                     if (!hasHlsPeak && order != sortOrder &&
@@ -199,6 +215,7 @@ internal fun BrowserMediaPackageDialog(
                             minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
                             mime = ""; durationMin = ""; durationMax = ""
                             hlsPeakMin = ""; hlsPeakMax = ""
+                            hlsFpsMin = ""; hlsFpsMax = ""; hlsCodec = ""
                             captureSource = null
                             sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
                         }) { Text("Limpar filtros") }
@@ -206,53 +223,86 @@ internal fun BrowserMediaPackageDialog(
                 }
                 if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
                 else if (visible.isEmpty()) Text("Nenhum arquivo corresponde aos filtros.")
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(visible, key = { it.url }) { candidate ->
-                        val checked = candidate.url in selected
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
-                                value = checked, role = Role.Checkbox,
-                            ) {
-                                selected = if (checked) selected - candidate.url else selected + candidate.url
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
+                val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
+                    val checked = candidate.url in selected
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
+                            value = checked, role = Role.Checkbox,
                         ) {
-                            Checkbox(checked, onCheckedChange = null)
-                            Column(Modifier.padding(start = 10.dp)) {
-                                Text(
-                                    displayName(candidate) ?: "Arquivo detectado",
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    candidate.knownBytes?.let {
-                                        if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
-                                    } ?: "Tamanho desconhecido",
+                            selected = if (checked) selected - candidate.url else selected + candidate.url
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked, onCheckedChange = null)
+                        Column(Modifier.padding(start = 10.dp)) {
+                            Text(
+                                displayName(candidate) ?: "Arquivo detectado",
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                candidate.knownBytes?.let {
+                                    if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
+                                } ?: "Tamanho desconhecido",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (candidate.url in exactExistingLinks) {
+                                Text("Já registrado neste perfil (mesmo endereço)",
                                     style = MaterialTheme.typography.bodySmall,
-                                )
-                                if (candidate.url in exactExistingLinks) {
-                                    Text("Já registrado neste perfil (mesmo endereço)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary)
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                            BrowserPackageAdvancedFilters.knownDuration(candidate)
+                                ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
+                                    val display = if (duration < 1) "menos de 1 s"
+                                        else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
+                                    Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
                                 }
-                                BrowserPackageAdvancedFilters.knownDuration(candidate)
-                                    ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
-                                        val display = if (duration < 1) "menos de 1 s"
-                                            else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
-                                        Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
-                                    val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                            BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
+                                val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                                    maximumFractionDigits = 3
+                                }
+                                val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
+                                Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
+                            }
+                            BrowserPackageVideoDeclarations.known(candidate)?.let { hints ->
+                                hints.maximumFrameRateMilliFps?.let { rate ->
+                                    val formatter = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
                                         maximumFractionDigits = 3
                                     }
-                                    val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
-                                    Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
+                                    val fps = formatter.format(java.math.BigDecimal.valueOf(rate.toLong(), 3))
+                                    Text("Máximo declarado no HLS: $fps FPS", style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text(
-                                    BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
+                                if (hints.codecIds.isNotEmpty()) Text(
+                                    "Codecs declarados: ${hints.codecIds.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Text(
+                                BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
+                    }
+                }
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    if (groupByDomain) {
+                        for (group in domainGroups) {
+                            item(key = group.headerKey, contentType = "domain-header") {
+                                Text(
+                                    group.host ?: "Domínio não identificado",
+                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)
+                                        .semantics { heading() },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            items(group.candidates, key = { it.url }, contentType = { "candidate" }) {
+                                renderCandidate(it)
+                            }
+                        }
+                    } else {
+                        items(visible, key = { it.url }, contentType = { "candidate" }) { renderCandidate(it) }
                     }
                 }
             }
@@ -332,6 +382,24 @@ internal fun BrowserMediaPackageDialog(
                             label = { Text("Taxa máx.") })
                     }
                     Text("Usa apenas o manifesto já lido. Não é a velocidade do download.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (hasHlsDeclarations || hlsFpsMin.isNotEmpty() || hlsFpsMax.isNotEmpty() || hlsCodec.isNotEmpty()) {
+                    Text("FPS máximo declarado no HLS", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = hlsFpsMin, onValueChange = { hlsFpsMin = it.take(8) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("FPS mín.") })
+                        OutlinedTextField(value = hlsFpsMax, onValueChange = { hlsFpsMax = it.take(8) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("FPS máx.") })
+                    }
+                    OutlinedTextField(value = hlsCodec, onValueChange = { hlsCodec = it.take(64) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Codec declarado no HLS") }, placeholder = { Text("avc1 ou mp4a") })
+                    Text("Os dados vêm do manifesto; o ReiVex não mede a reprodução.",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Text("KB = 1.000 bytes. Os filtros usam só os dados disponíveis. Tamanhos estimados são marcados, e itens sem o dado filtrado ficam fora da lista. A seleção não é alterada.",

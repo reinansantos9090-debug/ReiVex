@@ -25,20 +25,30 @@ internal object BrowserHlsDiscovery {
                     ?: return@mapNotNull null
                 if(height !in 90..4320)return@mapNotNull null
                 val receivedAt = System.nanoTime()/1_000_000
+                val presentationAttributes = BrowserHlsPresentationAttributes.parseVariantLine(lines[index])
                 source.copy(url=link,quality="${height}p",format="hls",origin="master",
                     mimeHint="application/vnd.apple.mpegurl",masterUrl=source.url,
                     separateAudio=attrs.containsKey("AUDIO"),estimatedBytes=null,
                     receivedAt=receivedAt, reportedMime=null, packageNameObservation=null,
-                    hlsPeakBandwidth=BrowserHlsPeakBandwidth.fromNativeMaster(lines[index], source.page, link, source.url, receivedAt),
+                    hlsPeakBandwidth=BrowserHlsPeakBandwidth.fromNativeMaster(
+                        presentationAttributes, source.page, link, source.url, receivedAt,
+                    ),
+                    hlsVariantMetadata=BrowserHlsVariantMetadata.fromNativeMaster(
+                        presentationAttributes, source.page, source.frame, link, source.url, receivedAt,
+                    ),
                     captureEvidence=BrowserCaptureSourceEvidence.fromCapture(null, null, derivedVariant = true))
                     .takeIf(BrowserMediaOption::eligible)
             }.groupBy { it.url }.values.map { sameUrl ->
                 val first = sameUrl.first()
                 val peak = first.hlsPeakBandwidth
                 // The picker keeps one row. Contradictory declarations for its exact URL are unknown.
-                if (sameUrl.any { it.hlsPeakBandwidth?.bitsPerSecond != peak?.bitsPerSecond }) {
-                    first.copy(hlsPeakBandwidth = peak?.withoutDeclaration())
-                } else first
+                val peakConflict = sameUrl.any { it.hlsPeakBandwidth?.bitsPerSecond != peak?.bitsPerSecond }
+                if (sameUrl.size == 1) first else first.copy(
+                    hlsPeakBandwidth = if (peakConflict) peak?.withoutDeclaration() else peak,
+                    hlsVariantMetadata = first.hlsVariantMetadata?.withConsistentDeclarations(
+                        sameUrl.drop(1).mapNotNull { it.hlsVariantMetadata },
+                    ),
+                )
             }
     }
 
