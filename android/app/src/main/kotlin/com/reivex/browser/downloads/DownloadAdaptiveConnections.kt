@@ -17,3 +17,13 @@ internal fun adaptiveConnectionsAfterOverload(
     val current = effectiveAdaptiveConnections(configured, savedCap, enabled, manualOverride)
     return (current / 2).coerceAtLeast(1).takeIf { current > 1 }
 }
+
+/** Shapes HTTP ranges to the hard host ceiling without altering overload recovery. */
+internal fun plannedAdaptiveRangeWorkers(
+    configured: Int, globalHostCap: Int, adaptiveEnabled: Boolean, manualOverride: Int, eligible: Boolean,
+): Int {
+    if (!adaptiveEnabled || manualOverride in downloadConnectionChoices || !eligible ||
+        globalHostCap !in 2 until configured
+    ) return configured
+    return globalHostCap
+}

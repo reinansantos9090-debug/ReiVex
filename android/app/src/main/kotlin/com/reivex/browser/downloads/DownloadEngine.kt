@@ -481,10 +481,18 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
                 val knownResource = resolvedUrl
+                // A hard host cap already limits these requests. Plan around that cap
+                // only on the opted-in direct HTTP path, to avoid tiny queued ranges.
+                val plannedWorkers = plannedAdaptiveRangeWorkers(
+                    configured = connections, globalHostCap = hostConnections?.limit ?: 0,
+                    adaptiveEnabled = adaptiveConnections, manualOverride = connectionOverride,
+                    eligible = useExistingParallelRanges && !ordinaryOnly &&
+                        progressiveSession == null && !hostPacer.rateLimited && domainRateBatch.rules.isEmpty(),
+                )
                 httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
+                        resume,total,newValidator,plannedWorkers,hostPacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW),

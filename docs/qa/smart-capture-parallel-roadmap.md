@@ -76,3 +76,14 @@ a disponibilidade do destino via toque depende do provedor WebView; validar
 no Galaxy A15 com um link `data:text/plain,ReiVex` de teste, confirmando que
 cancelar, trocar de guia ou navegar não salva o conteúdo. Confirmar também
 que um link HTTPS comum conserva o menu de ações existente.
+
+## Planejamento das partes HTTP sob limite por servidor
+
+No HTTP direto, se o ajuste adaptativo estiver ligado e o limite global por
+servidor for menor que o número de conexões do download (mas pelo menos 2),
+o planejador usa o menor valor para calcular as partes. A opção não muda o
+limite de conexões efetivamente imposto, não afrouxa o orçamento de memória,
+não inicia downloads e não altera validação de respostas ou retomada. Mantém
+o planejamento anterior em seleção manual, reprodução progressiva, limites de
+velocidade, WebDAV e Metalink. A verificação local mede pedidos e integridade
+com os mesmos limites nas duas rodadas; não é um benchmark de velocidade.
