@@ -218,5 +218,7 @@ private suspend fun createMultiTorrentArtifact(
         }
     }
     val created = TorrentCreateMetainfo.createMultiple(selected, name, output) { !coroutine.isActive }
-    TorrentCreationArtifact(sources, name + ".torrent", created.magnetUri, output.toByteArray())
+    val outputName = (name + ".torrent").takeIf { it.toByteArray(Charsets.UTF_8).size <= 255 }
+        ?: "Arquivos ReiVex.torrent"
+    TorrentCreationArtifact(sources, outputName, created.magnetUri, output.toByteArray())
 }

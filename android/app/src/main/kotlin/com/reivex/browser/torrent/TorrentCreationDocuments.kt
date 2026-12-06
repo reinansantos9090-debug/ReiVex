@@ -50,5 +50,6 @@ internal fun sameTorrentDocument(resolver: ContentResolver, first: Uri, second: 
     if (firstDocumentId != null && firstDocumentId == secondDocumentId) return true
     val firstCanonical = runCatching { resolver.canonicalize(first) }.getOrNull()
     val secondCanonical = runCatching { resolver.canonicalize(second) }.getOrNull()
-    return firstCanonical != null && firstCanonical == secondCanonical
+    return firstCanonical == second || secondCanonical == first ||
+        (firstCanonical != null && firstCanonical == secondCanonical)
 }
