@@ -22,3 +22,7 @@ servidor, pasta, aparelho e sequência de ações, com registro do estado
 da fila antes/depois. Referências oficiais:
 [ADM](https://play.google.com/store/apps/details?id=com.dv.adm&hl=en_US) e
 [1DM+](https://play.google.com/store/apps/details?id=idm.internet.download.manager.plus&hl=en_US).
+
+O [SDK do 1DM](https://www.apps2sd.info/idm/sdk_help.html#files) expõe
+arquivos concluídos ou em semeadura para outros aplicativos. Isso não
+descreve o comportamento interno do player ao ler um arquivo parcial.

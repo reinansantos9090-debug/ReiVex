@@ -390,6 +390,8 @@ internal fun LocalVideoPlayer(
             return false
         }
         if (initial && replacement != null) {
+            // Restoring an old view does not restore an old reader failure.
+            errorCallback.value(null)
             allowedUrls.set(localVideoAllowlist(localPlaylist, subtitleConfigurations, activeItem))
             player.setMediaItems(mediaItems, replacement.mediaItemIndex, replacement.positionMs)
             player.prepare()
