@@ -108,6 +108,28 @@ internal class DownloadQueueGroups(context: Context) {
         group
     }
 
+    /** Reads only scheduling rules; package queues being registered are not included. */
+    fun templates(): List<DownloadQueueTemplate> = withState { groups ->
+        groups.filter { it.id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID && it.id !in packageRegistrations }
+            .map { DownloadQueueTemplate(it.parallelLimit, it.highPriority, it.rateKiB, it.window) }
+    }
+
+    /** One synchronous write for the full set, no job changes or release to the runner. */
+    fun createHeldFromTemplates(templates: List<DownloadQueueTemplate>): List<DownloadQueueGroup> = withState { groups ->
+        require(templates.size in 1..DownloadQueueTemplateCodec.MAX_BUNDLE_TEMPLATES)
+        require(templates.size <= MAX_GROUPS - groups.size) { "Não há espaço para importar todos os modelos." }
+        val names = groups.mapTo(mutableSetOf()) { it.name.lowercase(Locale.ROOT) }
+        var next = 1
+        val imported = templates.map { template ->
+            var name: String
+            do { name = "Fila importada ${next++}" } while (!names.add(name.lowercase(Locale.ROOT)))
+            DownloadQueueGroup(UUID.randomUUID().toString(), name, held = true, parallelLimit = template.parallelLimit,
+                highPriority = template.highPriority, rateKiB = template.rateKiB, window = template.window)
+        }
+        save(groups + imported)
+        imported
+    }
+
     fun rename(id: String, name: String) = withState { groups ->
         require(id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) { "A fila padrão não pode ser renomeada." }
         require(groups.any { it.id == id }) { "Fila não encontrada." }

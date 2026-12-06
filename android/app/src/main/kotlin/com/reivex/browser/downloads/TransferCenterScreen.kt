@@ -363,8 +363,12 @@ internal fun TransferCenterScreen(
     var queueTemplateMenu by remember { mutableStateOf(false) }
     var pendingQueueTemplateExport by rememberSaveable { mutableStateOf<String?>(null) }
     var queueTemplatePreview by remember { mutableStateOf<DownloadQueueTemplate?>(null) }
-    LaunchedEffect(isActive) {
-        if (!isActive) {
+    var queueTemplateBundlePreview by remember { mutableStateOf<List<DownloadQueueTemplate>?>(null) }
+    var pendingTemplateBundleExport by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(isActive, scheduledOnly) {
+        if (!isActive || scheduledOnly) {
+            queueTemplateBundlePreview = null
+            pendingTemplateBundleExport = null
             queueTemplateMenu = false
             pendingQueueTemplateExport = null
             queueTemplatePreview = null
@@ -561,6 +565,26 @@ internal fun TransferCenterScreen(
             notice = "Modelo de fila salvo sem tarefas, links ou credenciais."
         }
     }
+    val importTemplateBundle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handleQueueTemplateFile("O pacote de modelos não é válido.") {
+            val templates = withContext(Dispatchers.IO) {
+                requireNotNull(app.contentResolver.openInputStream(uri)).use(DownloadQueueTemplateCodec::decodeBundle)
+            }
+            if (queueTemplateActive) queueTemplateBundlePreview = templates
+        }
+    }
+    val exportTemplateBundle = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val payload = pendingTemplateBundleExport
+        pendingTemplateBundleExport = null
+        if (uri != null && payload != null) handleQueueTemplateFile("Não foi possível salvar o pacote de modelos.") {
+            withContext(Dispatchers.IO) {
+                requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use {
+                    it.write(payload.toByteArray(Charsets.UTF_8))
+                }
+            }
+            notice = "Configurações das filas salvas. Nenhum download ou link foi exportado."
+        }
+    }
     BackHandler(enabled = isActive && busy) { /* Finishes the confirmed operation before leaving by Back. */ }
 
     Column(Modifier.fillMaxSize()) {
@@ -678,7 +702,7 @@ internal fun TransferCenterScreen(
                         }
                         Box {
                             TextButton(enabled = isActive && queueControlsEnabled, onClick = { queueTemplateMenu = true }) {
-                                Text("Modelo de fila")
+                                Text("Modelos de fila")
                             }
                             DropdownMenu(expanded = isActive && queueTemplateMenu, onDismissRequest = { queueTemplateMenu = false }) {
                                 DropdownMenuItem(text = { Text("Importar modelo") }, enabled = queueControlsEnabled, onClick = {
@@ -688,6 +712,29 @@ internal fun TransferCenterScreen(
                                         notice = "Não há um seletor de arquivos disponível."
                                     }
                                 })
+                                DropdownMenuItem(text = { Text("Importar pacote de modelos") }, enabled = queueControlsEnabled, onClick = {
+                                    queueTemplateMenu = false
+                                    try { importTemplateBundle.launch(arrayOf("*/*")) }
+                                    catch (_: android.content.ActivityNotFoundException) {
+                                        notice = "Não há um seletor de arquivos disponível."
+                                    }
+                                })
+                                DropdownMenuItem(text = { Text("Exportar modelos das filas personalizadas") },
+                                    enabled = queueControlsEnabled && queueGroups.size > 1, onClick = {
+                                        queueTemplateMenu = false
+                                        handleQueueTemplateFile("Não há modelos de filas personalizadas disponíveis.") {
+                                            val payload = withContext(Dispatchers.IO) {
+                                                DownloadQueueTemplateCodec.encodeBundle(store.downloadQueueTemplates()).toString(Charsets.UTF_8)
+                                            }
+                                            if (!queueTemplateActive) return@handleQueueTemplateFile
+                                            pendingTemplateBundleExport = payload
+                                            try { exportTemplateBundle.launch("reivex-modelos-filas.json") }
+                                            catch (_: android.content.ActivityNotFoundException) {
+                                                pendingTemplateBundleExport = null
+                                                notice = "Não há um seletor de arquivos disponível."
+                                            }
+                                        }
+                                    })
                                 val group = selectedQueue?.takeUnless { it.id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID }
                                 if (group != null) DropdownMenuItem(text = { Text("Exportar configuração desta fila") },
                                     enabled = queueControlsEnabled, onClick = {
@@ -802,6 +849,38 @@ internal fun TransferCenterScreen(
                 }) { Text("Criar fila suspensa") }
             },
             dismissButton = { TextButton(onClick = { queueTemplatePreview = null }) { Text("Cancelar") } },
+        )
+    }
+    if (queueTemplateActive) queueTemplateBundlePreview?.let { templates ->
+        val templateCount = templates.size
+        AlertDialog(
+            onDismissRequest = { queueTemplateBundlePreview = null },
+            title = { Text("Importar $templateCount modelos de fila") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Serão criadas filas novas, vazias e com inícios suspensos. Nada será restaurado ou iniciado na fila de downloads.")
+                    if (templates.any { it.window != null }) Text("Os horários seguem o fuso deste aparelho.")
+                    LazyColumn(Modifier.heightIn(max = 200.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(templates.size) { index ->
+                            val template = templates[index]
+                            val parallel = template.parallelLimit.takeIf { it > 0 }?.toString() ?: "Global"
+                            val rate = template.rateKiB.takeIf { it > 0 }?.let { "$it KiB/s" } ?: "Sem limite adicional"
+                            val priority = if (template.highPriority) "alta" else "normal"
+                            Text("${index + 1}. Simultâneos: $parallel · Velocidade: $rate · Prioridade: $priority\n" +
+                                (template.window?.summary() ?: "Sem janela semanal"))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = queueControlsEnabled, onClick = {
+                    queueTemplateBundlePreview = null
+                    executeQueue(requestWake = false, refreshDownloads = false) {
+                        store.createDownloadQueuesFromTemplates(templates)
+                    }
+                }) { Text("Criar filas suspensas") }
+            },
+            dismissButton = { TextButton(onClick = { queueTemplateBundlePreview = null }) { Text("Cancelar") } },
         )
     }
     editQueueName?.let { edit ->

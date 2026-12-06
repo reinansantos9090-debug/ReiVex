@@ -32,29 +32,74 @@ internal object DownloadQueueTemplateCodec {
                 .put("start", it.start).put("end", it.end)) }
         }.toString().toByteArray(Charsets.UTF_8)
 
+    private const val BUNDLE_FORMAT = "reivex-queue-templates"
+    private const val MAX_BUNDLE_BYTES = 24 * 1024
+    const val MAX_BUNDLE_TEMPLATES = 99
+
     fun decode(input: InputStream): DownloadQueueTemplate =
         JsonReader(readDownloadBatchText(input, MAX_BYTES).reader()).use { json ->
             json.isLenient = false
+            val template = json.readTemplate()
+            require(json.peek() == JsonToken.END_DOCUMENT)
+            template
+        }
+
+    fun encodeBundle(templates: List<DownloadQueueTemplate>): ByteArray {
+        require(templates.size in 1..MAX_BUNDLE_TEMPLATES)
+        val items = org.json.JSONArray()
+        templates.forEach { items.put(JSONObject(encode(it).toString(Charsets.UTF_8))) }
+        return JSONObject().put("format", BUNDLE_FORMAT).put("version", 1).put("templates", items)
+            .toString().toByteArray(Charsets.UTF_8).also { require(it.size <= MAX_BUNDLE_BYTES) }
+    }
+
+    fun decodeBundle(input: InputStream): List<DownloadQueueTemplate> =
+        JsonReader(readDownloadBatchText(input, MAX_BUNDLE_BYTES).reader()).use { json ->
+            json.isLenient = false
             var format: String? = null
             var version: Int? = null
-            var parallel: Int? = null
-            var high: Boolean? = null
-            var rate: Int? = null
-            var window: DownloadQueueWindow? = null
+            var templates: List<DownloadQueueTemplate>? = null
             json.readFields { field ->
                 when (field) {
                     "format" -> { require(json.peek() == JsonToken.STRING); format = json.nextString() }
                     "version" -> version = json.unsignedInt()
-                    "parallelLimit" -> parallel = json.unsignedInt()
-                    "highPriority" -> { require(json.peek() == JsonToken.BOOLEAN); high = json.nextBoolean() }
-                    "rateKiB" -> rate = json.unsignedInt()
-                    "window" -> window = json.readWindow()
-                    else -> error("Campo inesperado no modelo de fila.")
+                    "templates" -> {
+                        json.beginArray()
+                        templates = buildList {
+                            while (json.hasNext()) {
+                                require(size < MAX_BUNDLE_TEMPLATES)
+                                add(json.readTemplate())
+                            }
+                        }
+                        json.endArray()
+                    }
+                    else -> error("Campo inesperado no pacote de modelos de fila.")
                 }
             }
-            require(json.peek() == JsonToken.END_DOCUMENT && format == FORMAT && version == 1)
-            DownloadQueueTemplate(requireNotNull(parallel), requireNotNull(high), requireNotNull(rate), window)
+            require(json.peek() == JsonToken.END_DOCUMENT && format == BUNDLE_FORMAT && version == 1)
+            requireNotNull(templates).also { require(it.isNotEmpty()) }
         }
+
+    private fun JsonReader.readTemplate(): DownloadQueueTemplate {
+        var format: String? = null
+        var version: Int? = null
+        var parallel: Int? = null
+        var high: Boolean? = null
+        var rate: Int? = null
+        var window: DownloadQueueWindow? = null
+        readFields { field ->
+            when (field) {
+                "format" -> { require(peek() == JsonToken.STRING); format = nextString() }
+                "version" -> version = unsignedInt()
+                "parallelLimit" -> parallel = unsignedInt()
+                "highPriority" -> { require(peek() == JsonToken.BOOLEAN); high = nextBoolean() }
+                "rateKiB" -> rate = unsignedInt()
+                "window" -> window = readWindow()
+                else -> error("Campo inesperado no modelo de fila.")
+            }
+        }
+        require(format == FORMAT && version == 1)
+        return DownloadQueueTemplate(requireNotNull(parallel), requireNotNull(high), requireNotNull(rate), window)
+    }
 
     private fun JsonReader.readFields(readField: (String) -> Unit) {
         beginObject()
