@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,6 +16,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
@@ -35,7 +39,17 @@ internal fun BrowserMediaPackageDialog(
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
-    var sortOrder by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SortOrder.DETECTED) }
+    var sortOrder by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.Order.DETECTED) }
+    var advancedOpen by remember(reviewId) { mutableStateOf(false) }
+    var extensions by remember(reviewId) { mutableStateOf("") }
+    var domain by remember(reviewId) { mutableStateOf("") }
+    var includeSubdomains by remember(reviewId) { mutableStateOf(false) }
+    var minimum by remember(reviewId) { mutableStateOf("") }
+    var maximum by remember(reviewId) { mutableStateOf("") }
+    var unit by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.SizeUnit.MB) }
+    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit) {
+        BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit)
+    }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
     // all candidate URLs on every keystroke or issue a network request.
@@ -46,9 +60,12 @@ internal fun BrowserMediaPackageDialog(
         }
         return names[candidate.url]
     }
-    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder) {
-        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter, sortOrder, ::displayName)
+    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder, advanced) {
+        val base = BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter,
+            BrowserMediaPackagePolicy.SortOrder.DETECTED, ::displayName)
+        BrowserPackageAdvancedFilters.visible(base, advanced, sortOrder, ::displayName)
     }
+    val visibleSelected = remember(visible, selected) { visible.count { it.url in selected } }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
     }
@@ -59,7 +76,8 @@ internal fun BrowserMediaPackageDialog(
         onDismissRequest = onDismiss,
         title = { Text("Pacote de downloads") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
                 summary?.let {
                     Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
@@ -103,8 +121,12 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Extensão, domínio e faixa de tamanho") }, onClick = {
+                                    filterMenu = false
+                                    advancedOpen = true
+                                })
                                 PackageMenuHeading("Ordenar por")
-                                BrowserMediaPackagePolicy.SortOrder.entries.forEach { order ->
+                                BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
                                     PackageMenuOption(order.label, sortOrder == order) {
                                         sortOrder = order
                                         filterMenu = false
@@ -116,6 +138,23 @@ internal fun BrowserMediaPackageDialog(
                             enabled = visible.isNotEmpty(),
                             onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, visible) },
                         ) { Text("Inverter visíveis") }
+                    }
+                }
+                if (review.candidates.size > 1) {
+                    Text("${visible.size} visíveis · ${selected.size - visibleSelected} selecionados fora do filtro",
+                        style = MaterialTheme.typography.bodySmall)
+                    advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(enabled = visible.isNotEmpty(), onClick = {
+                            selected = selected + visible.map { it.url }
+                        }) { Text("Selecionar visíveis") }
+                        TextButton(onClick = {
+                            nameQuery = ""; filter = BrowserMediaPackagePolicy.Filter.ALL
+                            sizeFilter = BrowserMediaPackagePolicy.SizeFilter.ALL
+                            extensions = ""; domain = ""; includeSubdomains = false
+                            minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
+                            sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
+                        }) { Text("Limpar filtros") }
                     }
                 }
                 if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
@@ -160,6 +199,48 @@ internal fun BrowserMediaPackageDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+    if (advancedOpen) AlertDialog(
+        onDismissRequest = { advancedOpen = false },
+        title = { Text("Filtros do pacote") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(value = extensions, onValueChange = { extensions = it.take(256) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Extensões") }, placeholder = { Text("mp4, apk, pdf") })
+                Text("A extensão vem do nome detectado. Um endereço sem extensão não confirma o formato.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = domain, onValueChange = { domain = it.take(253) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Domínio exato") }, placeholder = { Text("exemplo.org") })
+                Row(Modifier.fillMaxWidth().toggleable(value = includeSubdomains, role = Role.Checkbox,
+                    onValueChange = { includeSubdomains = it }), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeSubdomains, onCheckedChange = null)
+                    Text("Incluir subdomínios", modifier = Modifier.padding(start = 8.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = minimum, onValueChange = { minimum = it.take(30) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Mínimo") })
+                    OutlinedTextField(value = maximum, onValueChange = { maximum = it.take(30) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Máximo") })
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrowserPackageAdvancedFilters.SizeUnit.entries.forEach { sizeUnit ->
+                        FilterChip(selected = unit == sizeUnit, onClick = { unit = sizeUnit },
+                            label = { Text(sizeUnit.label) })
+                    }
+                }
+                Text("KB = 1.000 bytes. Os limites incluem os valores informados. Ao usar uma faixa, os itens sem tamanho conhecido ficam fora do filtro. A seleção não é alterada.",
+                    style = MaterialTheme.typography.bodySmall)
+                advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { advancedOpen = false }) { Text("Concluir") } },
     )
 }
 
