@@ -11,6 +11,7 @@ internal object BrowserMediaPackagePolicy {
         val targetAllowed: Boolean = true,
         val reportedVideoHeight: Int? = null,
         val observedDurationSeconds: Long? = null,
+        val observedResponse: Boolean = false,
     )
 
     data class Review(
@@ -158,13 +159,20 @@ internal object BrowserMediaPackagePolicy {
             visible.forEach { if (!remove(it.url)) add(it.url) }
         }
 
-    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int)
+    data class SelectionSummary(
+        val knownBytes: java.math.BigInteger,
+        val unknownSizes: Int,
+        val observedResponses: Int,
+        val unverifiedResponses: Int,
+    )
 
     fun summary(selection: List<Candidate>): SelectionSummary = SelectionSummary(
         knownBytes = selection.mapNotNull { it.knownBytes }.fold(java.math.BigInteger.ZERO) { total, bytes ->
             total + java.math.BigInteger.valueOf(bytes)
         },
         unknownSizes = selection.count { it.knownBytes == null },
+        observedResponses = selection.count(Candidate::observedResponse),
+        unverifiedResponses = selection.count { !it.observedResponse },
     )
 
     fun shouldReleaseQueue(action: Action, insertedCount: Int, contextCurrent: Boolean): Boolean =

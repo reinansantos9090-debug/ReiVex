@@ -251,3 +251,12 @@ da revisão não é recolocada na fila por aquela confirmação. A
 confirmação não pula a espera indicada pelo servidor nem substitui a
 revisão de um link expirado. Nenhum arquivo é removido e o Android só
 é acionado se pelo menos uma tarefa foi de fato recolocada na fila.
+
+### Evidência de respostas em pacotes do navegador
+
+A seleção distingue links cuja resposta foi observada pelo navegador
+na página atual daqueles sem confirmação. É uma observação anterior
+do mesmo endereço, não uma consulta de disponibilidade atual, nem
+garantia de acesso, autenticação ou integridade. Links adicionados pela
+leitura da página não recebem confirmação automática. A revisão não
+dispara requisições nem altera a seleção, a fila ou a transferência.

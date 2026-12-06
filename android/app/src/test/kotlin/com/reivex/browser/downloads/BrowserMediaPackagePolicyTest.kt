@@ -79,6 +79,21 @@ class BrowserMediaPackagePolicyTest {
         assertEquals(1, summary.unknownSizes)
     }
 
+    @Test fun selectionCountsOnlyReviewedResponsesAndLeavesDomLinksUnverified() {
+        val observed = candidate().copy(observedResponse = true)
+        val paged = candidate(url = "https://cdn.test/extra.mp4", bytes = null)
+        val initial = checkNotNull(BrowserMediaPackagePolicy.review(listOf(observed), page, true))
+        val review = BrowserMediaPackagePolicy.appendReviewed(initial, listOf(paged))
+        val onlyPaged = checkNotNull(BrowserMediaPackagePolicy.selected(review, setOf(paged.url)))
+        val unknown = BrowserMediaPackagePolicy.summary(onlyPaged)
+        assertEquals(0, unknown.observedResponses)
+        assertEquals(1, unknown.unverifiedResponses)
+        val both = checkNotNull(BrowserMediaPackagePolicy.selected(review, setOf(observed.url, paged.url)))
+        val summary = BrowserMediaPackagePolicy.summary(both)
+        assertEquals(1, summary.observedResponses)
+        assertEquals(1, summary.unverifiedResponses)
+    }
+
     @Test fun staleProfileEpochPageLifecycleAndPrivateContextsAreRefused() {
         val review = BrowserMediaPackagePolicy.review(listOf(candidate()), page, true)!!
         fun current(p: String = page, profile: String = "default", expectedProfile: String = "default",

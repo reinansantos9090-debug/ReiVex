@@ -68,6 +68,11 @@ internal fun BrowserMediaPackageDialog(
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
                 summary?.let {
                     Text("Total estimado: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem estimativa")
+                    Text(
+                        "No carregamento da página: ${it.observedResponses} com resposta observada · " +
+                            "${it.unverifiedResponses} sem confirmação",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
                     Text(if (pagingBusy) "Lendo links…" else pagingLabel)
@@ -182,6 +187,9 @@ internal fun BrowserMediaPackageDialog(
                                         (candidate.observedDurationSeconds?.let { " · ${it / 60} min ${it % 60} s (player)" } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                if (candidate.observedResponse) {
+                                    Text("Resposta observada nesta página", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }

@@ -4116,11 +4116,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 currentBrowserWebView !== browser || activeTabId != tab.id || tab.url != page ||
                                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                             ) return@packageClick
+                            // Snapshot only browser-observed responses for this exact page and URL.
+                            // A grouped choice/DOM hint alone does not prove even a past response.
+                            val observedUrls = sourceOptions.available().asSequence()
+                                .filter { it.page == page && it.fromObservedResponse }
+                                .map { it.url }
+                                .toSet()
                             val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
                                 item.url, item.page, item.format,
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
                                 observedCredential = hasObservedExportCredential(item.url),
                                 observedDurationSeconds = BrowserMediaPackagePolicy.observedDuration(item),
+                                observedResponse = item.url in observedUrls,
                                 reportedVideoHeight = BrowserMediaPackagePolicy.reportedHeight(
                                     item.format, item.capture?.height, item.quality, item.declaredAudio,
                                 ),
