@@ -11,6 +11,17 @@ internal class TorrentHandoff(
     val displayTitle: String?,
 )
 
+/** Null marks an unavailable requested member. An empty set awaits a choice in the picker. */
+internal fun initialTorrentReviewSelection(
+    files: List<TorrentMember>, memberIndex: Int?, requireExplicitSelection: Boolean,
+): Set<Int>? {
+    if (memberIndex != null) {
+        return files.firstOrNull { it.index == memberIndex && it.length > 0L }?.let { setOf(it.index) }
+    }
+    if (requireExplicitSelection) return emptySet()
+    return files.filter { it.length > 0L }.mapTo(linkedSetOf()) { it.index }
+}
+
 internal fun torrentHandoffDisplayTitle(raw: String?): String? = raw?.take(160)
     ?.filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
     ?.trim()?.takeIf { it.isNotEmpty() }

@@ -4,6 +4,7 @@ import android.app.Application
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,22 +73,32 @@ class InterruptedDownloadRecoveryTest {
         }
     }
 
-    @Test fun matchingInterruptedStatesAreRecoveredOnceWithoutChangingProgress() = runBlocking {
+    @Test fun matchingInterruptedStatesResetSpeedAndPreserveProgressAndRetryDeadlines() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         app.deleteDatabase("reivex_downloads.db")
         val store = DownloadStore(app, codec)
         for (state in listOf("DOWNLOADING", "VERIFYING", "SAVING")) {
-            val snapshot = store.enqueueInterrupted("$state.bin", state)
+            val item = store.enqueueInterrupted("$state.bin", state)
+            val snapshot = store.mutate(item.id) {
+                it.put("total", 303L)
+                    .put("speed", if (state == "DOWNLOADING") 3L else 0L)
+                    .put(DOWNLOAD_SERVER_RETRY_UNTIL, System.currentTimeMillis() + 60_000L)
+            }
             val partial = store.partial(snapshot.id)
             val received = byteArrayOf(11, 22, 33)
-            partial.writeBytes(received)
+            partial.outputStream().use { output ->
+                output.write(received)
+                output.fd.sync()
+            }
             assertTrue(store.recoverInterruptedTransfer(snapshot))
             val actual = checkNotNull(store.get(snapshot.id))
-            val expected = snapshot.json.toString()
-            assertEquals(expected, actual.json.put("state", state).toString())
+            assertEquals("QUEUED", actual.state)
+            assertEquals(0L, actual.json.getLong("speed"))
+            val expected = JSONObject(snapshot.json.toString()).put("state", "QUEUED").put("speed", 0)
+            assertEquals(expected.toString(), actual.json.toString())
             assertArrayEquals(received, partial.readBytes())
             assertFalse(store.recoverInterruptedTransfer(snapshot))
-            assertEquals("QUEUED", store.get(snapshot.id)?.state)
+            assertEquals(expected.toString(), store.get(snapshot.id)?.json?.toString())
         }
     }
 }

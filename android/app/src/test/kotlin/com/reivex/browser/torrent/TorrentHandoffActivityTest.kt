@@ -1,0 +1,66 @@
+package com.reivex.browser.torrent
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class TorrentHandoffActivityTest {
+    private val hash = "17".repeat(20)
+    private val firstMagnet = "magnet:?xt=urn:btih:$hash"
+    private val secondMagnet = "magnet:?xt=urn:btih:${"28".repeat(20)}"
+
+    @Test fun lateCompletionCannotCloseNewIndexedHandoffBeforeRecomposition() {
+        val first = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=0"), "video/*")
+        val second = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=2"), "video/*")
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java, first).create()
+        val activity = controller.get()
+        val old = activity.delivery
+        val lateCompletion = { activity.closeHandoff(old) }
+
+        // Leave the Activity unfocused so no metadata lookup is started.
+        controller.newIntent(second)
+        val current = activity.delivery
+        assertNotSame(old, current)
+        assertEquals(0, requireNotNull(old.request).memberIndex)
+        assertEquals(2, requireNotNull(current.request).memberIndex)
+
+        lateCompletion()
+        assertFalse(activity.isFinishing)
+        activity.closeHandoff(current)
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test fun staleFilePickerCannotNavigateOrCloseCurrentPlainMagnet() {
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java,
+            Intent(Intent.ACTION_VIEW, Uri.parse(firstMagnet))).create()
+        val activity = controller.get()
+        val old = activity.delivery
+
+        controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(secondMagnet)))
+        val current = activity.delivery
+        assertNull(requireNotNull(current.request).memberIndex)
+        activity.chooseHandoffFiles(old)
+        assertNull(shadowOf(activity).nextStartedActivity)
+        assertFalse(activity.isFinishing)
+
+        activity.chooseHandoffFiles(current)
+        val picker = requireNotNull(shadowOf(activity).nextStartedActivity)
+        assertEquals(TorrentActivity::class.java.name, picker.component?.className)
+        assertEquals(Intent.ACTION_VIEW, picker.action)
+        assertEquals(secondMagnet, picker.dataString)
+        assertTrue(activity.isFinishing)
+    }
+}

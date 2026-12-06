@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -68,4 +69,63 @@ class TorrentIncomingIntentTest {
         assertNull(torrentHandoffReference("http://127.0.0.1:11111/play/file"))
     }
 
+    @Test fun sharedMagnetPreservesNativeZeroAcrossForwardingAndReview() {
+        val shared = Intent(Intent.ACTION_SEND).setType("text/plain").apply {
+            clipData = ClipData.newPlainText("torrent", "$magnet&%73%6f=%30")
+        }
+        val forwarded = Intent(Intent.ACTION_VIEW, requireNotNull(torrentIncomingIntent(shared)))
+        val received = requireNotNull(torrentIncomingIntent(forwarded))
+        val reference = requireNotNull(torrentHandoffReference(received.toString()))
+        assertEquals(IndexedTorrentReference(magnet, 0), reference)
+
+        val files = listOf(TorrentMember("owned/first.txt", 4, index = 0),
+            TorrentMember("owned/second.txt", 6, index = 2))
+        val input = requireNotNull(torrentMagnetInput(reference.magnet))
+        val manifest = TorrentManifest("owned", files, input.identities, torrentMagnetRevision(input.identities, files))
+        val selected = requireNotNull(initialTorrentReviewSelection(files, reference.memberIndex,
+            requireExplicitSelection = true))
+        assertEquals(setOf(0), reviewTorrentMagnetSelection(input, manifest, selected, emptySet()).indices)
+    }
+
+    @Test fun absentIndexStartsWithNoSelectionWhenOpeningFilePicker() {
+        val handoff = requireNotNull(torrentHandoffFromIntent(Intent(Intent.ACTION_VIEW, Uri.parse(magnet))))
+        val received = requireNotNull(torrentIncomingIntent(Intent(Intent.ACTION_VIEW, Uri.parse(handoff.magnet))))
+        val reference = requireNotNull(torrentHandoffReference(received.toString()))
+        assertNull(handoff.memberIndex)
+        assertNull(reference.memberIndex)
+
+        val files = listOf(TorrentMember("owned/first.txt", 4, index = 0),
+            TorrentMember("owned/second.txt", 6, index = 2))
+        val input = requireNotNull(torrentMagnetInput(reference.magnet))
+        val manifest = TorrentManifest("owned", files, input.identities, torrentMagnetRevision(input.identities, files))
+        val initial = requireNotNull(initialTorrentReviewSelection(files, reference.memberIndex,
+            requireExplicitSelection = true))
+        assertEquals(emptySet<Int>(), initial)
+        assertEquals(setOf(0, 2), initialTorrentReviewSelection(files, null, requireExplicitSelection = false))
+        assertThrows(IllegalArgumentException::class.java) {
+            reviewTorrentMagnetSelection(input, manifest, initial, emptySet())
+        }
+        assertEquals(setOf(2), reviewTorrentMagnetSelection(input, manifest, setOf(2), emptySet()).indices)
+    }
+
+    @Test fun invalidIndicesAreRejectedAndUnavailableIndicesCannotSelectEverything() {
+        for (suffix in listOf("&so=", "&so=-1", "&so=10000", "&so=0&so=0", "&so=0-2")) {
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse(magnet + suffix))
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, magnet + suffix)
+            assertNull(torrentHandoffFromIntent(view))
+            assertNull(torrentIncomingIntent(view))
+            assertNull(torrentIncomingIntent(share))
+        }
+
+        val files = listOf(TorrentMember("owned/first.txt", 4, index = 0),
+            TorrentMember("owned/second.txt", 6, index = 2),
+            TorrentMember("owned/empty.txt", 0, index = 3))
+        for (index in listOf(1, 3, 9999)) {
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse("$magnet&so=$index"))
+            val received = requireNotNull(torrentIncomingIntent(view))
+            val reference = requireNotNull(torrentHandoffReference(received.toString()))
+            assertEquals(index, reference.memberIndex)
+            assertNull(initialTorrentReviewSelection(files, reference.memberIndex, requireExplicitSelection = true))
+        }
+    }
 }

@@ -3047,12 +3047,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                 },
                 onRefresh = refresh@{
+                    val currentUrl = browser.url.orEmpty()
                     if (siteDisplaySelection != currentSiteOrigin || privateOpen || pageLoading ||
                         currentBrowserWebView !== browser ||
-                        BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) != currentSiteOrigin) return@refresh
+                        BrowserPrivacyPolicy.secureOrigin(currentUrl) != currentSiteOrigin) return@refresh
                     siteDisplaySelection = null
                     navigate {
-                        applySiteRestrictions(browser, currentSiteOrigin)
+                        applySiteDisplayPreference(browser, currentUrl)
                         reloadNormalPage(browser)
                     }
                 },

@@ -49,27 +49,28 @@ import java.net.URI
 
 /** A regular translucent activity in the caller's flow, without system overlay permission. */
 class TorrentHandoffActivity : ComponentActivity() {
-    private var request by mutableStateOf<TorrentHandoff?>(null)
+    internal class Delivery(val request: TorrentHandoff?)
+
+    internal var delivery by mutableStateOf(Delivery(null))
+        private set
     private var resumed by mutableStateOf(false)
     private var focused by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        request = torrentHandoffFromIntent(intent)
+        delivery = Delivery(torrentHandoffFromIntent(intent))
         setContent {
             ReiVexComposeTheme {
-                val current = request
+                val current = delivery
                 key(current) {
                     TorrentHandoffPanel(
-                        request = current, visible = resumed && focused,
+                        request = current.request, visible = resumed && focused,
                         queue = remember {
                             if (Build.VERSION.SDK_INT >= 26) TorrentQueue.get(applicationContext) else null
                         },
-                        close = ::finish,
-                        chooseFiles = { magnet ->
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), this, TorrentActivity::class.java))
-                            finish()
-                        },
+                        isCurrent = { delivery === current },
+                        close = { closeHandoff(current) },
+                        chooseFiles = { chooseHandoffFiles(current) },
                     )
                 }
             }
@@ -79,7 +80,19 @@ class TorrentHandoffActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        request = torrentHandoffFromIntent(intent)
+        delivery = Delivery(torrentHandoffFromIntent(intent))
+    }
+
+    // Intent delivery and Compose disposal can happen on different main-thread turns.
+    internal fun closeHandoff(current: Delivery) {
+        if (delivery === current) finish()
+    }
+
+    internal fun chooseHandoffFiles(current: Delivery) {
+        if (delivery !== current) return
+        val magnet = current.request?.magnet ?: return
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), this, TorrentActivity::class.java))
+        closeHandoff(current)
     }
 
     override fun onResume() {
@@ -101,8 +114,8 @@ class TorrentHandoffActivity : ComponentActivity() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TorrentHandoffPanel(
-    request: TorrentHandoff?, visible: Boolean, queue: TorrentQueue?, close: () -> Unit,
-    chooseFiles: (String) -> Unit,
+    request: TorrentHandoff?, visible: Boolean, queue: TorrentQueue?, isCurrent: () -> Boolean,
+    close: () -> Unit, chooseFiles: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -126,40 +139,45 @@ private fun TorrentHandoffPanel(
     // An indexed handoff may fetch metadata only while its sheet is in the
     // foreground. A plain magnet waits for an explicit action; closing cancels a lookup.
     LaunchedEffect(visible, retry, request) {
-        if (!visible || index == null || problem != null || queue == null ||
+        if (!isCurrent() || !visible || index == null || problem != null || queue == null ||
             request == null || manifest != null || lookupError != null) return@LaunchedEffect
         try {
             val checked = queue.inspectMagnet(request.magnet)
+            if (!isCurrent()) return@LaunchedEffect
             if (checked.files.none { it.index == index && it.length > 0L })
                 lookupError = "O arquivo indicado não existe nos metadados deste torrent."
             else manifest = checked
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            lookupError = "Não foi possível buscar os dados do arquivo. Verifique a conexão e tente novamente."
+            if (isCurrent())
+                lookupError = "Não foi possível buscar os dados do arquivo. Verifique a conexão e tente novamente."
         }
     }
     fun enqueue(start: Boolean) {
-        if (work || !visible || problem != null || request == null || queue == null) return
+        if (!isCurrent() || work || !visible || problem != null || request == null || queue == null) return
         if (index != null && file == null) return
         work = true
         actionError = null
         scope.launch {
             try {
+                if (!isCurrent()) return@launch
                 val id = queue.enqueueMagnet(request.magnet,
                     selectedFiles = index?.let(::setOf), expectedManifest = manifest,
                     startImmediately = start, displayTitle = file?.path?.substringAfterLast('/') ?: request.displayTitle)
+                if (!isCurrent()) return@launch
                 if (start && !queue.hasScheduledImport(id))
                     actionError = "O torrent foi salvo, mas não foi agendado. Retome pela fila de torrents."
                 else close()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: TorrentDuplicateException) {
-                actionError = "Este torrent já está no gerenciador."
+                if (isCurrent()) actionError = "Este torrent já está no gerenciador."
             } catch (_: Exception) {
-                actionError = "Não foi possível adicionar o torrent. Confira as configurações e tente novamente."
+                if (isCurrent())
+                    actionError = "Não foi possível adicionar o torrent. Confira as configurações e tente novamente."
             } finally {
-                work = false
+                if (isCurrent()) work = false
             }
         }
     }
@@ -191,7 +209,12 @@ private fun TorrentHandoffPanel(
                         style = MaterialTheme.typography.bodySmall)
                     lookupError?.let {
                         Text(it, color = MaterialTheme.colorScheme.error)
-                        TextButton(enabled = visible, onClick = { lookupError = null; retry++ }) { Text("Buscar novamente") }
+                        TextButton(enabled = visible, onClick = {
+                            if (isCurrent()) {
+                                lookupError = null
+                                retry++
+                            }
+                        }) { Text("Buscar novamente") }
                     }
                     actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -199,7 +222,7 @@ private fun TorrentHandoffPanel(
                     TextButton(enabled = !work, onClick = close) { Text(if (problem == null) "Cancelar" else "Fechar") }
                     if (problem == null && request != null) {
                         val ready = visible && !work && (index == null || file != null)
-                        if (index == null) TextButton(enabled = ready, onClick = { chooseFiles(request.magnet) }) { Text("Escolher arquivos") }
+                        if (index == null) TextButton(enabled = ready, onClick = chooseFiles) { Text("Escolher arquivos") }
                         TextButton(enabled = ready, onClick = { enqueue(false) }) { Text("Adicionar") }
                         TextButton(enabled = ready, onClick = { enqueue(true) }) { Text("Iniciar") }
                     }

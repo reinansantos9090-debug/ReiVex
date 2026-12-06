@@ -666,6 +666,7 @@ onBack: (() -> Unit)? = null) {
             text = {
                 if (live != null) TransferSpeedChart(
                     transferId = id,
+                    generation = live.generation,
                     // The queue also writes zero when claiming a job, before measuring traffic.
                     measuredBytesPerSecond = (live.json.opt("speed") as? Number)?.toLong()
                         ?.takeIf { live.state == "DOWNLOADING" && it > 0L },

@@ -761,7 +761,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 ) return@transaction false
 
                 val previousNotice = terminalNoticeSlot(row.opt(TERMINAL_NOTICE))
-                row.put("state", "QUEUED")
+                row.put("state", "QUEUED").put("speed", 0)
                 row.updateTerminalNotice(previousNotice, expectedState, engineResult = false)
                 check(connection.update("native_downloads", ContentValues(1).apply {
                     put("data", row.toString())

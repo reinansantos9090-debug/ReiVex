@@ -11,7 +11,7 @@ internal fun torrentIncomingIntent(intent: Intent): Uri? = runCatching {
     val type = intent.type
     val data = intent.data
     if (action == Intent.ACTION_VIEW && data?.scheme.equals("magnet", true)) {
-        return@runCatching reviewableTorrentMagnet(data.toString(), false)?.let(Uri::parse)
+        return@runCatching incomingMagnetUri(data.toString())
     }
     if (action == Intent.ACTION_VIEW && data?.scheme.equals("torrent", true) &&
         (type == null || type.startsWith("video/"))) {
@@ -35,8 +35,15 @@ internal fun torrentIncomingIntent(intent: Intent): Uri? = runCatching {
     }
     val texts = listOfNotNull(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(), item?.text?.toString())
         .filter { it.isNotBlank() }.distinct()
-    texts.singleOrNull()?.let { reviewableTorrentMagnet(it, false) }?.let(Uri::parse)
+    texts.singleOrNull()?.let(::incomingMagnetUri)
 }.getOrNull()
+
+private fun incomingMagnetUri(raw: String): Uri? {
+    val trimmed = raw.trim()
+    if (!trimmed.substringBefore(':').equals("magnet", true) || torrentHandoffReference(raw) == null) return null
+    // Keep the validated index across Intent forwarding; the review strips it before enqueueing.
+    return Uri.parse("magnet:" + trimmed.substringAfter(':'))
+}
 
 private fun torrentContentUri(uri: Uri): Boolean = uri.scheme == "content" &&
     uri.isHierarchical && !uri.encodedAuthority.isNullOrBlank() && uri.toString().length <= MAX_TORRENT_MAGNET_CHARS

@@ -175,7 +175,7 @@ object DownloadScheduling {
         if(item==null) return builder.setContentTitle("Downloads do ReiVex").setContentText(text).setOngoing(true).build()
         val active=item.state in DownloadState.pending
         val progress=downloadPercent(item)
-        val speed=item.json.optLong("speed")
+        val speed = if (item.state == "DOWNLOADING") item.json.optLong("speed") else 0L
         val size=android.text.format.Formatter.formatFileSize(context,item.bytes)
         // Reuse the size already discovered in the download editor. The
         // transfer's authoritative 'total' takes precedence as soon as the
