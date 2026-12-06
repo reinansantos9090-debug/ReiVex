@@ -87,6 +87,10 @@ internal class DownloadHttpTransferHistory(
         fun record(bytes: Int) = entry.record(bytes)
         /** First positive parallel read opens the measured interval and counts atomically. */
         fun recordAndStartMeasuring(bytes: Int) = entry.recordAndStartMeasuring(bytes, elapsedMillis)
+        /** Freeze this attempt before persisting failure metadata; never read the registry. */
+        fun finishAndReadReceivedBytes(expectedGeneration: Long): Long? =
+            if (entry.generation == expectedGeneration) entry.finishAndReadReceivedBytes(elapsedMillis) else null
+
         override fun close() = entry.finish(elapsedMillis)
     }
 
@@ -134,6 +138,11 @@ internal class DownloadHttpTransferHistory(
             if (closedAt != null) return
             emit(clock())
             closedAt = since
+        }
+
+        @Synchronized fun finishAndReadReceivedBytes(clock: () -> Long): Long? {
+            finish(clock)
+            return totalBytes.takeIf { it > 0L }
         }
 
         @Synchronized fun retire(clock: () -> Long) {

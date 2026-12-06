@@ -832,11 +832,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // invalid destinations and rejected captured media are terminal.
             val storageFailure=isDownloadStorageFailure(error,phase)
             val historyFailure = classifyRetryHistoryFailure(error, confirmedStatus, storageFailure)
+            val receivedBeforeFailure = speedAttempt?.finishAndReadReceivedBytes(item.generation)
             fun recordHistory(row: JSONObject, plannedRetry: Long?) {
                 row.appendDownloadRetryHistory(DownloadRetryHistoryPolicy.Event(
                     occurredAtMs = now, phase = phase, failure = historyFailure,
                     httpStatus = confirmedStatus.takeIf { it in 100..599 },
                     retryAtMs = plannedRetry?.takeIf { it >= now },
+                    measuredBodyBytes = receivedBeforeFailure,
                 ))
             }
             val retryable=(error is IOException && error !is PermanentFailure &&

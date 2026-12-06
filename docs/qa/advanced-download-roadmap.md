@@ -220,7 +220,11 @@ São registrados horário, etapa, categoria, código HTTP confirmado e horário
 da próxima tentativa quando o motor a programou. Cancelamento, espera por
 outra conexão e pausa não contam como tentativas. O histórico é local,
 não acumula endereços, credenciais ou texto de exceções e não estima os
-bytes por tentativa com o contador global.
+bytes por tentativa com o contador global. Quando uma tentativa HTTP medida
+falha depois de receber dados, o diálogo informa os bytes que o corpo devolveu
+nessa tentativa na mesma geração. O valor pode incluir dados não gravados ou
+descartados e não mede retransmissão; antes de receber dados ou em caminhos
+sem medição o campo não é exibido.
 
 Ferramentas → Integridade → Verificar arquivo com Metalink compara um documento
 local com a entrada escolhida de um manifesto explícito. Não acessa nenhuma

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
@@ -12,12 +13,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
 internal fun DownloadRetryHistoryDialog(item: DownloadItem?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val raw = item?.json?.optString(DOWNLOAD_RETRY_HISTORY)
     val entries = remember(item?.id, item?.generation, raw) {
         item?.let { DownloadRetryHistoryPolicy.read(raw, it.generation).asReversed() }.orEmpty()
@@ -40,6 +43,10 @@ internal fun DownloadRetryHistoryDialog(item: DownloadItem?, onDismiss: () -> Un
                             Text(formatter.format(Date(entry.occurredAtMs)) + " • " + retryPhaseLabel(entry.phase) +
                                 (entry.httpStatus?.let { " • HTTP $it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall)
+                            entry.measuredBodyBytes?.takeIf { it > 0 }?.let { bytes ->
+                                Text("Dados recebidos antes da falha: ${Formatter.formatFileSize(context, bytes)}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                             entry.retryAtMs?.let {
                                 Text("Nova tentativa programada para ${formatter.format(Date(it))}",
                                     style = MaterialTheme.typography.bodySmall)

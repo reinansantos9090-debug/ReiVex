@@ -48,6 +48,20 @@ class DownloadHttpTransferHistoryTest {
         assertFalse(history.snapshot(a, 0)!!.active)
     }
 
+    @Test fun readsOnlyTheFailedAttemptBytesWithoutRequiringACompleteRateSample() {
+        val history = DownloadHttpTransferHistory({ now })
+        val attempt = history.start(a, 4)!!
+        assertNull(attempt.finishAndReadReceivedBytes(5))
+        assertTrue(history.snapshot(a, 4)!!.active)
+        attempt.recordAndStartMeasuring(18)
+        attempt.close()
+        assertEquals(18L as Long?, attempt.finishAndReadReceivedBytes(4))
+        attempt.recordAndStartMeasuring(100)
+        assertEquals(18L as Long?, attempt.finishAndReadReceivedBytes(4))
+        assertTrue(history.snapshot(a, 4)!!.samples.isEmpty())
+        assertNull(history.start(b, 1)!!.finishAndReadReceivedBytes(1))
+    }
+
     @Test fun isolatesReplacementInSameGenerationAndRejectsKnownStaleGeneration() {
         val history = DownloadHttpTransferHistory({ now })
         val first = history.start(a, 4)!!

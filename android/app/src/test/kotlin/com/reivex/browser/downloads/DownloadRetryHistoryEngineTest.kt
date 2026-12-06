@@ -82,6 +82,55 @@ class DownloadRetryHistoryEngineTest {
         assertNull(serverError.get())
     }
 
+    @Test fun partialResponsePersistsOnlyReceivedBodyBytes() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val codec = object : DownloadSecretCodec {
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
+        }
+        val store = DownloadStore(context, codec)
+        val request = AtomicReference<String>()
+        val serverError = AtomicReference<Throwable>()
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val endpoint = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { socket ->
+                    socket.soTimeout = 2_000
+                    val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    request.set(reader.readLine())
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    socket.getOutputStream().apply {
+                        write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                            "Content-Length: 32\r\nConnection: close\r\n\r\n").toByteArray())
+                        write("abcdefgh".toByteArray())
+                        flush()
+                    }
+                }
+            }.onFailure(serverError::set)
+        }
+        try {
+            ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 190_000)
+            val item = store.enqueue(
+                "http://127.0.0.1:${server.localPort}/short.bin",
+                "short.bin", "", "", "SHA-256", emptyMap(), recordQueueActivity = false,
+            )
+            store.partial(item.id).writeBytes(byteArrayOf(42))
+            withTimeout(10_000) { DownloadEngine(context, store).run({}) }
+            assertTrue(requireNotNull(request.get()).startsWith("GET "))
+            val persisted = requireNotNull(DownloadStore(context, codec).get(item.id))
+            assertEquals("WAITING", persisted.state)
+            val history = DownloadRetryHistoryPolicy.read(
+                persisted.json.optString(DOWNLOAD_RETRY_HISTORY), persisted.generation,
+            )
+            assertEquals(8L as Long?, history.single().event.measuredBodyBytes)
+        } finally {
+            ShadowStatFs.unregisterStats(store.directory)
+            server.close()
+            endpoint.join(3_000)
+        }
+        assertNull(serverError.get())
+    }
+
     @Test fun immediate404NotifiesOnceWithoutObservingAnActiveSnapshot() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val manager = context.getSystemService(NotificationManager::class.java)
