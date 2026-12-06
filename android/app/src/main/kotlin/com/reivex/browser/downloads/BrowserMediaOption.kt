@@ -21,7 +21,22 @@ internal data class BrowserMediaOption(
     val estimatedBytes: Long? = null,
     val receivedAt: Long = System.nanoTime() / 1_000_000,
     val disposition: String = "",
+    val reportedMime: String? = null,
+    val captureEvidence: BrowserCaptureSourceEvidence? = null,
+    // Shelf hint merges are useful for discovery, but package labels must come from one observation.
+    val packageNameObservation: PackageNameObservation? = null,
+    // Native parser evidence only. Never populate from a WebMessage or a quality label.
+    val hlsPeakBandwidth: BrowserHlsPeakBandwidth? = null,
+    val hlsVariantMetadata: BrowserHlsVariantMetadata? = null,
 ) {
+    data class PackageNameObservation(val disposition: String, val mimeHint: String)
+
+    fun unmergedPackageNameObservation(): PackageNameObservation =
+        packageNameObservation ?: PackageNameObservation(disposition, mimeHint)
+
+    fun presentationEvidence(): BrowserCaptureSourceEvidence =
+        captureEvidence ?: BrowserCaptureSourceEvidence.fromCapture(origin, receivedAt)
+
     val fromObservedResponse: Boolean
         get() = origin == "attachment" || origin == "response-media" || origin == "response-file" || origin == "range-media"
 
@@ -39,8 +54,14 @@ internal data class BrowserMediaOption(
                 masterUrl = obj.optString("masterUrl"),
                 disposition = obj.optString("disposition").take(512).filterNot { it.isISOControl() },
                 estimatedBytes = obj.optLong("estimatedBytes").takeIf { it in 1..(2L*1024*1024*1024*1024) },
-            ).takeIf(::eligible)
+                reportedMime = obj.optString("reportedMime").trim().lowercase(java.util.Locale.ROOT)
+                    .takeIf { it.length <= 80 && reportedMimePattern.matches(it) },
+            ).takeIf(::eligible)?.let { option ->
+                if (option.fromObservedResponse) option else option.copy(reportedMime = null)
+            }
         }.getOrNull()
+
+        private val reportedMimePattern = Regex("[a-z0-9][a-z0-9!_.+-]{0,38}/[a-z0-9][a-z0-9!_.+-]{0,38}")
 
         fun eligible(value: BrowserMediaOption): Boolean = runCatching {
             DownloadHttp.validateUrl(value.url)
@@ -94,6 +115,8 @@ internal data class BrowserDownloadChoice(
     val confirmedResponse: Boolean = false,
     val declaredAudio: Boolean = false,
     val origin: String = "",
+    val reportedMime: String? = null,
+    val captureEvidence: BrowserCaptureSourceEvidence? = null,
 )
 
 internal object BrowserMediaResults {
@@ -114,6 +137,11 @@ internal object BrowserMediaResults {
                 option.fromObservedResponse || previous?.confirmedResponse == true,
                 option.origin == "source-audio" || previous?.declaredAudio == true,
                 option.origin.ifBlank { previous?.origin.orEmpty() },
+                option.reportedMime ?: previous?.reportedMime,
+                BrowserCaptureSourceEvidence.mostRecent(listOf(
+                    option.presentationEvidence(),
+                    previous?.takeIf { it.page == option.page }?.captureEvidence,
+                )),
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -131,6 +159,9 @@ internal object BrowserMediaResults {
                 confirmedResponse = previous?.confirmedResponse == true,
                 declaredAudio = previous?.declaredAudio == true,
                 origin = previous?.origin.orEmpty(),
+                reportedMime = previous?.reportedMime,
+                captureEvidence = previous?.takeIf { it.page == item.page }?.captureEvidence
+                    ?: BrowserCaptureSourceEvidence.fromCapture(null, null, playerOnly = true),
             )
         }
         // A master selects among these variants; it is not another resolution.
@@ -182,14 +213,28 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
         // as a generic file or extend the original response's lifetime.
         val preferred = previous?.takeIf { it.fromResponse() && !item.fromResponse() } ?: item
         val fallback = if (preferred === item) previous else item
+        val masterUrl = preferred.masterUrl.ifBlank { fallback?.masterUrl.orEmpty() }
         val merged = preferred.copy(
             quality = preferred.quality.takeUnless { it.isBlank() || it == "Qualidade não informada" }
                 ?: fallback?.quality ?: preferred.quality,
-            masterUrl = preferred.masterUrl.ifBlank { fallback?.masterUrl.orEmpty() },
+            masterUrl = masterUrl,
             estimatedBytes = preferred.estimatedBytes ?: fallback?.estimatedBytes,
             disposition = preferred.disposition.ifBlank { fallback?.disposition.orEmpty() },
             mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
+            reportedMime = preferred.reportedMime ?: fallback?.reportedMime,
             separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
+            packageNameObservation = preferred.unmergedPackageNameObservation(),
+            hlsPeakBandwidth = (preferred.hlsPeakBandwidth ?: fallback?.hlsPeakBandwidth)?.takeIf {
+                preferred.format == "hls" && it.belongsTo(preferred.page, preferred.url, masterUrl)
+            },
+            hlsVariantMetadata = if (preferred.format == "hls") BrowserHlsVariantMetadata.freshestQualified(
+                preferred.page, preferred.frame, preferred.url, masterUrl, item.receivedAt,
+                preferred.hlsVariantMetadata, fallback?.hlsVariantMetadata,
+            ) else null,
+            captureEvidence = BrowserCaptureSourceEvidence.mostRecent(listOf(
+                preferred.presentationEvidence(),
+                fallback?.takeIf { it.page == preferred.page }?.presentationEvidence(),
+            )),
         )
         // Keep insertion order by observation time for predictable evictions.
         if (preferred === item) entries.remove(key)

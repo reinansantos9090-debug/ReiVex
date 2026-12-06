@@ -21,4 +21,24 @@ class PlayerMediaCandidateTest {
         assertFalse(PlayerMediaCandidate.eligible(episode().copy(source="network")))
         assertFalse(PlayerMediaCandidate.eligible(episode().copy(duration=Double.NaN)))
     }
+
+    @Test fun acceptsRecentlyUsedShortPortraitAndSmallPlayers() {
+        val played = episode().copy(duration=8.0, width=1080, height=1920,
+            renderedWidth=90.0, renderedHeight=160.0, userEngaged=true)
+        assertEquals(2, PlayerMediaCandidate.confidence(played))
+        assertTrue(PlayerMediaCandidate.eligible(played))
+        assertFalse(PlayerMediaCandidate.eligible(played.copy(userEngaged=false)))
+        assertFalse(PlayerMediaCandidate.eligible(played.copy(renderedWidth=40.0)))
+        assertFalse(PlayerMediaCandidate.eligible(played.copy(url="https://cdn.example/preroll/ad.mp4")))
+    }
+
+    @Test fun shortMediaCannotMatchAnUnrelatedShortAdOrWrongOrientation() {
+        val played = episode().copy(duration=8.0, width=1080, height=1920, userEngaged=true)
+        assertTrue(PlayerMediaCandidate.durationMatches(8.0, 7.7))
+        assertFalse(PlayerMediaCandidate.durationMatches(8.0, 2.5))
+        assertFalse(PlayerMediaCandidate.durationMatches(0.0, 0.0))
+        assertTrue(PlayerMediaCandidate.dimensionsMatch(played, 540, 960, 0))
+        assertTrue(PlayerMediaCandidate.dimensionsMatch(played, 1920, 1080, 90))
+        assertFalse(PlayerMediaCandidate.dimensionsMatch(played, 1920, 1080, 0))
+    }
 }

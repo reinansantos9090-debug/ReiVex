@@ -153,6 +153,25 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun adaptiveGeometryCutsRequestsUnderSameHardHostCapWithoutChangingBytes() = runBlocking {
+        val mib = 1024 * 1024
+        val data = payload(8 * mib)
+        for ((enabled, expected) in listOf(false to 16, true to 2)) {
+            Sink().use { sink ->
+                Loopback(data, 512 * 1024, sink.checkpoint).use { server ->
+                    val hardCap = DownloadHostConnections(2)
+                    val workers = plannedAdaptiveRangeWorkers(32, hardCap.limit, enabled, 0, true)
+                    assertTrue(sink.receiveProductionGeometry(server, workers, hardCap))
+                    assertEquals(expected, server.requests.size)
+                    assertTrue(server.peakRequests.get() in 1..2)
+                    assertTrue(server.peakReservations.get() <= 16L * mib)
+                    assertTrue(server.requests.all { it.validator == VALIDATOR })
+                    sink.assertComplete(data)
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkLoopback() = runBlocking {
         assumeTrue(System.getenv("REIVEX_HTTP_RANGE_BENCHMARK") == "1")
         val partBytes = 512 * 1024
@@ -257,6 +276,22 @@ class DownloadRangeWindowTest {
                     )
                 }
             }
+
+        suspend fun receiveProductionGeometry(
+            server: Loopback, workers: Int, hardCap: DownloadHostConnections,
+        ): Boolean = RandomAccessFile(file, "rw").use { output ->
+            output.setLength(0)
+            val total = server.data.size.toLong()
+            val transfer = DownloadRanges.Transfer(
+                server.url, emptyMap(), 0, total, VALIDATOR, limiter, server.url,
+                hostConnections = hardCap, isDownloading = { true },
+                write = { output.write(it) }, sync = { output.fd.sync() },
+                publish = { position, _, _ -> checkpoint.set(position) },
+            )
+            DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
+                downloadSegmentWave(position, total, workers, "4", false)
+            }
+        }
 
         fun assertPrefix(data: ByteArray, size: Int) {
             assertEquals(size.toLong(), checkpoint.get())

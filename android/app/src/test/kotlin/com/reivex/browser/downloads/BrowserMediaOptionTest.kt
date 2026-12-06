@@ -2,12 +2,61 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserMediaOptionTest {
     private fun source(url: String, quality: String, format: String = "video") =
         BrowserMediaOption(url,"https://player.example/episode","frame-1",quality,format,"source",receivedAt=100L)
+
+    @Test fun displayedSourceAndTimeFollowOneRecentObservationWithoutChangingResponseLifetime() {
+        val response = source("https://cdn.example/720.mp4", "720p").copy(
+            origin = "response-media", mimeHint = "video/mp4", receivedAt = 100L,
+        )
+        val hint = response.copy(origin = "visible-video", receivedAt = 400L)
+        val shelf = BrowserMediaShelf()
+        shelf.record(response)
+        shelf.record(hint)
+        val retained = shelf.available(400L).single()
+        assertEquals(100L, retained.receivedAt)
+        assertTrue(retained.fromObservedResponse)
+        val choice = BrowserMediaResults.combine(emptyList(), listOf(retained)).single()
+        assertTrue(choice.confirmedResponse)
+        assertEquals(BrowserCaptureSourceEvidence.Source.PAGE_OR_PLAYER_HINT, choice.captureEvidence?.source)
+        assertEquals(400L, choice.captureEvidence?.receivedAt)
+        assertTrue(shelf.available(600_101L).isEmpty())
+    }
+
+    @Test fun aSameUrlObservationFromAnotherPageDoesNotDonateItsSourceOrTime() {
+        val a = source("https://cdn.example/720.mp4", "720p").copy(
+            origin = "response-media", mimeHint = "video/mp4", receivedAt = 950L,
+        )
+        val b = a.copy(page = "https://player.example/next", origin = "source", receivedAt = 800L)
+        val choice = BrowserMediaResults.combine(emptyList(), listOf(a, b)).single()
+        assertEquals(b.page, choice.page)
+        assertEquals(BrowserCaptureSourceEvidence.Source.PAGE_OR_PLAYER_HINT, choice.captureEvidence?.source)
+        assertEquals(800L, choice.captureEvidence?.receivedAt)
+        val shelf = BrowserMediaShelf()
+        shelf.record(a.copy(receivedAt = 100L))
+        shelf.record(b)
+        assertEquals(a.page, shelf.available(900L).single().page)
+        assertEquals(100L, shelf.available(900L).single().presentationEvidence().receivedAt)
+    }
+
+    @Test fun expandedPlaylistVariantDoesNotInheritMasterObservationTime() {
+        val master = source("https://cdn.example/master.m3u8", "", "hls").copy(
+            reportedMime = "application/vnd.apple.mpegurl",
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("attachment", 300L),
+        )
+        val variant = BrowserHlsDiscovery.variants(
+            "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nvariant.m3u8",
+            master.url, master,
+        ).single()
+        assertEquals(BrowserCaptureSourceEvidence.Source.PLAYLIST_VARIANT, variant.presentationEvidence().source)
+        assertNull(variant.presentationEvidence().receivedAt)
+        assertNull(variant.reportedMime)
+    }
 
     @Test fun verifiedInlineDocumentsKeepTheirResponseEvidenceAndExactUrl() {
         val file=source("https://cdn.example/export?id=42&sig=a%2Bb", "", "file")
@@ -209,5 +258,15 @@ class BrowserMediaOptionTest {
         assertEquals("audio/mpeg", found.mimeHint)
         assertEquals(4256L, found.estimatedBytes)
         assertTrue(shelf.available(now = 700_000L).isEmpty())
+    }
+
+    @Test fun packageMimeEvidenceIsNotInferredFromAnExtensionOrMimeHint() {
+        val url = "https://media.example/video.mp4"
+        val page = "https://example.org/watch"
+        val found = BrowserMediaOption(url, page, "frame", "", "video", "visible-video", mimeHint = "video/mp4")
+        assertNull(BrowserMediaResults.combine(emptyList(), listOf(found)).single().reportedMime)
+        val observed = found.copy(origin = "response-media", reportedMime = "video/webm", mimeHint = "video/webm")
+        assertEquals("video/webm",
+            BrowserMediaResults.combine(emptyList(), listOf(observed, found)).single().reportedMime)
     }
 }

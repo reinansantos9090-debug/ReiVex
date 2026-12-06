@@ -87,15 +87,17 @@ internal object TorrentNativeRunner {
             TorrentLocalIntegrity.requireIdentity(expected, identities)
             if (identities.none { it.algorithm == "btih" })
                 throw TorrentLocalCheckUnavailable("Esta verificação é apenas para peças v1. O torrent é v2.")
-            if (selectedFiles != null && selectedFiles != members.mapTo(hashSetOf()) { it.index })
-                throw TorrentLocalCheckUnavailable("A verificação local precisa da seleção de todos os arquivos.")
             val byIndex = members.associateBy { it.index }
+            if (selectedFiles != null &&
+                (!byIndex.keys.containsAll(selectedFiles) || selectedFiles.none { (byIndex[it]?.length ?: 0L) > 0L })
+            ) throw TorrentLocalCheckUnavailable("A seleção de arquivos não corresponde aos metadados deste torrent.")
             val storage = info.files()
             val parts = (0 until info.numFiles()).map { index ->
                 if (storage.padFileAt(index)) TorrentLocalPart(null, storage.fileOffset(index), storage.fileSize(index))
                 else {
                     val member = byIndex.getValue(index)
-                    TorrentLocalPart(member.path, member.fileOffset, member.length)
+                    TorrentLocalPart(member.path, member.fileOffset, member.length,
+                        selected = selectedFiles == null || member.index in selectedFiles)
                 }
             }
             return TorrentLocalIntegrity.verify(staging.toPath(), parts, info.totalSize(), info.pieceLength(),
@@ -211,7 +213,8 @@ internal object TorrentNativeRunner {
                     torrentInfo(info)
                     if (magnet != null && magnet.trackers.isNotEmpty()) trackers(magnet.trackers)
                     savePath(parent.absolutePath)
-                    val initial = flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
+                    val initial = flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED)
+                        .or_(TorrentFlags.DUPLICATE_IS_ERROR).or_(TorrentFlags.APPLY_IP_FILTER)
                     flags(if (seed != null) initial.or_(TorrentFlags.UPLOAD_MODE) else initial)
                 }
                 addHandle(session, params).also { added = it }
@@ -421,7 +424,7 @@ internal object TorrentNativeRunner {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
             savePath(staging.absolutePath)
             flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
-                .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY))
+                .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY).or_(TorrentFlags.APPLY_IP_FILTER))
         }
         val handle = addHandle(session, params).also(onAdded)
         handle.resume()

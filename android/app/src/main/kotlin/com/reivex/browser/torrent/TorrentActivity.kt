@@ -329,9 +329,17 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     Text("Compara os dados temporários com os hashes v1, sem acessar a rede nem alterar arquivos.")
                     when {
                         result != null -> {
-                            Text("Conferem: ${result.verified} de ${result.total}")
-                            Text("Não conferem: ${result.different}")
-                            Text("Sem dados suficientes: ${result.missing}")
+                            if (result.analyzed == 0) {
+                                Text("Nenhuma peça inteira pôde ser examinada com esta seleção de arquivos.")
+                            } else {
+                                Text("Conferem: ${result.verified} de ${result.analyzed}")
+                                Text("Não conferem: ${result.different}")
+                                Text("Sem dados suficientes: ${result.missing}")
+                            }
+                            if (result.outsideSelection > 0) {
+                                Text("Fora da seleção (não verificadas): ${result.outsideSelection}")
+                                Text("Peças compartilhadas com um arquivo não selecionado também ficam fora da verificação.")
+                            }
                             if (result.different > 0)
                                 Text("Uma peça incompleta também pode não conferir. A verificação não altera o progresso.")
                         }
@@ -343,7 +351,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                                 val (done, total) = sample
                                 LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) },
                                     modifier = Modifier.fillMaxWidth())
-                                Text("$done de $total peças examinadas")
+                                Text("$done de $total peças processadas")
                             }
                         }
                     }

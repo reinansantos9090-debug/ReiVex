@@ -8,9 +8,13 @@ e não muda quais partes serão baixadas ao retomar.
 - Usa somente os arquivos temporários na pasta privada do torrent, com índices
   e identidade conferidos contra o .torrent local ou os metadados já gravados
   do magnet. Um registro antigo sem identidade confiável não é elegível.
-- Aceita seleção explícita de todos os arquivos. Seleção parcial, magnet sem
-  metadados locais e torrent v2 sem hashes v1 não são verificados. Para
-  torrents híbridos, o resultado cobre apenas os hashes SHA-1 do conjunto v1.
+- Em uma seleção parcial, só examina peças que contêm dados de arquivos
+  selecionados e não usam bytes de arquivos fora da seleção. Peças mistas e
+  peças compostas apenas de preenchimento aparecem como **Fora da seleção
+  (não verificadas)**, separadas das ausentes ou divergentes. O diagnóstico
+  não lê os arquivos excluídos nem os dados parciais de apoio do motor.
+- Magnet sem metadados locais e torrent v2 sem hashes v1 não são verificados.
+  Para torrents híbridos, o resultado cobre apenas os hashes do conjunto v1.
 - Cada peça é verificada de acordo com o BEP 3, inclusive peças que atravessam
   dois arquivos, peças finais menores e preenchimento virtual com zeros.
   Dados ausentes/truncados são contados separadamente dos dados que não batem.
@@ -26,4 +30,6 @@ e não muda quais partes serão baixadas ao retomar.
 Verificar em um dispositivo: pause um torrent v1 próprio após receber algumas
 peças, abra o diagnóstico e compare contagens; cancele a leitura, confirme que
 retomar funciona; repetir com torrent híbrido, sem metadados locais e após
-negar a possibilidade de verificação com outra semeadura ativa.
+negar a possibilidade de verificação com outra semeadura ativa. Em um torrent
+com vários arquivos, selecionar apenas alguns e verificar se as peças que
+cruzam a seleção aparecem separadas, sem alterar os dados que já chegaram.

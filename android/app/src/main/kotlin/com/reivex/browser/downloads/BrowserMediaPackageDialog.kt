@@ -4,16 +4,22 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.downloads.BrowserCaptureSourceEvidence.Source
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -22,33 +28,76 @@ import java.util.Locale
 internal fun BrowserMediaPackageDialog(
     review: BrowserMediaPackagePolicy.Review,
     reviewId: String,
+    selectionRevision: Long,
+    preselectInitialLinks: Boolean,
     pagingLabel: String?,
     pagingStatus: String?,
     pagingBusy: Boolean,
+    exactExistingLinks: Set<String>,
+    existingLookupLimited: Boolean,
+    presetProfileId: String?,
+    presetScopeCurrent: () -> Boolean,
     onLoadMore: () -> Unit,
+    onRereadLocalLinks: (() -> Unit)?,
     onDismiss: () -> Unit,
     onConfirm: (List<BrowserMediaPackagePolicy.Candidate>, BrowserMediaPackagePolicy.Action) -> Unit,
 ) {
-    var selected by remember(reviewId) {
-        mutableStateOf<Set<String>>(review.candidates.mapTo(linkedSetOf()) { it.url })
+    var selected by remember(reviewId, selectionRevision) {
+        mutableStateOf<Set<String>>(
+            if (preselectInitialLinks) review.candidates.mapTo(linkedSetOf()) { it.url } else emptySet(),
+        )
     }
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
-    var sortOrder by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SortOrder.DETECTED) }
+    var captureSource by remember(reviewId) { mutableStateOf<Source?>(null) }
+    var sortOrder by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.Order.DETECTED) }
+    var groupByDomain by remember(reviewId) { mutableStateOf(false) }
+    var advancedOpen by remember(reviewId) { mutableStateOf(false) }
+    var presetsOpen by remember(reviewId, presetProfileId) { mutableStateOf(false) }
+    var extensions by remember(reviewId) { mutableStateOf("") }
+    var domain by remember(reviewId) { mutableStateOf("") }
+    var includeSubdomains by remember(reviewId) { mutableStateOf(false) }
+    var minimum by remember(reviewId) { mutableStateOf("") }
+    var maximum by remember(reviewId) { mutableStateOf("") }
+    var unit by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.SizeUnit.MB) }
+    var mime by remember(reviewId) { mutableStateOf("") }
+    var durationMin by remember(reviewId) { mutableStateOf("") }
+    var durationMax by remember(reviewId) { mutableStateOf("") }
+    var hlsPeakMin by remember(reviewId) { mutableStateOf("") }
+    var hlsPeakMax by remember(reviewId) { mutableStateOf("") }
+    var hlsFpsMin by remember(reviewId) { mutableStateOf("") }
+    var hlsFpsMax by remember(reviewId) { mutableStateOf("") }
+    var hlsCodec by remember(reviewId) { mutableStateOf("") }
+    val hasHlsDeclarations = remember(review) {
+        review.candidates.any { BrowserPackageVideoDeclarations.known(it)?.available == true }
+    }
+    val hasHlsPeak = remember(review) { review.candidates.any { BrowserPackageAdvancedFilters.knownHlsPeak(it) != null } }
+    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax,
+        captureSource, hlsPeakMin, hlsPeakMax, hlsFpsMin, hlsFpsMax, hlsCodec) {
+        BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit,
+            mime, durationMin, durationMax, source = captureSource, hlsPeakMin = hlsPeakMin, hlsPeakMax = hlsPeakMax,
+            hlsFpsMin = hlsFpsMin, hlsFpsMax = hlsFpsMax, hlsCodec = hlsCodec)
+    }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
     // all candidate URLs on every keystroke or issue a network request.
-    val names = remember(reviewId) { mutableMapOf<String, String?>() }
+    val names = remember(reviewId, selectionRevision) { mutableMapOf<String, String?>() }
     fun displayName(candidate: BrowserMediaPackagePolicy.Candidate): String? {
         if (!names.containsKey(candidate.url)) {
-            names[candidate.url] = DownloadResourceIdentity.bestName(null, candidate.url, null)
+            names[candidate.url] = BrowserMediaPackagePolicy.fileName(candidate)
         }
         return names[candidate.url]
     }
-    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder) {
-        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter, sortOrder, ::displayName)
+    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder, advanced) {
+        val base = BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter,
+            BrowserMediaPackagePolicy.SortOrder.DETECTED, ::displayName)
+        BrowserPackageAdvancedFilters.visible(base, advanced, sortOrder, ::displayName)
     }
+    val domainGroups = remember(visible, groupByDomain) {
+        if (groupByDomain) BrowserPackageDomainGrouping.group(visible) else emptyList()
+    }
+    val visibleSelected = remember(visible, selected) { visible.count { it.url in selected } }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
     }
@@ -59,14 +108,27 @@ internal fun BrowserMediaPackageDialog(
         onDismissRequest = onDismiss,
         title = { Text("Pacote de downloads") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
+                if (exactExistingLinks.isNotEmpty() || existingLookupLimited) {
+                    val explanation = if (existingLookupLimited)
+                        "A consulta local é limitada aos primeiros ${BrowserPackageDuplicateAdvisory.MAX_LINKS} links."
+                    else "A fila confirma novamente quando você adicionar o pacote."
+                    Text(explanation, style = MaterialTheme.typography.bodySmall)
+                }
                 summary?.let {
-                    Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
+                    val number = NumberFormat.getNumberInstance(Locale.getDefault())
+                    if (it.knownBytes.signum() > 0) Text("Total confirmado: ${number.format(it.knownBytes)} bytes")
+                    if (it.estimatedSizes > 0) Text("Estimativa: ${number.format(it.estimatedBytes)} bytes em ${it.estimatedSizes} itens")
+                    if (it.unknownSizes > 0) Text("${it.unknownSizes} sem tamanho informado")
                 }
                 if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
                     Text(if (pagingBusy) "Lendo links…" else pagingLabel)
                 }
+                if (onRereadLocalLinks != null) TextButton(
+                    onClick = { onRereadLocalLinks() }, enabled = !pagingBusy,
+                ) { Text("Limpar e reler links da página") }
                 if (pagingStatus != null) Text(pagingStatus, style = MaterialTheme.typography.bodySmall)
                 else if (review.candidatesMayBeTruncated && pagingLabel == null) {
                     Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)
@@ -103,8 +165,35 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
+                                PackageMenuHeading("Origem da captura")
+                                PackageMenuOption("Todas as origens", captureSource == null) {
+                                    captureSource = null
+                                    filterMenu = false
+                                }
+                                Source.entries.forEach { source ->
+                                    PackageMenuOption(source.portugueseLabel, captureSource == source) {
+                                        captureSource = source
+                                        filterMenu = false
+                                    }
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Filtros avançados") }, onClick = {
+                                    filterMenu = false
+                                    advancedOpen = true
+                                })
+                                PackageMenuOption("Agrupar por domínio", groupByDomain) {
+                                    groupByDomain = !groupByDomain
+                                    filterMenu = false
+                                }
+                                if (presetProfileId != null) DropdownMenuItem(text = { Text("Filtros salvos") }, onClick = {
+                                    filterMenu = false
+                                    if (presetScopeCurrent()) presetsOpen = true
+                                })
                                 PackageMenuHeading("Ordenar por")
-                                BrowserMediaPackagePolicy.SortOrder.entries.forEach { order ->
+                                BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
+                                    if (!hasHlsPeak && order != sortOrder &&
+                                        (order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_HIGH ||
+                                            order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_LOW)) return@forEach
                                     PackageMenuOption(order.label, sortOrder == order) {
                                         sortOrder = order
                                         filterMenu = false
@@ -118,31 +207,112 @@ internal fun BrowserMediaPackageDialog(
                         ) { Text("Inverter visíveis") }
                     }
                 }
-                if (review.candidates.isEmpty()) Text("Nenhum link compatível com o pacote.")
+                if (review.candidates.size > 1) {
+                    Text("${visible.size} visíveis · ${selected.size - visibleSelected} selecionados fora do filtro",
+                        style = MaterialTheme.typography.bodySmall)
+                    advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(enabled = visible.isNotEmpty(), onClick = {
+                            selected = selected + visible.map { it.url }
+                        }) { Text("Selecionar visíveis") }
+                        TextButton(onClick = {
+                            nameQuery = ""; filter = BrowserMediaPackagePolicy.Filter.ALL
+                            sizeFilter = BrowserMediaPackagePolicy.SizeFilter.ALL
+                            extensions = ""; domain = ""; includeSubdomains = false
+                            minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
+                            mime = ""; durationMin = ""; durationMax = ""
+                            hlsPeakMin = ""; hlsPeakMax = ""
+                            hlsFpsMin = ""; hlsFpsMax = ""; hlsCodec = ""
+                            captureSource = null
+                            sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
+                        }) { Text("Limpar filtros") }
+                    }
+                }
+                if (review.candidates.isEmpty()) {
+                    Text(if (pagingLabel != null) "Ainda não há links compatíveis na lista."
+                        else "Nenhum link compatível com o pacote.")
+                }
                 else if (visible.isEmpty()) Text("Nenhum arquivo corresponde aos filtros.")
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(visible, key = { it.url }) { candidate ->
-                        val checked = candidate.url in selected
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
-                                value = checked, role = Role.Checkbox,
-                            ) {
-                                selected = if (checked) selected - candidate.url else selected + candidate.url
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
+                val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
+                    val checked = candidate.url in selected
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
+                            value = checked, role = Role.Checkbox,
                         ) {
-                            Checkbox(checked, onCheckedChange = null)
-                            Column(Modifier.padding(start = 10.dp)) {
-                                Text(
-                                    displayName(candidate) ?: "Arquivo detectado",
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    candidate.knownBytes?.let { "$it bytes" } ?: "Tamanho desconhecido",
+                            selected = if (checked) selected - candidate.url else selected + candidate.url
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked, onCheckedChange = null)
+                        Column(Modifier.padding(start = 10.dp)) {
+                            Text(
+                                displayName(candidate) ?: "Arquivo detectado",
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                candidate.knownBytes?.let {
+                                    if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
+                                } ?: "Tamanho desconhecido",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (candidate.url in exactExistingLinks) {
+                                Text("Já registrado neste perfil (mesmo endereço)",
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                            BrowserPackageAdvancedFilters.knownDuration(candidate)
+                                ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
+                                    val display = if (duration < 1) "menos de 1 s"
+                                        else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
+                                    Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
+                                }
+                            BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
+                                val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                                    maximumFractionDigits = 3
+                                }
+                                val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
+                                Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
+                            }
+                            BrowserPackageVideoDeclarations.known(candidate)?.let { hints ->
+                                hints.maximumFrameRateMilliFps?.let { rate ->
+                                    val formatter = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                                        maximumFractionDigits = 3
+                                    }
+                                    val fps = formatter.format(java.math.BigDecimal.valueOf(rate.toLong(), 3))
+                                    Text("Máximo declarado no HLS: $fps FPS", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (hints.codecIds.isNotEmpty()) Text(
+                                    "Codecs declarados: ${hints.codecIds.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Text(
+                                BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
+                    }
+                }
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    if (groupByDomain) {
+                        for (group in domainGroups) {
+                            item(key = group.headerKey, contentType = "domain-header") {
+                                Text(
+                                    group.host ?: "Domínio não identificado",
+                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)
+                                        .semantics { heading() },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            items(group.candidates, key = { it.url }, contentType = { "candidate" }) {
+                                renderCandidate(it)
+                            }
+                        }
+                    } else {
+                        items(visible, key = { it.url }, contentType = { "candidate" }) { renderCandidate(it) }
                     }
                 }
             }
@@ -160,6 +330,120 @@ internal fun BrowserMediaPackageDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+    if (presetsOpen && presetProfileId != null) BrowserPackageFilterPresetsDialog(
+        profileId = presetProfileId,
+        currentFilters = BrowserPackageFilterPresetPolicy.fromFilters(filter, sizeFilter, advanced),
+        isCurrentScope = presetScopeCurrent,
+        onApply = { snapshot ->
+            if (presetScopeCurrent()) {
+                filter = snapshot.type
+                sizeFilter = snapshot.size
+                captureSource = snapshot.source
+                extensions = snapshot.extensions.sorted().joinToString(", ")
+                mime = snapshot.mime.orEmpty()
+                unit = BrowserPackageAdvancedFilters.SizeUnit.KB
+                minimum = snapshot.sizeText(snapshot.minimumBytes)
+                maximum = snapshot.sizeText(snapshot.maximumBytes)
+                durationMin = snapshot.durationText(snapshot.minimumDuration)
+                durationMax = snapshot.durationText(snapshot.maximumDuration)
+                hlsPeakMin = snapshot.peakText(snapshot.minimumPeak)
+                hlsPeakMax = snapshot.peakText(snapshot.maximumPeak)
+                hlsFpsMin = snapshot.fpsText(snapshot.minimumFps)
+                hlsFpsMax = snapshot.fpsText(snapshot.maximumFps)
+                hlsCodec = snapshot.codec.orEmpty()
+                presetsOpen = false
+            }
+        },
+        onDismiss = { presetsOpen = false },
+    )
+    if (advancedOpen) AlertDialog(
+        onDismissRequest = { advancedOpen = false },
+        title = { Text("Filtros do pacote") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(value = extensions, onValueChange = { extensions = it.take(256) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Extensões") }, placeholder = { Text("mp4, apk, pdf") })
+                Text("A extensão vem do nome detectado. Um endereço sem extensão não confirma o formato.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = domain, onValueChange = { domain = it.take(253) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Domínio exato") }, placeholder = { Text("exemplo.org") })
+                Row(Modifier.fillMaxWidth().toggleable(value = includeSubdomains, role = Role.Checkbox,
+                    onValueChange = { includeSubdomains = it }), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeSubdomains, onCheckedChange = null)
+                    Text("Incluir subdomínios", modifier = Modifier.padding(start = 8.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = minimum, onValueChange = { minimum = it.take(30) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Mínimo") })
+                    OutlinedTextField(value = maximum, onValueChange = { maximum = it.take(30) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Máximo") })
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrowserPackageAdvancedFilters.SizeUnit.entries.forEach { sizeUnit ->
+                        FilterChip(selected = unit == sizeUnit, onClick = { unit = sizeUnit },
+                            label = { Text(sizeUnit.label) })
+                    }
+                }
+                OutlinedTextField(value = mime, onValueChange = { mime = it.take(80) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Tipo MIME informado") }, placeholder = { Text("video/mp4 ou video/*") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = durationMin, onValueChange = { durationMin = it.take(14) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Duração mín. (s)") })
+                    OutlinedTextField(value = durationMax, onValueChange = { durationMax = it.take(14) },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        label = { Text("Duração máx. (s)") })
+                }
+                if (hasHlsPeak || hlsPeakMin.isNotEmpty() || hlsPeakMax.isNotEmpty()) {
+                    Text("Taxa de pico declarada no HLS (kb/s)", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = hlsPeakMin, onValueChange = { hlsPeakMin = it.take(13) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("Taxa mín.") })
+                        OutlinedTextField(value = hlsPeakMax, onValueChange = { hlsPeakMax = it.take(13) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("Taxa máx.") })
+                    }
+                    Text("Usa apenas o manifesto já lido. Não é a velocidade do download.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (hasHlsDeclarations || hlsFpsMin.isNotEmpty() || hlsFpsMax.isNotEmpty() || hlsCodec.isNotEmpty()) {
+                    Text("FPS máximo declarado no HLS", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = hlsFpsMin, onValueChange = { hlsFpsMin = it.take(8) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("FPS mín.") })
+                        OutlinedTextField(value = hlsFpsMax, onValueChange = { hlsFpsMax = it.take(8) },
+                            modifier = Modifier.weight(1f), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            label = { Text("FPS máx.") })
+                    }
+                    OutlinedTextField(value = hlsCodec, onValueChange = { hlsCodec = it.take(64) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Codec declarado no HLS") }, placeholder = { Text("avc1 ou mp4a") })
+                    Text("Os dados vêm do manifesto; o ReiVex não mede a reprodução.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Text("KB = 1.000 bytes. Os filtros usam só os dados disponíveis. Tamanhos estimados são marcados, e itens sem o dado filtrado ficam fora da lista. A seleção não é alterada.",
+                    style = MaterialTheme.typography.bodySmall)
+                advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { advancedOpen = false }) { Text("Concluir") } },
     )
 }
 

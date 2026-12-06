@@ -28,9 +28,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
         try {
             val advancedRequirements = DownloadAdvancedPreferences(context)
             store.ready()
-            store.all().filter { it.state in setOf("DOWNLOADING","VERIFYING","SAVING") }.forEach { item ->
-                store.mutate(item.id) { it.put("state","QUEUED") }
-            }
+            // No transfer starts before this pass: the shared runner lock is held.
+            store.all().forEach { store.recoverInterruptedTransfer(it) }
             val started=android.os.SystemClock.elapsedRealtime()
             var bodyCheckpoint = started
             var waitingForRequirement=false
@@ -481,10 +480,18 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
                 val knownResource = resolvedUrl
+                // A hard host cap already limits these requests. Plan around that cap
+                // only on the opted-in direct HTTP path, to avoid tiny queued ranges.
+                val plannedWorkers = plannedAdaptiveRangeWorkers(
+                    configured = connections, globalHostCap = hostConnections?.limit ?: 0,
+                    adaptiveEnabled = adaptiveConnections, manualOverride = connectionOverride,
+                    eligible = useExistingParallelRanges && !ordinaryOnly &&
+                        progressiveSession == null && !hostPacer.rateLimited && domainRateBatch.rules.isEmpty(),
+                )
                 httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
-                        resume,total,newValidator,connections,hostPacer,expectedResource=knownResource,
+                        resume,total,newValidator,plannedWorkers,hostPacer,expectedResource=knownResource,
                         partPreference=prefs.getPreference(DOWNLOAD_HTTP_PART_MIB,"1") ?: "1",
                         preallocate = advanced.enabled(AdvancedDownloadFlag.PREALLOCATE),
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW),
@@ -739,9 +746,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val minimumRetryMs = if(retryable && !permanent)
                 readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0")) else 0L
             val nextAttempt = DownloadRetryPolicy.nextAttempt(attempts,id,retryResponse?.retryAfter,now,minimumRetryMs)
-            store.mutate(id) {
+            store.commitTransferFailure(id) {
                 if (it.optLong("generation") != item.generation ||
-                    it.optString("signature") != item.json.optString("signature")) return@mutate
+                    it.optString("signature") != item.json.optString("signature")) return@commitTransferFailure
                 val state = it.optString("state")
                 if (state == "PAUSED") {
                     adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
@@ -749,9 +756,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         it.put("lastHttpStatus",confirmedStatus).put("nextAttempt",nextAttempt)
                             .put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                     }
-                    return@mutate
+                    return@commitTransferFailure
                 }
-                if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@mutate
+                if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@commitTransferFailure
                 adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)

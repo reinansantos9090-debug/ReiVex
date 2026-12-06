@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,6 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import com.reivex.browser.downloads.DownloadQueuePortable
+import com.reivex.browser.downloads.DownloadStore
+import com.reivex.browser.downloads.PortableDownloadTask
 import com.reivex.browser.downloads.ReiVexPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +40,14 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val prefs = remember(app) { ReiVexPreferences(app) }
     val scope = rememberCoroutineScope()
+    val downloads = remember(app) { DownloadStore(app) }
+    var queuePreview by remember { mutableStateOf<List<PortableDownloadTask>?>(null) }
+    var passwordAction by remember { mutableStateOf<String?>(null) }
+    var password by remember { mutableStateOf("") }
+    var pendingSecret by remember { mutableStateOf<CharArray?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { pendingSecret?.fill('\u0000'); pendingSecret = null }
+    }
     var preview by remember { mutableStateOf<Map<String, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -48,7 +63,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
             } catch (invalid: IllegalArgumentException) {
                 status = invalid.message?.take(96) ?: "O arquivo não é um preset compatível."
             } catch (_: Exception) {
-                status = "Não foi possível ler ou salvar esse preset."
+                status = "Não foi possível ler ou salvar esse backup."
             } finally { busy = false }
         }
     }
@@ -70,7 +85,38 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
             null
         }
     }
-    BackHandler(enabled = busy || preview != null) { if (!busy) preview = null }
+    val exportQueue = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val secret = pendingSecret
+        pendingSecret = null
+        if (uri == null || secret == null || busy) secret?.fill('\u0000')
+        else runWork {
+            try {
+                val snapshot = downloads.portableQueueSnapshot()
+                withContext(Dispatchers.IO) {
+                    val bytes = DownloadQueuePortable.encode(snapshot, secret)
+                    try { checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) } }
+                    finally { bytes.fill(0) }
+                }
+                "Backup protegido salvo: ${snapshot.tasks.size} tarefas; ${snapshot.excluded} registros com sessão ou sem suporte ficaram de fora."
+            } finally { secret.fill('\u0000') }
+        }
+    }
+    val importQueue = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val secret = pendingSecret
+        pendingSecret = null
+        if (uri == null || secret == null || busy) secret?.fill('\u0000')
+        else runWork {
+            try {
+                queuePreview = withContext(Dispatchers.IO) {
+                    checkNotNull(app.contentResolver.openInputStream(uri)).use { DownloadQueuePortable.decode(it, secret) }
+                }
+                null
+            } finally { secret.fill('\u0000') }
+        }
+    }
+    BackHandler(enabled = busy || preview != null || queuePreview != null || passwordAction != null) {
+        if (!busy) { preview = null; queuePreview = null; passwordAction = null; password = "" }
+    }
     PortableBackupPage("Backup da transferência", onBack, busy) {
         Text("Guarde conexões, partes, limites e tentativas num arquivo. Não inclui links, destinos, histórico, feeds ou credenciais.")
         Button(onClick = { create.launch("reivex-transferencia.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
@@ -78,6 +124,11 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         }
         OutlinedButton(onClick = { open.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
             enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Importar com prévia") }
+        Text("Backup protegido de até 1.000 tarefas HTTP/HTTPS sem sessão (4 MiB). Não inclui cookies, sessões de perfis, links com parâmetros, torrents, arquivos baixados nem progresso parcial. A restauração cria tarefas pausadas no destino padrão do Android e não altera as existentes.")
+        OutlinedButton(onClick = { password = ""; passwordAction = "export" }, enabled = !busy,
+            modifier = Modifier.fillMaxWidth()) { Text("Exportar tarefas com senha") }
+        OutlinedButton(onClick = { password = ""; passwordAction = "import" }, enabled = !busy,
+            modifier = Modifier.fillMaxWidth()) { Text("Importar tarefas com senha") }
         status?.let { Text(it) }
     }
     preview?.let { values ->
@@ -97,4 +148,45 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancelar") } },
         )
     }
+    passwordAction?.let { action ->
+        AlertDialog(onDismissRequest = { passwordAction = null; password = "" },
+            title = { Text(if (action == "export") "Proteger tarefas" else "Abrir backup de tarefas") },
+            text = { Column {
+                Text("Use uma senha de 12 a 256 caracteres. Ela não é salva e não pode ser recuperada pelo aplicativo.")
+                OutlinedTextField(value = password, onValueChange = { password = it.take(256) }, singleLine = true,
+                    label = { Text("Senha do backup") }, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
+            } },
+            confirmButton = { TextButton(enabled = password.length in 12..256, onClick = {
+                pendingSecret?.fill('\u0000')
+                pendingSecret = password.toCharArray()
+                password = ""
+                passwordAction = null
+                try {
+                    if (action == "export") exportQueue.launch("reivex-tarefas.rvqueue")
+                    else importQueue.launch(arrayOf("application/octet-stream", "*/*"))
+                } catch (_: Exception) {
+                    pendingSecret?.fill('\u0000'); pendingSecret = null
+                    status = "O seletor de arquivos não está disponível."
+                }
+            }) { Text("Escolher arquivo") } },
+            dismissButton = { TextButton(onClick = { passwordAction = null; password = "" }) { Text("Cancelar") } })
+    }
+    queuePreview?.let { tasks ->
+        AlertDialog(onDismissRequest = { if (!busy) queuePreview = null }, title = { Text("Restaurar tarefas pausadas") },
+            text = { Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
+                Text("${tasks.size} tarefas. Nenhum download começa automaticamente. Links repetidos são ignorados; os registros atuais não mudam.")
+                tasks.take(30).forEach { Text(it.name) }
+                if (tasks.size > 30) Text("Mais ${tasks.size - 30} tarefas.")
+            } },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                queuePreview = null
+                runWork {
+                    val result = downloads.importPortableQueue(tasks)
+                    "${result.added} tarefas pausadas adicionadas; ${result.duplicates} links já existentes ignorados."
+                }
+            }) { Text("Restaurar pausadas") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { queuePreview = null }) { Text("Cancelar") } })
+    }
+
 }

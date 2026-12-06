@@ -3,12 +3,51 @@ package com.reivex.browser.torrent
 import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.SessionParams
 import com.frostwire.jlibtorrent.SettingsPack
+import com.frostwire.jlibtorrent.swig.address
+import com.frostwire.jlibtorrent.swig.error_code
+import com.frostwire.jlibtorrent.swig.ip_filter
 import com.frostwire.jlibtorrent.swig.settings_pack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
+
+/** Install before the session starts, so no handle can connect with a partially loaded filter. */
+internal fun SessionParams.installTorrentPeerBlocklist(rules: List<TorrentIpBlocklist.Rule>) {
+    if (rules.isEmpty()) return
+    check(rules.size <= TorrentIpBlocklist.MAX_RULES)
+    val filter = ip_filter()
+    try {
+        val status = error_code()
+        try {
+            val blocked = ip_filter.access_flags.blocked.swigValue().toLong()
+            for (rule in rules) {
+                status.clear()
+                val first = address.from_string(rule.first.numeric(), status)
+                try {
+                    if (status.failed() || first.is_v4() != (rule.first.width == 32)) throw IOException(FILTER_FAILED)
+                    status.clear()
+                    val last = address.from_string(rule.last.numeric(), status)
+                    try {
+                        if (status.failed() || last.is_v4() != first.is_v4()) throw IOException(FILTER_FAILED)
+                        filter.add_rule(first, last, blocked)
+                    } finally { last.delete() }
+                } finally { first.delete() }
+            }
+        } finally { status.delete() }
+        // Preserve tracker routing; the app offers a peer IP list, not a tracker/DHT firewall.
+        getSettings().setBoolean(settings_pack.bool_types.apply_ip_filter_to_trackers.swigValue(), false)
+        swig().setIp_filter(filter)
+    } catch (_: RuntimeException) {
+        throw IOException(FILTER_FAILED)
+    } catch (_: LinkageError) {
+        throw IOException(FILTER_FAILED)
+    } finally { filter.delete() }
+}
+
+private const val FILTER_FAILED = "Não foi possível aplicar a lista de bloqueio de IP. A sessão não foi iniciada."
 
 internal fun TorrentOptions.networkSettings(): SettingsPack {
     val settings = SettingsPack().connectionsLimit(globalConnections).activeDownloads(1)
@@ -63,6 +102,8 @@ internal class TorrentSessionPool {
                 val fresh = SessionManager()
                 stoppedSafely = false
                 try {
+                    // The app's start callback snapshots the private IP list here. Reusing a session
+                    // deliberately keeps its existing filter; saving a list never drops live peers.
                     start(fresh, SessionParams(options.networkSettings()))
                     fresh.resume()
                 } catch (error: Throwable) {

@@ -76,6 +76,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onOverviewLayoutChange: ((BrowserTabOverviewLayout) -> Unit)? = null,
     profileScope: String = "normal",
     onCloseSelected: ((BrowserTabBatchPolicy.MultiClosePlan) -> Unit)? = null,
+    onReviewCollectedLinks: (() -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     val compactLayout = !privateMode && overviewLayout == BrowserTabOverviewLayout.COMPACT
@@ -214,6 +215,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                         if (!privateMode && !selectingTabs && onSavedSessions != null) DropdownMenuItem(
                             text = { Text("Sessões de guias") },
                             onClick = { menu = false; onSavedSessions() },
+                        )
+                        if (!privateMode && !selectingTabs && onReviewCollectedLinks != null) DropdownMenuItem(
+                            text = { Text("Links coletados") },
+                            onClick = { menu = false; onReviewCollectedLinks() },
                         )
                         if (!privateMode && !selectingTabs && onSaveOfflineBatch != null) DropdownMenuItem(
                             text = { Text("Salvar guias offline") },

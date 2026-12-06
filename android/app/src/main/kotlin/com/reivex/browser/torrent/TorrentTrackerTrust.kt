@@ -12,6 +12,9 @@ import java.util.Base64
 /** jlibtorrent's bundled OpenSSL does not use Android's Java trust manager. */
 internal object TorrentTrackerTrust {
     fun start(context: Context, session: SessionManager, params: SessionParams) {
+        // This common start path serves downloads, seeds and magnet metadata previews.
+        // A broken configured list must not silently turn into an unfiltered session.
+        params.installTorrentPeerBlocklist(TorrentIpBlocklistStore(context).read())
         val bundle = runCatching { writeSystemBundle(context) }.getOrNull()
         if (bundle == null) {
             // Still works for peers/DHT/HTTP; never turn certificate checks off.

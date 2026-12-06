@@ -30,6 +30,12 @@ internal data class OfflinePage(
 
 internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
 
+internal data class OfflineDuplicateScanResult(
+    val groups: List<List<OfflinePage>>,
+    val comparableCount: Int,
+    val unavailableCount: Int,
+)
+
 internal class OfflineLimitException : IOException()
 
 internal class BrowserOfflineStore(private val root: File, private val workspace: String) {
@@ -116,13 +122,21 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
     }
 
     /** Text fingerprints are transient, profile-local, and never include the source URL. */
-    fun possibleDuplicatePages(checkpoint: () -> Unit = {}): List<List<OfflinePage>> {
-        return list().mapNotNull { page ->
+    fun scanDuplicatePages(checkpoint: () -> Unit = {}): OfflineDuplicateScanResult {
+        val pages = list()
+        val groups = mutableMapOf<String, MutableList<OfflinePage>>()
+        var comparable = 0
+        for (page in pages) {
             checkpoint()
-            val visible = searchText(page.id)
-            fingerprint(visible)?.let { it to page }
-        }.groupBy({ it.first }, { it.second }).values.filter { it.size > 1 }
+            val fingerprint = fingerprint(searchText(page.id)) ?: continue
+            comparable++
+            groups.getOrPut(fingerprint) { mutableListOf() }.add(page)
+        }
+        return OfflineDuplicateScanResult(groups.values.filter { it.size > 1 }, comparable, pages.size - comparable)
     }
+
+    fun possibleDuplicatePages(checkpoint: () -> Unit = {}): List<List<OfflinePage>> =
+        scanDuplicatePages(checkpoint).groups
 
     fun reserve(): File = synchronized(lock) {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
