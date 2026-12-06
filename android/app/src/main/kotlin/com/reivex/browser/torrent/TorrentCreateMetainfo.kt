@@ -105,9 +105,51 @@ internal object TorrentCreateMetainfo {
         isCancelled: () -> Boolean = { false },
     ): Created {
         require(inputs.size in 2..MAX_MULTI_FILES) { "Invalid file count." }
+        return createTree(inputs.map { TreeInput(listOf(it.name), it.size, it.open) }, requestedName, output, isCancelled)
+    }
+
+    const val MAX_PATH_COMPONENTS = 16
+    const val MAX_RELATIVE_PATH_BYTES = 1024
+    data class TreeInput(val path: List<String>, val size: Long, val open: () -> InputStream)
+    private data class PathNode(
+        val original: String,
+        var file: Boolean = false,
+        val children: MutableMap<String, PathNode> = mutableMapOf(),
+    )
+
+    /** File order is deterministic and is the exact byte stream order used for piece hashes. */
+    fun createTree(
+        inputs: List<TreeInput>,
+        requestedName: String,
+        output: OutputStream,
+        isCancelled: () -> Boolean = { false },
+    ): Created {
+        require(inputs.size in 1..MAX_MULTI_FILES) { "Invalid file count." }
         val name = portableLeaf(requestedName)
-        val files = inputs.map { it.copy(name = portableLeaf(it.name)) }.sortedBy { it.name }
-        require(files.map { Normalizer.normalize(it.name.uppercase(Locale.ROOT), Normalizer.Form.NFC) }.toSet().size == files.size) { "Duplicate file name." }
+        val rootNode = PathNode("")
+        val files = inputs.map { input ->
+            checkCancellation(isCancelled)
+            val path = validatedPath(input.path)
+            var parent = rootNode
+            path.forEachIndexed { index, component ->
+                require(!parent.file) { "A file occupies a directory path." }
+                val folded = Normalizer.normalize(component.uppercase(Locale.ROOT), Normalizer.Form.NFC)
+                val node = parent.children.getOrPut(folded) { PathNode(component) }
+                require(node.original == component) { "Ambiguous file or directory name." }
+                if (index == path.lastIndex) {
+                    require(!node.file && node.children.isEmpty()) { "Duplicate or conflicting file path." }
+                    node.file = true
+                }
+                parent = node
+            }
+            input.copy(path = path)
+        }.sortedWith { left, right ->
+            val shared = minOf(left.path.size, right.path.size)
+            val diff = (0 until shared).firstNotNullOfOrNull { index ->
+                left.path[index].compareTo(right.path[index]).takeIf { it != 0 }
+            }
+            diff ?: left.path.size.compareTo(right.path.size)
+        }
         var total = 0L
         for (file in files) {
             require(file.size in 1..(MAX_FILE_SIZE_BYTES - total)) { "Unsupported file size." }
@@ -121,7 +163,7 @@ internal object TorrentCreateMetainfo {
         ascii("d5:filesl")
         for (file in files) {
             ascii("d6:lengthi${file.size}e4:pathl")
-            writeBencodedBytes(info, file.name.toByteArray(Charsets.UTF_8))
+            file.path.forEach { writeBencodedBytes(info, it.toByteArray(Charsets.UTF_8)) }
             ascii("ee")
         }
         ascii("e4:name")
@@ -173,6 +215,15 @@ internal object TorrentCreateMetainfo {
         output.write('e'.code)
         output.flush()
         return Created(hash, magnetUri(hash, name), total, pieceCount)
+    }
+
+    internal fun validatedPath(path: List<String>): List<String> {
+        require(path.size in 1..MAX_PATH_COMPONENTS) { "Invalid path depth." }
+        val valid = path.map(::portableLeaf)
+        require(valid.sumOf { it.toByteArray(Charsets.UTF_8).size } + valid.size - 1 <= MAX_RELATIVE_PATH_BYTES) {
+            "Path is too long."
+        }
+        return valid
     }
 
     internal fun portableLeaf(name: String): String {

@@ -66,6 +66,58 @@ class TorrentCreateMetainfoTest {
         assertEquals(0, output.size())
     }
 
+    @Test fun nestedPathsHaveDeterministicInfoAndPieceOrder() {
+        fun input(path: List<String>, data: ByteArray) =
+            TorrentCreateMetainfo.TreeInput(path, data.size.toLong()) { ByteArrayInputStream(data) }
+        fun entry(path: List<String>, size: Int) = bencodeDictionary(
+            bencodeString("length") + bencodeInteger(size.toLong()),
+            bencodeString("path") + list(path.map(::bencodeString)),
+        )
+        val first = ByteArray(TorrentCreateMetainfo.PIECE_LENGTH_BYTES - 2) { 5 }
+        val second = byteArrayOf(6, 7, 8)
+        val third = byteArrayOf(9)
+        val a = input(listOf("folder", "a"), first)
+        val b = input(listOf("folder", "b"), second)
+        val c = input(listOf("z"), third)
+        val digest = MessageDigest.getInstance("SHA-1")
+        val expected = bencodeDictionary(
+            bencodeString("files") + list(listOf(entry(a.path, first.size), entry(b.path, second.size), entry(c.path, third.size))),
+            bencodeString("name") + bencodeString("Files"),
+            bencodeString("piece length") + bencodeInteger(TorrentCreateMetainfo.PIECE_LENGTH_BYTES.toLong()),
+            bencodeString("pieces") + bencodeString(digest.digest(first + byteArrayOf(6, 7)) + digest.digest(byteArrayOf(8, 9))),
+        )
+        val output = ByteArrayOutputStream()
+        assertEquals(sha1Hex(expected), TorrentCreateMetainfo.createTree(listOf(c, b, a), "Files", output).infoHashHex)
+        assertArrayEquals(expected, emittedInfo(output.toByteArray()))
+        val single = ByteArrayOutputStream()
+        TorrentCreateMetainfo.createTree(listOf(a), "Files", single)
+        assertTrue(single.toString("ISO-8859-1").contains("4:pathl6:folder1:ae"))
+    }
+
+    @Test fun nestedCollisionsAndInvalidPathsAreRejectedBeforeOpeningSources() {
+        var opened = false
+        fun entry(vararg path: String) = TorrentCreateMetainfo.TreeInput(path.toList(), 1L) {
+            opened = true
+            ByteArrayInputStream(byteArrayOf(7))
+        }
+        val output = ByteArrayOutputStream()
+        for (entries in listOf(
+            listOf(entry("a", "x"), entry("A", "y")),
+            listOf(entry("a"), entry("a", "x")),
+            listOf(entry("a", "x"), entry("a")),
+            listOf(entry("a", ".")),
+            listOf(entry(*Array(17) { "a" })),
+            listOf(entry(*Array(5) { "a".repeat(250) })),
+        )) {
+            assertTrue(runCatching { TorrentCreateMetainfo.createTree(entries, "Files", output) }.isFailure)
+        }
+        assertFalse(opened)
+        assertEquals(0, output.size())
+    }
+
+    private fun list(values: List<ByteArray>): ByteArray =
+        values.fold(byteArrayOf('l'.code.toByte())) { result, value -> result + value } + 'e'.code.toByte()
+
     private fun multiInput(name: String, bytes: ByteArray) =
         TorrentCreateMetainfo.MultiInput(name, bytes.size.toLong()) { ByteArrayInputStream(bytes) }
 
