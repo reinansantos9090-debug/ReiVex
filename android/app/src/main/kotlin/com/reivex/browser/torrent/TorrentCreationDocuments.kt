@@ -35,21 +35,25 @@ internal suspend fun exportTorrentCreation(
     sources: List<Uri>,
     bytes: ByteArray,
 ): Unit = withContext(Dispatchers.IO) {
-    if (destination.scheme != ContentResolver.SCHEME_CONTENT || sources.isEmpty() || sources.any { sameTorrentDocument(resolver, destination, it) } || bytes.isEmpty()) {
+    if (destination.scheme != ContentResolver.SCHEME_CONTENT || sources.isEmpty() || isTorrentSourceDestination(resolver, destination, sources) || bytes.isEmpty()) {
         throw IOException("Invalid torrent destination")
     }
     val output = resolver.openOutputStream(destination, "w") ?: throw IOException("Destination unavailable")
     output.use { it.write(bytes) }
 }
 
-internal fun sameTorrentDocument(resolver: ContentResolver, first: Uri, second: Uri): Boolean {
-    if (first == second) return true
-    if (!first.authority.equals(second.authority, ignoreCase = true)) return false
-    val firstDocumentId = runCatching { DocumentsContract.getDocumentId(first) }.getOrNull()
-    val secondDocumentId = runCatching { DocumentsContract.getDocumentId(second) }.getOrNull()
-    if (firstDocumentId != null && firstDocumentId == secondDocumentId) return true
-    val firstCanonical = runCatching { resolver.canonicalize(first) }.getOrNull()
-    val secondCanonical = runCatching { resolver.canonicalize(second) }.getOrNull()
-    return firstCanonical == second || secondCanonical == first ||
-        (firstCanonical != null && firstCanonical == secondCanonical)
+private fun isTorrentSourceDestination(resolver: ContentResolver, destination: Uri, sources: List<Uri>): Boolean {
+    if (destination in sources) return true
+    val localSources = sources.filter { it.authority.equals(destination.authority, ignoreCase = true) }
+    if (localSources.isEmpty()) return false
+    val documentId = runCatching { DocumentsContract.getDocumentId(destination) }.getOrNull()
+    if (documentId != null && localSources.any {
+            runCatching { DocumentsContract.getDocumentId(it) }.getOrNull() == documentId
+        }) return true
+    val canonicalDestination = runCatching { resolver.canonicalize(destination) }.getOrNull()
+    if (canonicalDestination != null && canonicalDestination in localSources) return true
+    return localSources.any {
+        val canonicalSource = runCatching { resolver.canonicalize(it) }.getOrNull()
+        canonicalSource != null && (canonicalSource == destination || canonicalSource == canonicalDestination)
+    }
 }
