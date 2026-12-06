@@ -148,6 +148,9 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val offlineBatchCredentialTabs = mutableSetOf<String>()
     private val offlineBatchReadyTabs = mutableSetOf<String>()
     private var offlineBatch by mutableStateOf<OfflineBatchRun?>(null)
+    private val guideCollection = BrowserGuideCollectionPolicy(android.os.SystemClock::elapsedRealtime)
+    private val guideDocuments = mutableMapOf<String, BrowserGuideCollectionPolicy.Scope>()
+    private var guideCollectionForeground by mutableStateOf(false)
     private var canReopenTab by mutableStateOf(false)
     private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private val profileRepository by lazy { BrowserProfileRepository(applicationContext) }
@@ -243,6 +246,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (id != DEFAULT_BROWSER_PROFILE_ID && (!supportsNamedProfiles() || profileRepository.profile(id) == null)) return false
         if (!persistCurrentProfileTabs()) return false
         if (!profileRepository.select(id)) return false
+        clearGuideCollection()
         clearConsumedNavigationIntent()
         recreate()
         return true
@@ -253,6 +257,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (!persistCurrentProfileTabs()) return false
         val created = profileRepository.create(label) ?: return false
         if (!profileRepository.select(created.id)) return false
+        clearGuideCollection()
         clearConsumedNavigationIntent()
         recreate()
         return true
@@ -427,6 +432,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         offlineBatch?.cancel()
+        guideCollection.cancelPending()
         super.onNewIntent(intent)
         val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = true) ||
@@ -534,6 +540,32 @@ class DownloadBrowserActivity: ComponentActivity() {
             ))
         }
         var savedSessionsOpen by remember { mutableStateOf(false) }
+        var guideReviewOpen by remember(activeProfileId, privateOpen) { mutableStateOf(false) }
+        var selectedGuideIds by remember { mutableStateOf<List<String>?>(null) }
+        var guidePages by remember { mutableStateOf<List<BrowserGuideCollectionPolicy.Page>>(emptyList()) }
+        var reviewedGuides by remember { mutableStateOf<BrowserGuideCollectionPolicy.Review?>(null) }
+        fun closeGuideReview() {
+            guideReviewOpen = false
+            selectedGuideIds = null
+            guidePages = emptyList()
+            reviewedGuides = null
+        }
+        fun refreshGuideReview() {
+            val audience = guideAudience()
+            val documents = currentGuideDocuments()
+            guidePages = guideCollection.availablePages(audience, documents)
+            reviewedGuides = selectedGuideIds?.let { guideCollection.review(audience, documents, it) }
+        }
+        LaunchedEffect(overview, privateOpen, guideReviewOpen, guideCollectionForeground, selectedGuideIds) {
+            if (!overview || privateOpen || !guideCollectionForeground) {
+                closeGuideReview()
+                return@LaunchedEffect
+            }
+            while (guideReviewOpen) {
+                refreshGuideReview()
+                delay(1_000L)
+            }
+        }
         var offlineBatchReview by remember(activeProfileId) { mutableStateOf<List<OfflineBatchPolicy.Entry>?>(null) }
         var offlineBatchResult by remember { mutableStateOf<String?>(null) }
         val offlineScope = rememberCoroutineScope()
@@ -583,11 +615,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             overview = false
             savedSessionsOpen = false
             offlineBatchReview = null
+            closeGuideReview()
         }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
             offlineBatchCredentialTabs.remove(tab.id)
             offlineBatchReadyTabs.remove(tab.id)
+            invalidateGuideDocument(tab.id)
             if (!tab.home && committed) {
                 recentlyClosed.record(
                     tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
@@ -719,6 +753,19 @@ class DownloadBrowserActivity: ComponentActivity() {
                 ) offlineBatch = OfflineBatchRun(plan)
             }
         }
+        if (overview && guideReviewOpen && guideCollectionForeground && activeProfileId == DEFAULT_BROWSER_PROFILE_ID) {
+            BrowserGuideCollectionDialog(
+                guidePages,
+                reviewedGuides,
+                showingResults = selectedGuideIds != null,
+                onReview = {
+                    selectedGuideIds = it
+                    refreshGuideReview()
+                },
+                onBackToSelection = { selectedGuideIds = null; refreshGuideReview() },
+                onClose = ::closeGuideReview,
+            )
+        }
         if (overview && savedSessionsOpen) {
             var sessions by remember(activeProfileId) {
                 mutableStateOf(BrowserSavedSessionCodec.decode(
@@ -796,6 +843,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             },
             onSavedSessions = { savedSessionsOpen = true },
+            onReviewCollectedLinks = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID && profileAvailable) ({
+                if (!privateOpen && overview && guideCollectionForeground) {
+                    guideReviewOpen = true
+                    refreshGuideReview()
+                }
+            }) else null,
             onSaveOfflineBatch = {
                 if (!privateOpen && profileAvailable && !savingOfflinePage) {
                     offlineBatchReview = eligibleOfflineBatchTabs()
@@ -840,6 +893,36 @@ class DownloadBrowserActivity: ComponentActivity() {
                     hasObservedExportCredential(tab.url),
             )
         }, normalProfile = !privateOpen && profileAvailable)
+
+    private fun guideAudience() = BrowserGuideCollectionPolicy.Audience(
+        activeProfileId, profileAvailable, privateOpen,
+        guideCollectionForeground && !isFinishing && !isDestroyed &&
+            profileRepository.selectedProfileOrNull()?.id == activeProfileId,
+    )
+
+    private fun currentGuideDocuments(): List<BrowserGuideCollectionPolicy.Scope> {
+        if (!guideCollectionForeground || privateOpen || !profileAvailable ||
+            activeProfileId != DEFAULT_BROWSER_PROFILE_ID
+        ) return emptyList()
+        val disabledOrigins = BrowserDetectionRules.clean(
+            profileSessionPreferences.getStringSet(BrowserDetectionRules.PREF, emptySet()).orEmpty(),
+        )
+        return tabs.mapNotNull { tab -> guideDocuments[tab.id]?.takeIf { captured ->
+            captured.pageUrl == tab.url && captured.profileId == activeProfileId && !tab.home &&
+                tab.id in committedNormalTabs && tab.headers.isEmpty() &&
+                BrowserDetectionRules.enabled(captured.pageUrl, disabledOrigins)
+        } }
+    }
+
+    private fun invalidateGuideDocument(tabId: String) {
+        guideDocuments.remove(tabId)
+        guideCollection.invalidateTab(tabId)
+    }
+
+    private fun clearGuideCollection() {
+        guideDocuments.clear()
+        guideCollection.clear()
+    }
 
     private fun hasObservedExportCredential(url: String): Boolean =
         mediaRequests[mediaRequestKey(url)]?.second?.keys.orEmpty().any { name ->
@@ -1257,6 +1340,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             if (!approvedHttp) httpsConfirmation.clear()
             translationController.beforeNavigate()
             committedNormalTabs.remove(tab.id)
+            invalidateGuideDocument(tab.id)
             action()
         }
         fun httpsScope(view: WebView) = BrowserHttpsFirstConfirmation.Scope(view, tab.id, activeProfileId, mainFrameEpoch)
@@ -1683,7 +1767,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 }
                             }
                         }
-                        if (request.isForMainFrame) committedNormalTabs.remove(tab.id)
+                        if (request.isForMainFrame) {
+                            committedNormalTabs.remove(tab.id)
+                            if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
+                        }
                         siteControlPolicy.forWebViewRequest(request.url.toString(), request.isForMainFrame,
                             request.method, profileAvailable && !privateOpen, siteControls(), blockThirdPartyCookies)
                             ?.restrict(view, profileCookies)
@@ -1693,6 +1780,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                         if (isReload || url != tab.url) stopPageCapture()
                         if (view === currentBrowserWebView &&
+                            (isReload || guideDocuments[tab.id]?.pageUrl?.let { it != url } == true)
+                        ) invalidateGuideDocument(tab.id)
+                        if (view === currentBrowserWebView &&
                             (isReload || mediaPackageRequest?.review?.page?.let { it != url } == true)
                         ) mediaPackageRequest = null
                         if (view === currentBrowserWebView &&
@@ -1700,6 +1790,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         ) clearCaptureDismissals()
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         historySheet = null
                         connectionSheet = null
                         applySiteRestrictions(view, url)
@@ -1761,7 +1852,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (!mainFrameFailed && !manuallyStopped) applySiteTextScale(view, url)
                             trackSmartRequests.set(detectionAllowed(url) && !tab.home)
                             committedOrigin = BrowserPrivacyPolicy.secureOrigin(url)
-                            if (!mainFrameFailed && !manuallyStopped) committedNormalTabs.add(tab.id)
+                            if (!mainFrameFailed && !manuallyStopped) {
+                                committedNormalTabs.add(tab.id)
+                                if (view === currentBrowserWebView && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
+                                    !tab.home && tab.headers.isEmpty() && committedOrigin != null
+                                ) {
+                                    guideDocuments[tab.id] = BrowserGuideCollectionPolicy.Scope(
+                                        activeProfileId, tab.id, url, BrowserGuideCollectionPolicy.DocumentToken(),
+                                    )
+                                }
+                            }
                         }
                     }
                     override fun onPageFinished(view: WebView,url: String) {
@@ -1783,6 +1883,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
+                            if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                             if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
                         }
                     }
@@ -1792,6 +1893,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
+                            if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         }
                     }
 
@@ -2137,6 +2239,9 @@ class DownloadBrowserActivity: ComponentActivity() {
             ) offlineBatchReadyTabs.add(tab.id)
             else offlineBatchReadyTabs.remove(tab.id)
             if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
+            if (tab.home || tab.id !in committedNormalTabs || pageLoading || mainFrameFailed || manuallyStopped ||
+                browser.url != tab.url || hasObservedExportCredential(tab.url)
+            ) invalidateGuideDocument(tab.id)
             tab.saved=Bundle();browser.saveState(tab.saved)
             tab.scrollX = originalScroll?.first ?: browser.scrollX
             tab.scrollY = originalScroll?.second ?: browser.scrollY
@@ -2199,6 +2304,98 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        var collectingGuideLinks by remember(tab.id) { mutableStateOf(false) }
+        fun activeGuideDocument(): BrowserGuideCollectionPolicy.Scope? {
+            val page = browser.url.orEmpty()
+            if (!guideCollectionForeground || privateOpen || !profileAvailable ||
+                activeProfileId != DEFAULT_BROWSER_PROFILE_ID || tab.home || pageLoading || mainFrameFailed ||
+                manuallyStopped || error.isNotBlank() || tab.id !in committedNormalTabs ||
+                currentBrowserWebView !== browser || !browser.isShown || tab.url != page ||
+                committedOrigin == null || committedOrigin != BrowserPrivacyPolicy.secureOrigin(page) ||
+                splitRequest != null || fullscreen.active || showMedia || mediaPackageRequest != null ||
+                tab.headers.isNotEmpty() || hasObservedExportCredential(page) ||
+                !detectionAllowed(page) || !browser.settings.javaScriptEnabled
+            ) return null
+            return guideDocuments[tab.id]?.takeIf {
+                it.pageUrl == page && guideCollection.supportsDocument(it)
+            }
+        }
+
+        fun collectCurrentGuideLinks() {
+            if (collectingGuideLinks) return
+            val active = activeGuideDocument() ?: return
+            val binding = guideCollection.begin(guideAudience(), active, userGesture = true) ?: return
+            val pager = BrowserPackageLinkPaging()
+            val epoch = mainFrameEpoch
+            val context = BrowserPackageLinkPaging.Context(active.pageUrl, active.profileId, epoch, browser)
+            val cursor = pager.begin(context, userGesture = true)
+            val script = cursor?.let { started ->
+                pager.script(context, started, userGesture = true)?.let { scan ->
+                    BrowserGuideCollectionJavascript.singleRead(scan, pager.cleanupScript(started))
+                }
+            }
+            if (cursor == null || script == null) {
+                guideCollection.cancel(binding)
+                return
+            }
+
+            fun stillCurrent(): Boolean =
+                mainFrameEpoch == epoch && activeGuideDocument()?.documentToken === active.documentToken &&
+                    guideAudience().resumed
+
+            collectingGuideLinks = true
+            scope.launch {
+                try {
+                    if (!stillCurrent()) return@launch
+                    val response = withTimeoutOrNull(2_500L) {
+                        suspendCancellableCoroutine<String?> { continuation ->
+                            try {
+                                browser.evaluateJavascript(script) { if (continuation.isActive) continuation.resume(it) }
+                            } catch (_: RuntimeException) {
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                        }
+                    }
+                    if (!stillCurrent()) return@launch
+                    val page = withContext(Dispatchers.Default) {
+                        pager.decode(context, cursor, userGesture = true, rawResult = response)
+                    }
+                    if (!stillCurrent()) return@launch
+                    val message = if (page == null || page.invalidated) {
+                        "Não foi possível ler os links desta página. Tente novamente."
+                    } else {
+                        val candidates = page.links.map { anchor ->
+                            BrowserGuideCollectionPolicy.Candidate(
+                                anchor,
+                                observedCredential = hasObservedExportCredential(anchor.url),
+                                hidden = isCaptureHidden(active.pageUrl, anchor.url) || !detectionAllowed(anchor.url),
+                            )
+                        }
+                        when (val result = guideCollection.publish(
+                            binding, guideAudience(), activeGuideDocument(), candidates, hasMoreAnchors = !page.finished,
+                        )) {
+                            is BrowserGuideCollectionPolicy.Publish.Stored -> {
+                                val count = result.page.linkCount
+                                when (count) {
+                                    0 -> "Nenhum link compatível no trecho lido."
+                                    1 -> "1 link coletado. Veja em Guias → Links coletados."
+                                    else -> "$count links coletados. Veja em Guias → Links coletados."
+                                }
+                            }
+                            BrowserGuideCollectionPolicy.Publish.Capacity ->
+                                "Limite de coleta temporária. Feche uma guia coletada ou aguarde a expiração."
+                            BrowserGuideCollectionPolicy.Publish.Stale -> return@launch
+                        }
+                    }
+                    Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
+                } finally {
+                    pager.invalidate(cursor)
+                    guideCollection.cancel(binding)
+                    collectingGuideLinks = false
+                }
+            }
+        }
+
         fun captureTab() {
             closeSplit()
             if (pageCaptureJob?.isActive == true) stopPageCapture()
@@ -3402,6 +3599,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     activeBlockToken.set(null)
                                     blockCounter.activate(null)
                                     captureTab()
+                                    clearGuideCollection()
                                     privateOpen = true
                                 } else privacyNotice = true
                             })
@@ -3618,6 +3816,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         BrowserReaderPolicy.isHttpDocument(browser.url.orEmpty()),
                                     onClick = { menu = false; startImageGallery() },
                                 )
+                                if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID && activeGuideDocument() != null)
+                                    DropdownMenuItem(
+                                        text = { Text(if (collectingGuideLinks) "Coletando links…" else "Coletar links desta guia") },
+                                        enabled = !collectingGuideLinks,
+                                        onClick = { menu = false; collectCurrentGuideLinks() },
+                                    )
                                 DropdownMenuItem(
                                     text = { Text(if (translationUi.translated) "Voltar ao original" else "Traduzir página") },
                                     enabled = !pageLoading && !mainFrameFailed && !privateOpen &&
@@ -4976,6 +5180,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         )
     }
     override fun onPause() {
+        guideCollectionForeground = false
+        guideCollection.cancelPending()
         offlineBatch?.cancel()
         web?.onPause()
         super.onPause()
@@ -4990,10 +5196,12 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        guideCollectionForeground = true
         loadPagePreferences()
         web?.onResume()
     }
     override fun onDestroy() {
+        clearGuideCollection()
         offlineBatch?.cancel()
         activeServiceWorkerController?.let { controller ->
             runCatching { controller.setServiceWorkerClient(null) }
