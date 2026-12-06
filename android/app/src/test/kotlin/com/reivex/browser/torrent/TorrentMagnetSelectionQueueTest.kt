@@ -41,4 +41,20 @@ class TorrentMagnetSelectionQueueTest {
         assertNull(plain.magnetManifestRevision)
         assertEquals(listOf(selected, ordinary), scheduled)
     }
+    @Test fun addingPausedIsDurableAndNeverSchedulesOrRecoversItAsRunning() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val scheduled = mutableListOf<String>()
+        val queue = TorrentQueue(context, scheduleWork = { scheduled += it })
+        val magnet = "magnet:?xt=urn:btih:" + "c".repeat(40)
+        val id = queue.enqueueMagnet(magnet, startImmediately = false, displayTitle = " Episódio 3 ")
+        val restored = TorrentQueue(context, scheduleWork = { scheduled += it })
+        restored.recoverPendingWork()
+        assertTrue(scheduled.isEmpty())
+        val row = restored.jobs.value.single { it.id == id }
+        assertEquals(TorrentPhase.PAUSED, row.phase)
+        assertEquals("Episódio 3", row.title)
+        restored.resume(id)
+        assertEquals(listOf(id), scheduled)
+    }
+
 }

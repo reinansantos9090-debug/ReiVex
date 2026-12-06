@@ -295,17 +295,20 @@ internal class TorrentQueue(
         selectedFiles: Set<Int>? = null,
         expectedManifest: TorrentManifest? = null,
         highPriorityFiles: Set<Int> = emptySet(),
+        startImmediately: Boolean = true,
+        displayTitle: String? = null,
     ) = withContext(Dispatchers.IO) {
         checkAdding()
         val input = requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
         if (selectedFiles == null) {
             require(expectedManifest == null && highPriorityFiles.isEmpty())
-            add("magnet", input.identities) { it.writeText(input.source) }
+            add("magnet", input.identities, startImmediately = startImmediately, displayTitle = displayTitle) { it.writeText(input.source) }
         } else {
             val reviewed = reviewTorrentMagnetSelection(input,
                 expectedManifest ?: throw TorrentMagnetSelectionChanged(), selectedFiles, highPriorityFiles)
             add("magnet", reviewed.identities, selectedFiles = reviewed.indices,
-                highPriorityFiles = reviewed.highPriority, magnetManifestRevision = reviewed.revision) {
+                highPriorityFiles = reviewed.highPriority, magnetManifestRevision = reviewed.revision,
+                startImmediately = startImmediately, displayTitle = displayTitle) {
                 it.writeText(input.source)
             }
         }
@@ -398,7 +401,8 @@ internal class TorrentQueue(
     private suspend fun add(
         mode: String, identities: Set<TorrentIdentity>, expectedWatchTree: String? = null,
         selectedFiles: Set<Int>? = null, highPriorityFiles: Set<Int> = emptySet(),
-        magnetManifestRevision: String? = null, copy: (File) -> Unit,
+        magnetManifestRevision: String? = null, startImmediately: Boolean = true,
+        displayTitle: String? = null, copy: (File) -> Unit,
     ): String {
         check(Build.VERSION.SDK_INT>=26)
         val id=lock.withLock {
@@ -422,7 +426,8 @@ internal class TorrentQueue(
             try {
                 copy(File(dir,"source"))
                 File(dir,"mode").writeText(mode)
-                saveJobs(listOf(TorrentJob(id,"Torrent ${id.take(8)}",TorrentPhase.QUEUED,
+                saveJobs(listOf(TorrentJob(id, torrentHandoffDisplayTitle(displayTitle) ?: "Torrent ${id.take(8)}",
+                    if (startImmediately) TorrentPhase.QUEUED else TorrentPhase.PAUSED,
                     identities = identities, selectedFiles = selectedFiles, highPriorityFiles = highPriorityFiles,
                     magnetManifestRevision = magnetManifestRevision)) + current, durable = true)
             } catch (e: Exception) {
@@ -431,7 +436,7 @@ internal class TorrentQueue(
             }
             id
         }
-        scheduleOrMarkError(id)
+        if (startImmediately) scheduleOrMarkError(id)
         return id
     }
 
