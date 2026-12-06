@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.downloads.BrowserCaptureSourceEvidence.Source
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -39,6 +40,7 @@ internal fun BrowserMediaPackageDialog(
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
+    var captureSource by remember(reviewId) { mutableStateOf<Source?>(null) }
     var sortOrder by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.Order.DETECTED) }
     var advancedOpen by remember(reviewId) { mutableStateOf(false) }
     var extensions by remember(reviewId) { mutableStateOf("") }
@@ -50,9 +52,9 @@ internal fun BrowserMediaPackageDialog(
     var mime by remember(reviewId) { mutableStateOf("") }
     var durationMin by remember(reviewId) { mutableStateOf("") }
     var durationMax by remember(reviewId) { mutableStateOf("") }
-    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax) {
+    val advanced = remember(extensions, domain, includeSubdomains, minimum, maximum, unit, mime, durationMin, durationMax, captureSource) {
         BrowserPackageAdvancedFilters.parse(extensions, domain, includeSubdomains, minimum, maximum, unit,
-            mime, durationMin, durationMax)
+            mime, durationMin, durationMax, source = captureSource)
     }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
@@ -128,6 +130,18 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
+                                PackageMenuHeading("Origem da captura")
+                                PackageMenuOption("Todas as origens", captureSource == null) {
+                                    captureSource = null
+                                    filterMenu = false
+                                }
+                                Source.entries.forEach { source ->
+                                    PackageMenuOption(source.portugueseLabel, captureSource == source) {
+                                        captureSource = source
+                                        filterMenu = false
+                                    }
+                                }
+                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Extensão, domínio, MIME, tamanho e duração") }, onClick = {
                                     filterMenu = false
                                     advancedOpen = true
@@ -161,6 +175,7 @@ internal fun BrowserMediaPackageDialog(
                             extensions = ""; domain = ""; includeSubdomains = false
                             minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
                             mime = ""; durationMin = ""; durationMax = ""
+                            captureSource = null
                             sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
                         }) { Text("Limpar filtros") }
                     }
@@ -188,6 +203,10 @@ internal fun BrowserMediaPackageDialog(
                                     candidate.knownBytes?.let {
                                         if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
                                     } ?: "Tamanho desconhecido",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }

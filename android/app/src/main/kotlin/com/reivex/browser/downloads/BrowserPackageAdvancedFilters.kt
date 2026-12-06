@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.downloads.BrowserCaptureSourceEvidence.Source
 import java.math.BigDecimal
 import java.net.IDN
 import java.net.URI
@@ -12,7 +13,7 @@ internal object BrowserPackageAdvancedFilters {
     }
 
     enum class Order(val label: String) {
-        DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"),
+        DETECTED("Ordem da lista"), RECENT("Capturas mais recentes"), NAME("Nome (A–Z)"),
         SIZE_DESCENDING("Maior tamanho primeiro"), SIZE_ASCENDING("Menor tamanho primeiro"),
         DOMAIN("Domínio (A–Z)"),
     }
@@ -27,15 +28,21 @@ internal object BrowserPackageAdvancedFilters {
         val mime: String? = null,
         val minimumDuration: Double? = null,
         val maximumDuration: Double? = null,
+        val source: Source? = null,
     ) {
         val active: Boolean get() = extensions.isNotEmpty() || domain != null ||
             minimumBytes != null || maximumBytes != null || mime != null ||
-            minimumDuration != null || maximumDuration != null
+            minimumDuration != null || maximumDuration != null || source != null
 
-        fun accepts(candidate: BrowserMediaPackagePolicy.Candidate, name: String?): Boolean {
+        fun accepts(candidate: BrowserMediaPackagePolicy.Candidate, name: String?): Boolean =
+            acceptsWithoutName(candidate) && matchesExtension(name)
+
+        fun matchesExtension(name: String?): Boolean =
+            extensions.isEmpty() || name?.let(DownloadFileKind::extension)?.lowercase(Locale.ROOT) in extensions
+
+        fun acceptsWithoutName(candidate: BrowserMediaPackagePolicy.Candidate): Boolean {
             if (error != null) return false
-            if (extensions.isNotEmpty() &&
-                name?.let(DownloadFileKind::extension)?.lowercase(Locale.ROOT) !in extensions) return false
+            if (source != null && captureSource(candidate) != source) return false
             if (domain != null) {
                 val host = host(candidate.url) ?: return false
                 if (host != domain && !(includeSubdomains && host.endsWith(".$domain"))) return false
@@ -64,6 +71,7 @@ internal object BrowserPackageAdvancedFilters {
         extensions: String, domain: String, includeSubdomains: Boolean,
         minimum: String, maximum: String, unit: SizeUnit,
         mimeType: String = "", durationMin: String = "", durationMax: String = "",
+        source: Source? = null,
     ): Parsed {
         val tokens = extensions.trim().split(Regex("[,;\\s]+"))
             .filter(String::isNotEmpty).map { it.removePrefix(".").lowercase(Locale.ROOT) }.toSet()
@@ -91,7 +99,7 @@ internal object BrowserPackageAdvancedFilters {
             error = "Informe a duração em segundos, maior ou igual a zero."
         if (error == null && shortest != null && longest != null && shortest > longest)
             error = "A duração mínima não pode ser maior que a máxima."
-        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest)
+        return Parsed(tokens, normalizedDomain, includeSubdomains, min, max, error, mime, shortest, longest, source)
     }
 
     private fun parseDuration(input: String): Double? {
@@ -122,14 +130,26 @@ internal object BrowserPackageAdvancedFilters {
         URI(url).host?.let(::normalizeDomain)
     }.getOrNull()
 
+    fun captureSource(candidate: BrowserMediaPackagePolicy.Candidate): Source =
+        candidate.captureEvidence?.source ?: Source.UNKNOWN
+
     fun visible(
         candidates: List<BrowserMediaPackagePolicy.Candidate>, filters: Parsed, order: Order,
         displayName: (BrowserMediaPackagePolicy.Candidate) -> String?,
     ): List<BrowserMediaPackagePolicy.Candidate> {
-        val filtered = if (filters.active || filters.error != null)
-            candidates.filter { filters.accepts(it, displayName(it)) } else candidates
+        if (filters.error != null) return emptyList()
+        val filtered = if (filters.active) {
+            candidates.filter { candidate ->
+                filters.acceptsWithoutName(candidate) &&
+                    (filters.extensions.isEmpty() || filters.matchesExtension(displayName(candidate)))
+            }
+        } else candidates
         return when (order) {
             Order.DETECTED -> filtered
+            // The stable sort preserves list order for equal timestamps and rows without a receipt time.
+            Order.RECENT -> filtered.sortedWith(compareBy(nullsLast(reverseOrder<Long>())) {
+                it.captureEvidence?.receivedAt
+            })
             Order.NAME -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), displayName))
             Order.SIZE_DESCENDING -> filtered.sortedByDescending { it.knownBytes }
             Order.SIZE_ASCENDING -> filtered.sortedWith(compareBy(nullsLast()) { it.knownBytes })

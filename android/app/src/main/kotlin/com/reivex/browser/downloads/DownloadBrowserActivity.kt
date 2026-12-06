@@ -4231,6 +4231,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 sizeEstimated = true, // Bitrate extrapolation and page label are not HTTP lengths.
                                 mime = item.reportedMime,
                                 durationSeconds = item.capture?.duration,
+                                captureEvidence = item.captureEvidence,
                                 targetAllowed = BrowserDownloadTargetPolicy.allows(
                                     item.url, item.mimeHint, item.disposition, item.confirmedResponse,
                                     item.capture != null, item.declaredAudio,
@@ -4343,7 +4344,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         val updated = BrowserMediaPackagePolicy.appendReviewed(
                             latest.review,
-                            entries.map { BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format) },
+                            entries.map {
+                                BrowserMediaPackagePolicy.Candidate(it.url, latest.review.page, it.format,
+                                    captureEvidence = BrowserCaptureSourceEvidence.fromCapture(null, null, validatedPagedLink = true))
+                            },
                         )
                         val newCount = updated.candidates.size - latest.review.candidates.size
                         if (newCount > 0) {
@@ -4351,6 +4355,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 item.url to BrowserDownloadChoice(
                                     url = item.url, page = item.page, quality = "",
                                     format = item.format, separateAudio = false, capture = null,
+                                    captureEvidence = item.captureEvidence,
                                 )
                             }
                             mediaPackageRequest = latest.copy(review = updated, choices = latest.choices + newChoices)

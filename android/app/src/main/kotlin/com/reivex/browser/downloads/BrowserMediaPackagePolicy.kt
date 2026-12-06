@@ -12,6 +12,7 @@ internal object BrowserMediaPackagePolicy {
         val sizeEstimated: Boolean = false,
         val mime: String? = null,
         val durationSeconds: Double? = null,
+        val captureEvidence: BrowserCaptureSourceEvidence? = null,
     )
 
     data class Review(

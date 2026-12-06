@@ -17,14 +17,19 @@ class BrowserMediaPackagePolicyTest {
 
     @Test fun morePagesDoNotReplacePreviouslyReviewedItemsOrAutoSelectNewOnes() {
         val page = "https://example.test/files"
-        val first = BrowserMediaPackagePolicy.Candidate("https://example.test/first.pdf#old", page, "file", 20L)
-        val second = BrowserMediaPackagePolicy.Candidate("https://example.test/second.zip", page, "file")
+        val first = BrowserMediaPackagePolicy.Candidate("https://example.test/first.pdf#old", page, "file", 20L,
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("response-file", 42L))
+        val second = BrowserMediaPackagePolicy.Candidate("https://example.test/second.zip", page, "file",
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture(null, null, validatedPagedLink = true))
         val initial = checkNotNull(BrowserMediaPackagePolicy.review(listOf(first), page, eligible = true))
         val expanded = BrowserMediaPackagePolicy.appendReviewed(
             initial, listOf(first.copy(url = "https://example.test/first.pdf#new"), second),
         )
         assertEquals(listOf(first, second), expanded.candidates)
         assertEquals(1, expanded.skipped)
+        assertEquals(42L, expanded.candidates.first().captureEvidence?.receivedAt)
+        assertEquals(BrowserCaptureSourceEvidence.Source.PAGE_LINK, expanded.candidates.last().captureEvidence?.source)
+        assertNull(expanded.candidates.last().captureEvidence?.receivedAt)
         assertEquals(listOf(first), BrowserMediaPackagePolicy.selected(expanded, setOf(first.url)))
     }
 

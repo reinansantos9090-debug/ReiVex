@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.downloads.BrowserCaptureSourceEvidence.Source
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -10,8 +11,9 @@ class BrowserPackageAdvancedFiltersTest {
     private fun candidate(name: String, host: String = "files.example.org", bytes: Long? = null) =
         BrowserMediaPackagePolicy.Candidate("https://$host/$name", page, "file", bytes)
     private fun filters(extension: String = "", domain: String = "", subdomains: Boolean = false,
-        minimum: String = "", maximum: String = "", sizeUnit: BrowserPackageAdvancedFilters.SizeUnit = unit) =
-        BrowserPackageAdvancedFilters.parse(extension, domain, subdomains, minimum, maximum, sizeUnit)
+        minimum: String = "", maximum: String = "", sizeUnit: BrowserPackageAdvancedFilters.SizeUnit = unit,
+        source: Source? = null) =
+        BrowserPackageAdvancedFilters.parse(extension, domain, subdomains, minimum, maximum, sizeUnit, source = source)
     private fun names(candidate: BrowserMediaPackagePolicy.Candidate): String =
         candidate.url.substringBefore('?').substringAfterLast('/')
 
@@ -99,6 +101,91 @@ class BrowserPackageAdvancedFiltersTest {
         assertFalse(filters.accepts(row.copy(mime = null), null))
         assertFalse(filters.accepts(row.copy(durationSeconds = Double.NaN), null))
         assertFalse(filters.accepts(row.copy(durationSeconds = 10.0), null))
+    }
+
+    @Test fun recentOrderIsStableAndPutsUntimedRowsAfterSignedNativeReceipts() {
+        fun observed(name: String, time: Long?) = candidate(name).copy(
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("download-link", time),
+        )
+        val missing = candidate("missing")
+        val first = observed("first", 20)
+        val negative = observed("negative", -30)
+        val derived = candidate("derived").copy(
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("master", Long.MAX_VALUE),
+        )
+        val same = observed("same", 20)
+        val zero = observed("zero", 0)
+        val oldest = observed("oldest", Long.MIN_VALUE)
+        val newest = observed("newest", Long.MAX_VALUE)
+        val untimed = observed("untimed", null)
+        val inputs = listOf(missing, first, negative, derived, same, zero, oldest, newest, untimed)
+        assertEquals(listOf(newest, first, same, zero, negative, oldest, missing, derived, untimed),
+            BrowserPackageAdvancedFilters.visible(inputs, filters(), BrowserPackageAdvancedFilters.Order.RECENT) {
+                error("Recency does not require a name")
+            })
+        assertEquals(inputs, BrowserPackageAdvancedFilters.visible(inputs, filters(), detected) {
+            error("List order does not require a name")
+        })
+    }
+
+    @Test fun sourceFilterIncludesBothUnknownFormsWithoutResolvingNames() {
+        val absent = candidate("absent")
+        val unknown = candidate("unknown").copy(
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("not-an-origin", 15),
+        )
+        val reported = candidate("reported").copy(
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("response-file", 25),
+        )
+        val untimedLink = candidate("untimed-link").copy(
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture(null, null, validatedPagedLink = true),
+        )
+        val inputs = listOf(absent, reported, unknown, untimedLink)
+        assertTrue(filters(source = Source.UNKNOWN).active)
+        assertEquals(Source.UNKNOWN, BrowserPackageAdvancedFilters.captureSource(absent))
+        assertEquals(Source.UNKNOWN, BrowserPackageAdvancedFilters.captureSource(unknown))
+        assertEquals(listOf(absent, unknown),
+            BrowserPackageAdvancedFilters.visible(inputs, filters(source = Source.UNKNOWN), detected) {
+                error("Origin does not require a name")
+            })
+        assertEquals(listOf(untimedLink),
+            BrowserPackageAdvancedFilters.visible(inputs, filters(source = Source.PAGE_LINK), detected) {
+                error("Origin does not require a name")
+            })
+        assertEquals(listOf(reported), BrowserPackageAdvancedFilters.visible(inputs,
+            filters(source = Source.PAGE_REPORTED_RESPONSE), BrowserPackageAdvancedFilters.Order.RECENT) {
+            error("Origin and recency do not require a name")
+        })
+    }
+
+    @Test fun sourceComposesWithExistingFiltersBeforeResolvingExtensionAndPreservesSelection() {
+        val report = BrowserCaptureSourceEvidence.fromCapture("response-file", 40)
+        val pdf = candidate("file.pdf", bytes = 2_000_000).copy(
+            mime = "application/pdf", captureEvidence = report,
+        )
+        val wrongSource = pdf.copy(
+            url = "https://files.example.org/no-report.pdf",
+            captureEvidence = BrowserCaptureSourceEvidence.fromCapture("download-link", 99),
+        )
+        val wrongDomain = pdf.copy(url = "https://elsewhere.example.org/file.pdf")
+        val wrongSize = pdf.copy(url = "https://files.example.org/small.pdf", knownBytes = 500_000)
+        val wrongMime = pdf.copy(url = "https://files.example.org/wrong-mime.pdf", mime = "application/zip")
+        val wrongExtension = pdf.copy(url = "https://files.example.org/file.bin")
+        val inputs = listOf(wrongSource, wrongDomain, wrongSize, wrongMime, wrongExtension, pdf)
+        val selection = setOf(pdf.url, wrongSource.url)
+        val review = BrowserMediaPackagePolicy.Review(page, inputs, skipped = 0)
+        val loadedNames = mutableListOf<String>()
+        val visible = BrowserPackageAdvancedFilters.visible(
+            inputs,
+            filters(extension = ".pdf", domain = "files.example.org", minimum = "1",
+                source = Source.PAGE_REPORTED_RESPONSE).copy(mime = "application/pdf"),
+            BrowserPackageAdvancedFilters.Order.RECENT,
+        ) {
+            loadedNames += it.url
+            names(it)
+        }
+        assertEquals(listOf(pdf), visible)
+        assertEquals(listOf(wrongExtension.url, pdf.url), loadedNames)
+        assertEquals(listOf(wrongSource, pdf), BrowserMediaPackagePolicy.selected(review, selection))
     }
 
     @Test fun packageTotalsSeparateEstimatesFromConfirmedSizes() {

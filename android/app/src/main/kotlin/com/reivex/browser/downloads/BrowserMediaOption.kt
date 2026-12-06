@@ -22,7 +22,11 @@ internal data class BrowserMediaOption(
     val receivedAt: Long = System.nanoTime() / 1_000_000,
     val disposition: String = "",
     val reportedMime: String? = null,
+    val captureEvidence: BrowserCaptureSourceEvidence? = null,
 ) {
+    fun presentationEvidence(): BrowserCaptureSourceEvidence =
+        captureEvidence ?: BrowserCaptureSourceEvidence.fromCapture(origin, receivedAt)
+
     val fromObservedResponse: Boolean
         get() = origin == "attachment" || origin == "response-media" || origin == "response-file" || origin == "range-media"
 
@@ -102,6 +106,7 @@ internal data class BrowserDownloadChoice(
     val declaredAudio: Boolean = false,
     val origin: String = "",
     val reportedMime: String? = null,
+    val captureEvidence: BrowserCaptureSourceEvidence? = null,
 )
 
 internal object BrowserMediaResults {
@@ -123,6 +128,10 @@ internal object BrowserMediaResults {
                 option.origin == "source-audio" || previous?.declaredAudio == true,
                 option.origin.ifBlank { previous?.origin.orEmpty() },
                 option.reportedMime ?: previous?.reportedMime,
+                BrowserCaptureSourceEvidence.mostRecent(listOf(
+                    option.presentationEvidence(),
+                    previous?.takeIf { it.page == option.page }?.captureEvidence,
+                )),
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -141,6 +150,8 @@ internal object BrowserMediaResults {
                 declaredAudio = previous?.declaredAudio == true,
                 origin = previous?.origin.orEmpty(),
                 reportedMime = previous?.reportedMime,
+                captureEvidence = previous?.takeIf { it.page == item.page }?.captureEvidence
+                    ?: BrowserCaptureSourceEvidence.fromCapture(null, null, playerOnly = true),
             )
         }
         // A master selects among these variants; it is not another resolution.
@@ -201,6 +212,10 @@ internal class BrowserMediaShelf(private val capacity: Int = 96) {
             mimeHint = preferred.mimeHint.ifBlank { fallback?.mimeHint.orEmpty() },
             reportedMime = preferred.reportedMime ?: fallback?.reportedMime,
             separateAudio = preferred.separateAudio || fallback?.separateAudio == true,
+            captureEvidence = BrowserCaptureSourceEvidence.mostRecent(listOf(
+                preferred.presentationEvidence(),
+                fallback?.takeIf { it.page == preferred.page }?.presentationEvidence(),
+            )),
         )
         // Keep insertion order by observation time for predictable evictions.
         if (preferred === item) entries.remove(key)

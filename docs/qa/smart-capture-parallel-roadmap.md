@@ -87,3 +87,14 @@ não inicia downloads e não altera validação de respostas ou retomada. Manté
 o planejamento anterior em seleção manual, reprodução progressiva, limites de
 velocidade, WebDAV e Metalink. A verificação local mede pedidos e integridade
 com os mesmos limites nas duas rodadas; não é um benchmark de velocidade.
+
+## Origem dos links e recebimento no pacote
+
+Em **Filtrar e ordenar**, use a origem do registro como informação de
+organização, não como prova de conteúdo nem autorização para baixar. A página
+pode relatar uma resposta sem que o ReiVex a tenha verificado de forma
+independente. Link paginado e variante deduzida de playlist não ganham um
+horário inventado. A ordenação por recebimento usa somente o relógio
+monotônico local dos registros recebidos, põe itens sem horário por último
+e não muda a seleção. Nenhum filtro consulta a rede ou muda a forma de
+enfileirar. Um registro de outra página não empresta origem ou horário.

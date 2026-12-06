@@ -27,7 +27,8 @@ internal object BrowserHlsDiscovery {
                 source.copy(url=link,quality="${height}p",format="hls",origin="master",
                     mimeHint="application/vnd.apple.mpegurl",masterUrl=source.url,
                     separateAudio=attrs.containsKey("AUDIO"),estimatedBytes=null,
-                    receivedAt=System.nanoTime()/1_000_000)
+                    receivedAt=System.nanoTime()/1_000_000, reportedMime=null,
+                    captureEvidence=BrowserCaptureSourceEvidence.fromCapture(null, null, derivedVariant = true))
                     .takeIf(BrowserMediaOption::eligible)
             }.distinctBy {it.url}.toList()
     }
