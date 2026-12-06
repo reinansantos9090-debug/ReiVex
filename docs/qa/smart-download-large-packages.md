@@ -39,3 +39,12 @@ Elas não são emprestadas de outra página, janela ou URL, e valores
 ambíguos ou inválidos não são preenchidos. Não inferimos HDR, faixa ou
 codec de URLs, nem tratamos códigos do manifesto como compatibilidade
 comprovada do aparelho.
+
+### Filtros salvos por perfil
+
+Em pacotes com mais de um candidato, **Filtrar e ordenar → Filtros salvos** deixa cada perfil normal guardar até oito conjuntos
+nomeados. **Salvar filtros atuais**, **Aplicar** e **Remover** são ações separadas. O conjunto
+guarda só filtros reconhecidos: tipo, origem, extensões, MIME, tamanho, duração, e declarações HLS
+de taxa de pico, FPS e codec. Não guarda domínio, busca, links, cookies, seleção, ordenação nem
+agrupamento. A busca e o domínio atuais continuam aplicados à revisão quando um conjunto é
+carregado. O conjunto não baixa, verifica nem seleciona arquivos. Não está disponível na sessão privada.

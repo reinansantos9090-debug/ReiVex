@@ -30,21 +30,25 @@ function element(background = 'none', options = {}) {
 }
 
 class LoadedImage {
-    constructor(url, parent) {
-        Object.assign(this, element('none', { tag: 'img', parent }));
+    constructor(url, parent, { attrs = {}, style, box, interactive = false } = {}) {
+        Object.assign(this, element('none', { tag: 'img', parent, style, box }));
         this.currentSrc = url;
         this.naturalWidth = 850;
         this.naturalHeight = 550;
+        this.attrs = attrs;
+        this.alt = attrs.alt || '';
+        this.interactive = interactive;
     }
-    closest() { return null; }
-    getAttribute() { return null; }
+    closest(selector) { return selector !== 'picture' && this.interactive ? this.parentElement : null; }
+    getAttribute(name) { return this.attrs[name] ?? null; }
 }
 
-function scan(elements, { imgUrl, iframe = false, at = page, throwWalker = false } = {}) {
+function scan(elements, { imgUrl, images = [], iframe = false, at = page, throwWalker = false } = {}) {
     const root = element('none', { tag: 'html', box: bounds(0, 0, 1080, 700) });
     const body = element('none', { tag: 'body', parent: root, box: bounds(0, 0, 1080, 700) });
     elements.forEach(el => { el.parentElement ||= body; });
-    const loaded = imgUrl ? [new LoadedImage(imgUrl, body)] : [];
+    const loaded = imgUrl ? [new LoadedImage(imgUrl, body)] :
+        images.map(img => new LoadedImage(img.url, body, img));
     const calls = { styles: 0, nodes: 0, network: 0, mutation: 0, canvas: 0 };
     const window = {};
     window.top = iframe ? {} : window;
@@ -145,4 +149,61 @@ test('does not collect from a child frame or erase IMG results when CSS is unava
     const fallback = scan(css, { imgUrl: 'https://cdn.example.test/fallback.png', throwWalker: true }).rows;
     assert.equal(fallback.length, 1);
     assert.equal(fallback[0].source, undefined);
+});
+
+test('a decorative hint is explicit, local and limited to unlabelled visible noninteractive images', () => {
+    const images = [
+        {url:'/presentation.png', attrs:{role:'presentation', alt:''}},
+        {url:'/none.png', attrs:{role:'None'}},
+        {url:'/aria.png', attrs:{'aria-hidden':'true'}},
+        {url:'/empty-alt.png', attrs:{alt:''}},
+        {url:'/labelled.png', attrs:{role:'none', alt:'street scene'}},
+        {url:'/alt-via-aria.png', attrs:{role:'none', 'aria-label':'label'}},
+        {url:'/referenced.png', attrs:{'aria-hidden':'true', 'aria-labelledby':'caption'}},
+        {url:'/title.png', attrs:{'aria-hidden':'true', title:'Map'}},
+        {url:'/map.png', attrs:{'aria-hidden':'true', usemap:'#markers'}},
+        {url:'/linked.png', attrs:{role:'none'}, interactive:true},
+        {url:'/mixed.png', attrs:{role:'presentation img'}},
+        {url:'/not-hidden.png', attrs:{'aria-hidden':'false'}},
+        {url:'/avatar.png', box:bounds(0, 0, 24, 24)},
+        {url:'/offscreen.png', box:bounds(5000, 0, 500, 500), attrs:{role:'presentation'}},
+    ];
+    const { rows } = scan([], { images });
+    assert.equal(rows.length, 13); // the out-of-viewport row stays out of capture
+    assert.deepEqual(rows.filter(row => row.declaredDecorative === true).map(row => new URL(row.url).pathname),
+        ['/presentation.png', '/none.png', '/aria.png']);
+    assert.ok(scan([], { images, iframe:true }).rows.every(row => row.declaredDecorative === undefined));
+});
+
+test('observed reuse keeps a URL visible while exact signed URLs and srcset grouping stay distinct', () => {
+    const images = [
+        {url:'/texture.png', attrs:{role:'none'}},
+        {url:'/shared.png?key=1', attrs:{'aria-hidden':'true'}},
+        {url:'/shared.png?key=1', attrs:{alt:'product'}},
+        {url:'/shared.png?key=2', attrs:{role:'presentation'}},
+        {url:'/ornament-1x.png', attrs:{role:'none', srcset:'/ornament-1x.png 1x, /ornament-2x.png 2x'}},
+    ];
+    const { rows } = scan([element('url(/texture.png)')], { images });
+    const byPath = path => rows.find(row => row.url === new URL(path, page).href);
+    assert.equal(byPath('/texture.png').declaredDecorative, undefined); // CSS duplicate, no new row
+    assert.equal(byPath('/shared.png?key=1').declaredDecorative, undefined);
+    assert.equal(byPath('/shared.png?key=2').declaredDecorative, true);
+    assert.equal(byPath('/ornament-1x.png').declaredDecorative, true);
+    assert.equal(byPath('/ornament-2x.png').declaredDecorative, true);
+    assert.equal(byPath('/ornament-1x.png').variantGroup, byPath('/ornament-2x.png').variantGroup);
+    assert.equal(byPath('/ornament-2x.png').descriptorValue, 2);
+    assert.equal(rows.length, 5);
+});
+
+test('optional hints do not push a previously reviewable image snapshot beyond its size limit', () => {
+    const images = (length, attrs) => Array.from({length: 32}, (_, i) =>
+        ({url:'/large-' + i + '.png?q=' + 'x'.repeat(length), attrs}));
+    const payloadSize = rows => JSON.stringify({page, images:rows}).length;
+    const first = scan([], {images:images(15000, {})}).rows;
+    const length = 15000 + Math.floor((511700 - payloadSize(first)) / 32);
+    const baseline = scan([], {images:images(length, {})}).rows;
+    assert.ok(payloadSize(baseline) > 511660 && payloadSize(baseline) < 512000);
+    const decorated = scan([], {images:images(length, {role:'presentation'})}).rows;
+    assert.equal(payloadSize(decorated), payloadSize(baseline));
+    assert.deepEqual(decorated, baseline);
 });

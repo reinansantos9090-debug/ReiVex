@@ -35,6 +35,8 @@ internal fun BrowserMediaPackageDialog(
     pagingBusy: Boolean,
     exactExistingLinks: Set<String>,
     existingLookupLimited: Boolean,
+    presetProfileId: String?,
+    presetScopeCurrent: () -> Boolean,
     onLoadMore: () -> Unit,
     onRereadLocalLinks: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -52,6 +54,7 @@ internal fun BrowserMediaPackageDialog(
     var sortOrder by remember(reviewId) { mutableStateOf(BrowserPackageAdvancedFilters.Order.DETECTED) }
     var groupByDomain by remember(reviewId) { mutableStateOf(false) }
     var advancedOpen by remember(reviewId) { mutableStateOf(false) }
+    var presetsOpen by remember(reviewId, presetProfileId) { mutableStateOf(false) }
     var extensions by remember(reviewId) { mutableStateOf("") }
     var domain by remember(reviewId) { mutableStateOf("") }
     var includeSubdomains by remember(reviewId) { mutableStateOf(false) }
@@ -182,6 +185,10 @@ internal fun BrowserMediaPackageDialog(
                                     groupByDomain = !groupByDomain
                                     filterMenu = false
                                 }
+                                if (presetProfileId != null) DropdownMenuItem(text = { Text("Filtros salvos") }, onClick = {
+                                    filterMenu = false
+                                    if (presetScopeCurrent()) presetsOpen = true
+                                })
                                 PackageMenuHeading("Ordenar por")
                                 BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
                                     if (!hasHlsPeak && order != sortOrder &&
@@ -320,6 +327,32 @@ internal fun BrowserMediaPackageDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+    if (presetsOpen && presetProfileId != null) BrowserPackageFilterPresetsDialog(
+        profileId = presetProfileId,
+        currentFilters = BrowserPackageFilterPresetPolicy.fromFilters(filter, sizeFilter, advanced),
+        isCurrentScope = presetScopeCurrent,
+        onApply = { snapshot ->
+            if (presetScopeCurrent()) {
+                filter = snapshot.type
+                sizeFilter = snapshot.size
+                captureSource = snapshot.source
+                extensions = snapshot.extensions.sorted().joinToString(", ")
+                mime = snapshot.mime.orEmpty()
+                unit = BrowserPackageAdvancedFilters.SizeUnit.KB
+                minimum = snapshot.sizeText(snapshot.minimumBytes)
+                maximum = snapshot.sizeText(snapshot.maximumBytes)
+                durationMin = snapshot.durationText(snapshot.minimumDuration)
+                durationMax = snapshot.durationText(snapshot.maximumDuration)
+                hlsPeakMin = snapshot.peakText(snapshot.minimumPeak)
+                hlsPeakMax = snapshot.peakText(snapshot.maximumPeak)
+                hlsFpsMin = snapshot.fpsText(snapshot.minimumFps)
+                hlsFpsMax = snapshot.fpsText(snapshot.maximumFps)
+                hlsCodec = snapshot.codec.orEmpty()
+                presetsOpen = false
+            }
+        },
+        onDismiss = { presetsOpen = false },
     )
     if (advancedOpen) AlertDialog(
         onDismissRequest = { advancedOpen = false },

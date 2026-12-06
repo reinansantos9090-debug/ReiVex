@@ -74,6 +74,8 @@ internal object BrowserImageCapture {
         val descriptorType: String? = null,
         val descriptorValue: Double? = null,
         val cssBackground: Boolean = false,
+        /** Advisory markup evidence only; never a content or file-type classification. */
+        val declaredDecorative: Boolean = false,
     )
 
     enum class Aspect(val label: String) {
@@ -181,7 +183,14 @@ internal object BrowserImageCapture {
             val row = rows.optJSONObject(index) ?: continue
             val url = canonicalHttpUrl(row.optString("url")) ?: continue
             if (row.optString("source") == "css-background") {
-                if (cssCount >= MAX_CSS_BACKGROUNDS || url in out || !isCssRasterAddress(url)) continue
+                if (!isCssRasterAddress(url)) continue
+                val previous = out[url]
+                if (previous != null) {
+                    // A CSS use carries no IMG semantics for the same resource.
+                    if (previous.declaredDecorative) out[url] = previous.copy(declaredDecorative = false)
+                    continue
+                }
+                if (cssCount >= MAX_CSS_BACKGROUNDS) continue
                 // The element box and URL suffix cannot report the image dimensions or Content-Type.
                 out[url] = Candidate(url, "", false, null, null, null, cssBackground = true)
                 cssCount++
@@ -201,12 +210,15 @@ internal object BrowserImageCapture {
             val label = row.optString("label").filterNot(Char::isISOControl).take(MAX_LABEL_LENGTH)
             val key = url
             val thumbnail = row.optString("preview").takeIf { !variant && it.length in 12..5000 }
+            val previous = out[key]
+            val decoration = row.opt("declaredDecorative") == true && label.isBlank() &&
+                previous?.declaredDecorative != false
             val candidate = Candidate(
                 url, label, variant, mime, width, height, thumbnail,
                 imageToken, variantGroup, descriptorType.takeIf { variantGroup != null },
                 descriptorValue.takeIf { variantGroup != null },
+                declaredDecorative = decoration,
             )
-            val previous = out[key]
             // Preserve the loaded preview, but retain a srcset descriptor for the same URL.
             if (previous == null || previous.cssBackground || (previous.responsiveVariant && !variant)) {
                 if (previous?.cssBackground == true) cssCount--
@@ -217,7 +229,10 @@ internal object BrowserImageCapture {
                     variantGroup = variantGroup,
                     descriptorType = descriptorType,
                     descriptorValue = descriptorValue,
+                    declaredDecorative = decoration,
                 )
+            } else if (previous.declaredDecorative && !decoration) {
+                out[key] = previous.copy(declaredDecorative = false)
             }
             if (out.size >= MAX_IMAGES + MAX_VARIANTS) break
         }
@@ -240,6 +255,20 @@ internal object BrowserImageCapture {
             } else null
             declared ?: image.firstOrNull { !it.responsiveVariant }
         }.distinctBy { it.url }.take(limit.coerceAtMost(20))
+    }
+
+    internal fun visibleWithDecorationsFilter(candidate: Candidate, hideDecorative: Boolean): Boolean =
+        !hideDecorative || !candidate.declaredDecorative || candidate.cssBackground
+
+    internal fun bestDeclaredSelection(
+        candidates: List<Candidate>, alreadySelected: Set<String>, hideDecorative: Boolean, limit: Int = 20,
+    ): Set<String> {
+        val capacity = limit.coerceIn(0, 20)
+        val retainedHidden = candidates.asSequence()
+            .filter { it.url in alreadySelected && !visibleWithDecorationsFilter(it, hideDecorative) }
+            .map { it.url }.distinct().take(capacity).toSet()
+        val available = candidates.filter { visibleWithDecorationsFilter(it, hideDecorative) }
+        return retainedHidden + bestDeclaredPerImage(available, capacity - retainedHidden.size).map { it.url }
     }
 
     internal fun canonicalHttpUrl(raw: String): String? = runCatching {
@@ -297,6 +326,20 @@ internal object BrowserImageCapture {
       } catch (_) { return ''; }
     };
     const output = [], seen = new Map();
+    // The page's own explicit metadata is only a conservative review hint.
+    // A named, interactive or semantically ambiguous element stays visible.
+    const isDeclaredDecorative = img => {
+      try {
+        if (typeof window === 'undefined' || window !== window.top) return false;
+        const attr = name => String(img.getAttribute(name) || '').trim();
+        const role = attr('role').toLowerCase();
+        if (role !== 'presentation' && role !== 'none' && attr('aria-hidden').toLowerCase() !== 'true') return false;
+        if (attr('alt') || attr('aria-label') || attr('aria-labelledby') || attr('title') || attr('aria-describedby')) return false;
+        if (img.getAttribute('usemap') !== null || img.getAttribute('ismap') !== null ||
+          img.closest('a[href],button,[role="button"],[role="link"],[tabindex],[onclick]')) return false;
+        return true;
+      } catch (_) { return false; }
+    };
     let previewCount = 0;
     const makePreview = img => {
       if (previewCount >= 30) return '';
@@ -311,12 +354,14 @@ internal object BrowserImageCapture {
         return value.length <= 5000 ? value : '';
       } catch (_) { return ''; } // Cross-origin canvas is intentionally unreadable.
     };
-    const add = (raw, img, responsive, mime, imageToken, variantGroup, descriptorType, descriptorValue) => {
+    const add = (raw, img, responsive, mime, imageToken, variantGroup, descriptorType, descriptorValue, decorative) => {
       const url = safeUrl(raw);
       if (!url || output.length >= MAX_VARIANTS) return;
       const index = seen.get(url);
       if (index !== undefined) {
         const existing = output[index];
+        // Any reuse without the hint keeps the shared URL visible.
+        if (!decorative) delete existing.declaredDecorative;
         // Keep the loaded preview/dimensions, while retaining declared srcset metadata.
         if (responsive && variantGroup && !existing.responsive && existing.imageToken === imageToken) {
           existing.variantGroup = variantGroup;
@@ -334,6 +379,7 @@ internal object BrowserImageCapture {
         descriptorType: responsive ? descriptorType : '',
         descriptorValue: responsive ? descriptorValue : 0
       };
+      if (decorative) item.declaredDecorative = true;
       seen.set(url, output.length); output.push(item);
     };
     const parseSrcset = srcset => {
@@ -377,10 +423,10 @@ internal object BrowserImageCapture {
     };
     // Retain ordinary manual review of declared variants, even when a set
     // cannot safely be used for automatic ranking (art direction, descriptors).
-    const addManualSources = (raw, img, mime, imageToken) => {
+    const addManualSources = (raw, img, mime, imageToken, decorative) => {
       String(raw || '').split(',').slice(0, 16).forEach(part => {
         const token = part.trim().split(/\s+/, 1)[0];
-        if (token) add(token, img, true, mime, imageToken, '', '', 0);
+        if (token) add(token, img, true, mime, imageToken, '', '', 0, decorative);
       });
     };
     let accepted = 0;
@@ -391,8 +437,9 @@ internal object BrowserImageCapture {
       accepted++;
       const picture = img.closest('picture');
       const imageToken = 'img:' + i;
+      const decorative = isDeclaredDecorative(img);
       const current = safeUrl(img.currentSrc || img.src);
-      if (current) add(current, img, false, '', imageToken, '', '', 0);
+      if (current) add(current, img, false, '', imageToken, '', '', 0, decorative);
       // Read only the one srcset containing currentSrc. If none matches, retain
       // the already-loaded image and do not infer a quality level.
       const sourceChoice = activePictureSource(picture, current);
@@ -406,13 +453,18 @@ internal object BrowserImageCapture {
       if (activeSet) {
         const group = imageToken + ':srcset';
         activeSet.rows.forEach(row =>
-          add(row.url, img, true, mime, imageToken, group, row.kind, row.value));
+          add(row.url, img, true, mime, imageToken, group, row.kind, row.value, decorative));
       }
-      addManualSources(img.getAttribute('srcset'), img, '', imageToken);
+      addManualSources(img.getAttribute('srcset'), img, '', imageToken, decorative);
       if (picture) for (const source of Array.from(picture.querySelectorAll('source')).slice(0, 12))
-        addManualSources(source.getAttribute('srcset'), img, source.getAttribute('type') || '', imageToken);
+        addManualSources(source.getAttribute('srcset'), img, source.getAttribute('type') || '', imageToken, decorative);
     }
-    const imgSnapshot = JSON.stringify({page, images:output});
+    let imgSnapshot = JSON.stringify({page, images:output});
+    if (imgSnapshot.length > 512000 && output.some(item => item.declaredDecorative)) {
+      // Optional review evidence never makes an otherwise accepted image snapshot too large.
+      output.forEach(item => { delete item.declaredDecorative; });
+      imgSnapshot = JSON.stringify({page, images:output});
+    }
     if (!document.body || typeof window === 'undefined' || window !== window.top) return imgSnapshot;
     const CSS_SCAN_NODES = 240, CSS_STYLE_READS = 192, CSS_ANCESTORS = 24;
     const MAX_CSS_ROWS = $MAX_CSS_BACKGROUNDS, MAX_CSS_URL = $MAX_CSS_URL_LENGTH, MAX_CSS_STYLE = 4608;
@@ -420,7 +472,7 @@ internal object BrowserImageCapture {
     // above the native payload limit or consume the previously allocated IMG slots.
     const cssBudget = Math.min(24576, 512000 - imgSnapshot.length);
     if (cssBudget <= 0 || output.length >= MAX_VARIANTS) return imgSnapshot;
-    let cssCount = 0, cssChars = 0;
+    let cssCount = 0, cssChars = 0, decorationChanged = false;
     const ignoredTags = new Set(['iframe','frame','canvas','svg','object','embed','script','style','template','noscript']);
     const htmlElement = el => el.namespaceURI === 'http://www.w3.org/1999/xhtml' && !ignoredTags.has(el.localName);
     const styles = new Map(), boxes = new Map();
@@ -472,8 +524,15 @@ internal object BrowserImageCapture {
         const match = /^url\(\s*(?:"([^"\\\s()]+)"|'([^'\\\s()]+)'|([^"'\\\s()]+))\s*\)$/i.exec(background.trim());
         if (!match) continue;
         const url = safeUrl(match[1] || match[2] || match[3]);
-        if (!url || url.length > MAX_CSS_URL || url.includes('#') || seen.has(url) ||
-            !/\.(?:jpe?g|png|webp|avif|gif|bmp)$/i.test(new URL(url).pathname) || !visibleCss(el, box)) continue;
+        if (!url || url.length > MAX_CSS_URL || url.includes('#')) continue;
+        const priorIndex = seen.get(url);
+        if (priorIndex !== undefined && !output[priorIndex].declaredDecorative) continue;
+        if (!/\.(?:jpe?g|png|webp|avif|gif|bmp)$/i.test(new URL(url).pathname) || !visibleCss(el, box)) continue;
+        if (priorIndex !== undefined) {
+          delete output[priorIndex].declaredDecorative;
+          decorationChanged = true;
+          continue;
+        }
         const item = {url, source:'css-background'};
         const itemChars = JSON.stringify(item).length + 1;
         if (cssChars + itemChars > cssBudget) continue;
@@ -483,7 +542,7 @@ internal object BrowserImageCapture {
         output.push(item);
       }
     } catch (_) {} // An unavailable CSS snapshot cannot erase existing IMG results.
-    return cssCount ? JSON.stringify({page, images:output}) : imgSnapshot;
+    return cssCount || decorationChanged ? JSON.stringify({page, images:output}) : imgSnapshot;
   } catch (_) { return JSON.stringify({page:location.href, images:[]}); }
 })()
 """.trimIndent()
@@ -514,13 +573,14 @@ internal fun BrowserImagesDialog(
 ) {
     var selected by remember(candidates) { mutableStateOf(emptySet<String>()) }
     var formatOnly by remember(candidates) { mutableStateOf<String?>(null) }
+    var hideDecorative by remember(candidates) { mutableStateOf(false) }
     var dimensions by remember(candidates) { mutableStateOf(BrowserImageCapture.DimensionFilter.ALL) }
     var dimensionDialog by remember(candidates) { mutableStateOf(false) }
     var formatMenu by remember(candidates) { mutableStateOf(false) }
     val formats = remember(candidates) { candidates.mapNotNull(::galleryImageFormat).distinct().sorted() }
-    val filtered = remember(candidates, formatOnly, dimensions) {
+    val filtered = remember(candidates, formatOnly, dimensions, hideDecorative) {
         candidates.filter { item -> (formatOnly == null || galleryImageFormat(item) == formatOnly) &&
-            dimensions.accepts(item) }
+            dimensions.accepts(item) && BrowserImageCapture.visibleWithDecorationsFilter(item, hideDecorative) }
     }
     val selectedOutsideFilters = remember(filtered, selected) {
         selected.size - filtered.count { it.url in selected }
@@ -563,19 +623,27 @@ internal fun BrowserImagesDialog(
                         }) {
                             Text(if (largeOnly) "Ver todos os tamanhos" else "Só imagens grandes")
                         }
+                        TextButton(onClick = { hideDecorative = !hideDecorative }) {
+                            Text(if (hideDecorative) "Mostrar imagens decorativas" else "Ocultar imagens decorativas")
+                        }
                     }
                     Row {
-                        TextButton(enabled = candidates.any { !it.cssBackground }, onClick = {
+                        TextButton(enabled = candidates.any {
+                            !it.cssBackground && BrowserImageCapture.visibleWithDecorationsFilter(it, hideDecorative)
+                        }, onClick = {
                             // Reveal selections made across the entire page, including
                             // variants whose true dimensions are not yet measured.
                             formatOnly = null
                             dimensions = BrowserImageCapture.DimensionFilter.ALL
-                            selected = BrowserImageCapture.bestDeclaredPerImage(candidates, 20)
-                                .map { it.url }.toSet()
+                            selected = BrowserImageCapture.bestDeclaredSelection(candidates, selected, hideDecorative)
                         }) { Text("Maior resolução declarada") }
                     }
                     if (dimensions.active) {
                         Text("O filtro de dimensões ou proporção oculta imagens sem medidas conhecidas.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (hideDecorative) {
+                        Text("Só oculta imagens que a página marcou como decorativas. Sua seleção é mantida.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     Text("A qualidade é indicada pelo site e não foi verificada.", style = MaterialTheme.typography.bodySmall)

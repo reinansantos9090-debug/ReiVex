@@ -4893,6 +4893,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 pagingBusy = pagingBusy,
                 exactExistingLinks = if (requestStillCurrent()) exactExistingLinks else emptySet(),
                 existingLookupLimited = request.review.candidates.size > BrowserPackageDuplicateAdvisory.MAX_LINKS,
+                presetProfileId = request.profile.takeIf { requestStillCurrent() },
+                presetScopeCurrent = {
+                    mediaPackageRequest?.reviewId == request.reviewId && requestStillCurrent()
+                },
                 onLoadMore = { loadMorePackageLinks() },
                 onRereadLocalLinks = if (canReadLocalLinks) ({ loadMorePackageLinks(replaceDraft = true) }) else null,
                 onDismiss = { if (mediaPackageRequest?.reviewId == request.reviewId) mediaPackageRequest = null },

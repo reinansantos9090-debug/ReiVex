@@ -193,6 +193,57 @@ class BrowserImageCapturePolicyTest {
         assertFalse(parsed.candidates.any(BrowserImageCapture.DimensionFilter.LARGE::accepts))
     }
 
+    @Test fun decorativeHintsAreOptionalAndAContradictoryUseKeepsTheExactUrlVisible() {
+        fun img(file: String) = JSONObject().put("url", "https://example.test/$file")
+        val rows = org.json.JSONArray()
+            .put(img("explicit.png").put("declaredDecorative", true))
+            .put(img("claimed.png").put("declaredDecorative", "true"))
+            .put(img("named.png").put("declaredDecorative", true).put("label", "Mapa"))
+            .put(img("unknown.png"))
+            .put(img("shared.png?a=1").put("declaredDecorative", true))
+            .put(img("shared.png?a=1").put("responsive", true))
+            .put(img("shared.png?a=2").put("declaredDecorative", true))
+            .put(css("https://example.test/css.png").put("declaredDecorative", true))
+            .put(img("css-dup.png").put("declaredDecorative", true))
+            .put(css("https://example.test/css-dup.png"))
+            .put(css("https://example.test/css-first.png"))
+            .put(img("css-first.png").put("declaredDecorative", true))
+        val payload = JSONObject().put("page", page).put("images", rows)
+        val items = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!.candidates
+
+        assertTrue(items.all { BrowserImageCapture.visibleWithDecorationsFilter(it, hideDecorative = false) })
+        assertEquals(setOf("https://example.test/explicit.png", "https://example.test/shared.png?a=2"),
+            items.filterNot { BrowserImageCapture.visibleWithDecorationsFilter(it, hideDecorative = true) }.map { it.url }.toSet())
+        assertFalse(items.single { it.url.endsWith("css-first.png") }.cssBackground)
+        assertFalse(items.single { it.url.endsWith("css-dup.png") }.cssBackground)
+        assertTrue(items.single { it.url.endsWith("/css.png") }.cssBackground)
+    }
+
+    @Test fun largestShortcutKeepsExplicitlySelectedHiddenItemsAndDoesNotAddOtherDecorations() {
+        fun item(file: String, token: String, width: Double, decorative: Boolean) =
+            candidate(null, null).copy(
+                url = "https://example.test/$file", responsiveVariant = true,
+                imageToken = token, variantGroup = "$token:set",
+                descriptorType = "w", descriptorValue = width, declaredDecorative = decorative,
+            )
+        val chosenDecoration = item("ornament-1.png", "ornament", 640.0, true)
+        val largerDecoration = item("ornament-2.png", "ornament", 1200.0, true)
+        val low = item("main-1.png", "main", 600.0, false)
+        val high = item("main-2.png", "main", 1600.0, false)
+        val input = listOf(chosenDecoration, largerDecoration, low, high)
+        val preselected = setOf(chosenDecoration.url)
+        assertEquals(setOf(chosenDecoration.url, high.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = true, limit = 2,
+        ))
+        assertEquals(setOf(chosenDecoration.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = true, limit = 1,
+        ))
+        assertEquals(setOf(high.url), BrowserImageCapture.bestDeclaredSelection(input, emptySet(), hideDecorative = true))
+        assertEquals(setOf(largerDecoration.url, high.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = false,
+        ))
+    }
+
     @Test fun rejectsSnapshotFromChangedPage() {
         val payload = JSONObject()
             .put("page", "https://example.test/other")
