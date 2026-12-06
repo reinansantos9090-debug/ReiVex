@@ -116,6 +116,27 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         require(id.matches(Regex("[a-f0-9-]{36}")))
         return File(directory, "$id.part")
     }
+    /** A separate namespace from ordinary resumable downloads, reachable only through ownership checks. */
+    internal fun verifiedMetalinkFile(id: String): File {
+        require(id.matches(Regex("[a-f0-9-]{36}")))
+        val trusted = File(context.filesDir.canonicalFile, "native-downloads")
+        val dir = directory
+        check(dir.canonicalFile == trusted && dir.isDirectory) { "Destino privado não está disponível." }
+        val file = File(trusted, "$id.metalink.part")
+        check(file.canonicalFile == file && (!file.exists() || file.isFile)) {
+            "Arquivo privado da transferência não corresponde ao esperado."
+        }
+        return file
+    }
+
+    private fun deleteVerifiedMetalinkPartial(item: DownloadItem): Boolean = runCatching {
+        if (item.json.verifiedMetalinkOwnerGeneration() != item.generation ||
+            item.json.optString("transferUri").isNotBlank() || item.json.optString("destination").isNotBlank()
+        ) return@runCatching false
+        val file = verifiedMetalinkFile(item.id)
+        !file.exists() || file.delete()
+    }.getOrDefault(false)
+
     suspend fun ready() = withContext(Dispatchers.IO) {
         db.read { Unit }
     }
@@ -688,6 +709,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 }
             }
             "restart" -> {
+                check(!before.json.hasVerifiedMetalinkOutput()) {
+                    "Para começar de novo, cancele e importe o manifesto Metalink novamente."
+                }
                 require(before.state !in setOf("DOWNLOADING","SAVING","VERIFYING","COMPLETE"))
                 check(!DownloadEngine.isTransferActive(id)) {
                     "Aguarde o worker encerrar a pausa antes de reiniciar."
@@ -715,6 +739,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     ) {
         val validatedUrl = DownloadHttp.validateUrl(url)
         val item=get(id) ?: error("Download não encontrado")
+        require(!item.json.hasVerifiedMetalinkOutput()) {
+            "Para trocar as fontes, cancele e importe o manifesto Metalink novamente."
+        }
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
         require(hashType in downloadReferenceHashChoices)
         val normalized=hash.trim().lowercase()
@@ -745,6 +772,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         var previousTransfer=""
         var destinationChanged=false
         mutate(id) {
+            require(!it.hasVerifiedMetalinkOutput()) {
+                "A transferência agora está vinculada ao manifesto Metalink."
+            }
             require(BrowserLinkRenewalPolicy.canReplace(it.optString("state"))) { "O download mudou de estado. Pause-o antes de trocar o link." }
             check(!it.optBoolean("transferCleanupPending")) {
                 "Aguarde a tentativa de limpeza terminar antes de trocar o link."
@@ -794,6 +824,15 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     private fun cleanupCancelledTransferLocked(id: String) {
         val item = get(id) ?: return
         if (item.state != "CANCELLED" || !item.json.optBoolean("transferCleanupPending")) return
+        if (item.json.hasVerifiedMetalinkOutput()) {
+            val removed = deleteVerifiedMetalinkPartial(item)
+            mutate(id) {
+                if (it.optString("state") != "CANCELLED" || it.optLong("generation") != item.generation) return@mutate
+                if (removed) it.remove("transferCleanupPending")
+                else it.put("message", "Não foi possível confirmar ou limpar o arquivo Metalink temporário.")
+            }
+            return
+        }
         val transfer = item.json.optString("transferUri").takeIf(String::isNotBlank)
         if (transfer == null) {
             mutate(id) { if (it.optString("state") == "CANCELLED") it.remove("transferCleanupPending") }
@@ -922,6 +961,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         require(item.state in setOf("COMPLETE", "CANCELLED", "ERROR", "CORRUPT"))
         require(item.state=="COMPLETE" || item.output.isBlank()) { "Conclua ou retome o salvamento antes de remover o registro" }
         check(!DownloadEngine.isTransferActive(id)) { "Aguarde o worker liberar o arquivo antes de remover o registro." }
+        if (item.json.hasVerifiedMetalinkOutput()) {
+            check(deleteVerifiedMetalinkPartial(item)) {
+                "Não foi possível confirmar ou limpar o arquivo Metalink temporário."
+            }
+        }
         if (item.state != "COMPLETE") {
             val transfer = item.json.optString("transferUri").takeIf(String::isNotBlank)
             if (transfer != null) {

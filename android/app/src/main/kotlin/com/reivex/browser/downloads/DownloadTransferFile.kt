@@ -54,7 +54,16 @@ internal inline fun deleteTransferUri(
  * or second copy is made for normal downloads on Android 10+.
  */
 internal class DownloadTransferFile(private val context: Context, private val store: DownloadStore, val id: String) {
-    val legacyFile: File get() = store.partial(id)
+    val legacyFile: File get() {
+        val item = store.get(id)
+        if (item?.json?.hasVerifiedMetalinkOutput() != true) return store.partial(id)
+        if (item.json.verifiedMetalinkOwnerGeneration() != item.generation ||
+            item.json.optString("transferUri").isNotBlank() || item.json.optString("destination").isNotBlank()
+        ) throw IOException("O arquivo privado Metalink não corresponde à tarefa.")
+        return store.verifiedMetalinkFile(id).also {
+            if (!it.isFile) throw IOException("O arquivo privado Metalink não está disponível.")
+        }
+    }
     val uri: Uri? get() = store.get(id)?.json?.optString("transferUri")
         ?.takeIf(String::isNotBlank)?.let(Uri::parse)
     val isPublic: Boolean get() = uri != null
