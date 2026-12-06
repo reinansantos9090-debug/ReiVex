@@ -34,3 +34,20 @@ Este é o roteiro de aceitação. Uma etapa só deve ser marcada como verificada
 - O ReiVex prepara uma pasta autorizada como ZIP, preservando nomes compatíveis e subpastas, com até 300 entradas, 12 níveis, 256 MiB de conteúdo bruto e 256 MiB de saída. A preparação é temporária. Arquivos recebidos ficam no espaço privado do app até a exportação explícita; textos e links são mantidos só em memória enquanto a sessão está aberta e não são abertos automaticamente.
 - Do aparelho que hospeda o ReiVex, uma pasta sai como ZIP. Na página web do aparelho conectado, uma seleção de pasta pode enviar os arquivos individualmente; para preservar a estrutura nesse sentido, envie um ZIP já criado.
 - Em falha de armazenamento confirmada, o motor faz até 12 retentativas automáticas com espera. Ao esgotar, pede liberar espaço ou reautorizar o destino e conserva o parcial. Eventos de rede continuam usando a política de retentativas configurada.
+
+### Destaques no backup de coleções
+
+A opção **Incluir destaques de artigos** é desmarcada por padrão no
+diálogo de exportação. A versão 3 só é usada quando há destaques
+válidos incluídos. As versões anteriores continuam importáveis. O ZIP
+não é criptografado: o conteúdo salvo e as anotações podem ser
+pessoais. O manifesto não duplica a passagem marcada, a URL de
+origem ou os identificadores internos do perfil e do artigo.
+
+A importação faz cópias com novos IDs. Em um artigo anotado, os bytes
+copiados são conferidos com o SHA-256 do MHTML e os intervalos são
+validados no texto extraído da própria cópia. Se o texto mudar ou
+a vinculação não corresponder, a importação é desfeita; não se
+adivinham posições. Nenhuma URL de origem, navegação ou atualização
+em rede é ativada. Teste no aparelho cancelar o seletor, exportar
+somente uma coleção e importar em outro perfil conferindo os destaques.

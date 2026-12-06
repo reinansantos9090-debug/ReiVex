@@ -427,6 +427,64 @@ Content-Type: text/html; charset=UTF-8
         MessageDigest.getInstance("SHA-256").digest(workspace.toByteArray(Charsets.UTF_8))
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
+    @Test fun annotatedBackupIsOptInAndRebindsExactMarksToNewProfile() {
+        val source = BrowserOfflineStore(temp.root, "source-identity")
+        val target = BrowserOfflineStore(temp.root, "destination-identity")
+        val page = source.finishLocalNormalPage(
+            source.reserve().apply { writeText(article("Primeiro café, depois 🍵 e bolo.")) },
+            "Chá", "example.test", "https://example.test/private-article", isArticle = true,
+        )
+        val current = requireNotNull(source.articleMarking(page.id))
+        val from = current.text.indexOf("café")
+        val marked = requireNotNull(source.setArticleMark(current, from, from + 4, false))
+        val second = marked.text.indexOf("🍵")
+        requireNotNull(source.setArticleMark(marked, second, second + 2, false))
+        val stage = temp.newFolder("export-marks")
+        val noMarks = File(stage, "off.zip")
+        source.exportCollection(null, noMarks, stage)
+        assertNull(OfflinePackageCodec.decode(noMarks, temp.newFolder("without-marks")).pages.single().articleHighlights)
+        val zip = File(stage, "on.zip")
+        source.exportCollection(null, zip, stage, includeHighlights = true)
+        java.util.zip.ZipFile(zip).use { archive ->
+            val manifest = archive.getInputStream(archive.getEntry("manifest.json")).bufferedReader().use { it.readText() }
+            assertEquals(3, org.json.JSONObject(manifest).getInt("version"))
+            for (privateValue in listOf(page.id, "source-identity", "private-article", "café", "🍵")) {
+                assertFalse(manifest.contains(privateValue))
+            }
+        }
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("with-marks"))
+        assertEquals(1, target.importPages(decoded))
+        val imported = target.list().single()
+        assertTrue(imported.id != page.id)
+        assertNull(imported.sourceUrl)
+        assertNull(imported.lineageId)
+        val restored = requireNotNull(target.articleMarking(imported.id))
+        assertEquals(listOf("café", "🍵"), restored.marks.map { it.snippet })
+        assertEquals("destination-identity", restored.key.profileId)
+        assertTrue(restored.marks.first().rangeFingerprint != marked.marks.first().rangeFingerprint)
+    }
+
+    @Test fun rejectsSameLengthStagedChangesAndRollsBackEarlierPages() {
+        val source = BrowserOfflineStore(temp.root, "source")
+        val target = BrowserOfflineStore(temp.root, "destination")
+        val marked = source.finish(source.reserve().apply { writeText(article("Selected visible words.")) },
+            "Annotated", "example.test", isArticle = true)
+        requireNotNull(source.setArticleMark(requireNotNull(source.articleMarking(marked.id)), 0, 8, false))
+        source.finish(source.reserve().apply { writeText(article("Second")) }, "Second", "example.test")
+        val existing = target.finish(target.reserve().apply { writeText(article("Keep this.")) }, "Keep", "example.test")
+        val stage = temp.newFolder("export-mutated")
+        val zip = File(stage, "export.zip")
+        source.exportCollection(null, zip, stage, includeHighlights = true)
+        val decoded = OfflinePackageCodec.decode(zip, temp.newFolder("import-mutated"))
+        val annotated = decoded.pages.single { it.articleHighlights != null }
+        val unmarked = decoded.pages.single { it.articleHighlights == null }
+        annotated.archive.writeBytes(annotated.archive.readBytes().apply { this[0] = (this[0].toInt() xor 1).toByte() })
+        assertThrows(java.io.IOException::class.java) { target.importPages(decoded.copy(pages = listOf(unmarked, annotated))) }
+        assertEquals(listOf(existing.id), target.list().map { it.id })
+        assertEquals(setOf("${existing.id}.json", "${existing.id}.mhtml"),
+            File(temp.root, profileDir("destination")).list().orEmpty().toSet())
+    }
+
     private fun article(body: String) = """MIME-Version: 1.0
 Content-Type: multipart/related; boundary="article"
 

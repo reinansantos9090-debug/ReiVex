@@ -53,6 +53,41 @@ class OfflinePackageCodecTest {
         assertFalse(imported.archive.name.contains("../"))
     }
 
+    @Test fun versionThreeRejectsNonIntegerOverlappingOrNonArticleHighlights() {
+        val root = temp.newFolder("marked-profile")
+        val stage = temp.newFolder("marked-export")
+        val archive = File(root, "a".repeat(32) + ".mhtml").apply { writeText("one two") }
+        val page = OfflinePage(archive.nameWithoutExtension, "Marked", "example.test", 1L, archive.length(),
+            isArticle = true)
+        val packageFile = File(stage, "original.zip")
+        val ranges = listOf(OfflineArticleHighlightPolicy.PortableRange(0, 3))
+        OfflinePackageCodec.encode(listOf(OfflinePackageCodec.ExportItem(page, archive)), root, packageFile, stage,
+            makeHighlights = { _, hash -> OfflineArticleHighlightPolicy.PortableMarks(
+                requireNotNull(OfflineArticleHighlightPolicy.portableBinding(hash, "one two", ranges)), ranges,
+            ) })
+        val original = java.util.zip.ZipFile(packageFile).use { zip ->
+            zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().use { it.readText() }
+        }
+        assertEquals(ranges, OfflinePackageCodec.decode(packageFile, temp.newFolder()).pages.single().articleHighlights?.ranges)
+        fun reject(change: (JSONObject) -> Unit) {
+            val manifest = JSONObject(original)
+            val row = manifest.getJSONArray("pages").getJSONObject(0)
+            val entryName = row.getString("entry")
+            change(row)
+            val invalid = File(temp.newFolder(), "modified.zip")
+            ZipOutputStream(invalid.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json")); zip.write(manifest.toString().toByteArray()); zip.closeEntry()
+                zip.putNextEntry(ZipEntry(entryName)); zip.write(archive.readBytes()); zip.closeEntry()
+            }
+            val destination = temp.newFolder()
+            assertThrows(java.io.IOException::class.java) { OfflinePackageCodec.decode(invalid, destination) }
+            assertTrue(destination.list().orEmpty().isEmpty())
+        }
+        reject { it.getJSONObject("articleHighlights").put("ranges", JSONArray("[[0.5,3]]")) }
+        reject { it.getJSONObject("articleHighlights").put("ranges", JSONArray("[[0,3],[2,4]]")) }
+        reject { it.put("isArticle", false) }
+    }
+
     @Test fun rejectsTraversalEntry() {
         val packageFile = File(temp.root, "bad.zip")
         ZipOutputStream(packageFile.outputStream()).use { zip ->
