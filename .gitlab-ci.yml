@@ -1,0 +1,50 @@
+# APK Android de teste; sem publicação e sem assinatura de produção.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - when: never
+
+stages: [build]
+
+variables:
+  ANDROID_HOME: "$CI_PROJECT_DIR/.ci/android-sdk"
+  ANDROID_SDK_ROOT: "$CI_PROJECT_DIR/.ci/android-sdk"
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.ci/gradle-home"
+  CACHE_COMPRESSION_LEVEL: fastest
+  ARTIFACT_COMPRESSION_LEVEL: fastest
+
+android_debug:
+  stage: build
+  image: eclipse-temurin:17-jdk-jammy
+  interruptible: true
+  timeout: 45m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  cache:
+    - key: reivex-sdk-36-tools-15859902-cmake-3-22-1-v1
+      paths:
+        - .ci/android-sdk/cmdline-tools/
+        - .ci/android-sdk/platform-tools/
+        - .ci/android-sdk/platforms/
+        - .ci/android-sdk/build-tools/
+        - .ci/android-sdk/cmake/
+        - .ci/android-sdk/licenses/
+    - key: reivex-ndk-28-0-13004108-linux-x86-64-v1
+      paths:
+        - .ci/android-sdk/ndk/28.0.13004108/
+    - key: reivex-gradle-8-11-1-linux-x86-64-v1
+      paths:
+        - .ci/tools/gradle-8.11.1/
+        - .ci/gradle-home/caches/
+  script:
+    - bash ci/gitlab/build-debug.sh
+  artifacts:
+    name: "ReiVex-debug-$CI_COMMIT_SHORT_SHA"
+    when: on_success
+    expire_in: 14 days
+    paths:
+      - ci-output/
