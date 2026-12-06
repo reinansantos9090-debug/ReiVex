@@ -9,6 +9,7 @@ internal object BrowserMediaPackagePolicy {
         val knownBytes: Long? = null,
         val observedCredential: Boolean = false,
         val targetAllowed: Boolean = true,
+        val reportedVideoHeight: Int? = null,
     )
 
     data class Review(
@@ -70,7 +71,7 @@ internal object BrowserMediaPackagePolicy {
     }
 
     internal enum class SizeFilter(val label: String) {
-        ALL("Qualquer tamanho"), KNOWN("Tamanho conhecido"), UNKNOWN("Tamanho desconhecido");
+        ALL("Qualquer tamanho"), KNOWN("Tamanho estimado"), UNKNOWN("Sem estimativa");
 
         fun accepts(bytes: Long?) = when (this) {
             ALL -> true
@@ -79,8 +80,26 @@ internal object BrowserMediaPackagePolicy {
         }
     }
 
+    internal enum class ResolutionFilter(val label: String, val minimumHeight: Int?) {
+        ALL("Qualquer resolução", null), HD("720p ou superior", 720),
+        FULL_HD("1080p ou superior", 1080), ULTRA_HD("2160p ou superior", 2160);
+
+        fun accepts(height: Int?) = minimumHeight == null || (height != null && height >= minimumHeight)
+    }
+
+    private val numericQualityLabel = Regex("[0-9]{2,5}[pP]")
+
+    /** Prefer the dimension already measured by the player; do not infer it from a URL or a marketing label. */
+    fun reportedHeight(format: String, playerHeight: Int?, quality: String, declaredAudio: Boolean): Int? {
+        if (!Filter.VIDEO.accepts(format) || declaredAudio) return null
+        return playerHeight?.takeIf { it in 90..4320 }
+            ?: quality.trim().takeIf(numericQualityLabel::matches)?.dropLast(1)
+                ?.toIntOrNull()?.takeIf { it in 90..4320 }
+    }
+
     internal enum class SortOrder(val label: String) {
-        DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"), SIZE_DESCENDING("Maior tamanho primeiro");
+        DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"), SIZE_DESCENDING("Maior tamanho primeiro"),
+        RESOLUTION_DESCENDING("Maior resolução informada");
     }
 
     fun visible(
@@ -89,14 +108,17 @@ internal object BrowserMediaPackagePolicy {
         nameQuery: String,
         sizeFilter: SizeFilter = SizeFilter.ALL,
         sortOrder: SortOrder = SortOrder.DETECTED,
+        resolutionFilter: ResolutionFilter = ResolutionFilter.ALL,
         displayName: (Candidate) -> String? = { DownloadResourceIdentity.bestName(null, it.url, null) },
     ): List<Candidate> {
         val query = nameQuery.trim()
-        val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL && query.isEmpty()) {
+        val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL &&
+            resolutionFilter == ResolutionFilter.ALL && query.isEmpty()) {
             candidates
         } else {
             candidates.filter { item ->
                 filter.accepts(item.format) && sizeFilter.accepts(item.knownBytes) &&
+                    resolutionFilter.accepts(item.reportedVideoHeight) &&
                     (query.isEmpty() || displayName(item)?.contains(query, ignoreCase = true) == true)
             }
         }
@@ -105,6 +127,7 @@ internal object BrowserMediaPackagePolicy {
             SortOrder.NAME -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), displayName))
             // Preserve the detection order for ties and put unreported sizes last.
             SortOrder.SIZE_DESCENDING -> filtered.sortedByDescending(Candidate::knownBytes)
+            SortOrder.RESOLUTION_DESCENDING -> filtered.sortedByDescending(Candidate::reportedVideoHeight)
         }
     }
 

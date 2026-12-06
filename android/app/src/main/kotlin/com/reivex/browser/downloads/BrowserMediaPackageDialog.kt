@@ -35,6 +35,7 @@ internal fun BrowserMediaPackageDialog(
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
+    var resolution by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.ResolutionFilter.ALL) }
     var sortOrder by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SortOrder.DETECTED) }
     var filterMenu by remember(reviewId) { mutableStateOf(false) }
     // Cache names lazily for visible rows and searches. Typing must not parse
@@ -46,8 +47,10 @@ internal fun BrowserMediaPackageDialog(
         }
         return names[candidate.url]
     }
-    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder) {
-        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter, sortOrder, ::displayName)
+    val hasVideoResolution = remember(review) { review.candidates.any { it.reportedVideoHeight != null } }
+    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder, resolution) {
+        BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter, sortOrder,
+            resolutionFilter = resolution, displayName = ::displayName)
     }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
@@ -62,7 +65,7 @@ internal fun BrowserMediaPackageDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
                 summary?.let {
-                    Text("Tamanhos conhecidos: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem tamanho informado")
+                    Text("Total estimado: ${NumberFormat.getNumberInstance(Locale.getDefault()).format(it.knownBytes)} bytes · ${it.unknownSizes} sem estimativa")
                 }
                 if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
                     Text(if (pagingBusy) "Lendo links…" else pagingLabel)
@@ -91,6 +94,8 @@ internal fun BrowserMediaPackageDialog(
                                 BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
                                     PackageMenuOption(type.label, filter == type) {
                                         filter = type
+                                        if (type != BrowserMediaPackagePolicy.Filter.VIDEO)
+                                            resolution = BrowserMediaPackagePolicy.ResolutionFilter.ALL
                                         filterMenu = false
                                     }
                                 }
@@ -103,8 +108,25 @@ internal fun BrowserMediaPackageDialog(
                                     }
                                 }
                                 HorizontalDivider()
+                                if (hasVideoResolution) {
+                                    PackageMenuHeading("Resolução informada do vídeo")
+                                    BrowserMediaPackagePolicy.ResolutionFilter.entries.forEach { option ->
+                                        PackageMenuOption(option.label, resolution == option) {
+                                            resolution = option
+                                            // A minimum resolution never applies to audio, files or captions.
+                                            if (option != BrowserMediaPackagePolicy.ResolutionFilter.ALL &&
+                                                filter != BrowserMediaPackagePolicy.Filter.VIDEO) {
+                                                filter = BrowserMediaPackagePolicy.Filter.VIDEO
+                                            }
+                                            filterMenu = false
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                }
                                 PackageMenuHeading("Ordenar por")
-                                BrowserMediaPackagePolicy.SortOrder.entries.forEach { order ->
+                                BrowserMediaPackagePolicy.SortOrder.entries.filter {
+                                    hasVideoResolution || it != BrowserMediaPackagePolicy.SortOrder.RESOLUTION_DESCENDING
+                                }.forEach { order ->
                                     PackageMenuOption(order.label, sortOrder == order) {
                                         sortOrder = order
                                         filterMenu = false
@@ -138,7 +160,8 @@ internal fun BrowserMediaPackageDialog(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    candidate.knownBytes?.let { "$it bytes" } ?: "Tamanho desconhecido",
+                                    (candidate.knownBytes?.let { "~$it bytes" } ?: "Sem estimativa") +
+                                        (candidate.reportedVideoHeight?.let { " · ${it}p informado" } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }

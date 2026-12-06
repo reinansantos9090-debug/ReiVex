@@ -12,3 +12,15 @@ O pacote não impõe máximo fixo de cinco links nem teto de bytes agregados. **
 2. Desmarque um link conhecido antes de carregar outro bloco. Confira que ele não volta a ser marcado. Use **Selecionar todos** e depois desmarque um item individual.
 3. Teste **Adicionar à fila** e **Baixar agora** com duas filas independentes. Somente o pacote liberado deve iniciar conforme as regras existentes.
 4. Repita links já registrados e confirme que não há novo download para a mesma origem identificada. Teste fechar o diálogo, alternar perfil e navegar enquanto o pacote está sendo montado; não deve iniciar um pacote interrompido.
+
+## Resolução informada no pacote
+
+Para vídeos, o pacote pode filtrar por resolução mínima e ordenar pela
+maior resolução informada. Usa somente a dimensão que o player já mediu
+ou um rótulo numérico já disponível na detecção, sem abrir links,
+manifestos ou fazer outras consultas. Um rótulo genérico como «4K» não
+é convertido. Links sem informação ficam no fim dessa ordenação e não
+correspondem ao filtro mínimo. As seleções fora do filtro são mantidas,
+inclusive ao inverter os visíveis. Nenhuma qualidade é escolhida ou
+enfileirada automaticamente. Valide no aparelho a lista, seleção,
+mudanças de filtro e paginação.

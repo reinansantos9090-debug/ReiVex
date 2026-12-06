@@ -90,6 +90,34 @@ class BrowserMediaPackageFilterTest {
         )
     }
 
+    @Test fun usesOnlyMeasuredOrExplicitNumericVideoResolution() {
+        fun height(format: String, player: Int?, label: String, audio: Boolean = false) =
+            BrowserMediaPackagePolicy.reportedHeight(format, player, label, audio)
+        assertEquals(720, height("video", 720, "1080p"))
+        assertEquals(1080, height("dash", null, " 1080P "))
+        assertEquals(null, height("hls", null, "4K"))
+        assertEquals(null, height("video", null, "720p ou 1080p"))
+        assertEquals(null, height("video", null, "99999p"))
+        assertEquals(null, height("audio", 1080, "1080p"))
+        assertEquals(null, height("hls", 1080, "1080p", audio = true))
+    }
+
+    @Test fun resolutionFiltersKnownVideoAndKeepsHiddenSelectionAndStableTies() {
+        val low = media[0].copy(reportedVideoHeight = 720)
+        val high = media[1].copy(reportedVideoHeight = 1080)
+        val same = candidate("third.mp4", "video").copy(reportedVideoHeight = 1080)
+        val unknown = candidate("unknown.mp4", "video")
+        val original = listOf(unknown, high, low, same, media[2])
+        val sorted = BrowserMediaPackagePolicy.visible(original, BrowserMediaPackagePolicy.Filter.ALL, "",
+            sortOrder = BrowserMediaPackagePolicy.SortOrder.RESOLUTION_DESCENDING)
+        assertEquals(listOf(high, same, low, unknown, media[2]), sorted)
+        val fullHd = BrowserMediaPackagePolicy.visible(original, BrowserMediaPackagePolicy.Filter.VIDEO, "",
+            resolutionFilter = BrowserMediaPackagePolicy.ResolutionFilter.FULL_HD)
+        assertEquals(listOf(high, same), fullHd)
+        assertEquals(setOf(low.url, high.url, same.url),
+            BrowserMediaPackagePolicy.invertVisible(setOf(low.url), fullHd))
+    }
+
     private fun candidate(path: String, format: String) = BrowserMediaPackagePolicy.Candidate(
         "https://example.invalid/$path", "https://example.invalid", format,
     )
