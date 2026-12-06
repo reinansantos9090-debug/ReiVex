@@ -120,8 +120,14 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
         val source = pendingTarSource
         pendingTarSource = null
         if (tree != null && source != null && source == selected && source in files) perform {
-            val count = SafeTarOperations.extract(context, source, tree)
-            "Extração TAR concluída: $count itens em uma nova pasta. O original foi mantido."
+            try {
+                val count = SafeTarOperations.extract(context, source, tree)
+                "Extração TAR concluída: $count itens em uma nova pasta. O original foi mantido."
+            } catch (_: java.util.zip.ZipException) {
+                "O GZIP está inválido ou falhou na verificação de integridade."
+            } catch (_: java.io.EOFException) {
+                "O arquivo terminou antes do esperado."
+            }
         }
     }
     val sevenDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -224,24 +230,29 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                         }
                     }
                 }
-            } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
+            } else if ((name.endsWith(".tar", true) || CompoundTarGzipPreflight.matches(name)) &&
+                selected?.let { it in files } == true
+            ) {
                 item {
-                    Text("Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
+                    val gzipWrapped = CompoundTarGzipPreflight.matches(name)
+                    Text(if (gzipWrapped) "Extrai o conteúdo do TAR comprimido em uma nova pasta."
+                        else "Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
                     Text("Somente ustar padrão, arquivos e pastas comuns; extensões GNU/PAX não são aceitas. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e 2 minutos.",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(enabled = task == null, onClick = {
                         selected?.let { source -> pendingTarSource = source; tarDestination.launch(null) }
-                    }) { Text("Extrair .tar") }
+                    }) { Text(if (gzipWrapped) "Extrair conteúdo TAR" else "Extrair .tar") }
+                    if (name.endsWith(".tar.gz", true)) {
+                        OutlinedButton(enabled = task == null, onClick = {
+                            selected?.let { source -> pendingGzipSource = source; gzipDestination.launch(null) }
+                        }) { Text("Salvar apenas o .tar") }
+                    }
                 }
             } else if (name.endsWith(".gz", true) && selected?.let { it in files } == true) {
                 item {
                     Text("Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
                     Text("Limites: até 256 MB comprimidos, 1 GB descomprimido e 2 minutos.",
                         style = MaterialTheme.typography.bodySmall)
-                    if (name.endsWith(".tar.gz", true)) {
-                        Text("Será criado um arquivo .tar. Se quiser, selecione-o depois para abrir o conteúdo TAR separadamente.",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
                     OutlinedButton(enabled = task == null, onClick = {
                         selected?.let { source ->
                             pendingGzipSource = source

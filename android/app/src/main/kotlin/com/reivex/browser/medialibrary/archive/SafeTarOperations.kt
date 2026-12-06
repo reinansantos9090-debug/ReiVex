@@ -266,7 +266,9 @@ internal object SafeTarOperations {
 
     suspend fun extract(context: Context, archive: Uri, destinationTree: Uri): Int = withContext(Dispatchers.IO) {
         require(archive.scheme == "content") { "Escolha um arquivo TAR local." }
-        require(libraryFileName(context, archive).endsWith(".tar", true)) { "Escolha um arquivo com extensão .tar." }
+        val archiveName = libraryFileName(context, archive)
+        val gzipWrapped = CompoundTarGzipPreflight.matches(archiveName)
+        require(gzipWrapped || archiveName.endsWith(".tar", true)) { "Escolha um arquivo .tar, .tar.gz ou .tgz." }
         require(destinationTree.scheme == "content" && DocumentsContract.isTreeUri(destinationTree)) { "Escolha uma pasta de destino." }
         val ctx = coroutineContext
         val started = System.nanoTime()
@@ -281,7 +283,9 @@ internal object SafeTarOperations {
         try {
             val source = context.contentResolver.openInputStream(archive) ?: error("O TAR não está disponível.")
             val plan = source.use { raw ->
-                FileOutputStream(staged).use { spoolFile ->
+                if (gzipWrapped) {
+                    CompoundTarGzipPreflight.prepare(raw, staged, stageLimit, started, ::check)
+                } else FileOutputStream(staged).use { spoolFile ->
                     val tee = TarSpoolingInputStream(raw.buffered(), spoolFile, stageLimit, ::check)
                     val result = SafeTarPolicy.plan(tee, ::check)
                     check()
