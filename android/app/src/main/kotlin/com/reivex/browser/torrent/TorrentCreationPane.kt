@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class TorrentCreationArtifact(
-    val source: Uri, val outputName: String, val magnet: String, val bytes: ByteArray,
+    val sources: List<Uri>, val outputName: String, val magnet: String, val bytes: ByteArray,
 )
 
 @Composable
@@ -38,6 +38,7 @@ internal fun TorrentCreationPane() {
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<TorrentCreationDocument?>(null) }
+    var pendingMultiple by remember { mutableStateOf<List<TorrentCreationDocument>>(emptyList()) }
     var artifact by remember { mutableStateOf<TorrentCreationArtifact?>(null) }
     var work by remember { mutableStateOf<Job?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -66,13 +67,35 @@ internal fun TorrentCreationPane() {
             }
         }
     }
+    val chooseMultiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        picking = false
+        if (uris.isNotEmpty() && work == null) {
+            if (uris.size !in 2..TorrentCreateMetainfo.MAX_MULTI_FILES) {
+                notice = "Escolha de 2 a 128 arquivos."
+            } else {
+                work = scope.launch {
+                    try {
+                        val documents = uris.map { readTorrentCreationDocument(resolver, it) }
+                        documents.forEach { TorrentCreateMetainfo.portableLeaf(it.name) }
+                        pendingMultiple = documents.sortedBy { it.name }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        notice = "Use arquivos não vazios com nomes válidos e tamanho conhecido."
+                    } finally {
+                        work = null
+                    }
+                }
+            }
+        }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-bittorrent")) { destination ->
         val output = artifact
         if (destination == null || output == null) {
             exporting = false
         } else scope.launch {
             try {
-                exportTorrentCreation(resolver, destination, output.source, output.bytes)
+                exportTorrentCreation(resolver, destination, output.sources, output.bytes)
                 notice = "Arquivo .torrent salvo no local escolhido."
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -86,7 +109,7 @@ internal fun TorrentCreationPane() {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-        VexSectionLabel("Criar torrent", "Gere um .torrent v1 e um magnet para um arquivo, sem semear.")
+        VexSectionLabel("Criar torrent", "Gere um .torrent v1 e um magnet para arquivos próprios, sem semear.")
         TextButton(onClick = {
             notice = null
             picking = true
@@ -94,7 +117,17 @@ internal fun TorrentCreationPane() {
                 picking = false
                 notice = "Não foi possível abrir o seletor de arquivos."
             }
-        }, enabled = !picking && work == null && artifact == null) { Text("Escolher arquivo próprio") }
+        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty()) { Text("Escolher arquivo próprio") }
+        TextButton(onClick = {
+            notice = null
+            picking = true
+            runCatching { chooseMultiple.launch(arrayOf("*/*")) }.onFailure {
+                picking = false
+                notice = "Não foi possível abrir o seletor de arquivos."
+            }
+        }, enabled = !picking && work == null && artifact == null && pending == null && pendingMultiple.isEmpty()) {
+            Text("Escolher vários arquivos próprios")
+        }
         if (work != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick = { work?.cancel() }) { Text("Cancelar criação") }
@@ -111,6 +144,25 @@ internal fun TorrentCreationPane() {
                     throw cancelled
                 } catch (_: Exception) {
                     notice = "Não foi possível criar o torrent. Confira se o arquivo está acessível e não foi alterado."
+                } finally {
+                    work = null
+                }
+            }
+        })
+    }
+    if (pendingMultiple.isNotEmpty()) {
+        val documents = pendingMultiple
+        ConfirmMultipleTorrentCreation(documents, onDismiss = { pendingMultiple = emptyList() }, onConfirm = { name ->
+            pendingMultiple = emptyList()
+            work = scope.launch {
+                try {
+                    artifact = createMultiTorrentArtifact(resolver, documents, name)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IllegalArgumentException) {
+                    notice = "Confira se os nomes dos arquivos são distintos e o tamanho é compatível."
+                } catch (_: Exception) {
+                    notice = "Não foi possível criar o torrent. Confira se os arquivos estão acessíveis e não foram alterados."
                 } finally {
                     work = null
                 }
@@ -148,5 +200,23 @@ private suspend fun createTorrentArtifact(
         TorrentCreateMetainfo.create(it, document.size, document.name, output) { !coroutine.isActive }
     }
     val fileName = TorrentCreateMetainfo.sanitizeFilename(document.name) + ".torrent"
-    TorrentCreationArtifact(document.uri, fileName, created.magnetUri, output.toByteArray())
+    TorrentCreationArtifact(listOf(document.uri), fileName, created.magnetUri, output.toByteArray())
+}
+
+private suspend fun createMultiTorrentArtifact(
+    resolver: ContentResolver,
+    documents: List<TorrentCreationDocument>,
+    name: String,
+): TorrentCreationArtifact = withContext(Dispatchers.IO) {
+    val sources = documents.map { it.uri }
+    require(sources.distinct().size == sources.size)
+    val output = ByteArrayOutputStream()
+    val coroutine = currentCoroutineContext()
+    val selected = documents.map { document ->
+        TorrentCreateMetainfo.MultiInput(document.name, document.size) {
+            resolver.openInputStream(document.uri) ?: throw IOException("Selected file is unavailable")
+        }
+    }
+    val created = TorrentCreateMetainfo.createMultiple(selected, name, output) { !coroutine.isActive }
+    TorrentCreationArtifact(sources, name + ".torrent", created.magnetUri, output.toByteArray())
 }

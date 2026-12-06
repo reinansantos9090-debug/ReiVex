@@ -107,7 +107,7 @@ internal object TorrentCreateMetainfo {
         require(inputs.size in 2..MAX_MULTI_FILES) { "Invalid file count." }
         val name = portableLeaf(requestedName)
         val files = inputs.map { it.copy(name = portableLeaf(it.name)) }.sortedBy { it.name }
-        require(files.map { it.name.uppercase(Locale.ROOT) }.toSet().size == files.size) { "Duplicate file name." }
+        require(files.map { Normalizer.normalize(it.name.uppercase(Locale.ROOT), Normalizer.Form.NFC) }.toSet().size == files.size) { "Duplicate file name." }
         var total = 0L
         for (file in files) {
             require(file.size in 1..(MAX_FILE_SIZE_BYTES - total)) { "Unsupported file size." }
@@ -175,8 +175,7 @@ internal object TorrentCreateMetainfo {
         return Created(hash, magnetUri(hash, name), total, pieceCount)
     }
 
-    internal fun portableLeaf(value: String): String {
-        val name = Normalizer.normalize(value, Normalizer.Form.NFC)
+    internal fun portableLeaf(name: String): String {
         require(name.isNotBlank() && name == name.trim() && !name.endsWith('.') &&
             name.toByteArray(Charsets.UTF_8).size <= MAX_FILENAME_BYTES &&
             name.none { it in "<>:\"/\\|?*" || Character.isISOControl(it) ||

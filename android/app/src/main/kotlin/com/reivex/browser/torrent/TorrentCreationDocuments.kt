@@ -3,6 +3,7 @@ package com.reivex.browser.torrent
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,12 +32,23 @@ internal suspend fun readTorrentCreationDocument(resolver: ContentResolver, uri:
 internal suspend fun exportTorrentCreation(
     resolver: ContentResolver,
     destination: Uri,
-    source: Uri,
+    sources: List<Uri>,
     bytes: ByteArray,
 ): Unit = withContext(Dispatchers.IO) {
-    if (destination.scheme != ContentResolver.SCHEME_CONTENT || destination == source || bytes.isEmpty()) {
+    if (destination.scheme != ContentResolver.SCHEME_CONTENT || sources.isEmpty() || sources.any { sameTorrentDocument(resolver, destination, it) } || bytes.isEmpty()) {
         throw IOException("Invalid torrent destination")
     }
     val output = resolver.openOutputStream(destination, "w") ?: throw IOException("Destination unavailable")
     output.use { it.write(bytes) }
+}
+
+internal fun sameTorrentDocument(resolver: ContentResolver, first: Uri, second: Uri): Boolean {
+    if (first == second) return true
+    if (!first.authority.equals(second.authority, ignoreCase = true)) return false
+    val firstDocumentId = runCatching { DocumentsContract.getDocumentId(first) }.getOrNull()
+    val secondDocumentId = runCatching { DocumentsContract.getDocumentId(second) }.getOrNull()
+    if (firstDocumentId != null && firstDocumentId == secondDocumentId) return true
+    val firstCanonical = runCatching { resolver.canonicalize(first) }.getOrNull()
+    val secondCanonical = runCatching { resolver.canonicalize(second) }.getOrNull()
+    return firstCanonical != null && firstCanonical == secondCanonical
 }

@@ -260,3 +260,21 @@ do mesmo endereço, não uma consulta de disponibilidade atual, nem
 garantia de acesso, autenticação ou integridade. Links adicionados pela
 leitura da página não recebem confirmação automática. A revisão não
 dispara requisições nem altera a seleção, a fila ou a transferência.
+
+### Criar torrent de vários arquivos
+
+A tela Torrents permite selecionar explicitamente de 2 a 128 documentos
+de tamanho conhecido, confirmar os nomes e escolher o nome da pasta do
+torrent. Cria metainfo BitTorrent v1 sem rastreador, sem iniciar download,
+semeadura ou compartilhamento. Os arquivos são incluídos em uma única
+pasta, sem varrer diretórios. A exportação e o compartilhamento só
+acontecem por ação explícita, depois da geração.
+
+O seletor do Android pode listar documentos guardados em nuvem; o
+ReiVex não contata servidores diretamente nesse fluxo, mas o provedor
+escolhido pode baixar um documento ao abri-lo. A geração confere o
+tamanho anunciado contra o fluxo lido, mas não impede alterações de
+mesmo tamanho no provedor nem consegue identificar todos os aliases
+que um provedor de documentos pode esconder. A geração lê em partes
+e é cancelável entre leituras; um provedor pode demorar a retornar
+de uma operação bloqueada.

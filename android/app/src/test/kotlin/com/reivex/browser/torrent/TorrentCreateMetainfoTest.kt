@@ -13,6 +13,62 @@ import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 
 class TorrentCreateMetainfoTest {
+    @Test fun multifileUsesOneContinuousPieceStreamAndCanonicalFileList() {
+        val piece = TorrentCreateMetainfo.PIECE_LENGTH_BYTES
+        val first = ByteArray(piece - 3) { (it * 31).toByte() }
+        val second = ByteArray(10) { (it + 14).toByte() }
+        val a = multiInput("a.bin", first)
+        val b = multiInput("b.bin", second)
+        val digest = MessageDigest.getInstance("SHA-1")
+        val full = first + second
+        val hashes = digest.digest(full.copyOfRange(0, piece)) + digest.digest(full.copyOfRange(piece, full.size))
+        fun entry(name: String, size: Int) = bencodeDictionary(
+            bencodeString("length") + bencodeInteger(size.toLong()),
+            bencodeString("path") + byteArrayOf('l'.code.toByte()) + bencodeString(name) + byteArrayOf('e'.code.toByte()),
+        )
+        val expected = bencodeDictionary(
+            bencodeString("files") + byteArrayOf('l'.code.toByte()) + entry("a.bin", first.size) +
+                entry("b.bin", second.size) + byteArrayOf('e'.code.toByte()),
+            bencodeString("name") + bencodeString("My files"),
+            bencodeString("piece length") + bencodeInteger(piece.toLong()),
+            bencodeString("pieces") + bencodeString(hashes),
+        )
+        val output = ByteArrayOutputStream()
+        val result = TorrentCreateMetainfo.createMultiple(listOf(b, a), "My files", output)
+        val secondOutput = ByteArrayOutputStream()
+        assertEquals(result, TorrentCreateMetainfo.createMultiple(listOf(a, b), "My files", secondOutput))
+        assertArrayEquals(output.toByteArray(), secondOutput.toByteArray())
+        assertArrayEquals(expected, emittedInfo(output.toByteArray()))
+        assertEquals(sha1Hex(expected), result.infoHashHex)
+        assertEquals(full.size.toLong(), result.fileSize)
+        assertEquals(2L, result.pieceCount)
+    }
+
+    @Test fun multifileRejectsAliasesTraversalUnknownLengthsAndCancelledWork() {
+        val output = ByteArrayOutputStream()
+        val ok = multiInput("first.bin", byteArrayOf(1))
+        val second = multiInput("second.bin", byteArrayOf(2))
+        val valid = listOf(ok, second)
+        for (name in listOf("../bad", "space ", ".", "COM1.txt", "folder/file", "A:drive")) {
+            assertTrue(runCatching {
+                TorrentCreateMetainfo.createMultiple(listOf(ok, second.copy(name = name)), "Files", output)
+            }.isFailure)
+        }
+        for (inputs in listOf(listOf(ok), listOf(ok, ok.copy(name = "FIRST.BIN")),
+            listOf(ok.copy(name = "café"), second.copy(name = "cafe\u0301")), listOf(ok, second.copy(size = 0)),
+            listOf(ok, second.copy(size = 2)), listOf(ok.copy(size = 2), second),
+            listOf(ok.copy(open = { ByteArrayInputStream(byteArrayOf(1, 2)) }), second),
+            listOf(ok.copy(size = TorrentCreateMetainfo.MAX_FILE_SIZE_BYTES), second))) {
+            assertTrue(runCatching { TorrentCreateMetainfo.createMultiple(inputs, "Files", output) }.isFailure)
+        }
+        val cancelled = runCatching { TorrentCreateMetainfo.createMultiple(valid, "Files", output) { true } }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+        assertEquals(0, output.size())
+    }
+
+    private fun multiInput(name: String, bytes: ByteArray) =
+        TorrentCreateMetainfo.MultiInput(name, bytes.size.toLong()) { ByteArrayInputStream(bytes) }
+
     @Test fun onePieceUsesCanonicalInfoAndItsExactBytesForInfoHash() {
         val content = "abc".toByteArray()
         val output = ByteArrayOutputStream()
