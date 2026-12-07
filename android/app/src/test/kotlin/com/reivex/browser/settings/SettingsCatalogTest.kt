@@ -48,6 +48,7 @@ class SettingsCatalogTest {
         assertTrue(SettingsTarget.TORRENT in findSettingsTargets("criptografia portas"))
         assertTrue(SettingsTarget.QUEUE in findSettingsTargets("conexoes buffer"))
         assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("preto amoled"))
+        assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("cores dinamicas"))
         assertTrue(SettingsTarget.BATCH in findSettingsTargets("lote txt"))
         assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("gestos pip"))
         listOf("miniaturas", "ordenação", "cache de miniaturas", "continuar assistindo", "restaurar padrões")
