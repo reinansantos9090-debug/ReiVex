@@ -24,6 +24,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack as RoundedArrowBack
+import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -282,7 +285,7 @@ class DownloadsActivity: ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
@@ -778,19 +781,17 @@ onBack: (() -> Unit)? = null) {
             onDismiss = { exportSelection = null },
         )
     }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val useExpandedHeader = maxHeight >= 480.dp
+    Column(Modifier.widthIn(max = 520.dp).fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)) {
+        val title: @Composable () -> Unit = { Text("Downloads", modifier = Modifier.semantics { heading() }) }
+        val back: @Composable () -> Unit = {
             if (onBack != null) IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+                Icon(Icons.AutoMirrored.Rounded.RoundedArrowBack, "Voltar")
             }
-            Text("Downloads",
-                modifier = Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                    .semantics { heading() },
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-            )
+        }
+        val actions: @Composable RowScope.() -> Unit = {
             IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
@@ -865,6 +866,13 @@ onBack: (() -> Unit)? = null) {
                     }
                 }
             }
+        }
+        if (useExpandedHeader) {
+            LargeTopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0), scrollBehavior = scrollBehavior)
+        } else {
+            TopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0))
         }
         DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
         if (initialized) DownloadsSummaryStrip(summary, speedInBits)
@@ -1216,10 +1224,10 @@ onBack: (() -> Unit)? = null) {
                     onClick = ::newDownload,
                     modifier = Modifier.size(56.dp),
                     shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    Icon(Icons.Filled.Add, "Adicionar download")
+                    Icon(Icons.Outlined.OutlinedFileDownload, "Adicionar download")
                 }
             }
             @Composable
@@ -1245,6 +1253,7 @@ onBack: (() -> Unit)? = null) {
                 }
             }
         }
+    }
     }
     if(add && sourcePicker && edit==null) VexAlertDialog(
         onDismissRequest={sourcePicker=false},
@@ -1441,8 +1450,8 @@ private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean
     val context = LocalContext.current
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
@@ -1455,7 +1464,7 @@ private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text(caption, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1823,7 +1832,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             )
         }
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

@@ -17,31 +17,29 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.RssFeed
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RssFeed
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,7 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.heading
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Build as RoundedBuild
 import androidx.compose.material.icons.rounded.FileDownload as RoundedFileDownload
 import androidx.compose.material.icons.rounded.Folder as RoundedFolder
@@ -63,7 +61,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -79,6 +76,7 @@ import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -105,23 +103,23 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
 }
 
 private fun SettingsTarget.icon(): ImageVector = when (this) {
-    SettingsTarget.APPEARANCE -> Icons.Filled.Palette
-    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED, SettingsTarget.VIDEO_PLAYER -> Icons.Filled.Tune
-    SettingsTarget.SITE_DISPLAY, SettingsTarget.PROFILES -> Icons.Filled.Language
-    SettingsTarget.NOTIFICATIONS -> Icons.Filled.Notifications
-    SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Filled.History
-    SettingsTarget.TORRENT, SettingsTarget.QUEUE, SettingsTarget.SMART, SettingsTarget.BATCH -> Icons.Filled.Download
-    SettingsTarget.NETWORK, SettingsTarget.DEVICES -> Icons.Filled.Wifi
-    SettingsTarget.LINK_AUTH, SettingsTarget.PASSWORD_GENERATOR -> Icons.Filled.Key
-    SettingsTarget.FOLDER -> Icons.Filled.FolderOpen
-    SettingsTarget.ADS -> Icons.Filled.Shield
-    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY, SettingsTarget.HTTPS_FIRST -> Icons.Filled.Security
-    SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Filled.Archive
-    SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Filled.Storage
-    SettingsTarget.FEEDS -> Icons.Filled.RssFeed
-    SettingsTarget.LINK_CHECK, SettingsTarget.TORRENT_SEARCH -> Icons.Filled.Search
-    SettingsTarget.SCHEDULE -> Icons.Filled.Schedule
-    SettingsTarget.ABOUT -> Icons.Filled.Info
+    SettingsTarget.APPEARANCE -> Icons.Rounded.Palette
+    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED, SettingsTarget.VIDEO_PLAYER -> Icons.Rounded.Tune
+    SettingsTarget.SITE_DISPLAY, SettingsTarget.PROFILES -> Icons.Rounded.Language
+    SettingsTarget.NOTIFICATIONS -> Icons.Rounded.Notifications
+    SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Rounded.History
+    SettingsTarget.TORRENT, SettingsTarget.QUEUE, SettingsTarget.SMART, SettingsTarget.BATCH -> Icons.Rounded.Download
+    SettingsTarget.NETWORK, SettingsTarget.DEVICES -> Icons.Rounded.Wifi
+    SettingsTarget.LINK_AUTH, SettingsTarget.PASSWORD_GENERATOR -> Icons.Rounded.Key
+    SettingsTarget.FOLDER -> Icons.Rounded.FolderOpen
+    SettingsTarget.ADS -> Icons.Rounded.Shield
+    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY, SettingsTarget.HTTPS_FIRST -> Icons.Rounded.Security
+    SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.Archive
+    SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Rounded.Storage
+    SettingsTarget.FEEDS -> Icons.Rounded.RssFeed
+    SettingsTarget.LINK_CHECK, SettingsTarget.TORRENT_SEARCH -> Icons.Rounded.Search
+    SettingsTarget.SCHEDULE -> Icons.Rounded.Schedule
+    SettingsTarget.ABOUT -> Icons.Rounded.Info
 }
 
 @Composable
@@ -193,28 +191,17 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     "Configurações",
                     onBack = ::back,
                     largeHeader = !searchOpen,
-                ) {
-                    if (!searchOpen) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
-                                    requestSearchFocus = true
-                                    searchOpen = true
-                                }.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(22.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Buscar configurações", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyLarge)
-                            }
+                    rootHeading = true,
+                    headerActions = {
+                        if (!searchOpen) IconButton(onClick = {
+                            requestSearchFocus = true
+                            searchOpen = true
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Buscar configurações")
                         }
-                    } else {
+                    },
+                ) {
+                    if (searchOpen) {
                         val searchFocus = remember { FocusRequester() }
                         LaunchedEffect(requestSearchFocus) {
                             if (requestSearchFocus) {
@@ -237,7 +224,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
-                        Spacer(Modifier.height(8.dp))
                         SettingsGroup.entries.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) {
                                 failure = null
@@ -259,7 +245,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                             requestBrowserSearchFocus = true
                             browserSearchOpen = true
                         }) {
-                            Icon(Icons.Filled.Search, contentDescription = "Buscar configurações do navegador")
+                            Icon(Icons.Rounded.Search, contentDescription = "Buscar configurações do navegador")
                         }
                     }) {
                         if (isBrowser && browserSearchOpen) {
@@ -337,12 +323,15 @@ internal fun SettingsNavLayout(
     title: String,
     onBack: () -> Unit,
     compactHeader: Boolean = false,
-    largeHeader: Boolean = false,
+    largeHeader: Boolean = true,
+    rootHeading: Boolean = false,
     headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val legacy = LocalReiVexLegacyBrowserChrome.current
+    val contentWidth = if (legacy) 760.dp else 520.dp
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (largeHeader && maxHeight >= 520.dp) {
+        if (!legacy && largeHeader && !compactHeader && maxHeight >= 480.dp) {
             val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
             Scaffold(
                 modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -350,12 +339,17 @@ internal fun SettingsNavLayout(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        LargeTopAppBar(
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                        val currentTypography = MaterialTheme.typography
+                        val headingTypography = if (rootHeading) remember(currentTypography) {
+                            currentTypography.copy(headlineMedium = currentTypography.displaySmall)
+                        } else currentTypography
+                        MaterialTheme(typography = headingTypography) {
+                            LargeTopAppBar(
+                            modifier = Modifier.widthIn(max = contentWidth).fillMaxWidth(),
                             title = { Text(title, modifier = Modifier.semantics { heading() }) },
                             navigationIcon = {
                                 IconButton(onClick = onBack) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar")
                                 }
                             },
                             actions = headerActions,
@@ -365,13 +359,15 @@ internal fun SettingsNavLayout(
                             ),
                             windowInsets = WindowInsets(0, 0, 0, 0),
                             scrollBehavior = scrollBehavior,
-                        )
+                            expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + if (rootHeading) 24.dp else 0.dp,
+                            )
+                        }
                     }
                 },
             ) { inner ->
                 Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
                     Column(
-                        Modifier.widthIn(max = 760.dp).fillMaxSize()
+                        Modifier.widthIn(max = contentWidth).fillMaxSize()
                             .verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
                         content = content,
                     )
@@ -379,10 +375,10 @@ internal fun SettingsNavLayout(
             }
         } else {
             Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
                     SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
                 }
-                Column(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()
+                Column(Modifier.weight(1f).widthIn(max = contentWidth).fillMaxWidth()
                     .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
             }
         }
@@ -517,7 +513,7 @@ private fun SettingsPageLayout(
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SettingsHeader(title = title, onBack = onBack)
         Column(
-            Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(scroll)
+            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(scroll)
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             content = content,
@@ -764,10 +760,10 @@ private fun AboutSettings(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
-        SettingsFlatRow(Icons.Filled.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
-        SettingsFlatRow(Icons.Filled.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
-        SettingsFlatRow(Icons.Filled.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
-        SettingsFlatRow(Icons.Filled.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
+        SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
+        SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
+        SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
+        SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
         failure?.let { SettingsMessage(it, error = true) }
         } else {
         SettingsSectionLabel("Como o ReiVex trata os dados")

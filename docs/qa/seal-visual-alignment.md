@@ -1,55 +1,34 @@
-# Padrão Material You do ReiVex
+# Comparação visual: ReiVex e Seal
 
-Referência visual oficial: [Seal, revisão 5a4f5fb](https://github.com/JunkFood02/Seal/tree/5a4f5fb920e668424b4ffffa321d36f269c2e019).
-A pesquisa comparou o tema, cores dinâmicas, tipografia, formas, componentes
-de lista, navegação de configurações e capturas oficiais. A implementação
-é independente: usa a biblioteca Material 3 já presente no ReiVex. Não
-incorpora código, recursos, marcas, motores ou dependências do Seal.
+Referência: [código oficial do Seal 5a4f5fb](https://github.com/JunkFood02/Seal/tree/5a4f5fb920e668424b4ffffa321d36f269c2e019) e os cinco prints comparativos fornecidos por Reinan no Galaxy A15. As medidas de cor são pixels de JPEG, não uma especificação universal do Seal. Nenhum código GPL, recurso visual, marca ou dependência do Seal foi incorporado ao ReiVex.
 
-## Padrão adotado
+## Diferenças observadas no aparelho antes da correção
 
-- Cores do dispositivo em Android compatível; fallback verde tonal,
-  claro ou escuro conforme a preferência já salva. Escuro não é AMOLED
-  preto. Paletas de dois aparelhos podem diferir.
-- Hierarquia tipográfica Material 3; botão, interruptor, ícone, barra,
-  seleção, diálogo e superfície usam papéis semânticos de cor.
-- Navegação inferior e trilho, ferramentas, downloads, fila e categorias
-  usam superfícies tonais. Configurações tem cabeçalho amplo que recolhe,
-  linhas planas com ícones e hierarquia de preferências.
-- As telas secundárias e avançadas compartilham o tema e componentes de
-  títulos, seções, botões, navegação e confirmações. A cor também é aplicada
-  ao widget sob controle do ReiVex.
-- Mantêm-se ordens/rotas do navegador normal e privado, coordenadas e
-  ações dos botões, níveis de menu, isolamento e permissões. Nenhum site
-  passa a receber a paleta do app por causa dessa mudança.
-- O player de vídeo recebe a paleta, tipografia e formas anteriores no
-  host. Não mudam controles, gestos, reprodução, Layout XML, PiP ou motor.
+| Superfície | ReiVex anterior | Seal no mesmo aparelho | Correção |
+|---|---|---|---|
+| Canvas em Downloads, Configurações e Downloads e torrents | Quase preto (#010101 na amostragem) | Cinza escuro (#131315) | Paleta escura fixa ancorada na captura; escala tonal também no modo opcional de papel de parede |
+| Configurações | Busca ocupava linha inteira, títulos compactos e margem próxima da borda | Título expandido, bloco de conteúdo central e ícones arredondados | Busca transferida para a barra; coluna central de até 520 dp; título displaySmall e +24 dp de altura no nível principal |
+| Itens de configuração | Ícones brancos/azuis, textos e alturas de dois padrões | Ícone tonal de 24 dp, borda de 16 dp, título titleLarge, apoio bodyMedium, 20 dp na vertical | Linhas de entrada reproduzem as medidas da referência; preferências secundárias usam as medidas do componente correspondente |
+| Submenus | Cabeçalho compacto | Nas preferências do Seal, barra ampla que pode recolher | Barra expandida e recolhível, compacta em janela de baixa altura ou enquanto se pesquisa |
+| Downloads | Cabeçalho pequeno, botão azul vivo e bloco de métricas muito contrastado | Barra ampla no histórico, FAB de superfície acentuada, planos tonais | Barra recolhível, FAB tonal com ícone de download e métrica em superfície neutra |
 
-## Conferência antes de considerar aprovado no aparelho
+O seletor de cor dinâmica não afeta o navegador nem o player. O motor do Android fornece os acentos quando essa opção é ativada; as superfícies seguem a rampa de luminâncias da referência. Não presumir que dispositivos ou papéis de parede diferentes produzam o mesmo resultado.
 
-No Galaxy A15, testar claro e escuro, retrato e paisagem, fonte maior
-e uso do teclado nas configurações. Comparar menu ⋮, guias, navegação
-privada e acesso aos botões com a versão anterior. Percorrer fila
-enquanto há downloads ativos, abrir ferramentas, arquivos, backup e
-torrent, conferir toques e medir lentidão/quadros perdidos na mesma
-carga. Verificar player interno e abertura pelo Android, inclusive PiP.
-Um build aprovado não substitui essa medição física.
+## Organização e exceções
 
-## Conferência tela por tela
+- A edição mantém as cinco abas e seus destinos. O Seal usa menu lateral no compacto e trilho em telas largas; os componentes são adaptados à navegação já estabelecida pelo ReiVex, não importados com novos destinos.
+- O navegador normal e privado recupera os arquivos visuais da revisão anterior ao Seal (`3f53506f`). O ponto de entrada recebe tema próprio com os tokens anteriores; diálogos e botões compartilhados respeitam essa exceção. A integração com a fila e o Download Inteligente não mudou.
+- O player original mantém controles, gestos, arquivos de layout, tema isolado e reprodução. A janela de pareamento de torrent permanece translúcida por definição, não é um canvas AMOLED.
+- Imagens, vídeos, páginas de sites, sistema Android e pixels internos de códigos QR não recebem recoloração.
 
-Além da base tonal, houve ajuste direto nas cinco abas e em subtelas:
-arquivos e gerenciador; fila e janelas; navegador, inicial, guias, menus,
-sessão privada, pesquisa, favoritos, galeria/captura e pacote; páginas
-offline e destaques; preferências de aparência, apresentação, rede,
-autenticação, conexões, energia, avançado, destino e nome; checagem,
-SFV, Metalink e diagnóstico; lista de torrents, entrada externa,
-pares, peças, rastreio, opções e pesquisa; ZIP local/remoto, galeria,
-documentos, APKs, conversão, inspeção e legendas; RSS, atividades,
-credenciais, transferência local, SFTP, FTPS, WebDAV e backup protegido.
-Os outros destinos em uso já recebem a aparência pelos componentes
-comuns; não substituir seletores ou permissões que pertencem ao Android.
+## Evidência exigida antes de aprovar a aparência
 
-A revisão não atribui similaridade pixel a pixel a ferramentas que não
-têm equivalente no Seal. Posições e ações do navegador, operações e
-preferências do app, e controles originais do player são critérios de
-preservação, não áreas para reorganizar.
+Comparar a compilação nova no Galaxy A15, nas mesmas condições de fonte, escala de tela, tema e papel de parede das cinco referências. Fazer uma passagem separada em claro/escuro e em retrato/paisagem. Registrar as diferenças restantes em vez de considerar o build como validação visual.
+
+1. Configurações: raiz, seis grupos, aparência, armazenamento, todos os submenus de downloads e rede, autenticação, privacidade, backup e opções avançadas.
+2. Downloads: lista vazia/ativa, filtros, detalhes, fila e estados, botão de adicionar, formulários, seletores, torrent e janela recebida de outro app.
+3. Arquivos: categorias, gerenciador, galeria, leitor, compactados, menus e operações. Separar a verificação do player, cuja aparência deve continuar igual à original.
+4. Ferramentas: diretório, verificação, RSS, agendamentos, transferências locais, FTP/FTPS, SFTP/WebDAV, biblioteca offline, backup e confirmações.
+5. Navegador: comparar abertura, barra, menus, configurações internas, guias e sessão privada com o **ReiVex anterior ao Seal**, não com o Seal.
+
+A comparação física pós-correção permanece em aberto até haver novas capturas do APK validado. A comparação de medidas no código e os testes locais não substituem essa etapa.

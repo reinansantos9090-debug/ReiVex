@@ -234,7 +234,7 @@ internal fun CredentialVaultScreen(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.background,
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = MaterialTheme.shapes.large,
         ) {
             SettingsNavLayout("Credenciais do perfil atual", onBack = onDismiss) {
                 Column(

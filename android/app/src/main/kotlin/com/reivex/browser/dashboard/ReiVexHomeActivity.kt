@@ -26,14 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
@@ -45,7 +45,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -213,9 +213,9 @@ class ReiVexHomeActivity : ComponentActivity() {
 
 internal enum class Destination(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Filled.Dashboard),
-    DOWNLOADS("Downloads", Icons.Outlined.Download),
+    DOWNLOADS("Downloads", Icons.Rounded.FileDownload),
     BROWSER("Navegador", Icons.Outlined.Language),
-    FILES("Arquivos", Icons.Outlined.FolderOpen),
+    FILES("Arquivos", Icons.Rounded.Folder),
     TRANSFER("Fila", Icons.Filled.Speed),
     SCHEDULED("Agendados", Icons.Filled.Schedule),
     BATCH("Importar links", Icons.Filled.PlaylistAdd),
@@ -231,9 +231,9 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     ACTIVITY("Atividades", Icons.Filled.History),
     DEVICES("Entre dispositivos", Icons.Filled.Devices),
     DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
-    SETTINGS("Configurações", Icons.Outlined.Settings),
+    SETTINGS("Configurações", Icons.Rounded.Settings),
     BACKUP("Backup de favoritos", Icons.Filled.Backup),
-    TOOLS("Ferramentas", Icons.Outlined.Build),
+    TOOLS("Ferramentas", Icons.Rounded.Build),
     MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
 
     // Retain serialized enum names so Android can restore a process saved before
@@ -480,8 +480,7 @@ private fun ReiVexShell(
 
 @Composable
 private fun PrimaryRouteLabel(entry: Destination) {
-    val style = MaterialTheme.typography.labelMedium
-    Text(entry.label, style = if (entry == Destination.SETTINGS) style.copy(fontSize = 11.sp) else style,
+    Text(entry.label, style = MaterialTheme.typography.labelMedium,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -514,7 +513,7 @@ private val toolSections = listOf(
 private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            Modifier.widthIn(max = 520.dp).fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
             item(key = "tools-header") { VexScreenHeader("Ferramentas", onBack = onBack) }
@@ -525,12 +524,8 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
                     }
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
-                        VexTonalPanel(padding = PaddingValues(vertical = 4.dp)) {
-                            Column {
-                                visible.forEach { entry ->
-                                    VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
-                                }
-                            }
+                        visible.forEach { entry ->
+                            VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
                         }
                     }
                 }

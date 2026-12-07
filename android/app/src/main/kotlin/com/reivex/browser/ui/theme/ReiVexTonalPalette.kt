@@ -8,11 +8,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 
 // Platform Monet on supported devices; an independently specified green-tonal
 // fallback gives older devices the same role hierarchy, not a black canvas.
-internal const val TONAL_DARK_BACKGROUND = 0xFF111A10.toInt()
-internal const val TONAL_LIGHT_BACKGROUND = 0xFFF7FCEF.toInt()
+internal const val TONAL_DARK_BACKGROUND = 0xFF131315.toInt()
+internal const val TONAL_LIGHT_BACKGROUND = 0xFFFCF9F2.toInt()
 
 private val LightTones = lightColorScheme(
     primary = Color(0xFF38682C), onPrimary = Color.White,
@@ -34,30 +36,51 @@ private val LightTones = lightColorScheme(
 )
 
 private val DarkTones = darkColorScheme(
-    primary = Color(0xFF9FD48D), onPrimary = Color(0xFF0D3807),
-    primaryContainer = Color(0xFF225020), onPrimaryContainer = Color(0xFFB9F0A4),
-    secondary = Color(0xFFB9CCAE), onSecondary = Color(0xFF253424),
-    secondaryContainer = Color(0xFF3B4B36), onSecondaryContainer = Color(0xFFD5E8C9),
+    primary = Color(0xFFC0C6DC), onPrimary = Color(0xFF283246),
+    primaryContainer = Color(0xFF394257), onPrimaryContainer = Color(0xFFDCE2FA),
+    secondary = Color(0xFFC6C6D0), onSecondary = Color(0xFF2F3039),
+    secondaryContainer = Color(0xFF454651), onSecondaryContainer = Color(0xFFE3E2EC),
     tertiary = Color(0xFF9FCECF), onTertiary = Color(0xFF003738),
     tertiaryContainer = Color(0xFF1F4D4E), onTertiaryContainer = Color(0xFFBAEAEB),
-    background = Color(TONAL_DARK_BACKGROUND), onBackground = Color(0xFFE1E8DA),
-    surface = Color(TONAL_DARK_BACKGROUND), onSurface = Color(0xFFE1E8DA),
-    surfaceVariant = Color(0xFF414A3E), onSurfaceVariant = Color(0xFFC1CABB),
+    background = Color(TONAL_DARK_BACKGROUND), onBackground = Color(0xFFE3E2E6),
+    surface = Color(TONAL_DARK_BACKGROUND), onSurface = Color(0xFFE3E2E6),
+    surfaceVariant = Color(0xFF44464F), onSurfaceVariant = Color(0xFFC5C5D0),
     surfaceDim = Color(TONAL_DARK_BACKGROUND), surfaceBright = Color(0xFF363E34),
     surfaceContainerLowest = Color(0xFF0D140C), surfaceContainerLow = Color(0xFF192218),
     surfaceContainer = Color(0xFF1D271B), surfaceContainerHigh = Color(0xFF283226),
     surfaceContainerHighest = Color(0xFF333D31),
-    outline = Color(0xFF8B9486), outlineVariant = Color(0xFF414A3E),
-    inverseSurface = Color(0xFFE1E8DA), inverseOnSurface = Color(0xFF2D342B),
+    outline = Color(0xFF929098), outlineVariant = Color(0xFF44464F),
+    inverseSurface = Color(0xFFE3E2E6), inverseOnSurface = Color(0xFF2D342B),
     inversePrimary = Color(0xFF38682C),
 )
 
-internal fun reivexTonalColorScheme(context: Context, dark: Boolean): ColorScheme {
-    if (Build.VERSION.SDK_INT >= 31) {
+internal fun reivexTonalColorScheme(context: Context, dark: Boolean, dynamic: Boolean = false): ColorScheme {
+    if (dynamic && Build.VERSION.SDK_INT >= 31) {
         val system = runCatching {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }.getOrNull()
-        if (system != null && system.background != Color.Black) return system
+        if (system != null && system.background != Color.Black) return tonalCanvasRoles(system, dark)
     }
-    return if (dark) DarkTones else LightTones
+    return tonalCanvasRoles(if (dark) DarkTones else LightTones, dark, fixedPalette = true)
+}
+
+
+// Keep every raised surface on the same neutral ramp, with the reference's
+// lightness stops. Platform accents and contrast roles remain wallpaper-derived.
+private fun tonalCanvasRoles(scheme: ColorScheme, dark: Boolean, fixedPalette: Boolean = false): ColorScheme {
+    val lab = DoubleArray(3)
+    ColorUtils.colorToLAB(scheme.surface.toArgb(), lab)
+    fun tone(lightness: Double): Color = Color(ColorUtils.LABToColor(lightness, lab[1], lab[2]))
+    val canvas = if (fixedPalette) scheme.background else tone(if (dark) 6.0 else 98.0)
+    return scheme.copy(
+        background = canvas,
+        surface = canvas,
+        surfaceBright = if (dark) tone(24.0) else canvas,
+        surfaceDim = if (dark) canvas else tone(87.0),
+        surfaceContainerLowest = if (dark) tone(4.0) else Color.White,
+        surfaceContainerLow = tone(if (dark) 10.0 else 96.0),
+        surfaceContainer = tone(if (dark) 12.0 else 94.0),
+        surfaceContainerHigh = tone(if (dark) 17.0 else 92.0),
+        surfaceContainerHighest = tone(if (dark) 22.0 else 90.0),
+    )
 }

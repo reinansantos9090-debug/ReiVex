@@ -5,12 +5,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Column
+import android.os.Build
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -43,6 +45,7 @@ internal fun AppAppearanceControls() {
     val context = LocalContext.current
     val preferences = remember(context) { ReiVexAppearancePreferences(context) }
     var theme by remember(preferences) { mutableStateOf(preferences.themeMode()) }
+    var dynamic by remember(preferences) { mutableStateOf(preferences.dynamicColors()) }
     var chooseTheme by remember { mutableStateOf(false) }
     val launcher = remember(context) { ReiVexLauncherIcons(context) }
     var launcherIcon by remember(launcher) { mutableStateOf(launcher.current()) }
@@ -54,22 +57,35 @@ internal fun AppAppearanceControls() {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
                 "theme_mode" -> theme = preferences.themeMode()
+                ReiVexAppearancePreferences.KEY_DYNAMIC_COLORS -> dynamic = preferences.dynamicColors()
             }
         }
         preferences.addListener(listener)
         onDispose { preferences.removeListener(listener) }
     }
+    if (Build.VERSION.SDK_INT >= 31) {
+        SettingsIconToggleRow(
+            title = "Cores dinâmicas",
+            description = "Usar as cores do papel de parede no aplicativo",
+            checked = dynamic,
+            enabled = true,
+            icon = Icons.Rounded.Palette,
+        ) { enabled ->
+            preferences.setDynamicColors(enabled)
+            dynamic = enabled
+        }
+    }
     SettingsFlatRow(
         when (theme) {
-            ReiVexAppearancePreferences.THEME_LIGHT -> Icons.Filled.LightMode
-            ReiVexAppearancePreferences.THEME_SYSTEM -> Icons.Filled.Contrast
-            else -> Icons.Filled.DarkMode
+            ReiVexAppearancePreferences.THEME_LIGHT -> Icons.Rounded.LightMode
+            ReiVexAppearancePreferences.THEME_SYSTEM -> Icons.Rounded.Contrast
+            else -> Icons.Rounded.DarkMode
         },
         "Tema do aplicativo", themeLabel(theme),
     ) { chooseTheme = true }
     SettingsActionRow("Idioma", "Português (Brasil). O ReiVex ainda não oferece outros idiomas.",
-        icon = Icons.Filled.Language)
-    SettingsFlatRow(Icons.Filled.Apps, "Ícone do aplicativo", launcherIcon?.label ?: "Selecione um ícone") {
+        icon = Icons.Rounded.Language)
+    SettingsFlatRow(Icons.Rounded.Apps, "Ícone do aplicativo", launcherIcon?.label ?: "Selecione um ícone") {
         pendingIcon = launcherIcon
         iconError = false
         chooseIcon = true

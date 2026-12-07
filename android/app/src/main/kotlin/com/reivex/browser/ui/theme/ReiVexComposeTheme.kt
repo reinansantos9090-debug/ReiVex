@@ -111,6 +111,7 @@ private val ReiVexDarkColorScheme = darkColorScheme(
 
 private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
 internal val LocalReiVexOriginalPlayerChrome = staticCompositionLocalOf { false }
+internal val LocalReiVexLegacyBrowserChrome = staticCompositionLocalOf { false }
 
 @OptIn(ExperimentalTextApi::class)
 private val ReiVexAppTypography = Typography().let { base ->
@@ -133,17 +134,19 @@ fun ReiVexComposeTheme(
     val context = LocalContext.current
     val preferences = remember(context) { ReiVexAppearancePreferences(context) }
     var storedMode by remember(preferences) { mutableStateOf(preferences.themeMode()) }
+    var dynamicColors by remember(preferences) { mutableStateOf(preferences.dynamicColors()) }
     DisposableEffect(preferences) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "theme_mode") storedMode = preferences.themeMode()
+            if (key == ReiVexAppearancePreferences.KEY_DYNAMIC_COLORS) dynamicColors = preferences.dynamicColors()
         }
         preferences.addListener(listener)
         onDispose { preferences.removeListener(listener) }
     }
     val darkTheme = resolveReiVexDarkTheme(themeMode ?: storedMode, isSystemInDarkTheme())
     val configuration = LocalConfiguration.current
-    val appColors = remember(context, configuration, darkTheme) {
-        reivexTonalColorScheme(context, darkTheme)
+    val appColors = remember(context, configuration, darkTheme, dynamicColors) {
+        reivexTonalColorScheme(context, darkTheme, dynamicColors)
     }
     val view = LocalView.current
     if (!transparentWindow) {
@@ -174,6 +177,38 @@ fun ReiVexComposeTheme(
                 content()
             },
         )
+    }
+}
+
+/** Preserve the complete user-approved browser treatment separately from the app design. */
+@Composable
+internal fun ReiVexLegacyBrowserTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember(context) { ReiVexAppearancePreferences(context) }
+    var mode by remember(preferences) { mutableStateOf(preferences.themeMode()) }
+    DisposableEffect(preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "theme_mode") mode = preferences.themeMode()
+        }
+        preferences.addListener(listener)
+        onDispose { preferences.removeListener(listener) }
+    }
+    val dark = resolveReiVexDarkTheme(mode, isSystemInDarkTheme())
+    val colorScheme = if (dark) ReiVexDarkColorScheme else ReiVexLightColorScheme
+    val view = LocalView.current
+    val background = colorScheme.background.toArgb()
+    DisposableEffect(view, background) {
+        view.rootView.setBackgroundColor(background)
+        view.context.owningActivity()?.window?.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(background),
+        )
+        onDispose { }
+    }
+    CompositionLocalProvider(
+        LocalReiVexDarkTheme provides dark,
+        LocalReiVexLegacyBrowserChrome provides true,
+    ) {
+        MaterialTheme(colorScheme = colorScheme, typography = ReiVexTokens.typography, shapes = ReiVexTokens.shapes, content = content)
     }
 }
 

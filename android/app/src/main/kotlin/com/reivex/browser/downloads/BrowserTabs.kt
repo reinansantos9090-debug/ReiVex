@@ -15,13 +15,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
@@ -156,7 +151,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     fun requestBatch(plan: BrowserTabBatchPlan) {
         if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
     }
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     if (confirmCloseAll) VexAlertDialog(
         onDismissRequest = { confirmCloseAll = false },
         title = { Text(if (hasPins) "Fechar guias não fixadas?" else "Fechar todas as guias?") },
@@ -211,8 +206,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
             VexScreenHeader(title = if (privateMode) "Guias privadas" else "Guias", subtitle = "${tabs.size} em navegação", onBack = onBack) {
                 Box {
-                    IconButton(onClick={menu=true}) { Icon(Icons.Outlined.MoreVert, "Opções das guias") }
-                    BrowserAuxiliaryMenu(expanded=menu,onDismissRequest={menu=false}) {
+                    IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                         if (!privateMode && onCloseSelected != null) DropdownMenuItem(
                             text = { Text(if (selectingTabs) "Cancelar seleção" else "Selecionar guias") },
                             onClick = {
@@ -264,7 +259,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     }
                 }
                 if (onNew != null && !selectingTabs) IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
-                    Icon(Icons.Outlined.Add,"Nova guia",modifier=Modifier.size(28.dp))
+                    Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
             }
             if (selectingTabs) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -287,9 +282,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     onValueChange = { query = it.take(120) },
                     label = { Text("Buscar guias") },
                     singleLine = true,
-                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
                     trailingIcon = if (query.isBlank()) null else {
-                        { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Limpar busca") } }
+                        { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Limpar busca") } }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -297,9 +292,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     TextButton(onClick = { filterOpen = true }, colors = actionColors) {
                         activeGroup?.let { BrowserTabGroupDot(it.color); Spacer(Modifier.width(8.dp)) }
                         Text(activeGroup?.label ?: "Todos os grupos", maxLines = 1)
-                        Icon(Icons.Outlined.ArrowDropDown, null)
+                        Icon(Icons.Filled.ArrowDropDown, null)
                     }
-                    BrowserAuxiliaryMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
+                    DropdownMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
                         DropdownMenuItem(text = { Text("Todos os grupos") }, onClick = { filter = null; filterOpen = false })
                         organizationGroups.forEach { group ->
                             DropdownMenuItem(
@@ -386,11 +381,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 if (reorderBounds[tab.id] != bounds) reorderBounds[tab.id] = bounds
                             }
                             .then(if (selectingTabs || canMoveTab) Modifier else closeSwipe),
-                        shape=MaterialTheme.shapes.medium,
+                        shape=RoundedCornerShape(12.dp),
                         border=when {
                             draggingTabId != null && tab.id == reorderDropTargetId ->
                                 BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                            tab.id == selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            tab.id == selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface)
                             else -> null
                         },
                         colors=CardDefaults.cardColors(
@@ -423,7 +418,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     if(tab.home)Icons.Outlined.Home else Icons.Outlined.Language,
                                     contentDescription=null,
                                     modifier=Modifier.size(16.dp),
-                                    tint=MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint=MaterialTheme.colorScheme.onSurface,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
@@ -487,10 +482,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 if (organized && !selectingTabs) {
                                     Box {
                                         IconButton(onClick = { actions = true }, modifier = Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
-                                            Icon(if (tab.placement.pinned) Icons.Outlined.PushPin else Icons.Outlined.MoreVert,
+                                            Icon(if (tab.placement.pinned) Icons.Filled.PushPin else Icons.Filled.MoreVert,
                                                 "Opções de ${tab.title}", modifier = Modifier.size(18.dp))
                                         }
-                                        BrowserAuxiliaryMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                                        DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
                                             reorderOverview?.takeIf { canMoveTab }?.let { expected ->
                                                 BrowserTabReorderPolicy.adjacentTarget(expected, tab.id, -1)?.let { target ->
                                                     DropdownMenuItem(text = { Text("Mover para cima") }, onClick = {
@@ -534,11 +529,11 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                         }
                                     }
                                 } else if (!selectingTabs) IconButton(onClick={onClose(tab)}, modifier=Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
-                                    Icon(Icons.Outlined.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
+                                    Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
                                 }
                             }
                             if (treeLayout == null && !compactLayout) Box(
-                                Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.small)
+                                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.background)
                                     .then(if (canMoveTab && !selectingTabs) closeSwipe else Modifier),
                                 contentAlignment=Alignment.Center,
@@ -617,7 +612,7 @@ private val browserTabGroupColorNames = listOf("Azul", "Verde", "Laranja", "Roxo
 ) {
     var label by remember(group.id) { mutableStateOf(group.label) }
     var color by remember(group.id) { mutableIntStateOf(group.color) }
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (exists) "Editar grupo" else "Novo grupo") },

@@ -5,7 +5,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -17,6 +19,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,12 +29,16 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import com.reivex.browser.ui.theme.LocalReiVexOriginalPlayerChrome
 import com.reivex.browser.ui.theme.ReiVexTokens
 
+internal val LocalVexMonochromeSettings = staticCompositionLocalOf { false }
+
 @Composable
 internal fun vexSectionAccent(): Color {
-    if (!LocalReiVexOriginalPlayerChrome.current) return MaterialTheme.colorScheme.primary
+    if (LocalVexMonochromeSettings.current) return MaterialTheme.colorScheme.primary
+    if (!LocalReiVexOriginalPlayerChrome.current && !LocalReiVexLegacyBrowserChrome.current) return MaterialTheme.colorScheme.primary
     return if (MaterialTheme.colorScheme.background == Color.Black)
         ReiVexTokens.Colors.sectionAccent else ReiVexTokens.Colors.lightSectionAccent
 }
@@ -51,7 +58,9 @@ internal fun VexScreenHeader(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar",
+                Icon(
+                    if (LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current) Icons.AutoMirrored.Filled.ArrowBack
+                    else Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar",
                     tint = MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -69,7 +78,7 @@ internal fun VexScreenHeader(
 internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = vexSectionAccent(),
+            color = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.onSurfaceVariant else vexSectionAccent(),
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -84,10 +93,17 @@ internal fun VexToggle(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (!LocalReiVexOriginalPlayerChrome.current && !LocalReiVexLegacyBrowserChrome.current) {
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
+            thumbContent = if (checked) ({
+                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+            }) else null)
+        return
+    }
     Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedTrackColor = vexSectionAccent(),
-            checkedThumbColor = if (LocalReiVexOriginalPlayerChrome.current) Color.White else MaterialTheme.colorScheme.onPrimary,
+            checkedThumbColor = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.background else Color.White,
             checkedBorderColor = Color.Transparent,
         ))
 }
@@ -108,7 +124,8 @@ internal fun VexNavigationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.onSurfaceVariant)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
+            tint = if (LocalReiVexLegacyBrowserChrome.current) colors.onSurface else colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

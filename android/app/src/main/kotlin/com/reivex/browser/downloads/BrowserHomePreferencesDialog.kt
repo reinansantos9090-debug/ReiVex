@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 
 @Composable
 internal fun BrowserHomePreferencesDialog(current: String?, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     var address by remember(current) { mutableStateOf(current.orEmpty()) }
     var invalid by remember { mutableStateOf(false) }
     BrowserAuxiliaryDialog(
@@ -18,10 +18,10 @@ internal fun BrowserHomePreferencesDialog(current: String?, onDismiss: () -> Uni
                 OutlinedTextField(address, { address = it.take(2048); invalid = false }, singleLine = true,
                     label = { Text("Endereço HTTPS") }, isError = invalid,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        focusedLabelColor = MaterialTheme.colorScheme.primary,
-                        cursorColor = MaterialTheme.colorScheme.primary,
+                        focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cursorColor = MaterialTheme.colorScheme.onSurface,
                     ),
                     supportingText = { if (invalid) Text("Informe um endereço HTTPS completo, sem parâmetros, fragmento ou credenciais.") })
                 TextButton(onClick = { onSave(null) }, colors = actionColors) { Text("Usar página de ferramentas do ReiVex") }

@@ -1,10 +1,11 @@
 package com.reivex.browser.downloads
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +29,7 @@ internal fun BrowserApprovedDropdown(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = Modifier.widthIn(min = 268.dp, max = 336.dp),
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(20.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
         content = content,
@@ -40,7 +41,7 @@ internal fun BrowserApprovedMenuSectionItem(title: String, icon: ImageVector, on
     DropdownMenuItem(
         text = { Text(title) },
         leadingIcon = { Icon(icon, contentDescription = null) },
-        trailingIcon = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
+        trailingIcon = { Icon(Icons.Filled.ChevronRight, contentDescription = null) },
         onClick = onClick,
     )
 }
@@ -49,24 +50,7 @@ internal fun BrowserApprovedMenuSectionItem(title: String, icon: ImageVector, on
 internal fun BrowserApprovedMenuBack(title: String, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(title) },
-        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) },
         onClick = onClick,
-    )
-}
-
-/** Same Material treatment for nested popups; positioning and width stay platform-default. */
-@Composable
-internal fun BrowserAuxiliaryMenu(
-    expanded: Boolean,
-    onDismissRequest: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        shape = MaterialTheme.shapes.medium,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp,
-        content = content,
     )
 }

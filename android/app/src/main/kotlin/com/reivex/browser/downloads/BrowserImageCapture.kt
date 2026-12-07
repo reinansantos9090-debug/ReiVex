@@ -21,6 +21,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -602,7 +603,7 @@ internal fun BrowserImagesDialog(
                             TextButton(onClick = { formatMenu = true }, enabled = formats.isNotEmpty()) {
                                 Text(formatOnly?.uppercase() ?: "Formatos")
                             }
-                            BrowserAuxiliaryMenu(formatMenu, { formatMenu = false }) {
+                            androidx.compose.material3.DropdownMenu(formatMenu, { formatMenu = false }) {
                                 androidx.compose.material3.DropdownMenuItem(text = { Text("Todos") },
                                     onClick = { formatOnly = null; formatMenu = false })
                                 formats.forEach { format ->
@@ -774,7 +775,7 @@ private fun GalleryDimensionsDialog(
                 }
                 androidx.compose.foundation.layout.Box {
                     TextButton(onClick = { choosingAspect = true }) { Text(aspect.label) }
-                    BrowserAuxiliaryMenu(expanded = choosingAspect, onDismissRequest = { choosingAspect = false }) {
+                    DropdownMenu(expanded = choosingAspect, onDismissRequest = { choosingAspect = false }) {
                         BrowserImageCapture.Aspect.entries.forEach { option ->
                             DropdownMenuItem(
                                 modifier = Modifier.semantics { selected = aspect == option },

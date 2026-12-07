@@ -17,9 +17,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -371,10 +371,10 @@ internal fun BrowserStartPage(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedLabelColor = MaterialTheme.colorScheme.primary,
-                    cursorColor = MaterialTheme.colorScheme.primary,
+                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    cursorColor = MaterialTheme.colorScheme.onSurface,
                 ),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = {
@@ -396,12 +396,12 @@ internal fun BrowserStartPage(
                 Box {
                     TextButton(
                         onClick = { chooseList = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     ) {
                         Text("Ver ${if (selectedFavorites) "recentes" else "favoritos"}")
-                        Icon(Icons.Outlined.ArrowDropDown, null)
+                        Icon(Icons.Filled.ArrowDropDown, null)
                     }
-                    BrowserAuxiliaryMenu(expanded = chooseList, onDismissRequest = { chooseList = false }) {
+                    DropdownMenu(expanded = chooseList, onDismissRequest = { chooseList = false }) {
                         DropdownMenuItem(text = { Text("Páginas recentes") },
                             onClick = { selectedFavorites = false; chooseList = false })
                         DropdownMenuItem(text = { Text("Favoritos") },
@@ -506,9 +506,9 @@ private fun BrowserStartPageRow(
             }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.MoreVert, "Opções da página")
+                    Icon(Icons.Filled.MoreVert, "Opções da página")
                 }
-                BrowserAuxiliaryMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text(if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") },
                         onClick = { menuOpen = false; onToggleFavorite() },

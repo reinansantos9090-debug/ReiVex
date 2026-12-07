@@ -195,6 +195,7 @@
 
     <activity
         android:name="com.reivex.browser.downloads.DownloadBrowserActivity"
+        android:theme="@style/ReiVexLegacyBrowserWindow"
         android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
         android:exported="true"
         android:label="@string/app_name"

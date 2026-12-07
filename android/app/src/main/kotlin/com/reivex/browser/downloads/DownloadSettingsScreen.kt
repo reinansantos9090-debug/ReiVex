@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import com.reivex.browser.settings.SettingsIconToggleRow
 import com.reivex.browser.settings.SettingsActionRow
 import android.content.ActivityNotFoundException
@@ -444,11 +445,38 @@ private fun DownloadConditionSwitch(
     enabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(explanation) },
+            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+            trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
+            modifier = Modifier.fillMaxWidth().toggleable(
+                value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
+            ),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+        )
+        return
+    }
     SettingsIconToggleRow(title, explanation, checked, enabled, icon, onChange)
 }
 
 @Composable
 private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        ListItem(
+            headlineContent = { Text(value.name) },
+            supportingContent = {
+                current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    ?: Text("Valor ainda não carregado")
+            },
+            leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface) },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        )
+        return
+    }
     SettingsActionRow(value.name, current?.let(value::label) ?: "Valor ainda não carregado",
         enabled = enabled, icon = value.icon, onClick = onClick)
 }

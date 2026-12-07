@@ -1,6 +1,5 @@
 package com.reivex.browser.offline
 
-import com.reivex.browser.downloads.BrowserAuxiliaryMenu
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Context
@@ -220,7 +219,7 @@ private fun OfflinePages(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box {
                             TextButton(onClick = { quotaMenu = true }) { Text("Limite") }
-                            BrowserAuxiliaryMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
+                            DropdownMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
                                 BrowserOfflineStore.STORAGE_CEILING_OPTIONS.forEach { bytes ->
                                     DropdownMenuItem(text = { Text("${bytes / (1024 * 1024)} MB") }, onClick = {
                                         quotaMenu = false
@@ -307,7 +306,7 @@ private fun OfflinePages(
                                     Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
-                                BrowserAuxiliaryMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                                DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
                                     DropdownMenuItem(text = { Text("Todas as coleções") },
                                         onClick = { collectionMenu = false; collectionFilter = null; folderSelection = emptyList() })
                                     collections.forEach { name ->
@@ -378,7 +377,7 @@ private fun OfflinePages(
                                                 IconButton(onClick = { actionsOpen = true }) {
                                                     Icon(Icons.Outlined.MoreVert, "Opções de ${page.title}")
                                                 }
-                                                BrowserAuxiliaryMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
                                                     DropdownMenuItem(
                                                         text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
                                                         onClick = {

@@ -1,5 +1,6 @@
 package com.reivex.browser.ui.components
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -9,6 +10,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 
 /** Shared styling for app-owned dialogs. Existing callers own focus, dismissal and effects. */
 @Composable
@@ -20,7 +22,8 @@ internal fun VexAlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    shape: Shape = MaterialTheme.shapes.extraLarge,
+    shape: Shape = if (LocalReiVexLegacyBrowserChrome.current)
+        RoundedCornerShape(20.dp) else MaterialTheme.shapes.extraLarge,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     iconContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     titleContentColor: Color = MaterialTheme.colorScheme.onSurface,
