@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -80,6 +81,7 @@ import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -91,11 +93,42 @@ import java.util.concurrent.atomic.AtomicReference
 @Composable
 internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit) {
     val context = LocalContext.current.applicationContext
+    val initialized by produceState<Result<NearbyTransferStore>?>(null, context) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                Result.success(NearbyTransferStore(context))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+        }
+    }
+    val store = initialized?.getOrNull()
+    if (store != null) {
+        LocalTransferScreenContent(onBack, onConnectToPeer, store)
+    } else {
+        BackHandler(onBack = onBack)
+        Column(Modifier.fillMaxSize()) {
+            VexScreenHeader("Entre dispositivos", onBack = onBack)
+            Text(
+                if (initialized == null) "Carregando transferências…" else "Não foi possível abrir o histórico local.",
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun LocalTransferScreenContent(
+    onBack: () -> Unit, onConnectToPeer: () -> Unit, store: NearbyTransferStore,
+) {
+    val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val catalog = remember { NearbyShareCatalog() }
-    val store = remember(context) { NearbyTransferStore(context) }
     val identityStore = remember(context) { NearbyDeviceIdentityStore(context) }
     var localIdentity by remember(context) { mutableStateOf(identityStore.read()) }
     var identityEditorOpen by remember { mutableStateOf(false) }
@@ -112,8 +145,10 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     var discoveredEndpoints by remember { mutableStateOf(emptyList<NearbyDiscoveredEndpoint>()) }
     var offers by remember { mutableStateOf(catalog.all()) }
     var sessions by remember { mutableStateOf(emptyList<NearbyDeviceSession>()) }
-    var history by remember { mutableStateOf(store.history()) }
-    var receivedFiles by remember { mutableStateOf(store.receivedFiles()) }
+    var history by remember(store) { mutableStateOf(emptyList<NearbyHistoryEntry>()) }
+    var receivedFiles by remember(store) { mutableStateOf(emptyList<NearbyReceivedFile>()) }
+    val storeRefresh = remember(store) { Channel<Unit>(Channel.CONFLATED) }
+    val hostStart = remember { NearbyHostStartEpoch() }
     var shareText by remember { mutableStateOf("") }
     val preparedFolders = remember { mutableMapOf<String, PreparedNearbyFolder>() }
     var preparingFolder by remember { mutableStateOf(false) }
@@ -142,12 +177,29 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     val pairingCode = remember(host, pairingRefresh) { host?.pairingCode.orEmpty() }
     val pairingToken = remember(host, pairingRefresh) { host?.pairingToken.orEmpty() }
 
+    LaunchedEffect(store, storeRefresh) {
+        for (ignored in storeRefresh) {
+            if (!screenStarted.get()) continue
+            try {
+                val snapshot = withContext(Dispatchers.IO) { store.snapshot() }
+                if (screenStarted.get()) {
+                    history = snapshot.first
+                    receivedFiles = snapshot.second
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("ReiVexNearby", "Falha ao ler o histórico local: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
     fun refreshStore() {
-        history = store.history()
-        receivedFiles = store.receivedFiles()
+        storeRefresh.trySend(Unit)
     }
 
     fun stopHost() {
+        hostStart.invalidate()
         nearbyDiscoveryEnabled = false
         discoveredEndpoints = emptyList()
         hostState.value?.close()
@@ -281,7 +333,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
         }
     }
 
-    LaunchedEffect(Unit) { refreshNetworks() }
+    LaunchedEffect(Unit) { refreshNetworks(); refreshStore() }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -414,6 +466,8 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     }
                     isStarting = true
                     message = null
+                    val attempt = hostStart.begin()
+                    val textEpoch = store.sessionTextEpoch()
                     coroutineScope.launch {
                         val createdRef = AtomicReference<NearbyNetworkHost?>(null)
                         val stoppedReason = AtomicReference<String?>(null)
@@ -426,6 +480,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                                         catalog = catalog,
                                         store = store,
                                         tlsIdentity = tlsIdentity,
+                                        textEpoch = textEpoch,
                                         onSessionsChanged = { snapshot -> mainHandler.post {
                                             if (hostState.value === createdRef.get()) {
                                                 sessions = snapshot
@@ -449,7 +504,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                             }
                             isStarting = false
                             result.onSuccess { created ->
-                                val canInstall = screenStarted.get() &&
+                                val canInstall = hostStart.isCurrent(attempt) && screenStarted.get() &&
                                     lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
                                     created.isRunning && stoppedReason.get() == null
                                 if (canInstall) {
@@ -615,12 +670,16 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }) { Text("Colar texto") }
                 Button(
                     onClick = {
-                        val item = catalog.addText("Texto compartilhado", shareText)
+                        val text = shareText
+                        val item = catalog.addText("Texto compartilhado", text)
                         if (item != null) {
-                            store.recordOutgoingText(shareText, "Compartilhamento local")
+                            val epoch = store.sessionTextEpoch()
                             shareText = ""
                             offers = catalog.all()
-                            refreshStore()
+                            coroutineScope.launch {
+                                withContext(Dispatchers.IO) { store.recordOutgoingText(text, "Compartilhamento local", epoch) }
+                                refreshStore()
+                            }
                             message = "Texto adicionado à sessão local."
                         } else message = "Digite um texto de até 16 KiB."
                     },
@@ -883,3 +942,13 @@ private fun formatBytes(bytes: Long): String = when {
 }
 
 private fun formatTime(timeMillis: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timeMillis))
+
+
+/** Only the most recent foreground consent may install a local server. Main-thread owned. */
+internal class NearbyHostStartEpoch {
+    private var generation = 0L
+
+    fun begin(): Long = ++generation
+    fun invalidate() { generation++ }
+    fun isCurrent(attempt: Long): Boolean = attempt == generation
+}

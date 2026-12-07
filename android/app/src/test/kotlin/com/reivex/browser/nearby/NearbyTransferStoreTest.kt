@@ -57,6 +57,30 @@ class NearbyTransferStoreTest {
     }
 
     @Test
+    fun aLateTransferDoesNotRestoreClearedSessionText() {
+        val store = NearbyTransferStore(context)
+        val oldEpoch = store.sessionTextEpoch()
+        store.clearSessionText()
+        store.recordText("late transfer", "Phone", oldEpoch)
+        val old = store.snapshot().first.single()
+        assertNull(store.textForExplicitUserAction(old.id))
+
+        store.recordText("new transfer", "Phone")
+        assertEquals("new transfer", store.textForExplicitUserAction(store.history().first().id))
+    }
+
+    @Test
+    fun aStoppedHostStartCannotInstallOnReturnToScreen() {
+        val gate = NearbyHostStartEpoch()
+        val previous = gate.begin()
+        gate.invalidate()
+        assertFalse(gate.isCurrent(previous))
+        val newStart = gate.begin()
+        assertFalse(gate.isCurrent(previous))
+        assertTrue(gate.isCurrent(newStart))
+    }
+
+    @Test
     fun migrationDropsLegacyTextAndClearsTheOldPreference() {
         val secret = "https://legacy.example/?token=do-not-keep"
         val legacy = """[{"id":"0123456789abcdef0123456789abcdef","direction":"incoming","kind":"text","name":"Texto recebido","device":"Phone","bytes":4,"time":123,"text":"$secret"}]"""

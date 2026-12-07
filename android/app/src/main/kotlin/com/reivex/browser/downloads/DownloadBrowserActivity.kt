@@ -1042,6 +1042,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val privateSupported = remember { supportsPrivateBrowser() }
         var mediaPermission by remember { mutableStateOf<BrowserMediaPermission?>(null) }
         var mediaWaiting by remember { mutableStateOf<BrowserMediaPermission?>(null) }
+        var mediaRuntimeInFlight by remember { mutableStateOf(false) }
         var committedOrigin by remember { mutableStateOf<String?>(null) }
         var permissionNavigation by remember { mutableLongStateOf(0L) }
         var locationConsent by remember { mutableStateOf<BrowserLocationRequest?>(null) }
@@ -1078,14 +1079,31 @@ class DownloadBrowserActivity: ComponentActivity() {
             onDispose { lifecycle.removeObserver(observer) }
         }
         fun resolveMediaRequest(allow: Boolean, pending: BrowserMediaPermission) {
-            val currentOrigin = BrowserPrivacyPolicy.secureOrigin(web?.url.orEmpty())
-            val stillOnPage = pending.navigation == permissionNavigation &&
-                committedOrigin == pending.origin && currentOrigin == pending.origin && web?.isShown == true
-            if (allow && stillOnPage) pending.request.grant(pending.resources) else pending.request.deny()
+            val owner = currentBrowserWebView
+            val stillOnPage = owner != null && owner === pending.owner && owner.isShown && !tab.home &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+                pending.navigation == permissionNavigation && committedOrigin == pending.origin &&
+                BrowserPrivacyPolicy.secureOrigin(owner.url.orEmpty()) == pending.origin
+            pending.finish(allow && stillOnPage)
+        }
+
+        fun clearMediaRequests(rendererGone: Boolean = false) {
+            val shown = mediaPermission
+            val waiting = mediaWaiting
+            mediaPermission = null
+            mediaWaiting = null
+            if (rendererGone) {
+                shown?.cancelFromWebView()
+                waiting?.cancelFromWebView()
+            } else {
+                shown?.finish(false)
+                waiting?.finish(false)
+            }
         }
         val mediaRuntimePermissions = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) {
+            mediaRuntimeInFlight = false
             val pending = mediaWaiting
             mediaWaiting = null
             if (pending != null) {
@@ -1920,10 +1938,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         permissionNavigation++
                         committedOrigin = null
                         cancelLocation()
-                        mediaPermission?.request?.deny()
-                        mediaPermission = null
-                        mediaWaiting?.request?.deny()
-                        mediaWaiting = null
+                        clearMediaRequests()
                         discoveryGeneration++;discoveryRequested=false
                         hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
                         manuallyStopped=false
@@ -1994,7 +2009,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
                         val verified = BrowserLocationPolicy.trustedOrigin(origin, committedOrigin, this@apply.url.orEmpty(), foreground)
                         if (verified == null || locationConsent != null || locationRuntimeInFlight ||
-                            mediaPermission != null || mediaWaiting != null) {
+                            mediaPermission != null || mediaRuntimeInFlight) {
                             callback.invoke(origin, false, false)
                             return
                         }
@@ -2012,17 +2027,23 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val origin = BrowserPrivacyPolicy.secureOrigin(request.origin.toString())
                         val top = BrowserPrivacyPolicy.secureOrigin(this@apply.url.orEmpty())
                         if (origin == null || origin != committedOrigin || origin != top || !this@apply.isShown ||
-                            mediaPermission != null || mediaWaiting != null ||
+                            mediaPermission != null || mediaRuntimeInFlight ||
                             locationConsent != null || locationRuntimeInFlight) {
                             request.deny()
                             return
                         }
-                        val pending = BrowserMediaPermission(request, origin, permissionNavigation)
-                        if (pending.androidPermissions == null) request.deny() else mediaPermission = pending
+                        val pending = BrowserMediaPermission(request, this@apply, origin, permissionNavigation)
+                        if (pending.androidPermissions == null) pending.finish(false) else mediaPermission = pending
                     }
                     override fun onPermissionRequestCanceled(request: PermissionRequest) {
-                        if (mediaPermission?.request === request) mediaPermission = null
-                        if (mediaWaiting?.request === request) mediaWaiting = null
+                        mediaPermission?.takeIf { it.request === request }?.let {
+                            mediaPermission = null
+                            it.cancelFromWebView()
+                        }
+                        mediaWaiting?.takeIf { it.request === request }?.let {
+                            mediaWaiting = null
+                            it.cancelFromWebView()
+                        }
                     }
                     override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
                         if (!tab.home && icon != null) {
@@ -2034,7 +2055,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }
                     }
-                    override fun onShowCustomView(view:android.view.View,callback:CustomViewCallback) {fullscreen.show(view,callback)}
+                    override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
+                        if (mainRenderer.gone) return
+                        if (currentBrowserWebView !== this@apply || !this@apply.isAttachedToWindow) {
+                            callback.onCustomViewHidden()
+                            return
+                        }
+                        fullscreen.show(view, callback)
+                    }
                     override fun onHideCustomView() {fullscreen.hide()}
                     override fun onProgressChanged(view: WebView,n: Int) { if (!manuallyStopped) progress=n }
                     // Open a requested new window within this browser instead of silently dropping download links.
@@ -2360,12 +2388,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             activeBlockToken.set(null)
             blockCounter.forgetTab(tab.id)
             cancelLocation(hiddenByWebView = mainRenderer.gone)
-            if (!mainRenderer.gone) {
-                mediaPermission?.request?.deny()
-                mediaWaiting?.request?.deny()
-            }
-            mediaPermission = null
-            mediaWaiting = null
+            clearMediaRequests(rendererGone = mainRenderer.gone)
             if (!mainRenderer.gone) {
                 fullscreen.hide()
                 // A same-document URL change can be newer than the tracked page.
@@ -2896,25 +2919,44 @@ class DownloadBrowserActivity: ComponentActivity() {
             dismissButton = { TextButton(onClick = { cancelLocation() }, colors = browserActionColors) { Text("Negar") } },
         )
         val permission = mediaPermission
-        if (permission != null) VexAlertDialog(
-            onDismissRequest = { mediaPermission = null; resolveMediaRequest(false, permission) },
-            title = { Text("Permitir ${permission.description}?") },
-            text = { Text("${permission.origin} pediu acesso. A autorização é para esta solicitação; o Android também pode pedir permissão.") },
-            confirmButton = {
-                TextButton(onClick = {
+        if (permission != null) {
+            val deny: () -> Unit = {
+                if (mediaPermission === permission) {
                     mediaPermission = null
-                    val needed = permission.androidPermissions.orEmpty().filter {
-                        checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                    }
-                    if (needed.isEmpty()) resolveMediaRequest(true, permission)
-                    else {
-                        mediaWaiting = permission
-                        mediaRuntimePermissions.launch(needed.toTypedArray())
-                    }
-                }, colors = browserActionColors) { Text("Permitir desta vez") }
-            },
-            dismissButton = { TextButton(onClick = { mediaPermission = null; resolveMediaRequest(false, permission) }, colors = browserActionColors) { Text("Negar") } },
-        )
+                    permission.finish(false)
+                }
+            }
+            VexAlertDialog(
+                onDismissRequest = deny,
+                title = { Text("Permitir ${permission.description}?") },
+                text = { Text("${permission.origin} pediu acesso. A autorização é para esta solicitação; o Android também pode pedir permissão.") },
+                confirmButton = {
+                    TextButton(onClick = confirm@{
+                        if (mediaPermission !== permission || mediaRuntimeInFlight) return@confirm
+                        mediaPermission = null
+                        val needed = permission.androidPermissions.orEmpty().filter {
+                            checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        }
+                        if (needed.isEmpty()) resolveMediaRequest(true, permission)
+                        else {
+                            mediaWaiting = permission
+                            mediaRuntimeInFlight = true
+                            try {
+                                mediaRuntimePermissions.launch(needed.toTypedArray())
+                            } catch (failure: RuntimeException) {
+                                mediaRuntimeInFlight = false
+                                if (mediaWaiting === permission) {
+                                    mediaWaiting = null
+                                    permission.finish(false)
+                                }
+                                android.util.Log.w("ReiVexBrowser", "Não foi possível solicitar a permissão de mídia.")
+                            }
+                        }
+                    }, colors = browserActionColors) { Text("Permitir desta vez") }
+                },
+                dismissButton = { TextButton(onClick = deny, colors = browserActionColors) { Text("Negar") } },
+            )
+        }
         pendingHttp?.let { pending ->
             val cancel = { pendingHttp = null; httpsConfirmation.clear() }
             VexAlertDialog(

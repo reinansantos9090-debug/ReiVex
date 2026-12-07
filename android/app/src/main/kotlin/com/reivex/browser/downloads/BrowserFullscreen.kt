@@ -24,24 +24,28 @@ internal class BrowserFullscreen(private val activity:Activity) {
     val active:Boolean get()=container!=null
 
     fun show(view:View,result:WebChromeClient.CustomViewCallback) {
-        if(active){result.onCustomViewHidden();return}
-        val decor=activity.window.decorView as ViewGroup
+        val decor = activity.window.peekDecorView() as? ViewGroup
+        if (active || activity.isFinishing || activity.isDestroyed ||
+            decor == null || !decor.isAttachedToWindow || view.parent != null) {
+            result.onCustomViewHidden()
+            return
+        }
         barsWereVisible=ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.systemBars()) ?: true
         val controls=WindowCompat.getInsetsController(activity.window,decor)
         previousBehavior=controls.systemBarsBehavior
         previousOrientation=activity.requestedOrientation
         fullscreenWasSet=activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        // A landscape video kept inside a portrait WebView leaves most of the
-        // screen black. Match normal mobile browser behavior while fullscreen.
-        activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        callback=result
-        container=FrameLayout(activity).apply {
+        val holder = FrameLayout(activity).apply {
             setBackgroundColor(Color.BLACK)
-            keepScreenOn=true
-            addView(view,ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
-            decor.addView(this,ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT))
+            keepScreenOn = true
+            addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        decor.addView(holder, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        callback = result
+        container = holder
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        // Match the browser's normal mobile behavior while watching in fullscreen.
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         controls.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controls.hide(WindowInsetsCompat.Type.systemBars())
     }

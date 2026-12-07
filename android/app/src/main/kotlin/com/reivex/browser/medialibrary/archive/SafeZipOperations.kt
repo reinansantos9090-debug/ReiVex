@@ -155,7 +155,7 @@ internal object SafeZipOperations {
         val input = context.contentResolver.openInputStream(archive) ?: error("ZIP indisponível.")
         val active = coroutineContext
         input.use {
-            extractInto(context, it, root, folderName, expected, extractNames) { active.ensureActive() }
+            extractInto(context, it, root, folderName, expected, extractNames, archive = archive) { active.ensureActive() }
         }
     }
 
@@ -201,10 +201,10 @@ internal object SafeZipOperations {
         expected: List<String>,
         extractNames: Set<String>?,
         automatic: Map<String, ArchivePreviewRow>? = null,
-        archive: Uri? = null,
+        archive: Uri,
         checkActive: () -> Unit,
     ): Int {
-        val created = if (automatic != null) AutomaticZipCreatedDocuments(context, root, requireNotNull(archive)) else null
+        val created = ZipCreatedDocuments(context, root, archive, automatic != null)
         val staging = root.createDirectory(folderName) ?: error("Não foi possível criar uma pasta para este ZIP.")
         val directories = mutableMapOf<String, DocumentFile>()
         var processed = 0
@@ -214,13 +214,12 @@ internal object SafeZipOperations {
         val encountered = hashSetOf<String>()
         var extractedFiles = 0
         try {
-            created?.record(staging, folderName, true)
+            created.record(staging, folderName, true)
             fun ensureDirectory(parent: DocumentFile, name: String, path: String): DocumentFile {
-                if (created == null) {
-                    return (parent.findFile(name) ?: parent.createDirectory(name))?.takeIf { it.isDirectory }
-                        ?: error("Não foi possível criar uma subpasta.")
-                }
                 return directories.getOrPut(path) {
+                    if (automatic == null) {
+                        require(parent.findFile(name) == null) { "Já existe um item com esse nome." }
+                    }
                     val directory = parent.createDirectory(name) ?: error("Não foi possível criar uma subpasta.")
                     created.record(directory, name, true)
                     directory
@@ -254,7 +253,7 @@ internal object SafeZipOperations {
 
                     val outputFile = if (shouldExtract && !entry.isDirectory) {
                         val leaf = parts.last()
-                        if (created == null) {
+                        if (automatic == null) {
                             require(parent.findFile(leaf) == null) { "Já existe um arquivo com esse nome." }
                         }
                         val mime = if (automatic != null) {
@@ -263,7 +262,7 @@ internal object SafeZipOperations {
                         } else null
                         val file = parent.createFile(mime ?: "application/octet-stream", leaf)
                             ?: error("Não foi possível criar o arquivo.")
-                        created?.record(file, leaf, false)
+                        created.record(file, leaf, false)
                         file
                     } else null
 
@@ -308,21 +307,21 @@ internal object SafeZipOperations {
             }
             return if (extractNames == null && automatic == null) processed else extractedFiles
         } catch (error: Exception) {
-            if (created != null) {
-                if (!created.cleanUp()) error.addSuppressed(AutomaticZipCleanupIncomplete())
-            } else if (!deleteTree(staging)) {
-                error.addSuppressed(IOException("Não foi possível remover a pasta temporária da extração."))
+            if (!created.cleanUp()) {
+                if (automatic != null) error.addSuppressed(AutomaticZipCleanupIncomplete())
+                else error.addSuppressed(IOException("Não foi possível remover todos os arquivos criados pela extração."))
             }
             throw error
         }
     }
 
-    // For background work remove only this run's files and its still-empty directories.
-    // A provider failure or an unexpected child never authorizes recursive removal.
-    private class AutomaticZipCreatedDocuments(
+    // Clean up owned files only. On a user-selected tree, SAF directory deletion
+    // can remove a newly added child even after an emptiness check.
+    private class ZipCreatedDocuments(
         private val context: Context,
         root: DocumentFile,
         private val archive: Uri,
+        private val automatic: Boolean,
     ) {
         private val authority = root.uri.authority
         private val rootId = DocumentsContract.getDocumentId(root.uri)
@@ -344,7 +343,7 @@ internal object SafeZipOperations {
             }
             entries[id] = document to directory
             untracked = false
-            require(document.name == name && (if (directory) document.isDirectory else document.isFile)) {
+            require((!automatic || document.name == name) && (if (directory) document.isDirectory else document.isFile)) {
                 "A pasta não manteve o nome ou tipo solicitado."
             }
         }
@@ -359,7 +358,7 @@ internal object SafeZipOperations {
 
         fun cleanUp(): Boolean {
             var ok = !untracked
-            for ((document, directory) in entries.values.toList().asReversed()) {
+            for ((document, directory) in zipCleanupTargets(entries.values, includeDirectories = automatic)) {
                 val removed = runCatching {
                     if (directory && !isEmptyDirectory(document)) false else document.delete()
                 }.getOrDefault(false)
@@ -409,20 +408,15 @@ internal object SafeZipOperations {
         }
     }
 
-    private fun deleteTree(node: DocumentFile): Boolean {
-        var deleted = true
-        if (node.isDirectory) {
-            val children = runCatching { node.listFiles() }.getOrNull() ?: return false
-            for (child in children) {
-                if (!deleteTree(child)) deleted = false
-            }
-        }
-        return runCatching { node.delete() }.getOrDefault(false) && deleted
-    }
-
     private fun destination(context: Context, tree: Uri): DocumentFile {
         require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "Escolha uma pasta de destino." }
         return DocumentFile.fromTreeUri(context, tree)?.takeIf { it.isDirectory && it.canWrite() }
             ?: error("A pasta não está disponível para gravação.")
     }
 }
+
+
+// Copies in newest-first order. Never give manual rollback a directory handle.
+internal fun <T> zipCleanupTargets(
+    entries: Collection<Pair<T, Boolean>>, includeDirectories: Boolean,
+): List<Pair<T, Boolean>> = entries.toList().asReversed().filter { !it.second || includeDirectories }
