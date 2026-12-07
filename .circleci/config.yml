@@ -93,6 +93,8 @@ jobs:
 
 workflows:
   build-reivex:
+    # GitLab CI is the only builder. Fail closed even if a legacy webhook delivers an event.
+    when: false
     jobs:
       - android-debug:
           filters:
