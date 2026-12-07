@@ -11,6 +11,16 @@ como branch da configuração e do checkout, se o painel pedir as duas.
 Abra **build-reivex → android-debug → Artifacts → ReiVex → ReiVex-debug.apk**.
 O diretório inclui SHA-256, commit exato, identidade do pacote e certificado.
 
+## Validação do gatilho automático
+
+Um HTTP 200 no teste do webhook confirma a resposta do endpoint, não a
+execução de um build. Valide com um novo commit na branch da MR e confira
+se o CircleCI cria exatamente uma execução para o SHA, sem acionar o
+pipeline manualmente. O job `android-debug` precisa terminar com sucesso.
+Na aba Artifacts, confira que `commit.txt` contém o SHA esperado e que
+`SHA256SUMS.txt` corresponde ao APK publicado. Só use o GitLab como
+alternativa depois de confirmar que o CircleCI não está executando o build.
+
 O APK compacto é arm64, adequado ao Galaxy A15. O job usa JDK 17, SDK 36,
 Gradle 8.11.1, NDK 28 e CMake 3.22.1; testa JS, Python/TLS, Android JVM e
 libtorrent em loopback. Verifica assinatura, manifesto e bibliotecas nativas
