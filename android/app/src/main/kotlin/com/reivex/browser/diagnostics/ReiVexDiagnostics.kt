@@ -33,6 +33,8 @@ internal enum class DiagnosticEvent {
     BROWSER_ISOLATION, COSMETIC_SETUP, MEDIA_BRIDGE_SETUP,
     COSMETIC_REQUEST, COSMETIC_REPLY, COSMETIC_REPLY_RETURNED, COSMETIC_REPLY_SKIPPED,
     MEDIA_SIGNAL, EXCEPTION_CAUGHT,
+    WEBVIEW_CREATED, WEBVIEW_RELEASE_BEGIN, WEBVIEW_DESTROYED, WEBVIEW_DOCUMENT, WEBVIEW_LISTENERS_RELEASED,
+    COSMETIC_CANCEL_PENDING, COSMETIC_REQUEST_CANCELLED, SERVICE_WORKER_REQUEST, MEDIA_LISTENER_DELIVERY_SKIPPED,
     DOWNLOAD_QUEUE_RECOVERED, TORRENT_QUEUE_RECOVERED, FEED_SCHEDULE_RECOVERED,
     HTTP_JOB_BEGIN, HTTP_WORKER_BEGIN, HTTP_WORKER_END, TORRENT_WORKER_BEGIN, TORRENT_WORKER_END,
 }
@@ -45,12 +47,15 @@ internal object ReiVexDiagnostics {
     private val lastSamples = AtomicLongArray(DiagnosticEvent.entries.size)
     private val queue = ArrayBlockingQueue<String>(256)
     private val queued = AtomicBoolean(false)
+    private val urgentQueued = AtomicBoolean(false)
+    private val urgentPending = AtomicBoolean(false)
+    private val lastExitSummaryMask = java.util.concurrent.atomic.AtomicInteger(-1)
     private val lock = ReentrantLock()
     private val worker by lazy {
         ScheduledThreadPoolExecutor(1) { task -> Thread(task, "ReiVex-diagnostics").apply { isDaemon = true } }
     }
     private var app: Application? = null
-    val browserTrial = BrowserDiagnosticTrial()
+    @Volatile private var savedBrowserIsolation = BrowserDiagnosticSelection.STANDARD
     private val prefs get() = app?.getSharedPreferences("advanced_diagnostics", Context.MODE_PRIVATE)
     private val journal get() = app?.let { DiagnosticJournal(File(it.noBackupFilesDir, "advanced_diagnostics")) }
     @Volatile var enabled: Boolean = false
@@ -60,6 +65,7 @@ internal object ReiVexDiagnostics {
         if (app != null || (Build.VERSION.SDK_INT >= 28 && Application.getProcessName() != application.packageName)) return
         app = application
         enabled = prefs?.getBoolean("enabled", false) == true
+        savedBrowserIsolation = BrowserDiagnosticSelection.fromMask(prefs?.getInt("isolation_mask", 0) ?: 0)
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
                 if (enabled) note(DiagnosticEvent.UI_CREATED, activityCode(activity))
@@ -101,7 +107,7 @@ internal object ReiVexDiagnostics {
     fun note(event: DiagnosticEvent, detail: Int = 0) {
         if (!enabled) return
         // No blocking or disk access on WebView, UI, or worker callbacks.
-        queue.offer(line(event.name, detail))
+        if (queue.remainingCapacity() > 64) queue.offer(line(event.name, detail))
         scheduleFlush()
     }
 
@@ -109,12 +115,55 @@ internal object ReiVexDiagnostics {
 
     /** A caller can mark completion for the same sampled operation, without a second limiter. */
     fun beginSample(event: DiagnosticEvent): Boolean {
+        if (!allowSample(event)) return false
+        note(event)
+        return true
+    }
+
+    fun allowSample(event: DiagnosticEvent): Boolean {
         if (!enabled) return false
         val now = SystemClock.elapsedRealtime()
         val before = lastSamples.get(event.ordinal)
-        if (now - before < 250L || !lastSamples.compareAndSet(event.ordinal, before, now)) return false
-        note(event)
-        return true
+        return now - before >= 250L && lastSamples.compareAndSet(event.ordinal, before, now)
+    }
+
+    fun critical(event: DiagnosticEvent, detail: Int = 0, view: Int = 0, document: Int = 0,
+        request: Int = 0, frame: Int = -1,
+    ) {
+        if (!enabled) return
+        queue.offer(line(event.name, detail) + " view=$view doc=$document req=$request frame=$frame")
+        urgentPending.set(true)
+        flushUrgent()
+    }
+
+    private fun flushUrgent() {
+        if (!urgentQueued.compareAndSet(false, true)) return
+        worker.execute {
+            try {
+                urgentPending.set(false)
+                lock.withLock { runCatching { drainLocked() } }
+            } finally {
+                urgentQueued.set(false)
+                if (urgentPending.get()) flushUrgent()
+            }
+        }
+    }
+
+    fun browserIsolation(): BrowserDiagnosticSelection = savedBrowserIsolation
+
+    fun markBrowserExitSummary(selection: BrowserDiagnosticSelection) {
+        if (!enabled || Build.VERSION.SDK_INT < 30 || lastExitSummaryMask.getAndSet(selection.mask) == selection.mask) return
+        worker.execute {
+            runCatching {
+                val bytes = java.nio.ByteBuffer.allocate(5).put(1.toByte()).putInt(selection.mask).array()
+                app?.getSystemService(ActivityManager::class.java)?.setProcessStateSummary(bytes)
+            }.onFailure { lastExitSummaryMask.compareAndSet(selection.mask, -1) }
+        }
+    }
+
+    fun saveBrowserIsolation(selection: BrowserDiagnosticSelection) = lock.withLock {
+        check(prefs?.edit()?.putInt("isolation_mask", selection.mask)?.commit() == true)
+        savedBrowserIsolation = selection
     }
 
     fun caught(failure: Throwable) {
@@ -127,7 +176,6 @@ internal object ReiVexDiagnostics {
         check(prefs?.edit()?.putBoolean("enabled", value)?.commit() == true)
         if (!value) {
             enabled = false
-            browserTrial.arm(BrowserDiagnosticIsolation.STANDARD)
             drainLocked()
         } else {
             enabled = true
@@ -210,6 +258,10 @@ internal object ReiVexDiagnostics {
                 "EXIT wall=${exit.timestamp} pid=${exit.pid} reason=${reason(exit.reason)} " +
                     "status=${exit.status} importance=${exit.importance} pssKiB=${exit.pss} rssKiB=${exit.rss}",
             )
+            runCatching { exit.processStateSummary }.getOrNull()?.takeIf { it.size == 5 && it[0] == 1.toByte() }?.let {
+                val mask = BrowserDiagnosticSelection.fromMask(java.nio.ByteBuffer.wrap(it, 1, 4).int).mask
+                lines += "  isolamento_mascara=$mask"
+            }
             if (Build.VERSION.SDK_INT >= 31 && exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                 val native = runCatching { exit.traceInputStream?.use(NativeExitSummary::summarize) }.getOrNull()
                 lines += native?.map { "  $it" }?.takeIf { it.isNotEmpty() }

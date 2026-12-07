@@ -112,6 +112,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
 import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.dashboard.Destination
 import com.reivex.browser.downloads.DownloadAdvancedScreen
@@ -837,7 +840,6 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
     var lines by remember { mutableStateOf(emptyList<String>()) }
     var clearPrompt by rememberSaveable { mutableStateOf(false) }
     var showIsolation by rememberSaveable { mutableStateOf(false) }
-    var isolation by remember { mutableStateOf(store.browserTrial.pending()) }
     var exportSnapshot by remember { mutableStateOf<List<String>?>(null) }
     fun operation(action: suspend () -> Unit) {
         if (busy) return
@@ -876,6 +878,10 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
         }
     }
 
+    if (showIsolation) {
+        BrowserIsolationSettings(onBack = { showIsolation = false })
+        return
+    }
     SettingsPageLayout("Diagnóstico avançado", onBack) {
         SettingsMessage("O registro é opcional e funciona offline. Não grava endereços, buscas, senhas, cookies, arquivos nem conteúdo de páginas.")
         Row(
@@ -887,18 +893,14 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
             Switch(checked = recording, enabled = !busy, onCheckedChange = { value ->
                 operation {
                     withContext(Dispatchers.IO) { store.setRecording(value) }
-                    isolation = store.browserTrial.pending()
                     refresh()
                 }
             }, modifier = Modifier.semantics { contentDescription = "Registrar diagnóstico" })
         }
         SettingsMessage("O Android pode não fornecer a pilha nativa da falha. O registro mantém até 512 KiB; os eventos são gravados em pequenos lotes.")
         status?.let { SettingsMessage(it, error = failure) }
-        SettingsSectionLabel("Isolamento do navegador")
-        SettingsMessage("Ative o registro e escolha um teste. Feche o navegador se ele já estiver aberto e entre de novo. A opção vale só para essa abertura e não altera suas preferências.")
-        TextButton(enabled = recording && !busy, onClick = { showIsolation = true }) {
-            Text(isolation.label)
-        }
+        SettingsSectionLabel("Testes do navegador")
+        TextButton(enabled = !busy, onClick = { showIsolation = true }) { Text("Isolamento de componentes") }
         TextButton(enabled = !busy, onClick = { operation { refresh() } }) { Text("Atualizar relatório") }
         TextButton(enabled = !busy && lines.isNotEmpty(), onClick = {
             exportSnapshot = lines
@@ -934,25 +936,6 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
             }
         }
     }
-    if (showIsolation) VexAlertDialog(
-        onDismissRequest = { showIsolation = false },
-        title = { Text("Isolar um componente") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                BrowserDiagnosticIsolation.entries.forEach { option ->
-                    TextButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            store.browserTrial.arm(option)
-                            isolation = option
-                            showIsolation = false
-                        },
-                    ) { Text(option.label, Modifier.fillMaxWidth()) }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { showIsolation = false }) { Text("Voltar") } },
-    )
     if (clearPrompt) VexAlertDialog(
         onDismissRequest = { clearPrompt = false },
         title = { Text("Limpar diagnósticos?") },
@@ -969,6 +952,72 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = { clearPrompt = false }) { Text("Cancelar") } },
     )
+}
+
+@Composable
+private fun BrowserIsolationSettings(onBack: () -> Unit) {
+    val store = ReiVexDiagnostics
+    val scope = rememberCoroutineScope()
+    var saved by remember { mutableStateOf(store.browserIsolation()) }
+    var draft by remember { mutableStateOf(saved) }
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    fun apply(selection: BrowserDiagnosticSelection) {
+        if (saving) return
+        saving = true
+        failure = false
+        status = null
+        draft = selection
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.saveBrowserIsolation(selection) }
+                saved = selection
+                status = "Isolamento salvo. Volte ao navegador para aplicar."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = true
+                status = "Não foi possível salvar. Tente novamente."
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    val leave: () -> Unit = { if (!saving) onBack() }
+    BackHandler(onBack = leave)
+    SettingsPageLayout("Isolamento de componentes", leave) {
+        SettingsMessage("Marque o que deve ficar isolado no navegador normal. Ative o registro antes do teste. A seleção permanece após um fechamento inesperado; restaure o padrão ao terminar.")
+        SettingsMessage("Isolar uma ponte impede que o script e o receptor dela funcionem juntos. Para testar apenas a resposta JavaScript, deixe ponte, script e receptor do filtro visual sem marca.")
+        status?.let { SettingsMessage(it, error = failure) }
+        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        TextButton(enabled = !saving, onClick = { apply(BrowserDiagnosticSelection.ALL) }) {
+            Text("Isolar todos os componentes")
+        }
+        TextButton(enabled = !saving, onClick = { apply(BrowserDiagnosticSelection.STANDARD) }) {
+            Text("Restaurar padrão")
+        }
+        Button(enabled = !saving && draft != saved, onClick = { apply(draft) }) { Text("Salvar combinação") }
+        SettingsSectionLabel("Componentes isolados")
+        BrowserDiagnosticIsolation.entries.forEach { component ->
+            if (component != BrowserDiagnosticIsolation.STANDARD) {
+                val isolated = component in draft
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = isolated, enabled = !saving, role = Role.Checkbox) {
+                            draft = draft.with(component, it)
+                            status = null
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = isolated, enabled = !saving, onCheckedChange = null)
+                    Text(component.label, Modifier.weight(1f).padding(start = 8.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

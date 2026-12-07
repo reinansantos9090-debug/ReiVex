@@ -1,6 +1,8 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import com.reivex.browser.diagnostics.BrowserWebTrace
+import com.reivex.browser.diagnostics.DiagnosticEvent
 
 import android.graphics.Bitmap
 import android.net.Uri
@@ -58,11 +60,12 @@ internal class BrowserSplitWebView(
     private val sessionCurrent: () -> Boolean,
     private val bindProfile: (WebView) -> CookieManager?,
     preferences: BrowserSplitPreferences,
-    private val isolation: BrowserDiagnosticIsolation = BrowserDiagnosticIsolation.STANDARD,
+    private val isolation: BrowserDiagnosticSelection = BrowserDiagnosticSelection.STANDARD,
 ) {
     private var preferences = preferences
     private val siteControls = BrowserSiteControlPolicy()
     private var view: WebView? = null
+    private var webTrace: BrowserWebTrace? = null
     private var cosmeticReplies: BrowserCosmeticReplyLifetime? = null
     private var cookieManager: CookieManager? = null
     private val requestsAllowed = AtomicBoolean(false)
@@ -88,13 +91,15 @@ internal class BrowserSplitWebView(
             return fail("O WebView não conseguiu abrir o segundo painel.")
         }
         view = browser
+        val trace = BrowserWebTrace().also { webTrace = it }
+        trace.record(DiagnosticEvent.WEBVIEW_CREATED, 2)
         try {
             // The profile is bound before querying settings, cookies or issuing any navigation.
             val manager = bindProfile(browser) ?: error("Perfil indisponível")
             cookieManager = manager
             configure(browser)
             updatePreferences(preferences)
-            val replies = BrowserCosmeticReplyLifetime(scope)
+            val replies = BrowserCosmeticReplyLifetime(scope, trace)
             cosmeticReplies = replies
             BrowserAdBlock.install(container.context.applicationContext, browser, replies, isolation)
             container.addView(browser, FrameLayout.LayoutParams(-1, -1))
@@ -184,6 +189,9 @@ internal class BrowserSplitWebView(
     fun close() = release(rendererGone = false)
 
     private fun release(rendererGone: Boolean) {
+        val trace = webTrace
+        webTrace = null
+        trace?.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 2)
         cosmeticReplies?.close()
         cosmeticReplies = null
         requestsAllowed.set(false)
@@ -200,6 +208,8 @@ internal class BrowserSplitWebView(
         }
         (browser.parent as? ViewGroup)?.removeView(browser)
         browser.destroy()
+        trace?.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 2)
+        trace?.record(DiagnosticEvent.WEBVIEW_DESTROYED, 2)
     }
 
     @Suppress("DEPRECATION")
@@ -262,6 +272,7 @@ internal class BrowserSplitWebView(
                 }
                 if (!request.isForMainFrame && BrowserAdBlock.blocked(
                         request, currentPage.get(), profileId = this@BrowserSplitWebView.request.session.profileId,
+                        useNativeEngine = isolation.nativeAdBlock,
                     )) return deniedResponse()
                 return null
             }
@@ -275,7 +286,7 @@ internal class BrowserSplitWebView(
                 }
                 if (!request.isForMainFrame)
                     return BrowserAdBlock.blocked(request, currentPage.get(),
-                        profileId = this@BrowserSplitWebView.request.session.profileId)
+                        profileId = this@BrowserSplitWebView.request.session.profileId, useNativeEngine = isolation.nativeAdBlock)
                 beforeNavigation(view, url)
                 return false
             }

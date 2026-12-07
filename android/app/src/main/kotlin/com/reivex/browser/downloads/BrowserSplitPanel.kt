@@ -1,6 +1,6 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -68,7 +68,7 @@ internal fun BrowserSplitPanel(
     sessionCurrent: () -> Boolean,
     bindProfile: (WebView) -> CookieManager?,
     onClose: () -> Unit,
-    isolation: BrowserDiagnosticIsolation = BrowserDiagnosticIsolation.STANDARD,
+    isolation: BrowserDiagnosticSelection = BrowserDiagnosticSelection.STANDARD,
 ) {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(sessionCurrent)

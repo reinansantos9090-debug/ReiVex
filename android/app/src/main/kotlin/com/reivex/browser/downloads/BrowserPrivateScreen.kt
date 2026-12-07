@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.BrowserWebTrace
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import com.reivex.browser.ui.theme.ReiVexPreservedBrowserNavigationChrome
@@ -104,6 +105,7 @@ private class PrivateWebSession(
     val view: WebView,
     private val storage: WebStorage,
     private val cookies: CookieManager,
+    private val trace: BrowserWebTrace,
 ) {
     private var closed = false
     fun close(rendererGone: Boolean = false) {
@@ -111,7 +113,11 @@ private class PrivateWebSession(
         closed = true
         (view.parent as? ViewGroup)?.removeView(view)
         if (!rendererGone) runCatching { view.stopLoading() }
-        try { view.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
+        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
+        try {
+            view.destroy()
+            trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
+        } finally { PrivateProfiles.release(name, storage, cookies) }
     }
 }
 
@@ -174,9 +180,11 @@ internal fun BrowserPrivateScreen(
             var storage: WebStorage? = null
             var cookies: CookieManager? = null
             var session: PrivateWebSession? = null
+            val trace = BrowserWebTrace()
             try {
                 ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_WEBVIEW_CREATE)
                 val browser = WebView(context).also { view = it }
+                trace.record(DiagnosticEvent.WEBVIEW_CREATED, 4)
                 WebViewCompat.setProfile(browser, name)
                 val profile = WebViewCompat.getProfile(browser)
                 check(profile.name == name)
@@ -187,7 +195,7 @@ internal fun BrowserPrivateScreen(
                 privateCookies.setAcceptThirdPartyCookies(browser, false)
                 check(privateCookies.acceptCookie() == mayUseTemporaryCookies)
                 check(!privateCookies.acceptThirdPartyCookies(browser))
-                val created = PrivateWebSession(name, browser, profileStorage, privateCookies)
+                val created = PrivateWebSession(name, browser, profileStorage, privateCookies, trace)
                 session = created
                 browser.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 browser.settings.apply {
@@ -256,6 +264,7 @@ internal fun BrowserPrivateScreen(
                         canForward = view.canGoForward()
                     }
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                        trace.newDocument()
                         ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_START)
                         if (PrivateBrowserHttpPolicy.page(url) == null) {
                             view.stopLoading()
@@ -338,7 +347,13 @@ internal fun BrowserPrivateScreen(
             } catch (e: RuntimeException) {
                 val initialized = session
                 if (initialized != null) runCatching { initialized.close() }
-                else try { view?.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
+                else try {
+                    view?.let {
+                        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
+                        it.destroy()
+                        trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
+                    }
+                } finally { PrivateProfiles.release(name, storage, cookies) }
                 throw e
             }
         }.getOrNull()

@@ -9,29 +9,31 @@ Abra **Configurações → Sobre o ReiVex → Diagnóstico avançado** (também 
 - Builds do CI incorporam o SHA exato. Para APKs compilados fora do CI sem a variável de commit, a compilação é identificada pelo código/versão e o commit consta como desconhecido.
 - Verificação física: comprovar o modo desligado; ativar; abrir normalmente a página inicial, menu, página neutra e sessão privada; verificar os eventos distintos; fechar/reabrir; conferir visualização e cópia antes de exportar/compartilhar; limpar e verificar que saídas anteriores não reaparecem. Se ocorrer a falha conhecida no A15, registrar hora e guardar o relatório. Não é necessário provocar falhas nativas nem limpar os dados do app.
 
-## Isolamento temporário do navegador
+## Isolamento de componentes
 
-Em **Diagnóstico avançado**, ative o registro e selecione uma opção em **Isolamento do navegador**. Feche o navegador, se já estiver aberto, e abra-o de novo. A configuração é consumida ao criar uma nova tela de navegador e vale até fechá-la; uma reinicialização do processo volta para o modo normal. Não é uma preferência de navegação e não altera a sessão privada, as regras de rede, certificados, cookies nem o isolamento dos perfis. Teste apenas um cenário por vez.
+Em **Configurações → Sobre o ReiVex → Diagnóstico avançado → Isolamento de componentes**, marque componentes a excluir. **Isolar todos os componentes** e **Restaurar padrão** salvam de imediato; use **Salvar combinação** para ajustes. Volte para o navegador. A atividade é recriada ao voltar para primeiro plano se a seleção mudou. Não são apagados guias, histórico, cookies, perfis ou downloads. A seleção permanece após crash. O modo privado mantém as proteções próprias.
 
-| Código `BROWSER_ISOLATION` | Componente excluído da rodada |
+`BROWSER_ISOLATION` registra a máscara aplicada. Zero é o controle; cada código abaixo representa `1 << código`. O histórico de saída do Android pode recuperar a máscara mesmo sem o diário. A máscara indica isolamento, não preferências gerais nem suporte do WebView.
+
+| Código | Exclusão |
 | --- | --- |
-| 0 | Nenhum (controle) |
-| 1 | Registro da ponte cosmética: listener e script |
-| 2 | Apenas o envio de resposta cosmética pelo proxy; mantém a requisição e resolução |
-| 3 | Apenas o registro do script cosmético |
-| 4 | Apenas o registro do listener cosmético |
-| 5 | Registro da ponte de mídia: listener e script |
-| 6 | Apenas o registro do script de mídia |
-| 7 | Apenas o registro do listener de mídia |
-| 8 | Preparação da ponte do cofre |
-| 9 | Preparação da ponte de arquivos gerados |
-| 10 | Instalação do observador de Service Workers do app |
+| 1 | Ponte visual: receptor e script |
+| 2 | Envio da resposta visual; não elimina a criação do proxy de entrada pelo provedor |
+| 3, 4 | Só script visual ou só receptor |
+| 5 | Ponte de captura de mídia inteira |
+| 6, 7 | Só script de mídia ou só receptor |
+| 8, 9 | Ponte do cofre ou de arquivos Blob |
+| 10 | Observador do app para Service Workers; o site ainda pode usá-los |
 | 11 | Observação de mídia em requisições do WebView |
-| 12 | Criação de janelas auxiliares pelo app |
-| 13 | Solicitação de exclusão de Android Autofill; não desativa implementações internas do WebView |
-| 14 | Restauração do estado interno do WebView; usa o endereço salvo normalmente |
-| 15 | Ação adicional do ReiVex no menu de seleção de texto |
+| 12 | Janelas auxiliares abertas pelo app |
+| 13 | Exclusão solicitada ao Android Autofill, não ao preenchimento interno do Chromium |
+| 14 | Restauração do estado interno do WebView; abre pelo endereço salvo |
+| 15 | Ação extra do ReiVex na seleção de texto |
+| 16 | Uso do motor nativo pelo navegador; não altera regras personalizadas de domínio nem descarrega motor compartilhado |
+| 17 | Entrega de sinais de mídia, captura manual via script e callbacks de permissão/tela cheia (negação segura); não remove o receptor sozinho |
 
-Em `COSMETIC_SETUP` e `MEDIA_BRIDGE_SETUP`, 1 significa listener registrado e 2 script registrado. Ausência de marcador isoladamente não prova ausência de registro se o provedor não suporta a API ou o registro local se perdeu. `COSMETIC_REPLY` marca a tentativa e `COSMETIC_REPLY_RETURNED` o retorno da API, não a entrega ao JavaScript. Ambos usam a mesma amostragem. `COSMETIC_REPLY_SKIPPED` indica quando o teste suprimiu um envio. Um listener ainda pode criar um proxy nativo antes de chamar o app, mesmo sem resposta.
+Uma ponte inteira sobrepõe opções parciais sem mudar a seleção delas. Para testar o envio da resposta, ponte, receptor e script precisam estar ativos. Isolar só o motor nativo deixa a ponte disponível, mas responde sem regras.
 
-Compare o controle com uma rodada sem a ponte cosmética e outra sem o envio de resposta. Mantenha o mesmo APK, provedor WebView, perfil e preferências; faça a mesma navegação cotidiana por um intervalo semelhante. Registre também as rodadas sem fechamento. Correlacione pelo PID, horário e `BROWSER_ISOLATION`; não trate uma rodada estável ou o último evento visto como prova de causa.
+Os IDs numéricos são locais ao processo: `view` (WebView), `doc` (geração da navegação principal), `req` (solicitação amostrada) e `frame` (1 principal, 0 secundário, -1 sem informação). A API não expõe ID nativo de frame. Tipos de WebView: 1 principal, 2 segundo painel, 3 auxiliar e 4 privado. `COSMETIC_SETUP` e `MEDIA_BRIDGE_SETUP`: 1 receptor, 2 script. `WEBVIEW_LISTENERS_RELEASED` marca descarte do WebView, não o retorno de cada callback do provedor. `COSMETIC_REPLY` e `COSMETIC_REPLY_RETURNED` marcam tentativa e retorno Java da mesma solicitação, não entrega ao documento. Eventos prioritários acordam a gravação fora da thread principal sem esperar o lote de 500 ms. Um encerramento ainda pode ocorrer antes do fim da escrita.
+
+Compare padrão e tudo isolado no mesmo APK, perfil, WebView e condições. Desmarque uma opção por vez, observando dependências, depois teste combinações. Exporte o TXT também nas rodadas estáveis, anotando tempo e resultado. Se fechar com tudo isolado, compare a assinatura e investigue as partes que permanecem no navegador básico e no provedor. Uma única rodada estável não comprova a causa.

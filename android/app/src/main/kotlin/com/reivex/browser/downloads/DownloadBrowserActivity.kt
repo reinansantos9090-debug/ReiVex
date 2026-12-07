@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import com.reivex.browser.diagnostics.BrowserWebTrace
 import com.reivex.browser.diagnostics.DiagnosticEvent
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.ui.components.VexAlertDialog
@@ -150,7 +152,7 @@ private fun mediaRequestKey(url:String):String = runCatching {
 
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
-    private var browserIsolation = BrowserDiagnosticIsolation.STANDARD
+    private var browserIsolation = BrowserDiagnosticSelection.STANDARD
     private val paneMotion = ReiVexPaneMotion(this, sealBrowserChrome = true)
     private val tabs=mutableStateListOf<BrowserTab>()
     private val tabGroups = mutableStateListOf<BrowserTabGroup>()
@@ -355,7 +357,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             (!fromSiteShortcut && routeSharedDownload(intent))) {
             finish(); return
         }
-        browserIsolation = ReiVexDiagnostics.browserTrial.claim(ReiVexDiagnostics.enabled)
+        browserIsolation = ReiVexDiagnostics.browserIsolation()
+        ReiVexDiagnostics.markBrowserExitSummary(browserIsolation)
         activeProfileId = profileRepository.selectedId()
         if (fromSiteShortcut) {
             requested = siteShortcutAddress(intent).orEmpty()
@@ -1469,7 +1472,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun reloadNormalPage(view: WebView) {
             val url = view.url.orEmpty()
             applySiteRestrictions(view, url)
-            if (browserIsolation != BrowserDiagnosticIsolation.VAULT_BRIDGE &&
+            if (BrowserDiagnosticIsolation.VAULT_BRIDGE !in browserIsolation &&
                 profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, url)
             else browserVaultFill.close()
@@ -1506,12 +1509,12 @@ class DownloadBrowserActivity: ComponentActivity() {
             val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
             applySiteDisplayPreference(view, target)
             applySiteRestrictions(view, target)
-            if (browserIsolation != BrowserDiagnosticIsolation.VAULT_BRIDGE &&
+            if (BrowserDiagnosticIsolation.VAULT_BRIDGE !in browserIsolation &&
                 profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, target)
             else browserVaultFill.close()
             val anticipatedBlobUrl = GeneratedBlobDownloadPolicy.browserCommitUrl(target)
-            if (browserIsolation != BrowserDiagnosticIsolation.BLOB_BRIDGE &&
+            if (BrowserDiagnosticIsolation.BLOB_BRIDGE !in browserIsolation &&
                 !privateOpen && profileAvailable && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
                 activeTabId == tab.id && currentBrowserWebView === view && tab.headers.isEmpty() &&
                 !tab.home && headers.isEmpty() && view.settings.javaScriptEnabled &&
@@ -1581,6 +1584,20 @@ class DownloadBrowserActivity: ComponentActivity() {
         val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
+        val popupTraces = remember { mutableMapOf<WebView, BrowserWebTrace>() }
+        val popupCallbacks = remember { mutableMapOf<WebView, Pair<WebView, Runnable>>() }
+        fun releasePopup(popup: WebView, rendererGone: Boolean = false) {
+            popupCallbacks.remove(popup)?.let { (owner, task) -> owner.removeCallbacks(task) }
+            val trace = popupTraces.remove(popup)
+            trace?.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 3)
+            if (rendererGone) destroyExitedBrowserView(popup) else { popup.stopLoading(); popup.destroy() }
+            trace?.record(DiagnosticEvent.WEBVIEW_DESTROYED, 3)
+        }
+        val delayedMediaScans = remember { mutableListOf<Job>() }
+        fun cancelDelayedMediaScans() {
+            delayedMediaScans.forEach { it.cancel() }
+            delayedMediaScans.clear()
+        }
         var pageFocus by remember(activeTabId, activeProfileId) { mutableStateOf(false) }
         var pageFocusEpoch by remember(activeTabId, activeProfileId) { mutableIntStateOf(mainFrameEpoch) }
         LaunchedEffect(privateOpen, mainFrameEpoch, error, mainFrameFailed, fullscreen.active) {
@@ -1699,10 +1716,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         val mainRenderer = remember { BrowserRendererLifetime() }
         val cosmeticReplies = remember { BrowserCosmeticReplyLifetime(scope) }
         val browser=remember {
-            ReiVexDiagnostics.note(DiagnosticEvent.BROWSER_ISOLATION, browserIsolation.code)
+            cosmeticReplies.trace.record(DiagnosticEvent.BROWSER_ISOLATION, browserIsolation.mask)
             ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_CREATE)
-            SelectionSearchWebView(this, customSelection = browserIsolation != BrowserDiagnosticIsolation.SELECTION_CALLBACK).apply {
-                if (android.os.Build.VERSION.SDK_INT >= 26 && browserIsolation == BrowserDiagnosticIsolation.ANDROID_AUTOFILL)
+            SelectionSearchWebView(this, customSelection = BrowserDiagnosticIsolation.SELECTION_CALLBACK !in browserIsolation).apply {
+                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_CREATED, 1)
+                if (android.os.Build.VERSION.SDK_INT >= 26 && BrowserDiagnosticIsolation.ANDROID_AUTOFILL in browserIsolation)
                     importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 BrowserPageDarkening.apply(this, pageDarkening)
                 darkeningApplied.set(pageDarkening)
@@ -1746,6 +1764,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     },
                     isolation = browserIsolation,
+                    trace = cosmeticReplies.trace,
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                     acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
                 )?.also { it(disabledDetectionOrigins) }
@@ -1838,24 +1857,27 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (tab.home) tab.homeRendererRevision++ else tab.rendererRecoveryRequired = true
                         pageCaptureRun?.discardRenderer()
                         fullscreen.hide(notifyWebView = false)
+                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 1)
                         destroyExitedBrowserView(view)
+                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
+                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
                         return true
                     }
 
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         val load = activeBlockToken.get()
                         if (!request.isForMainFrame && BrowserAdBlock.blocked(
-                                request, adFilterMainPage.get(), profileId = adFilterProfileId,
+                                request, adFilterMainPage.get(), profileId = adFilterProfileId, useNativeEngine = browserIsolation.nativeAdBlock,
                             )) {
                             blockCounter.record(load, blocked = true)
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
-                        if (browserIsolation != BrowserDiagnosticIsolation.MEDIA_NETWORK_OBSERVER) rememberMediaRequest(request)
+                        if (BrowserDiagnosticIsolation.MEDIA_NETWORK_OBSERVER !in browserIsolation) rememberMediaRequest(request)
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
                         if (request.url.scheme.equals("magnet", true)) {
-                            if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url)) {
+                            if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url, useNativeEngine = browserIsolation.nativeAdBlock)) {
                                 startActivity(Intent(this@DownloadBrowserActivity, TorrentActivity::class.java).apply {
                                     action = Intent.ACTION_VIEW
                                     data = request.url
@@ -1864,7 +1886,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             return true
                         }
                         if(request.url.scheme !in setOf("http","https")) { return true }
-                        if(BrowserAdBlock.blocked(request,tab.url))return true
+                        if(BrowserAdBlock.blocked(request,tab.url,useNativeEngine=browserIsolation.nativeAdBlock))return true
                         if (request.isForMainFrame && httpsFirstEnabled && profileAvailable && !privateOpen) {
                             if (currentBrowserWebView !== view || activeTabId != tab.id) return true
                             val scope = httpsScope(view)
@@ -1911,6 +1933,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         cosmeticReplies.onPageStarted()
+                        cancelDelayedMediaScans()
                         ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_START)
                         if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         historySheet = null
@@ -2048,6 +2071,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return true
                     }
                     override fun onPermissionRequest(request: PermissionRequest) {
+                        if (!browserIsolation.mediaCallbacks) { request.deny(); return }
                         val origin = BrowserPrivacyPolicy.secureOrigin(request.origin.toString())
                         val top = BrowserPrivacyPolicy.secureOrigin(this@apply.url.orEmpty())
                         if (origin == null || origin != committedOrigin || origin != top || !this@apply.isShown ||
@@ -2081,6 +2105,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
                         if (mainRenderer.gone) return
+                        if (!browserIsolation.mediaCallbacks) { callback.onCustomViewHidden(); return }
                         if (currentBrowserWebView !== this@apply || !this@apply.isAttachedToWindow) {
                             callback.onCustomViewHidden()
                             return
@@ -2092,9 +2117,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_POPUP_REQUEST, if (isUserGesture) 1 else 0)
-                        if (!isUserGesture || browserIsolation == BrowserDiagnosticIsolation.POPUP_VIEW) return false
+                        if (!isUserGesture || BrowserDiagnosticIsolation.POPUP_VIEW in browserIsolation) return false
                         val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
+                        val popupTrace = BrowserWebTrace().also { popupTraces[popup] = it }
+                        popupTrace.record(DiagnosticEvent.WEBVIEW_CREATED, 3)
                         if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
                             val profileName = profileRepository.profile(activeProfileId)?.webViewName
                             val attached = profileName != null && runCatching {
@@ -2102,7 +2129,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 WebViewCompat.getProfile(popup).name == profileName
                             }.getOrDefault(false)
                             if (!attached) {
-                                popup.destroy()
+                                releasePopup(popup)
                                 return false
                             }
                             val popupCookies = WebViewCompat.getProfile(popup).cookieManager
@@ -2119,14 +2146,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }.isSuccess
                         if (!cookiePolicyApplied) {
-                            popup.destroy()
+                            releasePopup(popup)
                             return false
                         }
                         popupViews.add(popup)
                         fun closePopup() {
-                            if(popupViews.remove(popup)) {popup.stopLoading();popup.destroy()}
+                            if (popupViews.remove(popup)) releasePopup(popup)
                         }
-                        view.postDelayed({closePopup()},5000)
+                        val closeTimer = Runnable { closePopup() }
+                        popupCallbacks[popup] = view to closeTimer
+                        view.postDelayed(closeTimer, 5000)
                         popup.webChromeClient=object:WebChromeClient() {
                             override fun onCloseWindow(window:WebView) {closePopup()}
                         }
@@ -2139,13 +2168,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                                 if (popupViews.remove(v)) {
                                     android.util.Log.w("ReiVexBrowser", "WebView auxiliar encerrado: crash=${detail.didCrash()}")
-                                    destroyExitedBrowserView(v)
+                                    releasePopup(v, rendererGone = true)
                                 }
                                 return true
                             }
 
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
-                                if(BrowserAdBlock.blocked(r,tab.url))
+                                if(BrowserAdBlock.blocked(r,tab.url,useNativeEngine=browserIsolation.nativeAdBlock))
                                     WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf())) else null
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
@@ -2153,7 +2182,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
                                 val permitted = mayOpenBrowserPopup(
                                     sourcePage, view.url, target,
-                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage,
+                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage, useNativeEngine=browserIsolation.nativeAdBlock,
                                         type=io.github.edsuns.adblockclient.ResourceType.POPUP),
                                     related = BrowserAdBlock.related(sourcePage,target),
                                     verified = BrowserVerificationPolicy.isVerificationResource(target,sourcePage),
@@ -2169,7 +2198,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }
                         popup.setDownloadListener { url,ua,cd,mime,length ->
-                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,
+                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,useNativeEngine=browserIsolation.nativeAdBlock,
                                 type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
                                 offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0},responseObserved=true)
                             }
@@ -2191,7 +2220,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         // this view owns the foreground and never clear a more recent binding.
         DisposableEffect(browser, lifecycle, browserDownloadsEnabled) {
             val token = Any()
-            val controller = if (browserIsolation != BrowserDiagnosticIsolation.SERVICE_WORKER_OBSERVER &&
+            val controller = if (BrowserDiagnosticIsolation.SERVICE_WORKER_OBSERVER !in browserIsolation &&
                 browserDownloadsEnabled &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
@@ -2199,6 +2228,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             val client = object : ServiceWorkerClientCompat() {
                 override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                     if (browserServiceWorkerOwner.get() === token && !splitUsedServiceWorkers.get()) {
+                        if (ReiVexDiagnostics.allowSample(DiagnosticEvent.SERVICE_WORKER_REQUEST))
+                            ReiVexDiagnostics.critical(DiagnosticEvent.SERVICE_WORKER_REQUEST, view = cosmeticReplies.trace.view)
                         rememberMediaRequest(request)
                     }
                     return null
@@ -2209,7 +2240,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browserServiceWorkerOwner.set(token)
                 try {
                     controller.setServiceWorkerClient(client)
-                    ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_SW_BIND)
+                    cosmeticReplies.trace.record(DiagnosticEvent.NORMAL_SW_BIND)
                 } catch (failure: RuntimeException) {
                     browserServiceWorkerOwner.compareAndSet(token, null)
                     android.util.Log.w("ReiVexBrowser", "Observação de Service Workers indisponível.", failure)
@@ -2219,7 +2250,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (controller != null && browserServiceWorkerOwner.compareAndSet(token, null)) {
                     try {
                         controller.setServiceWorkerClient(null)
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_SW_UNBIND)
+                        cosmeticReplies.trace.record(DiagnosticEvent.NORMAL_SW_UNBIND)
                     } catch (failure: RuntimeException) {
                         android.util.Log.w("ReiVexBrowser", "Não foi possível remover a observação de Service Workers.", failure)
                     }
@@ -2338,7 +2369,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             catch(e:Exception) {android.util.Log.w("ReiVexBrowser","Não foi possível ler o modo de proteção",e)}
             rememberedMode=BrowserAdBlock.mode
             try {
-                if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext)
+                if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext, useNativeEngine = browserIsolation.nativeAdBlock)
                 protectionError=""
             } catch(c:CancellationException) {throw c}
             catch(e:Exception) {
@@ -2350,7 +2381,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             if (mainRenderer.gone || web !== browser) return@LaunchedEffect
             protectionReady=true
-            if (browserIsolation == BrowserDiagnosticIsolation.WEBVIEW_RESTORE || tab.saved.isEmpty || runCatching {
+            if (BrowserDiagnosticIsolation.WEBVIEW_RESTORE in browserIsolation || tab.saved.isEmpty || runCatching {
                     applySiteDisplayPreference(browser, tab.url)
                     applySiteRestrictions(browser, tab.url)
                     browser.restoreState(tab.saved)
@@ -2385,7 +2416,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             if(!showSettings && rememberedMode!=BrowserAdBlock.mode) {
                 rememberedMode=BrowserAdBlock.mode
                 try {
-                    if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext)
+                    if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext, useNativeEngine = browserIsolation.nativeAdBlock)
                     protectionError=""
                 } catch(c:CancellationException) {throw c}
                 catch(e:Exception) {
@@ -2408,7 +2439,13 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         DisposableEffect(browser) {onDispose {
             ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_RELEASE)
+            if (!mainRenderer.gone) cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 1)
             cosmeticReplies.close()
+            candidateRefreshJob?.cancel()
+            cancelDelayedMediaScans()
+            hlsJobs.forEach { it.cancel() }
+            hlsJobs.clear()
+            discoveryGeneration++
             stopBlobAccess()
             clearCaptureDismissals()
             val originalScroll = if (mainRenderer.gone) null else pageCaptureRun?.originalScrollForTab(tab.url)
@@ -2440,8 +2477,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browser.onPause();browser.stopLoading()
                 (browser.parent as? android.view.ViewGroup)?.removeView(browser)
                 browser.destroy()
+                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
+                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
             }
-            popupViews.toList().forEach { it.stopLoading(); it.destroy() }; popupViews.clear()
+            popupViews.toList().forEach { releasePopup(it) }; popupViews.clear()
             if (web === browser) { web=null; webTabId="" }
             trackSmartRequests.set(false)
             mediaRequests.clear();sourceOptions.clear();pendingOffer=null
@@ -3808,6 +3847,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
                     discoveryRequested=true
                     val generation=discoveryGeneration
+                    cancelDelayedMediaScans()
+                    if (!browserIsolation.mediaCallbacks) {
+                        showMedia = true
+                        return@openSmartDownloads
+                    }
                     discoverHls()
                     browser.evaluateJavascript("""
                         (() => {
@@ -3819,19 +3863,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                         })()
                     """.trimIndent()) { raw ->
                         val detected=runCatching {JSONArray("[$raw]").optString(0)}.getOrDefault("")
-                        if(generation!=discoveryGeneration || !detectionAllowed(browser.url)) return@evaluateJavascript
+                        if(mainRenderer.gone || web !== browser || generation!=discoveryGeneration || !detectionAllowed(browser.url)) return@evaluateJavascript
                         if(detected.isNotBlank())title=detected
-                        browser.postDelayed({
-                            if(generation==discoveryGeneration) {
-                                discoverHls();refreshCandidates(immediate = true);showMedia=true
+                        delayedMediaScans += scope.launch {
+                            delay(700)
+                            if (web === browser && !mainRenderer.gone && generation == discoveryGeneration) {
+                                discoverHls(); refreshCandidates(immediate = true); showMedia = true
                             }
-                        },700)
-                        // A same-origin HLS master can finish loading after
-                        // the first results. Update the open list without a
-                        // second user tap or starting video playback.
-                        browser.postDelayed({ if(showMedia && generation==discoveryGeneration) {
-                            discoverHls();refreshCandidates(immediate = true)
-                        } },2600)
+                        }
+                        // Update the open list if a same-origin HLS master finishes later.
+                        delayedMediaScans += scope.launch {
+                            delay(2600)
+                            if (web === browser && !mainRenderer.gone && showMedia && generation == discoveryGeneration) {
+                                discoverHls(); refreshCandidates(immediate = true)
+                            }
+                        }
                     }
         }
         val appCanvas = MaterialTheme.colorScheme.background
@@ -4079,7 +4125,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         if (applied) {
                                             blockThirdPartyCookies = next
                                             popupViews.toList().forEach { popup ->
-                                                if (popupViews.remove(popup)) { popup.stopLoading(); popup.destroy() }
+                                                if (popupViews.remove(popup)) releasePopup(popup)
                                             }
                                         }
                                         Toast.makeText(this@DownloadBrowserActivity,
@@ -5577,6 +5623,11 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        if (!isFinishing && browserIsolation != ReiVexDiagnostics.browserIsolation()) {
+            recreate()
+            return
+        }
+        ReiVexDiagnostics.markBrowserExitSummary(browserIsolation)
         guideCollectionForeground = true
         loadPagePreferences()
         web?.onResume()
