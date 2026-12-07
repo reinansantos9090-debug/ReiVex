@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.SignalWifi4Bar
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -180,7 +181,7 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.CLEANUP -> Icons.Rounded.CleaningServices
     SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.CloudUpload
     SettingsTarget.ABOUT -> Icons.Rounded.Info
-    SettingsTarget.DIAGNOSTICS -> Icons.Rounded.QueryStats
+    SettingsTarget.DIAGNOSTICS -> Icons.Rounded.BugReport
 }
 
 internal fun BrowserDataControl.icon(): ImageVector = when (this) {
@@ -963,7 +964,7 @@ private fun AboutSettings(onBack: () -> Unit, onDiagnostics: () -> Unit) {
         SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
         SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
         SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
-        SettingsFlatRow(Icons.Rounded.QueryStats, "Diagnóstico avançado", "Registros locais e relatórios", onClick = onDiagnostics)
+        SettingsFlatRow(Icons.Rounded.BugReport, "Diagnóstico avançado", "Registros locais e relatórios", onClick = onDiagnostics)
         SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
         failure?.let { SettingsMessage(it, error = true) }
         } else {
