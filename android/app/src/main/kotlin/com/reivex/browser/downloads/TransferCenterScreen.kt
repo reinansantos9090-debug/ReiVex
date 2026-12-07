@@ -883,7 +883,7 @@ private fun TransferQueueSummary(
     change: (TransferBucket?) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
@@ -896,7 +896,7 @@ private fun TransferQueueSummary(
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                         Text(caption, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            color = MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }
             }
@@ -948,7 +948,7 @@ private fun TransferQueueCard(
         TransferBucket.RUNNING -> 0L
     }.takeIf { it > now }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
-        RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (queueLabel != null) {

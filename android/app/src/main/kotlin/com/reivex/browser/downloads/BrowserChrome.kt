@@ -3,13 +3,13 @@ package com.reivex.browser.downloads
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.draw.alpha
@@ -35,8 +35,9 @@ internal fun BrowserAddressBar(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 4.dp),
@@ -44,9 +45,9 @@ internal fun BrowserAddressBar(
         ) {
             Icon(
                 when {
-                    privateMode -> Icons.Filled.VisibilityOff
-                    httpsLoaded -> Icons.Filled.Lock
-                    else -> Icons.Filled.Language
+                    privateMode -> Icons.Outlined.VisibilityOff
+                    httpsLoaded -> Icons.Outlined.Lock
+                    else -> Icons.Outlined.Language
                 },
                 contentDescription = when {
                     privateMode -> "Guia privada"
@@ -54,7 +55,8 @@ internal fun BrowserAddressBar(
                     else -> "Endereço da web"
                 },
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = if (privateMode) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
@@ -64,7 +66,7 @@ internal fun BrowserAddressBar(
                 enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onGo = { onGo() }),
                 decorationBox = { inner ->
@@ -90,12 +92,12 @@ internal fun BrowserPageProgress(progress: Int, loading: Boolean) {
         if (loading) {
             if (progress in 1..99) LinearProgressIndicator(
                 progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ) else LinearProgressIndicator(
                 Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
     }
@@ -109,6 +111,9 @@ internal fun BrowserNavigationBar(
     onBackLongClick: (() -> Unit)? = null,
     onForwardLongClick: (() -> Unit)? = null,
 ) {
+    val chromeIconColors = IconButtonDefaults.iconButtonColors(
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -116,26 +121,31 @@ internal fun BrowserNavigationBar(
         layout.visible.forEach { action ->
             when (action) {
                 BrowserToolbarCustomization.Action.BACK ->
-                    if (onBackLongClick == null) IconButton(onBack, modifier = Modifier.size(48.dp), enabled = canBack) {
-                        Icon(Icons.Filled.ArrowBack, "Voltar página", Modifier.size(22.dp))
+                    if (onBackLongClick == null) IconButton(onBack, modifier = Modifier.size(48.dp), enabled = canBack,
+                        colors = chromeIconColors) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Voltar página", Modifier.size(22.dp))
                     } else Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(
                         enabled = canBack, role = Role.Button, onClick = onBack,
                         onLongClickLabel = "Ver histórico da guia", onLongClick = onBackLongClick,
                     ).alpha(if (canBack) 1f else 0.38f), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.ArrowBack, "Voltar página", Modifier.size(22.dp))
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Voltar página", Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 BrowserToolbarCustomization.Action.FORWARD ->
-                    if (onForwardLongClick == null) IconButton(onForward, modifier = Modifier.size(48.dp), enabled = canForward) {
-                        Icon(Icons.Filled.ArrowForward, "Avançar página", Modifier.size(22.dp))
+                    if (onForwardLongClick == null) IconButton(onForward, modifier = Modifier.size(48.dp), enabled = canForward,
+                        colors = chromeIconColors) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Avançar página", Modifier.size(22.dp))
                     } else Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(
                         enabled = canForward, role = Role.Button, onClick = onForward,
                         onLongClickLabel = "Ver histórico da guia", onLongClick = onForwardLongClick,
                     ).alpha(if (canForward) 1f else 0.38f), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.ArrowForward, "Avançar página", Modifier.size(22.dp))
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Avançar página", Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 BrowserToolbarCustomization.Action.HOME ->
                     IconButton(onHome, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Home, "Início do navegador", Modifier.size(22.dp))
+                        Icon(Icons.Outlined.Home, "Início do navegador", Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 BrowserToolbarCustomization.Action.TABS ->
                     Surface(
@@ -148,10 +158,9 @@ internal fun BrowserNavigationBar(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Surface(
                                 modifier = Modifier.size(32.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.background,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant),
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(if (tabCount > 99) "99+" else "$tabCount", style = MaterialTheme.typography.labelMedium)
@@ -161,9 +170,9 @@ internal fun BrowserNavigationBar(
                     }
                 BrowserToolbarCustomization.Action.PRIMARY ->
                     IconButton(onAction, modifier = Modifier.size(48.dp)) {
-                        val icon = if (home) Icons.Filled.Download else if (loading) Icons.Filled.Close else Icons.Filled.Refresh
+                        val icon = if (home) Icons.Outlined.Download else if (loading) Icons.Outlined.Close else Icons.Outlined.Refresh
                         val label = if (home) "Downloads" else if (loading) "Parar carregamento" else "Atualizar página"
-                        Icon(icon, label)
+                        Icon(icon, label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
             }
         }

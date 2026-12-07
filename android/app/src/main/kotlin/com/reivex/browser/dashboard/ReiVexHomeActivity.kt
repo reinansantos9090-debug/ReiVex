@@ -25,21 +25,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -207,9 +212,9 @@ class ReiVexHomeActivity : ComponentActivity() {
 
 internal enum class Destination(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Filled.Dashboard),
-    DOWNLOADS("Downloads", Icons.Filled.Download),
-    BROWSER("Navegador", Icons.Filled.Language),
-    FILES("Arquivos", Icons.Filled.FolderOpen),
+    DOWNLOADS("Downloads", Icons.Outlined.Download),
+    BROWSER("Navegador", Icons.Outlined.Language),
+    FILES("Arquivos", Icons.Outlined.FolderOpen),
     TRANSFER("Fila", Icons.Filled.Speed),
     SCHEDULED("Agendados", Icons.Filled.Schedule),
     BATCH("Importar links", Icons.Filled.PlaylistAdd),
@@ -225,9 +230,9 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     ACTIVITY("Atividades", Icons.Filled.History),
     DEVICES("Entre dispositivos", Icons.Filled.Devices),
     DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
-    SETTINGS("Configurações", Icons.Filled.Settings),
+    SETTINGS("Configurações", Icons.Outlined.Settings),
     BACKUP("Backup de favoritos", Icons.Filled.Backup),
-    TOOLS("Ferramentas", Icons.Filled.Build),
+    TOOLS("Ferramentas", Icons.Outlined.Build),
     MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
 
     // Retain serialized enum names so Android can restore a process saved before
@@ -417,10 +422,10 @@ private fun ReiVexShell(
                 }
             }
             val colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             // Keep the player composition alive when the host resizes into a PiP window.
@@ -428,17 +433,17 @@ private fun ReiVexShell(
             val movableBody = remember { movableContentOf<Modifier> { modifier -> latestBody(modifier) } }
             if (rail && !videoPresentation) {
                 Row(Modifier.fillMaxSize()) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
                                 icon = { Icon(entry.icon, contentDescription = entry.label) },
                                 label = { PrimaryRouteLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                             )
                         }
@@ -451,8 +456,8 @@ private fun ReiVexShell(
                     // Keep editors/scanners focused, especially while the keyboard is open.
                     if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
                         NavigationBar(
-                            modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
-                            containerColor = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
@@ -520,7 +525,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
                         Surface(
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainer,
                         ) {
                             Column {

@@ -1,9 +1,14 @@
 package com.reivex.browser.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.Window
 import androidx.annotation.Keep
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -18,7 +23,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextDirection
 import androidx.core.view.WindowCompat
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 
@@ -101,8 +110,19 @@ private val ReiVexDarkColorScheme = darkColorScheme(
 )
 
 private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
+internal val LocalReiVexOriginalPlayerChrome = staticCompositionLocalOf { false }
 
-/** Shared native theme. The ReiVex entry points use the AMOLED default. */
+@OptIn(ExperimentalTextApi::class)
+private val ReiVexAppTypography = Typography().let { base ->
+    base.copy(
+        bodyLarge = base.bodyLarge.copy(lineBreak = LineBreak.Paragraph, textDirection = TextDirection.Content),
+        bodyMedium = base.bodyMedium.copy(lineBreak = LineBreak.Paragraph, textDirection = TextDirection.Content),
+        bodySmall = base.bodySmall.copy(lineBreak = LineBreak.Paragraph, textDirection = TextDirection.Content),
+    )
+}
+private val ReiVexAppShapes = Shapes()
+
+/** Shared tonal UI, independent of the original video and audio player chrome. */
 @Keep
 @Composable
 fun ReiVexComposeTheme(
@@ -121,12 +141,27 @@ fun ReiVexComposeTheme(
         onDispose { preferences.removeListener(listener) }
     }
     val darkTheme = resolveReiVexDarkTheme(themeMode ?: storedMode, isSystemInDarkTheme())
+    val configuration = LocalConfiguration.current
+    val appColors = remember(context, configuration, darkTheme) {
+        reivexTonalColorScheme(context, darkTheme)
+    }
     val view = LocalView.current
+    if (!transparentWindow) {
+        val window = remember(view) { view.context.owningActivity()?.window }
+        DisposableEffect(view, window, darkTheme) {
+            if (window != null) WindowCompat.getInsetsController(window, view).apply {
+                // Contrast only; fullscreen visibility and gesture insets remain owned by each host.
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+            onDispose { }
+        }
+    }
     CompositionLocalProvider(LocalReiVexDarkTheme provides darkTheme) {
         MaterialTheme(
-            colorScheme = if (darkTheme) ReiVexDarkColorScheme else ReiVexLightColorScheme,
-            typography = ReiVexTokens.typography,
-            shapes = ReiVexTokens.shapes,
+            colorScheme = appColors,
+            typography = ReiVexAppTypography,
+            shapes = ReiVexAppShapes,
             content = {
                 // Floating activities own their scrim. An opaque root view
                 // would cover the caller even with windowIsTranslucent.
@@ -140,6 +175,30 @@ fun ReiVexComposeTheme(
             },
         )
     }
+}
+
+/** The local playback host keeps its original colors, typography and shapes. */
+@Composable
+internal fun ReiVexOriginalPlayerTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalReiVexOriginalPlayerChrome provides true) {
+        MaterialTheme(
+            colorScheme = if (LocalReiVexDarkTheme.current) ReiVexDarkColorScheme else ReiVexLightColorScheme,
+            typography = ReiVexTokens.typography,
+            shapes = ReiVexTokens.shapes,
+            content = content,
+        )
+    }
+}
+
+private fun Context.owningActivity(): Activity? {
+    var candidate: Context = this
+    while (candidate is ContextWrapper) {
+        if (candidate is Activity) return candidate
+        val base = candidate.baseContext ?: return null
+        if (base === candidate) return null
+        candidate = base
+    }
+    return null
 }
 
 /** Only shell windows with transparent system bars need to inherit Compose contrast. */

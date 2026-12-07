@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,7 +47,7 @@ internal fun DownloadFileCard(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
             @Composable
@@ -54,10 +55,12 @@ internal fun DownloadFileCard(
                 when (progress) {
                     is DownloadCardProgress.Fraction -> LinearProgressIndicator(
                         progress = { progress.value },
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        trackColor = colors.surfaceContainerHighest,
                     )
                     DownloadCardProgress.Indeterminate -> LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        trackColor = colors.surfaceContainerHighest,
                     )
                     DownloadCardProgress.Hidden -> Unit
                 }
@@ -91,7 +94,7 @@ internal fun DownloadFileCard(
                     text = name, modifier = Modifier.weight(1f).then(
                         if (onOpenFile == null) Modifier else Modifier.clickable(onClick = onOpenFile)
                     ),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = if (fullFilename) 12 else 3,
                     overflow = if (fullFilename) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )

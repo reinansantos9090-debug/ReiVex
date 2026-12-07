@@ -26,6 +26,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.theme.ReiVexOriginalPlayerTheme
 import com.reivex.browser.ui.components.VexAlertDialog
 import kotlinx.coroutines.delay
 
@@ -181,42 +182,44 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
         if (playbackError) Text("Não foi possível reproduzir esta faixa. Confira o arquivo e o formato.",
             Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         if (now != null || currentMetadata?.title != null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val art = cover
-                if (art != null) Image(art.asImageBitmap(), "Capa de álbum", Modifier.size(52.dp))
-                else Icon(Icons.Filled.Album, null, Modifier.size(44.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(now?.title ?: currentMetadata?.title?.toString().orEmpty(), style = MaterialTheme.typography.titleMedium)
-                    Text(now?.artist ?: currentMetadata?.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall)
-                }
-                IconButton(onClick = { player?.seekToPreviousMediaItem() }) { Icon(Icons.Filled.SkipPrevious, "Faixa anterior") }
-                IconButton(onClick = { if (playing) player?.pause() else player?.play() }) {
-                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausar" else "Reproduzir")
-                }
-                IconButton(onClick = { player?.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "Próxima faixa") }
-            }
-            if (duration > 0) Slider(
-                value = (position.toDouble() / duration).toFloat().coerceIn(0f, 1f),
-                onValueChange = { value -> player?.seekTo((duration * value).toLong()) },
-                modifier = Modifier.padding(horizontal = 18.dp),
-            )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { player?.shuffleModeEnabled = !shuffle }) {
-                    Text(if (shuffle) "Aleatório ligado" else "Aleatório desligado")
-                }
-                Box {
-                    TextButton(onClick = { repeatMenu = true }) {
-                        Text(when (repeatMode) {
-                            Player.REPEAT_MODE_ONE -> "Repetir faixa"
-                            Player.REPEAT_MODE_ALL -> "Repetir fila"
-                            else -> "Sem repetição"
-                        })
+            ReiVexOriginalPlayerTheme {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val art = cover
+                    if (art != null) Image(art.asImageBitmap(), "Capa de álbum", Modifier.size(52.dp))
+                    else Icon(Icons.Filled.Album, null, Modifier.size(44.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(now?.title ?: currentMetadata?.title?.toString().orEmpty(), style = MaterialTheme.typography.titleMedium)
+                        Text(now?.artist ?: currentMetadata?.artist?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall)
                     }
-                    DropdownMenu(repeatMenu, { repeatMenu = false }) {
-                        listOf(Player.REPEAT_MODE_OFF to "Sem repetição", Player.REPEAT_MODE_ONE to "Repetir faixa",
-                            Player.REPEAT_MODE_ALL to "Repetir fila").forEach { (mode, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { player?.repeatMode = mode; repeatMenu = false })
+                    IconButton(onClick = { player?.seekToPreviousMediaItem() }) { Icon(Icons.Filled.SkipPrevious, "Faixa anterior") }
+                    IconButton(onClick = { if (playing) player?.pause() else player?.play() }) {
+                        Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausar" else "Reproduzir")
+                    }
+                    IconButton(onClick = { player?.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "Próxima faixa") }
+                }
+                if (duration > 0) Slider(
+                    value = (position.toDouble() / duration).toFloat().coerceIn(0f, 1f),
+                    onValueChange = { value -> player?.seekTo((duration * value).toLong()) },
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { player?.shuffleModeEnabled = !shuffle }) {
+                        Text(if (shuffle) "Aleatório ligado" else "Aleatório desligado")
+                    }
+                    Box {
+                        TextButton(onClick = { repeatMenu = true }) {
+                            Text(when (repeatMode) {
+                                Player.REPEAT_MODE_ONE -> "Repetir faixa"
+                                Player.REPEAT_MODE_ALL -> "Repetir fila"
+                                else -> "Sem repetição"
+                            })
+                        }
+                        DropdownMenu(repeatMenu, { repeatMenu = false }) {
+                            listOf(Player.REPEAT_MODE_OFF to "Sem repetição", Player.REPEAT_MODE_ONE to "Repetir faixa",
+                                Player.REPEAT_MODE_ALL to "Repetir fila").forEach { (mode, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { player?.repeatMode = mode; repeatMenu = false })
+                            }
                         }
                     }
                 }

@@ -28,11 +28,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -128,7 +128,7 @@ internal fun BrowserPrivateScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
     val providerSupported = remember { supportsPrivateBrowser() }
     val completePurgeSupported = remember(providerSupported) {
         providerSupported && WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
@@ -480,25 +480,25 @@ internal fun BrowserPrivateScreen(
                 enabled = browser != null,
             ) {
                 IconButton(onClick = { if (home) onOpenDownloads() else downloadNote = true }) {
-                    Icon(Icons.Filled.Download, "Downloads")
+                    Icon(Icons.Outlined.Download, "Downloads")
                 }
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu do navegador") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Menu do navegador") }
                     BrowserApprovedDropdown(expanded = menu, onDismissRequest = { menu = false }) {
                         BrowserMenuLabel("SESSÃO PRIVADA")
                         DropdownMenuItem(
                             text = { Text("Sobre a navegação privada") },
-                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
+                            leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) },
                             onClick = { menu = false; privacyNote = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Compatibilidade do WebView") },
-                            leadingIcon = { Icon(Icons.Filled.Settings, null) },
+                            leadingIcon = { Icon(Icons.Outlined.Settings, null) },
                             onClick = { menu = false; showWebViewDiagnostics = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Encerrar sessão privada") },
-                            leadingIcon = { Icon(Icons.Filled.Close, null) },
+                            leadingIcon = { Icon(Icons.Outlined.Close, null) },
                             onClick = { menu = false; onClose() },
                         )
                     }
@@ -594,7 +594,7 @@ private fun PrivateBrowserPlaceholder(
             Text(detail, style = MaterialTheme.typography.bodyLarge)
             if (action != null) TextButton(
                 onClick = onAction,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
             ) { Text(action) }
 
         }

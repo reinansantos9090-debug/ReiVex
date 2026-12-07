@@ -45,6 +45,7 @@
       android:usesCleartextTraffic="true">
     <activity
         android:name=".medialibrary.video.ExternalVideoActivity"
+        android:theme="@style/ReiVexOriginalVideoWindow"
         android:exported="true"
         android:label="@string/app_name"
         android:supportsPictureInPicture="true"

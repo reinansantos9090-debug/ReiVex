@@ -17,7 +17,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -27,16 +26,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.reivex.browser.ui.theme.LocalReiVexOriginalPlayerChrome
 import com.reivex.browser.ui.theme.ReiVexTokens
 
-// Only the settings hierarchy opts into the monochrome controls.
-internal val LocalVexMonochromeSettings = staticCompositionLocalOf { false }
-
 @Composable
-internal fun vexSectionAccent(): Color = if (LocalVexMonochromeSettings.current)
-    MaterialTheme.colorScheme.primary
-else if (MaterialTheme.colorScheme.background == Color.Black)
-    ReiVexTokens.Colors.sectionAccent else ReiVexTokens.Colors.lightSectionAccent
+internal fun vexSectionAccent(): Color {
+    if (!LocalReiVexOriginalPlayerChrome.current) return MaterialTheme.colorScheme.primary
+    return if (MaterialTheme.colorScheme.background == Color.Black)
+        ReiVexTokens.Colors.sectionAccent else ReiVexTokens.Colors.lightSectionAccent
+}
 
 /** Bounded toolbar with a natural multi-line layout at expanded font sizes. */
 @Composable
@@ -71,7 +69,7 @@ internal fun VexScreenHeader(
 internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.onSurfaceVariant else vexSectionAccent(),
+            color = vexSectionAccent(),
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -89,7 +87,7 @@ internal fun VexToggle(
     Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedTrackColor = vexSectionAccent(),
-            checkedThumbColor = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.background else Color.White,
+            checkedThumbColor = if (LocalReiVexOriginalPlayerChrome.current) Color.White else MaterialTheme.colorScheme.onPrimary,
             checkedBorderColor = Color.Transparent,
         ))
 }
@@ -110,7 +108,7 @@ internal fun VexNavigationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.onSurface)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

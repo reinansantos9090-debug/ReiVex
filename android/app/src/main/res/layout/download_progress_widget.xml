@@ -22,14 +22,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/download_widget_loading"
-        android:textColor="#E4E4E6"
+        android:textColor="#E1E8DA"
         android:textSize="13sp" />
 
     <TextView
         android:id="@+id/widget_download_details"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#C5C5C9"
+        android:textColor="#C1CABB"
         android:textSize="12sp"
         android:visibility="gone" />
 
@@ -40,8 +40,8 @@
         android:layout_height="4dp"
         android:layout_marginTop="4dp"
         android:importantForAccessibility="no"
-        android:progressTint="#F5F5F5"
-        android:progressBackgroundTint="#363639"
+        android:progressTint="#9FD48D"
+        android:progressBackgroundTint="#414A3E"
         android:visibility="gone" />
 
     <Button

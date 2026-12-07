@@ -124,7 +124,7 @@ internal fun AppAppearanceControls() {
             title = { Text("Tema do aplicativo") },
             text = {
                 Column {
-                    SettingsRadioRow("Escuro", "Preto AMOLED", theme == ReiVexAppearancePreferences.THEME_DARK) {
+                    SettingsRadioRow("Escuro", "Tons escuros do Material You", theme == ReiVexAppearancePreferences.THEME_DARK) {
                         preferences.setThemeMode(ReiVexAppearancePreferences.THEME_DARK)
                         theme = ReiVexAppearancePreferences.THEME_DARK
                         chooseTheme = false
@@ -149,5 +149,5 @@ internal fun AppAppearanceControls() {
 private fun themeLabel(mode: String): String = when (mode) {
     ReiVexAppearancePreferences.THEME_LIGHT -> "Claro"
     ReiVexAppearancePreferences.THEME_SYSTEM -> "Seguir o sistema"
-    else -> "Escuro (preto AMOLED)"
+    else -> "Escuro"
 }

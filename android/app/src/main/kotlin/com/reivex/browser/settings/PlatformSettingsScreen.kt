@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
@@ -48,6 +49,15 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.heading
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Build as RoundedBuild
+import androidx.compose.material.icons.rounded.FileDownload as RoundedFileDownload
+import androidx.compose.material.icons.rounded.Folder as RoundedFolder
+import androidx.compose.material.icons.rounded.Info as RoundedInfo
+import androidx.compose.material.icons.rounded.Language as RoundedLanguage
+import androidx.compose.material.icons.rounded.SettingsApplications as RoundedSettingsApplications
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -86,12 +96,12 @@ private fun SettingsTarget.downloadPage(): DownloadSettingsPage? = when (this) {
 }
 
 private fun SettingsGroup.icon(): ImageVector = when (this) {
-    SettingsGroup.GENERAL -> Icons.Filled.Tune
-    SettingsGroup.DOWNLOADS -> Icons.Filled.Download
-    SettingsGroup.BROWSER -> Icons.Filled.Language
-    SettingsGroup.TOOLS -> Icons.Filled.Build
-    SettingsGroup.STORAGE -> Icons.Filled.Storage
-    SettingsGroup.ABOUT -> Icons.Filled.Info
+    SettingsGroup.GENERAL -> Icons.Rounded.RoundedSettingsApplications
+    SettingsGroup.DOWNLOADS -> Icons.Rounded.RoundedFileDownload
+    SettingsGroup.BROWSER -> Icons.Rounded.RoundedLanguage
+    SettingsGroup.TOOLS -> Icons.Rounded.RoundedBuild
+    SettingsGroup.STORAGE -> Icons.Rounded.RoundedFolder
+    SettingsGroup.ABOUT -> Icons.Rounded.RoundedInfo
 }
 
 private fun SettingsTarget.icon(): ImageVector = when (this) {
@@ -182,20 +192,27 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 route == "root" -> SettingsNavLayout(
                     "Configurações",
                     onBack = ::back,
-                    compactHeader = true,
+                    largeHeader = !searchOpen,
                 ) {
                     if (!searchOpen) {
-                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                            requestSearchFocus = true
-                            searchOpen = true
-                        }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Buscar configurações", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
+                                    requestSearchFocus = true
+                                    searchOpen = true
+                                }.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(22.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Buscar configurações", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                     } else {
                         val searchFocus = remember { FocusRequester() }
@@ -314,20 +331,61 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsNavLayout(
     title: String,
     onBack: () -> Unit,
     compactHeader: Boolean = false,
+    largeHeader: Boolean = false,
     headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-            SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (largeHeader && maxHeight >= 520.dp) {
+            val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+            Scaffold(
+                modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        LargeTopAppBar(
+                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                            title = { Text(title, modifier = Modifier.semantics { heading() }) },
+                            navigationIcon = {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+                                }
+                            },
+                            actions = headerActions,
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background,
+                                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            ),
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            scrollBehavior = scrollBehavior,
+                        )
+                    }
+                },
+            ) { inner ->
+                Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
+                    Column(
+                        Modifier.widthIn(max = 760.dp).fillMaxSize()
+                            .verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+                        content = content,
+                    )
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                    SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
+                }
+                Column(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
+            }
         }
-        Column(Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth()
-            .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
     }
 }
 

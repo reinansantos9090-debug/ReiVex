@@ -13,7 +13,9 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import com.reivex.browser.R
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
-import com.reivex.browser.ui.theme.resolveReiVexWindowBackgroundColor
+import androidx.compose.ui.graphics.toArgb
+import com.reivex.browser.ui.theme.reivexTonalColorScheme
+import com.reivex.browser.ui.theme.resolveReiVexDarkTheme
 
 private const val INTERNAL_PANE = "com.reivex.browser.extra.INTERNAL_PANE_MOTION"
 private const val PANE_ORIGIN_STATE = "reivex.pane.has_internal_origin"
@@ -71,7 +73,8 @@ internal class ReiVexPaneMotion(private val activity: Activity) {
 private fun Activity.paneBackgroundColor(): Int {
     val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
-    return resolveReiVexWindowBackgroundColor(ReiVexAppearancePreferences(this).themeMode(), systemDark)
+    val dark = resolveReiVexDarkTheme(ReiVexAppearancePreferences(this).themeMode(), systemDark)
+    return reivexTonalColorScheme(this, dark).background.toArgb()
 }
 
 private fun enterAnimation(enabled: Boolean) = if (enabled) R.anim.reivex_pane_enter else 0

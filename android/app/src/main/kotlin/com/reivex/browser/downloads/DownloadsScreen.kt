@@ -1442,8 +1442,8 @@ private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean
     val context = LocalContext.current
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
     ) {
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
@@ -1456,7 +1456,7 @@ private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text(caption, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = MaterialTheme.colorScheme.onSecondaryContainer)
                 }
             }
         }
@@ -1474,16 +1474,16 @@ private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queue
             val selected = inQueue == queue
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(24.dp),
-                color = if (selected) colors.surfaceContainerHighest else colors.surfaceContainerLow,
-                contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant,
+                shape = MaterialTheme.shapes.extraLarge,
+                color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
             ) {
                 Box(
                     Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(queue) })
                         .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                 }
             }
         }
