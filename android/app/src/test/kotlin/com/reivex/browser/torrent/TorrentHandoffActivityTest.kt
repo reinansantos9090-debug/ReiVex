@@ -3,9 +3,13 @@ package com.reivex.browser.torrent
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
+import java.time.Duration
+import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,6 +48,81 @@ class TorrentHandoffActivityTest {
         assertNull(torrentHandoffEditorSize(emptyList(), null) { error("Size is not known yet") })
         assertEquals("3 B / 5 B", torrentHandoffEditorSize(files, selected) { "$it B" })
     }
+
+    @Test fun briefFocusLossKeepsOnlyTheAlreadyStartedLookup() {
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java, indexedIntent(0))
+            .create().start().resume()
+        val activity = controller.get()
+        val current = activity.delivery
+        val lookup = Job()
+        val another = Job()
+        activity.onWindowFocusChanged(false)
+
+        assertFalse(activity.claimMetadataLookup(current, lookup))
+        activity.onWindowFocusChanged(true)
+        assertTrue(activity.claimMetadataLookup(current, lookup))
+        activity.onWindowFocusChanged(false)
+        assertFalse(activity.claimMetadataLookup(current, another))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertTrue(lookup.isActive)
+
+        activity.onWindowFocusChanged(true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TORRENT_HANDOFF_FOCUS_GRACE_MILLIS))
+        assertTrue(lookup.isActive)
+        assertFalse(activity.claimMetadataLookup(current, another))
+        controller.pause()
+        assertTrue(lookup.isCancelled)
+        another.cancel()
+    }
+
+    @Test fun expiredFocusGraceCancelsLookupAndRequiresFreshFocus() {
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java, indexedIntent(0))
+            .create().start().resume()
+        val activity = controller.get()
+        val current = activity.delivery
+        val lookup = Job()
+        activity.onWindowFocusChanged(true)
+        assertTrue(activity.claimMetadataLookup(current, lookup))
+
+        activity.onWindowFocusChanged(false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TORRENT_HANDOFF_FOCUS_GRACE_MILLIS))
+        assertTrue(lookup.isCancelled)
+        val retry = Job()
+        assertFalse(activity.claimMetadataLookup(current, retry))
+
+        activity.onWindowFocusChanged(true)
+        assertTrue(activity.claimMetadataLookup(current, retry))
+        // A late finally block must not release a replacement lease.
+        activity.releaseMetadataLookup(lookup)
+        activity.closeHandoff(current)
+        assertTrue(retry.isCancelled)
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test fun onlyDistinctIntentEndsCurrentLookupAndRejectsItsOldLease() {
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java, indexedIntent(0))
+            .create().start().resume()
+        val activity = controller.get()
+        val current = activity.delivery
+        val original = Job()
+        activity.onWindowFocusChanged(true)
+        assertTrue(activity.claimMetadataLookup(current, original))
+
+        controller.newIntent(indexedIntent(0))
+        assertSame(current, activity.delivery)
+        assertTrue(original.isActive)
+        controller.newIntent(indexedIntent(2))
+        assertTrue(original.isCancelled)
+        assertEquals(2, activity.delivery.request?.memberIndex)
+        val replacement = Job()
+        assertFalse(activity.claimMetadataLookup(current, replacement))
+        assertTrue(activity.claimMetadataLookup(activity.delivery, replacement))
+        controller.pause()
+        assertTrue(replacement.isCancelled)
+    }
+
+    private fun indexedIntent(index: Int) =
+        Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=$index"), "video/*")
 
     @Test fun lateCompletionCannotCloseNewIndexedHandoffBeforeRecomposition() {
         val first = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=0"), "video/*")

@@ -39,6 +39,7 @@ import org.json.JSONObject
 
 private val magnetPreviewLock = Mutex()
 
+
 internal class TorrentDuplicateException : IOException("Este torrent já está na fila.")
 
 internal enum class TorrentPhase { QUEUED, DOWNLOADING, PAUSED, READY, SAVED, ERROR }
@@ -61,6 +62,9 @@ internal val TorrentJob.canInspectLocalPieces: Boolean
 internal class TorrentQueue(
     private val app: Context,
     private val scheduleSeedWork: (suspend (String) -> Unit)? = null,
+    private val verifiedTorrentPreviews: VerifiedTorrentPreviewCache = VerifiedTorrentPreviewCache(
+        inspectDescriptor = { TorrentNativeRunner.descriptorTrackerMetadata(it) },
+    ),
     private val scheduleWork: (suspend (String) -> Unit)? = null,
 ) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
@@ -152,6 +156,7 @@ internal class TorrentQueue(
 
     fun saveOptions(value: TorrentOptions) {
         prefs.edit().putString("options_v1", value.encode()).apply()
+        if (value.anonymous) verifiedTorrentPreviews.invalidate()
     }
 
     /** Local-only tracker review. Magnet privacy stays unknown until verified metadata is cached. */
@@ -301,12 +306,13 @@ internal class TorrentQueue(
                     app.getSystemService(BatteryManager::class.java)?.isCharging != true)
                     throw TorrentMetadataPreflightFailure("Conecte o carregador para buscar a lista.")
             }
-            requireAllowedNetwork()
             val options = readOptions()
+            checkedCachedTorrentPreview(input, options.anonymous)?.let { return@withContext it }
+            requireAllowedNetwork()
             if (!canStartMagnetMetadataDiscovery(input, options.dht)) throw TorrentMetadataDiscoveryUnavailable()
             val preview = Files.createTempDirectory(app.cacheDir.toPath(), "torrent-metadata-").toFile()
             temporary = preview
-            withTorrentPreviewDiagnosis { latency ->
+            val checked = withTorrentPreviewDiagnosis { latency ->
                 TorrentNativeRunner.inspectMagnet(
                     input, preview, options,
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
@@ -314,11 +320,38 @@ internal class TorrentQueue(
                     latency = latency,
                 )
             }
+            currentCoroutineContext().ensureActive()
+            verifiedTorrentPreviews.remember(input.identities, checked, readOptions().anonymous)
+            checked
         } finally {
             try { temporary?.deleteRecursively() } finally {
                 if (magnetPreviewLock.holdsLock(previewOwner)) magnetPreviewLock.unlock(previewOwner)
             }
         }
+    }
+
+    /** A cache hit only parses local, previously verified bytes and never starts P2P. */
+    private fun checkedCachedTorrentPreview(input: TorrentMagnetInput, anonymous: Boolean): TorrentManifest? {
+        val bytes = verifiedTorrentPreviews.find(input.identities, anonymous) ?: return null
+        try {
+            val trackerMetadata = TorrentNativeRunner.descriptorTrackerMetadata(bytes)
+            val local = TorrentNativeRunner.descriptorManifest(bytes)
+            if (local.identities == input.identities && trackerMetadata.identities == input.identities &&
+                !trackerMetadata.isPrivate && trackerMetadata.trackers.isEmpty()) {
+                return local.copy(
+                    descriptorRevision = torrentMagnetRevision(local.identities, local.files),
+                    verifiedV1PreviewDescriptor = bytes,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Invalid local data is a miss, not a reason to skip live validation.
+        } catch (_: LinkageError) {
+            // Native failures use the normal, sanitized preview error path.
+        }
+        verifiedTorrentPreviews.remove(input.identities)
+        return null
     }
 
     suspend fun enqueueMagnet(

@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -51,9 +53,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+
+internal const val TORRENT_HANDOFF_FOCUS_GRACE_MILLIS = 750L
 
 /** A regular translucent activity in the caller's flow, without system overlay permission. */
 class TorrentHandoffActivity : ComponentActivity() {
@@ -63,6 +68,12 @@ class TorrentHandoffActivity : ComponentActivity() {
         private set
     private var resumed by mutableStateOf(false)
     private var focused by mutableStateOf(false)
+    private var lookupGeneration by mutableIntStateOf(0)
+    private var activeLookup: Job? = null
+    private val focusHandler = Handler(Looper.getMainLooper())
+    private val cancelWhenUnfocused = Runnable {
+        if (!focused) cancelMetadataLookup()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,10 +84,14 @@ class TorrentHandoffActivity : ComponentActivity() {
                 key(current) {
                     TorrentHandoffPanel(
                         request = current.request, visible = resumed && focused,
+                        lookupGeneration = lookupGeneration,
+                        claimLookup = { claimMetadataLookup(current, it) },
+                        releaseLookup = ::releaseMetadataLookup,
+                        canInteract = { canInteractWith(current) },
                         queue = remember {
                             if (Build.VERSION.SDK_INT >= 26) TorrentQueue.get(applicationContext) else null
                         },
-                        isCurrent = { delivery === current },
+                        isCurrent = { delivery === current && !isFinishing && !isDestroyed },
                         close = { closeHandoff(current) },
                         chooseFiles = { chooseHandoffFiles(current) },
                     )
@@ -88,12 +103,45 @@ class TorrentHandoffActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        delivery = Delivery(torrentHandoffFromIntent(intent))
+        val request = torrentHandoffFromIntent(intent)
+        val previous = delivery.request
+        if (request != null && previous != null && previous.magnet == request.magnet &&
+            previous.memberIndex == request.memberIndex && previous.displayTitle == request.displayTitle
+        ) return
+        cancelMetadataLookup()
+        delivery = Delivery(request)
+    }
+
+    private fun canInteractWith(current: Delivery): Boolean =
+        delivery === current && resumed && focused && !isFinishing && !isDestroyed
+
+    /** A grace period never permits a new lookup; only a focused Activity can claim a lease. */
+    internal fun claimMetadataLookup(current: Delivery, job: Job): Boolean {
+        if (!canInteractWith(current) || current.request?.memberIndex == null ||
+            activeLookup != null || !job.isActive
+        ) return false
+        activeLookup = job
+        return true
+    }
+
+    internal fun releaseMetadataLookup(job: Job) {
+        if (activeLookup !== job) return
+        activeLookup = null
+        focusHandler.removeCallbacks(cancelWhenUnfocused)
+    }
+
+    private fun cancelMetadataLookup() {
+        focusHandler.removeCallbacks(cancelWhenUnfocused)
+        val job = activeLookup
+        activeLookup = null
+        job?.cancel()
     }
 
     // Intent delivery and Compose disposal can happen on different main-thread turns.
     internal fun closeHandoff(current: Delivery) {
-        if (delivery === current) finish()
+        if (delivery !== current) return
+        cancelMetadataLookup()
+        finish()
     }
 
     internal fun chooseHandoffFiles(current: Delivery) {
@@ -108,16 +156,32 @@ class TorrentHandoffActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        focused = hasWindowFocus()
+        if (focused) lookupGeneration++
     }
 
     override fun onPause() {
         resumed = false
+        cancelMetadataLookup()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        cancelMetadataLookup()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (focused == hasFocus) return
         focused = hasFocus
+        if (!resumed) return
+        if (hasFocus) {
+            focusHandler.removeCallbacks(cancelWhenUnfocused)
+            if (activeLookup == null) lookupGeneration++
+        } else if (activeLookup != null) {
+            focusHandler.postDelayed(cancelWhenUnfocused, TORRENT_HANDOFF_FOCUS_GRACE_MILLIS)
+        }
     }
 }
 
@@ -125,7 +189,8 @@ class TorrentHandoffActivity : ComponentActivity() {
 @Composable
 private fun TorrentHandoffPanel(
     request: TorrentHandoff?, visible: Boolean, queue: TorrentQueue?, isCurrent: () -> Boolean,
-    close: () -> Unit, chooseFiles: () -> Unit,
+    lookupGeneration: Int, claimLookup: (Job) -> Boolean, releaseLookup: (Job) -> Unit,
+    canInteract: () -> Boolean, close: () -> Unit, chooseFiles: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -140,7 +205,7 @@ private fun TorrentHandoffPanel(
     var lookupReport by remember { mutableStateOf<TorrentMetadataDiagnosis?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     // A cancelled lookup may still be unwinding when a new focus/retry starts.
-    var lookingUp by remember(visible, retry, request) { mutableStateOf(false) }
+    var lookingUp by remember(lookupGeneration, retry, request) { mutableStateOf(false) }
     val allowed = options?.mayDownload == true
     val file = manifest?.files?.firstOrNull { it.index == index && it.length > 0 }
     val problem = when {
@@ -150,11 +215,13 @@ private fun TorrentHandoffPanel(
         else -> null
     }
 
-    // An indexed handoff may fetch metadata only while its sheet is in the
-    // foreground. A plain magnet waits for an explicit action; closing cancels a lookup.
-    LaunchedEffect(visible, retry, request) {
-        if (!isCurrent() || !visible || index == null || problem != null || queue == null ||
-            request == null || manifest != null || lookupError != null) return@LaunchedEffect
+    // The Activity owns the lookup lease and releases it synchronously on pause/close.
+    // A focus gain during a live lease does not change this key or restart networking.
+    LaunchedEffect(lookupGeneration, retry, request) {
+        if (request == null || index == null || problem != null || queue == null ||
+            manifest != null || lookupError != null) return@LaunchedEffect
+        val lookupJob = checkNotNull(currentCoroutineContext()[Job])
+        if (!claimLookup(lookupJob)) return@LaunchedEffect
         lookingUp = true
         try {
             val checked = queue.inspectMagnet(request.magnet)
@@ -172,17 +239,18 @@ private fun TorrentHandoffPanel(
                 lookupError = torrentHandoffLookupMessage(error)
             }
         } finally {
+            releaseLookup(lookupJob)
             lookingUp = false
         }
     }
     fun enqueue(start: Boolean) {
-        if (!isCurrent() || work || !visible || problem != null || request == null || queue == null) return
+        if (!canInteract() || work || problem != null || request == null || queue == null) return
         if (index != null && file == null) return
         work = true
         actionError = null
         scope.launch {
             try {
-                if (!isCurrent()) return@launch
+                if (!canInteract()) return@launch
                 val id = queue.enqueueMagnet(request.magnet,
                     selectedFiles = index?.let(::setOf), expectedManifest = manifest,
                     startImmediately = start, displayTitle = file?.path?.substringAfterLast('/') ?: request.displayTitle)
@@ -235,16 +303,18 @@ private fun TorrentHandoffPanel(
                         TorrentEditorField(if (size == null) "Nome" else "Nome • $size", title)
                         if (index == null) {
                             Text("Todos os arquivos do torrent.", style = MaterialTheme.typography.bodySmall)
-                            TextButton(enabled = visible && !work, onClick = chooseFiles) { Text("Escolher arquivos") }
+                            TextButton(enabled = visible && !work, onClick = {
+                                if (canInteract()) chooseFiles()
+                            }) { Text("Escolher arquivos") }
                         } else if (file == null && lookupError == null) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (visible && lookingUp)
+                                if (lookingUp)
                                     CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
                                 Text(
-                                    if (visible && lookingUp) "Buscando dados do arquivo ${index + 1}…"
+                                    if (lookingUp) "Buscando dados do arquivo ${index + 1}…"
                                     else "Aguardando a busca dos dados do arquivo ${index + 1}.",
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
@@ -254,7 +324,7 @@ private fun TorrentHandoffPanel(
                             Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 color = MaterialTheme.colorScheme.error)
                             TextButton(enabled = visible && !lookingUp, onClick = {
-                                if (isCurrent()) {
+                                if (canInteract()) {
                                     lookupError = null
                                     lookupReport = null
                                     retry++
