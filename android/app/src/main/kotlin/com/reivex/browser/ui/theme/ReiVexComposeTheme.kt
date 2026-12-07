@@ -115,6 +115,7 @@ private val ReiVexDarkColorScheme = darkColorScheme(
 private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
 internal val LocalReiVexOriginalPlayerChrome = staticCompositionLocalOf { false }
 internal val LocalReiVexLegacyBrowserChrome = staticCompositionLocalOf { false }
+internal val LocalReiVexSealBrowserChrome = staticCompositionLocalOf { false }
 
 @OptIn(ExperimentalTextApi::class)
 private val ReiVexAppTypography = Typography().let { base ->
@@ -177,7 +178,10 @@ private fun ReiVexTonalHost(
             onDispose { }
         }
     }
-    CompositionLocalProvider(LocalReiVexDarkTheme provides darkTheme) {
+    CompositionLocalProvider(
+        LocalReiVexDarkTheme provides darkTheme,
+        LocalReiVexSealBrowserChrome provides sealBrowser,
+    ) {
         MaterialTheme(
             colorScheme = appColors,
             typography = ReiVexAppTypography,

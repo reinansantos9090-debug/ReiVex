@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
+import com.reivex.browser.ui.theme.LocalReiVexSealBrowserChrome
 import com.reivex.browser.ui.theme.LocalReiVexOriginalPlayerChrome
 import com.reivex.browser.ui.theme.ReiVexTokens
 
@@ -52,7 +53,8 @@ internal fun VexScreenHeader(
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val legacy = LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current
+    val legacy = LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current ||
+        LocalReiVexSealBrowserChrome.current
     Row(
         modifier = Modifier.fillMaxWidth()
             .heightIn(min = if (legacy) ReiVexTokens.Dimensions.topBarMinHeight else 64.dp)
@@ -85,7 +87,8 @@ internal fun VexScreenHeader(
 @Composable
 internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
     val labelStyle = MaterialTheme.typography.labelLarge
-    val legacy = LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current
+    val legacy = LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current ||
+        LocalReiVexSealBrowserChrome.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = if (legacy) labelStyle.copy(fontWeight = FontWeight.SemiBold) else labelStyle,
             color = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.onSurfaceVariant else vexSectionAccent(),
@@ -103,6 +106,14 @@ internal fun VexToggle(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (LocalReiVexSealBrowserChrome.current && !LocalReiVexLegacyBrowserChrome.current &&
+        !LocalReiVexOriginalPlayerChrome.current
+    ) {
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
+            colors = SwitchDefaults.colors(checkedTrackColor = vexSectionAccent(),
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary, checkedBorderColor = Color.Transparent))
+        return
+    }
     if (!LocalReiVexOriginalPlayerChrome.current && !LocalReiVexLegacyBrowserChrome.current) {
         Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
             thumbContent = if (checked) ({
@@ -183,7 +194,8 @@ internal fun VexChoiceSheet(
     description: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current
+    val legacy = LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current ||
+        LocalReiVexSealBrowserChrome.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

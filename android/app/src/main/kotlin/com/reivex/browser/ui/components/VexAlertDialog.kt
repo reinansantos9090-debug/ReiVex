@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
+import com.reivex.browser.ui.theme.LocalReiVexSealBrowserChrome
 import com.reivex.browser.ui.theme.LocalReiVexOriginalPlayerChrome
 
 /** Shared styling for app-owned dialogs. Existing callers own focus, dismissal and effects. */
@@ -26,12 +27,12 @@ internal fun VexAlertDialog(
     text: (@Composable () -> Unit)? = null,
     shape: Shape = if (LocalReiVexLegacyBrowserChrome.current)
         RoundedCornerShape(20.dp) else MaterialTheme.shapes.extraLarge,
-    containerColor: Color = if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current)
+    containerColor: Color = if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current || LocalReiVexSealBrowserChrome.current)
         MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
     iconContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     titleContentColor: Color = MaterialTheme.colorScheme.onSurface,
     textContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    tonalElevation: Dp = if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current)
+    tonalElevation: Dp = if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current || LocalReiVexSealBrowserChrome.current)
         0.dp else AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties(),
 ) = AlertDialog(
