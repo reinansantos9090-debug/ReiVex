@@ -59,3 +59,9 @@ A comparação física pós-correção permanece em aberto até haver novas capt
 - Verificar no A15: abrir e fechar Ferramentas e duas subtelas rapidamente,
   trocar entre as abas, voltar de Privacidade e confirmar que nenhum controle
   muda de posição ou ação no navegador normal ou privado.
+
+## Navegador: visual Seal, barra inferior preservada
+
+- A revisão `e7ab6b7` é a referência visual do navegador normal e privado. A inicial, endereço, menus, guias e superfícies voltam a esse padrão. A paleta não altera a calibração posterior das outras abas.
+- A barra inferior mantém implementação, callbacks, cores, tipografia, formas, posições e espaçamentos de `d4cfd394`. Isso inclui estados habilitados e desabilitados, contagem de guias, toque longo, atualização e parar carregamento. A personalização salva não mudou.
+- No Galaxy A15, comparar a barra com o print de referência e testar suas cinco ações nas duas sessões. Conferir fundo, menus e comportamento com o teclado aberto. As demais telas, o player e a navegação direta da revisão de ícones não foram revertidos.

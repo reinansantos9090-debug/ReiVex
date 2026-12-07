@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -83,7 +83,7 @@ internal fun BrowserLibraryScreen(
             ) {
                 if (history && entries.isNotEmpty()) TextButton(
                     onClick = { lastDayOnly = false; clear = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 ) {
                     Text("Limpar")
                 }
@@ -93,10 +93,10 @@ internal fun BrowserLibraryScreen(
                 label = { Text(if (history) "Pesquisar no histórico" else "Pesquisar favoritos") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    cursorColor = MaterialTheme.colorScheme.onSurface,
+                    focusedLabelColor = MaterialTheme.colorScheme.primary,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
             )
             if (!history && favoriteStore != null) {
@@ -104,14 +104,14 @@ internal fun BrowserLibraryScreen(
                     Box(Modifier.weight(1f)) {
                         TextButton(
                             onClick = { chooseFilter = true },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                         ) {
                             Text(folderNames[folderFilter] ?: if (folderFilter == "") "Sem pasta" else "Todos", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     TextButton(
                         onClick = { manageFolders = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                     ) { Text("Pastas") }
                 }
             }
@@ -172,14 +172,14 @@ internal fun BrowserLibraryScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = !lastDayOnly, onClick = { lastDayOnly = false },
-                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary),
                     )
                     Text("Todo o histórico")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = lastDayOnly, onClick = { lastDayOnly = true },
-                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary),
                     )
                     Text("Últimas 24 horas")
                 }
@@ -190,9 +190,9 @@ internal fun BrowserLibraryScreen(
             TextButton(onClick = {
                 clear = false
                 onClearHistory(if (lastDayOnly) System.currentTimeMillis() - 86_400_000L else null)
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Limpar") }
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Limpar") }
         },
-        dismissButton = { TextButton(onClick = { clear = false }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
+        dismissButton = { TextButton(onClick = { clear = false }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Cancelar") } },
     )
     val item = edit
     if (item != null) {
@@ -207,20 +207,20 @@ internal fun BrowserLibraryScreen(
                     OutlinedTextField(
                         title, { title = it }, label = { Text("Nome") }, singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                            focusedLabelColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     OutlinedTextField(
                         url, { url = it; error = false }, label = { Text("Endereço HTTP ou HTTPS") },
                         singleLine = true, isError = error,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                            focusedLabelColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     if (error) Text("Endereço inválido ou já salvo.", color = MaterialTheme.colorScheme.error)
@@ -229,10 +229,10 @@ internal fun BrowserLibraryScreen(
             confirmButton = {
                 TextButton(
                     onClick = { if (onEdit(item, url, title)) edit = null else error = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 ) { Text("Salvar") }
             },
-            dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Cancelar") } },
         )
     }
 }
@@ -279,8 +279,8 @@ private fun BrowserLibraryRow(
             }
         }
         Box {
-            IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
-            DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+            IconButton(onClick = { options = true }) { Icon(Icons.Outlined.MoreVert, "Opções de ${link.title}") }
+            BrowserAuxiliaryMenu(expanded = options, onDismissRequest = { options = false }) {
                 if (!history) DropdownMenuItem(text = { Text("Editar") },
                     onClick = { options = false; onEdit(link) })
                 if (!history && favoriteStore != null) DropdownMenuItem(

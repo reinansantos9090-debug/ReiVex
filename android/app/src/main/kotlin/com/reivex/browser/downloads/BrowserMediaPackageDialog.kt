@@ -2,7 +2,6 @@ package com.reivex.browser.downloads
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -11,14 +10,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,21 +136,21 @@ internal fun BrowserMediaPackageDialog(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val icon = when (candidate.format) {
-                "video", "hls", "dash" -> Icons.Filled.Movie
-                "audio" -> Icons.Filled.MusicNote
-                "subtitle" -> Icons.Filled.Subtitles
+                "video", "hls", "dash" -> Icons.Outlined.Movie
+                "audio" -> Icons.Outlined.MusicNote
+                "subtitle" -> Icons.Outlined.Subtitles
                 "file" -> when (DownloadCategory.from(candidate.mime.orEmpty(),
                     displayName(candidate).orEmpty())) {
-                    DownloadCategory.VIDEO -> Icons.Filled.Movie
-                    DownloadCategory.AUDIO -> Icons.Filled.MusicNote
-                    DownloadCategory.IMAGE -> Icons.Filled.Image
-                    DownloadCategory.DOCUMENT -> Icons.Filled.Description
-                    else -> Icons.Filled.InsertDriveFile
+                    DownloadCategory.VIDEO -> Icons.Outlined.Movie
+                    DownloadCategory.AUDIO -> Icons.Outlined.MusicNote
+                    DownloadCategory.IMAGE -> Icons.Outlined.Image
+                    DownloadCategory.DOCUMENT -> Icons.Outlined.Description
+                    else -> Icons.Outlined.InsertDriveFile
                 }
-                else -> Icons.Filled.InsertDriveFile
+                else -> Icons.Outlined.InsertDriveFile
             }
             Icon(icon, contentDescription = null, modifier = Modifier.size(30.dp),
-                tint = MaterialTheme.colorScheme.onSurface)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(
                     displayName(candidate) ?: "Arquivo detectado",
@@ -225,8 +224,8 @@ internal fun BrowserMediaPackageDialog(
                                 Text("Arquivos detectados na página", style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Column(
-                                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
-                                        RoundedCornerShape(14.dp)).padding(12.dp),
+                                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        MaterialTheme.shapes.large).padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Text(
@@ -276,14 +275,14 @@ internal fun BrowserMediaPackageDialog(
                                             modifier = Modifier.weight(1f),
                                             singleLine = true,
                                             label = { Text("Buscar arquivos") },
-                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                                            shape = RoundedCornerShape(20.dp),
+                                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                            shape = MaterialTheme.shapes.extraLarge,
                                         )
                                         Box {
                                             IconButton(onClick = { filterMenu = true }) {
-                                                Icon(Icons.Filled.FilterList, contentDescription = "Filtrar e ordenar")
+                                                Icon(Icons.Outlined.FilterList, contentDescription = "Filtrar e ordenar")
                                             }
-                                            DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                                            BrowserAuxiliaryMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
                                                 PackageMenuHeading("Tipo de arquivo")
                                                 BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
                                                     PackageMenuOption(type.label, filter == type) {
@@ -416,12 +415,12 @@ internal fun BrowserMediaPackageDialog(
                         OutlinedButton(
                             onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE) } },
                             enabled = !pagingBusy && selectedCandidates != null,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.large,
                         ) { Text("Adicionar à fila") }
                         Button(
                             onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW) } },
                             enabled = !pagingBusy && selectedCandidates != null,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.large,
                         ) { Text("Baixar agora") }
                     }
                 }

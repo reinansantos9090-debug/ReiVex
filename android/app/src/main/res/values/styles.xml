@@ -12,9 +12,9 @@
     <item name="android:windowLightNavigationBar">false</item>
   </style>
 
-  <style name="ReiVexLegacyBrowserWindow" parent="ReiVexTheme">
-    <item name="android:colorAccent">#FFFFFF</item>
-    <item name="android:windowBackground">#000000</item>
+  <style name="ReiVexSealBrowserWindow" parent="ReiVexTheme">
+    <item name="android:colorAccent">#9FD48D</item>
+    <item name="android:windowBackground">#111A10</item>
   </style>
 
   <style name="ReiVexOriginalVideoWindow" parent="ReiVexTheme">

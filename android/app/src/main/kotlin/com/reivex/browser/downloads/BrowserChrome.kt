@@ -3,13 +3,14 @@ package com.reivex.browser.downloads
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.draw.alpha
@@ -35,8 +36,9 @@ internal fun BrowserAddressBar(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 4.dp),
@@ -44,9 +46,9 @@ internal fun BrowserAddressBar(
         ) {
             Icon(
                 when {
-                    privateMode -> Icons.Filled.VisibilityOff
-                    httpsLoaded -> Icons.Filled.Lock
-                    else -> Icons.Filled.Language
+                    privateMode -> Icons.Outlined.VisibilityOff
+                    httpsLoaded -> Icons.Outlined.Lock
+                    else -> Icons.Outlined.Language
                 },
                 contentDescription = when {
                     privateMode -> "Guia privada"
@@ -54,7 +56,8 @@ internal fun BrowserAddressBar(
                     else -> "Endereço da web"
                 },
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = if (privateMode) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
@@ -64,7 +67,7 @@ internal fun BrowserAddressBar(
                 enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onGo = { onGo() }),
                 decorationBox = { inner ->
@@ -90,12 +93,12 @@ internal fun BrowserPageProgress(progress: Int, loading: Boolean) {
         if (loading) {
             if (progress in 1..99) LinearProgressIndicator(
                 progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ) else LinearProgressIndicator(
                 Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
     }

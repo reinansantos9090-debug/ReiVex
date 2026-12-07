@@ -8,6 +8,9 @@ import androidx.annotation.Keep
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -130,6 +133,19 @@ fun ReiVexComposeTheme(
     themeMode: String? = null,
     transparentWindow: Boolean = false,
     content: @Composable () -> Unit,
+) = ReiVexTonalHost(themeMode, transparentWindow, sealBrowser = false, content = content)
+
+/** Use the exact earlier Seal palette only inside the browser. */
+@Composable
+internal fun ReiVexSealBrowserTheme(content: @Composable () -> Unit) =
+    ReiVexTonalHost(null, transparentWindow = false, sealBrowser = true, content = content)
+
+@Composable
+private fun ReiVexTonalHost(
+    themeMode: String?,
+    transparentWindow: Boolean,
+    sealBrowser: Boolean,
+    content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { ReiVexAppearancePreferences(context) }
@@ -145,8 +161,9 @@ fun ReiVexComposeTheme(
     }
     val darkTheme = resolveReiVexDarkTheme(themeMode ?: storedMode, isSystemInDarkTheme())
     val configuration = LocalConfiguration.current
-    val appColors = remember(context, configuration, darkTheme, dynamicColors) {
-        reivexTonalColorScheme(context, darkTheme, dynamicColors)
+    val appColors = remember(context, configuration, darkTheme, dynamicColors, sealBrowser) {
+        if (sealBrowser) reivexBrowserSealColors(context, darkTheme)
+        else reivexTonalColorScheme(context, darkTheme, dynamicColors)
     }
     val view = LocalView.current
     if (!transparentWindow) {
@@ -180,35 +197,14 @@ fun ReiVexComposeTheme(
     }
 }
 
-/** Preserve the complete user-approved browser treatment separately from the app design. */
+/** Keep the five-button strip on its previous palette, typography and shapes. */
 @Composable
-internal fun ReiVexLegacyBrowserTheme(content: @Composable () -> Unit) {
-    val context = LocalContext.current
-    val preferences = remember(context) { ReiVexAppearancePreferences(context) }
-    var mode by remember(preferences) { mutableStateOf(preferences.themeMode()) }
-    DisposableEffect(preferences) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "theme_mode") mode = preferences.themeMode()
+internal fun ReiVexPreservedBrowserNavigationChrome(content: @Composable () -> Unit) {
+    val colors = if (LocalReiVexDarkTheme.current) ReiVexDarkColorScheme else ReiVexLightColorScheme
+    CompositionLocalProvider(LocalReiVexLegacyBrowserChrome provides true) {
+        MaterialTheme(colorScheme = colors, typography = ReiVexTokens.typography, shapes = ReiVexTokens.shapes) {
+            Surface(Modifier.fillMaxWidth(), color = colors.background, contentColor = colors.onBackground, content = content)
         }
-        preferences.addListener(listener)
-        onDispose { preferences.removeListener(listener) }
-    }
-    val dark = resolveReiVexDarkTheme(mode, isSystemInDarkTheme())
-    val colorScheme = if (dark) ReiVexDarkColorScheme else ReiVexLightColorScheme
-    val view = LocalView.current
-    val background = colorScheme.background.toArgb()
-    DisposableEffect(view, background) {
-        view.rootView.setBackgroundColor(background)
-        view.context.owningActivity()?.window?.setBackgroundDrawable(
-            android.graphics.drawable.ColorDrawable(background),
-        )
-        onDispose { }
-    }
-    CompositionLocalProvider(
-        LocalReiVexDarkTheme provides dark,
-        LocalReiVexLegacyBrowserChrome provides true,
-    ) {
-        MaterialTheme(colorScheme = colorScheme, typography = ReiVexTokens.typography, shapes = ReiVexTokens.shapes, content = content)
     }
 }
 

@@ -14,7 +14,7 @@ import androidx.annotation.RequiresApi
 import com.reivex.browser.R
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 import androidx.compose.ui.graphics.toArgb
-import com.reivex.browser.ui.theme.ReiVexTokens
+import com.reivex.browser.ui.theme.reivexBrowserSealColors
 import com.reivex.browser.ui.theme.reivexTonalColorScheme
 import com.reivex.browser.ui.theme.resolveReiVexDarkTheme
 
@@ -36,7 +36,7 @@ internal fun startReiVexPane(context: Context, intent: Intent) {
 /** Matches Activity open/back chrome to the Compose route transitions within the shell. */
 internal class ReiVexPaneMotion(
     private val activity: Activity,
-    private val originalBrowserChrome: Boolean = false,
+    private val sealBrowserChrome: Boolean = false,
 ) {
     private var hasInternalOrigin = false
 
@@ -44,7 +44,7 @@ internal class ReiVexPaneMotion(
         // singleTop can receive other requests, but they do not change the Activity underneath.
         hasInternalOrigin = savedState?.getBoolean(PANE_ORIGIN_STATE)
             ?: intent.getBooleanExtra(INTERNAL_PANE, false)
-        val backgroundColor = activity.paneBackgroundColor(originalBrowserChrome)
+        val backgroundColor = activity.paneBackgroundColor(sealBrowserChrome)
         activity.window.setBackgroundDrawable(ColorDrawable(backgroundColor))
         if (hasInternalOrigin && Build.VERSION.SDK_INT >= 34) {
             val enabled = paneMotionEnabled(activity)
@@ -60,7 +60,7 @@ internal class ReiVexPaneMotion(
     fun beforeFinish() {
         // Honor a motion preference changed while the pane was still open.
         if (hasInternalOrigin && Build.VERSION.SDK_INT >= 34) {
-            install(Activity.OVERRIDE_TRANSITION_CLOSE, paneMotionEnabled(activity), activity.paneBackgroundColor(originalBrowserChrome))
+            install(Activity.OVERRIDE_TRANSITION_CLOSE, paneMotionEnabled(activity), activity.paneBackgroundColor(sealBrowserChrome))
         }
     }
 
@@ -74,12 +74,12 @@ internal class ReiVexPaneMotion(
     }
 }
 
-private fun Activity.paneBackgroundColor(originalBrowserChrome: Boolean = false): Int {
+private fun Activity.paneBackgroundColor(sealBrowserChrome: Boolean = false): Int {
     val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
     val preferences = ReiVexAppearancePreferences(this)
     val dark = resolveReiVexDarkTheme(preferences.themeMode(), systemDark)
-    if (originalBrowserChrome) return (if (dark) ReiVexTokens.Colors.background else ReiVexTokens.Colors.lightBackground).toArgb()
+    if (sealBrowserChrome) return reivexBrowserSealColors(this, dark).background.toArgb()
     return reivexTonalColorScheme(this, dark, preferences.dynamicColors()).background.toArgb()
 }
 
