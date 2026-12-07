@@ -156,30 +156,35 @@ internal object TorrentNativeRunner {
         options: TorrentOptions,
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onPoll: suspend () -> Unit = {},
+        latency: TorrentMetadataLatency? = null,
     ): TorrentManifest = withContext(Dispatchers.IO) {
         require(staging.isDirectory)
         val pool = TorrentSessionPool()
+        val connectionLimit = options.magnetPreviewConnectionLimit()
         val limited = options.copy(
-            globalConnections = minOf(options.globalConnections, 12),
-            perTorrentConnections = minOf(options.perTorrentConnections, 12),
+            globalConnections = connectionLimit,
+            perTorrentConnections = connectionLimit,
             incoming = false, randomPort = true, upnp = false, natPmp = false, lsd = false,
         )
         onPoll()
+        latency?.beginSession()
         val session = pool.acquire(limited) { manager, params ->
             // The isolated preview can race already-provided trackers. The normal
             // download/seed pool still follows the original tracker-tier policy.
             configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
             startSession(manager, params)
         }
+        latency?.sessionReady()
         var added: TorrentHandle? = null
         try {
-            val handle = fetchMagnetMetadata(session, magnet, staging, onPoll) { added = it }
+            val handle = fetchMagnetMetadata(session, magnet, staging, onPoll, latency) { added = it }
             val info = handle.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             try {
                 val files = validatedFiles(info)
                 val identities = torrentIdentities(info)
                 if (!identities.containsAll(magnet.identities))
                     throw IOException("O identificador do torrent não confere.")
+                latency?.metadataVerified()
                 val revision = torrentMagnetRevision(identities, files)
                 val descriptor = verifiedV1PreviewDescriptor(info, identities, files)
                 TorrentManifest(info.name().filterNot(Char::isISOControl).trim().take(120).ifBlank { "Torrent" },
@@ -189,7 +194,11 @@ internal object TorrentNativeRunner {
             }
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                try { added?.let { session.remove(it) } } finally { pool.release(session) }
+                latency?.cleanupStarted()
+                try { added?.let { session.remove(it) } } finally {
+                    pool.release(session)
+                    latency?.cleanupCompleted()
+                }
             }
         }
     }
@@ -462,6 +471,7 @@ internal object TorrentNativeRunner {
         magnet: TorrentMagnetInput,
         staging: File,
         onPoll: suspend () -> Unit = {},
+        latency: TorrentMetadataLatency? = null,
         onAdded: (TorrentHandle) -> Unit,
     ): TorrentHandle {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
@@ -471,15 +481,18 @@ internal object TorrentNativeRunner {
         }
         val handle = addHandle(session, params).also(onAdded)
         handle.resume()
+        latency?.discoveryStarted()
         // A hybrid torrent can switch its preferred hash when metadata arrives.
         // Keep its handle so v2 piece layers can come from the peer during transfer.
         return withTimeoutOrNull(45_000) {
             var status = handle.status()
+            latency?.observeConnectedPeers(status.numPeers())
             while (!status.hasMetadata()) {
                 onPoll()
                 if (status.errorCode().isError) throw IOException("Não foi possível obter os metadados.")
                 delay(500)
                 status = handle.status()
+                latency?.observeConnectedPeers(status.numPeers())
             }
             onPoll()
             handle

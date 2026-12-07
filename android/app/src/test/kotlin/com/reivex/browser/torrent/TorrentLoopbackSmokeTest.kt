@@ -185,15 +185,20 @@ class TorrentLoopbackSmokeTest {
                     val metadata = File(root, "metadata")
                     val manifest = if (selectedMagnet || raceTrackers) {
                         val temp = File(root, "preview").apply { mkdir() }
-                        val startedAt = System.nanoTime()
-                        val preview = withTimeout(if (raceTrackers) 8_000L else 48_000L) {
-                            TorrentNativeRunner.inspectMagnet(
-                                requireNotNull(torrentMagnetInput(source.readText())), temp, TorrentOptions(dht = false),
-                                startSession = { session, params ->
-                                    params.getSettings().listenInterfaces("127.0.0.1:0")
-                                    session.start(params)
-                                },
-                            )
+                        val latency = if (raceTrackers) TorrentMetadataLatency() else null
+                        val preview = try {
+                            withTimeout(if (raceTrackers) 8_000L else 48_000L) {
+                                TorrentNativeRunner.inspectMagnet(
+                                    requireNotNull(torrentMagnetInput(source.readText())), temp, TorrentOptions(dht = false),
+                                    startSession = { session, params ->
+                                        params.getSettings().listenInterfaces("127.0.0.1:0")
+                                        session.start(params)
+                                    },
+                                    latency = latency,
+                                )
+                            }
+                        } finally {
+                            latency?.let { println("Loopback metadata lookup phases: ${it.timings()}") }
                         }
                         assertEquals(0L, checkNotNull(seeder.find(torrent)).status().totalPayloadUpload())
                         assertTrue(temp.walkTopDown().none { it.isFile && it.length() > 0L })
@@ -206,8 +211,14 @@ class TorrentLoopbackSmokeTest {
                             assertEquals(preview.files, TorrentNativeRunner.descriptorManifest(exported).files)
                             assertTrue("the supplied alternate tracker was not used", downloadAnnounces.get() > 0)
                             assertTrue("the first tracker did not actually stall", firstTrackerAnnounces.get() > 0)
-                            println("Loopback magnet preview with a stalled first tracker: " +
-                                "${(System.nanoTime() - startedAt) / 1_000_000} ms")
+                            val timings = checkNotNull(latency).timings()
+                            val sessionReady = checkNotNull(timings.sessionReadyMs)
+                            val started = checkNotNull(timings.discoveryStartedMs)
+                            val verified = checkNotNull(timings.verifiedMetadataMs)
+                            val cleanup = checkNotNull(timings.cleanupStartedMs)
+                            val finished = checkNotNull(timings.completedMs)
+                            assertTrue(sessionReady <= started && started <= verified && verified <= cleanup && cleanup <= finished)
+                            assertTrue("Metadata validation exceeded 8 s: $timings", verified < 8_000L)
                             return@runBlocking
                         }
                         assertNull("hybrid preview must not be cached without v2 piece layers",
