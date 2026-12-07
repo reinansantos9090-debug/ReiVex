@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.UUID
 
@@ -67,7 +68,7 @@ internal class NearbyTransferStore(context: Context) {
         if (bytes < 0 || bytes > NearbySecurityPolicy.MAX_FILE_BYTES) return null
         if (!ensureDirectoriesLocked()) return null
         recoverOrphanedBlobsLocked()
-        val entries = readEntriesLocked()
+        val entries = readEntriesLocked() ?: return null
         val incomingCount = entries.count { it.kind == "file" && it.direction == "incoming" }
         val diskFiles = incomingDirectory.listFiles()?.filter { it.isFile } ?: return null
         val diskBytes = diskFiles.filter { it.extension == "blob" }.sumOf { it.length() } +
@@ -108,7 +109,9 @@ internal class NearbyTransferStore(context: Context) {
             bytes = reservation.expectedBytes,
             timeMillis = System.currentTimeMillis(),
         )
-        val entries = readEntriesLocked().toMutableList().apply { add(0, entry) }
+        // Keep the verified blob and original snapshot when storage is temporarily unreadable.
+        val existing = readEntriesLocked() ?: return null
+        val entries = existing.toMutableList().apply { add(0, entry) }
         if (!writeEntriesLocked(entries)) {
             // Keep the bytes. A later store instance will surface this blob as a recovered item.
             return null
@@ -163,15 +166,18 @@ internal class NearbyTransferStore(context: Context) {
         sessionText.clear()
     }
 
-    fun history(): List<NearbyHistoryEntry> = synchronized(lock) { readEntriesLocked() }
+    fun history(): List<NearbyHistoryEntry> = synchronized(lock) { readEntriesLocked().orEmpty() }
 
     fun snapshot(): Pair<List<NearbyHistoryEntry>, List<NearbyReceivedFile>> = synchronized(lock) {
         recoverOrphanedBlobsLocked()
-        val entries = readEntriesLocked()
+        val entries = readEntriesLocked() ?: throw IOException("Histórico local indisponível.")
         entries to receivedFilesLocked(entries)
     }
 
-    fun receivedFiles(): List<NearbyReceivedFile> = snapshot().second
+    fun receivedFiles(): List<NearbyReceivedFile> = synchronized(lock) {
+        recoverOrphanedBlobsLocked()
+        receivedFilesLocked(readEntriesLocked().orEmpty())
+    }
 
     private fun receivedFilesLocked(entries: List<NearbyHistoryEntry>): List<NearbyReceivedFile> =
         entries.asSequence()
@@ -188,7 +194,7 @@ internal class NearbyTransferStore(context: Context) {
     /** Removes a received file and its persistent inbox row after the caller confirms deletion. */
     fun deleteReceivedFile(id: String): Boolean = synchronized(lock) {
         if (!isValidId(id)) return false
-        val entries = readEntriesLocked()
+        val entries = readEntriesLocked() ?: return false
         val target = entries.firstOrNull { it.id == id && it.direction == "incoming" && it.kind == "file" }
             ?: return false
         val file = receivedBlob(id)
@@ -221,12 +227,14 @@ internal class NearbyTransferStore(context: Context) {
     }
 
     private fun recordLocked(entry: NearbyHistoryEntry) {
-        val entries = readEntriesLocked().toMutableList().apply { add(0, entry.copy(text = null)) }
+        val existing = readEntriesLocked() ?: return
+        val entries = existing.toMutableList().apply { add(0, entry.copy(text = null)) }
         if (entries.size > HISTORY_LIMIT) entries.subList(HISTORY_LIMIT, entries.size).clear()
         writeEntriesLocked(entries)
     }
 
-    private fun readEntriesLocked(): List<NearbyHistoryEntry> {
+    /** Empty means missing; null means an existing snapshot could not be decoded. */
+    private fun readEntriesLocked(): List<NearbyHistoryEntry>? {
         if (!hasStoredHistorySnapshotLocked()) return emptyList()
         return runCatching {
             val json = JSONArray(historyFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -241,7 +249,7 @@ internal class NearbyTransferStore(context: Context) {
                 )
             }.filter { isValidId(it.id) && it.direction in DIRECTIONS && it.kind in KINDS }
                 .take(HISTORY_LIMIT)
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     /** AtomicFile provides write/rename/rollback semantics for the history snapshot. */
@@ -301,7 +309,7 @@ internal class NearbyTransferStore(context: Context) {
     /** Recover visible rows for blobs left after a crash or failed metadata write. */
     private fun recoverOrphanedBlobsLocked() {
         if (!incomingDirectory.isDirectory) return
-        val entries = readEntriesLocked().toMutableList()
+        val entries = readEntriesLocked()?.toMutableList() ?: return
         val knownIds = entries.asSequence().filter { it.direction == "incoming" && it.kind == "file" }.map { it.id }.toHashSet()
         val recovered = incomingDirectory.listFiles()
             ?.filter { it.isFile && it.extension == "blob" && isValidId(it.nameWithoutExtension) && it.nameWithoutExtension !in knownIds }

@@ -190,6 +190,7 @@ private fun LocalTransferScreenContent(
                 throw cancelled
             } catch (failure: Exception) {
                 android.util.Log.w("ReiVexNearby", "Falha ao ler o histórico local: ${failure.javaClass.simpleName}")
+                if (screenStarted.get()) message = "O histórico local não pôde ser lido. Os dados foram preservados."
             }
         }
     }
