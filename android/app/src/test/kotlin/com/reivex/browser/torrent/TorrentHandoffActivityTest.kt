@@ -43,6 +43,17 @@ class TorrentHandoffActivityTest {
         assertTrue(activity.isFinishing)
     }
 
+    @Test fun indexedHandoffCannotOpenUnrestrictedFilePicker() {
+        val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java,
+            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=0"), "video/*")).create()
+        val activity = controller.get()
+        val current = activity.delivery
+        assertEquals(0, requireNotNull(current.request).memberIndex)
+        activity.chooseHandoffFiles(current)
+        assertNull(shadowOf(activity).nextStartedActivity)
+        assertFalse(activity.isFinishing)
+    }
+
     @Test fun staleFilePickerCannotNavigateOrCloseCurrentPlainMagnet() {
         val controller = Robolectric.buildActivity(TorrentHandoffActivity::class.java,
             Intent(Intent.ACTION_VIEW, Uri.parse(firstMagnet))).create()

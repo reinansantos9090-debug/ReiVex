@@ -10,6 +10,8 @@ import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.Priority
 import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.TorrentStatus
+import com.frostwire.jlibtorrent.Entry
+import com.frostwire.jlibtorrent.swig.entry
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,7 @@ internal data class TorrentManifest(
     val files: List<TorrentMember>,
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
+    val verifiedV1PreviewDescriptor: ByteArray? = null,
 )
 internal data class TorrentTrackerMetadata(
     val identities: Set<TorrentIdentity>,
@@ -56,6 +59,39 @@ internal object TorrentNativeRunner {
                 torrentIdentities(info), torrentDescriptorRevision(bytes))
         } finally {
             info.swigParams().delete()
+        }
+    }
+
+    /**
+     * Copy only the info dictionary of already verified public v1 metadata. Do not
+     * mutate the live handle or carry trackers, web seeds, bootstrap nodes or comments.
+     * BEP 9 does not deliver the outer v2 piece layers.
+     */
+    internal fun verifiedV1PreviewDescriptor(
+        info: TorrentInfo,
+        identities: Set<TorrentIdentity>,
+        files: List<TorrentMember>,
+    ): ByteArray? {
+        if (info.isPrivate || identities.size != 1 || identities.single().algorithm != "btih") return null
+        return try {
+            val original = info.toEntry().swig()
+            try {
+                val clean = entry(entry.data_type.dictionary_t)
+                try {
+                    val section = original.get("info")
+                    try {
+                        clean.set("info", section)
+                        Entry(clean).bencode().takeIf { it.size in 1..MAX_TORRENT_METADATA_BYTES }?.also { bytes ->
+                            val decoded = descriptorManifest(bytes)
+                            check(decoded.identities == identities && decoded.files == files)
+                        }
+                    } finally { section.delete() }
+                } finally { clean.delete() }
+            } finally { original.delete() }
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null // Retaining a valid preview must not depend on serialization.
         }
     }
 
@@ -129,7 +165,12 @@ internal object TorrentNativeRunner {
             incoming = false, randomPort = true, upnp = false, natPmp = false, lsd = false,
         )
         onPoll()
-        val session = pool.acquire(limited, startSession)
+        val session = pool.acquire(limited) { manager, params ->
+            // The isolated preview can race already-provided trackers. The normal
+            // download/seed pool still follows the original tracker-tier policy.
+            configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
+            startSession(manager, params)
+        }
         var added: TorrentHandle? = null
         try {
             val handle = fetchMagnetMetadata(session, magnet, staging, onPoll) { added = it }
@@ -139,8 +180,10 @@ internal object TorrentNativeRunner {
                 val identities = torrentIdentities(info)
                 if (!identities.containsAll(magnet.identities))
                     throw IOException("O identificador do torrent não confere.")
+                val revision = torrentMagnetRevision(identities, files)
+                val descriptor = verifiedV1PreviewDescriptor(info, identities, files)
                 TorrentManifest(info.name().filterNot(Char::isISOControl).trim().take(120).ifBlank { "Torrent" },
-                    files, identities, torrentMagnetRevision(identities, files))
+                    files, identities, revision, descriptor)
             } finally {
                 info.swigParams().delete()
             }

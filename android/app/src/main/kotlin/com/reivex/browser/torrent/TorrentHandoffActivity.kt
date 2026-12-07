@@ -14,16 +14,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,9 +43,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.net.URI
 
@@ -60,7 +67,7 @@ class TorrentHandoffActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         delivery = Delivery(torrentHandoffFromIntent(intent))
         setContent {
-            ReiVexComposeTheme {
+            ReiVexComposeTheme(transparentWindow = true) {
                 val current = delivery
                 key(current) {
                     TorrentHandoffPanel(
@@ -90,7 +97,9 @@ class TorrentHandoffActivity : ComponentActivity() {
 
     internal fun chooseHandoffFiles(current: Delivery) {
         if (delivery !== current) return
-        val magnet = current.request?.magnet ?: return
+        val request = current.request ?: return
+        if (request.memberIndex != null) return
+        val magnet = request.magnet
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), this, TorrentActivity::class.java))
         closeHandoff(current)
     }
@@ -127,6 +136,8 @@ private fun TorrentHandoffPanel(
     var lookupError by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
+    // A cancelled lookup may still be unwinding when a new focus/retry starts.
+    var lookingUp by remember(visible, retry, request) { mutableStateOf(false) }
     val allowed = options?.mayDownload == true
     val file = manifest?.files?.firstOrNull { it.index == index && it.length > 0 }
     val problem = when {
@@ -141,17 +152,23 @@ private fun TorrentHandoffPanel(
     LaunchedEffect(visible, retry, request) {
         if (!isCurrent() || !visible || index == null || problem != null || queue == null ||
             request == null || manifest != null || lookupError != null) return@LaunchedEffect
+        lookingUp = true
         try {
             val checked = queue.inspectMagnet(request.magnet)
+            currentCoroutineContext().ensureActive()
             if (!isCurrent()) return@LaunchedEffect
             if (checked.files.none { it.index == index && it.length > 0L })
                 lookupError = "O arquivo indicado não existe nos metadados deste torrent."
             else manifest = checked
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
             if (isCurrent())
-                lookupError = "Não foi possível buscar os dados do arquivo. Verifique a conexão e tente novamente."
+                lookupError = if (error is TorrentMetadataDiscoveryUnavailable) error.message
+                else "Não foi possível buscar os dados do arquivo. Verifique a conexão e tente novamente."
+        } finally {
+            lookingUp = false
         }
     }
     fun enqueue(start: Boolean) {
@@ -199,17 +216,29 @@ private fun TorrentHandoffPanel(
                         Text("${input.trackers.size} rastreador(es) • ${trackerHosts.take(3).joinToString()}", style = MaterialTheme.typography.bodySmall)
                     if (index == null) Text("Todos os arquivos do torrent.")
                     if (index != null) {
-                        if (file != null) Text("${torrentHandoffDisplayTitle(file.path.substringAfterLast('/')) ?: "Arquivo ${index + 1}"} • ${Formatter.formatShortFileSize(context, file.length)}")
+                        if (file != null) Text(
+                            "${torrentHandoffDisplayTitle(file.path.substringAfterLast('/')) ?: "Arquivo ${index + 1}"} • ${Formatter.formatShortFileSize(context, file.length)}",
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
                         else if (lookupError == null) {
-                            Text("Buscando dados do arquivo ${index + 1}…")
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (visible && lookingUp)
+                                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                                Text(
+                                    if (visible && lookingUp) "Buscando dados do arquivo ${index + 1}…"
+                                    else "Aguardando a busca dos dados do arquivo ${index + 1}.",
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
                         }
                     }
                     Text("Os pares podem ver seu endereço IP. O torrent pode enviar dados a outros participantes.",
                         style = MaterialTheme.typography.bodySmall)
                     lookupError?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error)
-                        TextButton(enabled = visible, onClick = {
+                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.error)
+                        TextButton(enabled = visible && !lookingUp, onClick = {
                             if (isCurrent()) {
                                 lookupError = null
                                 retry++
