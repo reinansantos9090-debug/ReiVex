@@ -509,6 +509,7 @@ private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack
             failed -> Text("Não foi possível abrir a cópia neste WebView.", Modifier.padding(16.dp))
             grant == null -> CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
             else -> {
+                val renderer = remember(page.id) { com.reivex.browser.downloads.BrowserRendererLifetime() }
                 AndroidView(factory = { activity ->
                     WebView(activity).apply {
                         settings.javaScriptEnabled = false
@@ -532,15 +533,20 @@ private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack
                                 if (request.isForMainFrame) failed = true
                             }
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                                failed = true
+                                if (renderer.onGone()) {
+                                    com.reivex.browser.downloads.destroyExitedBrowserView(view)
+                                    failed = true
+                                }
                                 return true
                             }
                         }
                         loadUrl(grant.toString())
                     }
                 }, modifier = Modifier.weight(1f).fillMaxWidth(), onRelease = {
-                    it.stopLoading()
-                    it.destroy()
+                    if (!renderer.gone) {
+                        it.stopLoading()
+                        it.destroy()
+                    }
                 })
             }
         }

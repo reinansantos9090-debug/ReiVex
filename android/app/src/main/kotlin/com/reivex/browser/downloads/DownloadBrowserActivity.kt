@@ -871,8 +871,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
         )
         else tabs.firstOrNull {it.id==activeTabId}?.let {tab ->
-            key(tab.id, tab.permissionRevision) {
-                Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
+            key(tab.id, tab.permissionRevision, tab.homeRendererRevision) {
+                if (tab.rendererRecoveryRequired) {
+                    BackHandler { overview = true }
+                    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("O WebView encerrou esta página.")
+                        TextButton(onClick = { tab.rendererRecoveryRequired = false }) { Text("Reabrir página") }
+                        TextButton(onClick = { overview = true }) { Text("Gerenciador de guias") }
+                    }
+                } else Browser(tab, onTabs = { overview = true }, onNewTab = { newTab() },
                     onOpenLinkTab = { newTab(it) },
                     onOpenChildTab = { url ->
                         if (!privateOpen && profileAvailable && activeTabId == tab.id) newTab(url, openerId = tab.id)
@@ -1662,6 +1670,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val adFilterMainPage = remember(tab.id, activeProfileId) {
             java.util.concurrent.atomic.AtomicReference(tab.url)
         }
+        val mainRenderer = remember { BrowserRendererLifetime() }
         val browser=remember {
             SelectionSearchWebView(this).apply {
                 BrowserPageDarkening.apply(this, pageDarkening)
@@ -1798,6 +1807,25 @@ class DownloadBrowserActivity: ComponentActivity() {
                 profileCookies.setAcceptCookie(true)
                 profileCookies.setAcceptThirdPartyCookies(this, BrowserThirdPartyCookies.pageAcceptance(blockThirdPartyCookies))
                 webViewClient=object: WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        if (!mainRenderer.onGone()) return true
+                        // Returning false (WebView's default) takes down the app as well.
+                        android.util.Log.w("ReiVexBrowser", "WebView principal encerrado: crash=${detail.didCrash()}")
+                        if (web === view) { web = null; webTabId = "" }
+                        trackSmartRequests.set(false)
+                        committedNormalTabs.remove(tab.id)
+                        offlineBatchReadyTabs.remove(tab.id)
+                        offlineBatchCredentialTabs.remove(tab.id)
+                        invalidateGuideDocument(tab.id)
+                        // Keep the profile and tab URL. Never restore WebView state from a dead renderer.
+                        tab.saved = Bundle()
+                        if (tab.home) tab.homeRendererRevision++ else tab.rendererRecoveryRequired = true
+                        pageCaptureRun?.discardRenderer()
+                        fullscreen.hide(notifyWebView = false)
+                        destroyExitedBrowserView(view)
+                        return true
+                    }
+
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         val load = activeBlockToken.get()
                         if (!request.isForMainFrame && BrowserAdBlock.blocked(
@@ -2075,6 +2103,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                         popup.settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         if (Build.VERSION.SDK_INT >= 26) popup.settings.safeBrowsingEnabled = true
                         popup.webViewClient=object: WebViewClient() {
+                            override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                                if (popupViews.remove(v)) {
+                                    android.util.Log.w("ReiVexBrowser", "WebView auxiliar encerrado: crash=${detail.didCrash()}")
+                                    destroyExitedBrowserView(v)
+                                }
+                                return true
+                            }
+
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
                                 if(BrowserAdBlock.blocked(r,tab.url))
                                     WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf())) else null
@@ -2227,18 +2263,18 @@ class DownloadBrowserActivity: ComponentActivity() {
             } catch(e:LinkageError) {
                 protectionError="Bloqueador indisponível. A navegação continua."
                 android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
-            } finally {
-                protectionReady=true
-                if (tab.saved.isEmpty || runCatching {
-                        applySiteDisplayPreference(browser, tab.url)
-                        applySiteRestrictions(browser, tab.url)
-                        browser.restoreState(tab.saved)
-                    }.getOrNull() == null) {
-                    if(tab.url.isNotBlank()) {
-                        val destination=validatedBrowserPage(tab.url)
-                        if(destination!=null) {tab.home=false;navigate { loadNormalPage(browser, destination) }}
-                        else error="Endereço inválido"
-                    }
+            }
+            if (mainRenderer.gone || web !== browser) return@LaunchedEffect
+            protectionReady=true
+            if (tab.saved.isEmpty || runCatching {
+                    applySiteDisplayPreference(browser, tab.url)
+                    applySiteRestrictions(browser, tab.url)
+                    browser.restoreState(tab.saved)
+                }.getOrNull() == null) {
+                if(!tab.home && tab.url.isNotBlank()) {
+                    val destination=validatedBrowserPage(tab.url)
+                    if(destination!=null) {tab.home=false;navigate { loadNormalPage(browser, destination) }}
+                    else error="Endereço inválido"
                 }
             }
         }
@@ -2274,20 +2310,20 @@ class DownloadBrowserActivity: ComponentActivity() {
                 } catch(e:LinkageError) {
                     protectionError="Bloqueador indisponível. A navegação continua."
                     android.util.Log.e("ReiVexBrowser","Biblioteca nativa do bloqueador indisponível",e)
-                } finally {
-                    protectionReady=true
-                    if(!tab.home && browser.url!=null) navigate {
-                        applySiteDisplayPreference(browser, browser.url.orEmpty())
-                        reloadNormalPage(browser)
-                    }
+                }
+                if (mainRenderer.gone || web !== browser) return@LaunchedEffect
+                protectionReady=true
+                if(!tab.home && browser.url!=null) navigate {
+                    applySiteDisplayPreference(browser, browser.url.orEmpty())
+                    reloadNormalPage(browser)
                 }
             }
         }
         DisposableEffect(browser) {onDispose {
             stopBlobAccess()
             clearCaptureDismissals()
-            val originalScroll = pageCaptureRun?.originalScrollForTab(tab.url)
-            stopPageCapture()
+            val originalScroll = if (mainRenderer.gone) null else pageCaptureRun?.originalScrollForTab(tab.url)
+            if (mainRenderer.gone) pageCaptureJob?.cancel() else stopPageCapture()
             cancelVaultFill()
             browserVaultFill.close()
             browser.requestSelectedTextSearch = null
@@ -2295,29 +2331,33 @@ class DownloadBrowserActivity: ComponentActivity() {
             stopAutoScroll(BrowserAutoScroll.StopReason.DISPOSED)
             activeBlockToken.set(null)
             blockCounter.forgetTab(tab.id)
-            cancelLocation()
-            mediaPermission?.request?.deny()
-            mediaWaiting?.request?.deny()
+            cancelLocation(hiddenByWebView = mainRenderer.gone)
+            if (!mainRenderer.gone) {
+                mediaPermission?.request?.deny()
+                mediaWaiting?.request?.deny()
+            }
             mediaPermission = null
             mediaWaiting = null
-            fullscreen.hide()
-            // A same-document URL change can be newer than the tracked page.
-            if (browser.url?.let { it != tab.url } == true) committedNormalTabs.remove(tab.id)
-            if (!tab.home && !pageLoading && !mainFrameFailed && !manuallyStopped &&
-                browser.url == tab.url && tab.id in committedNormalTabs
-            ) offlineBatchReadyTabs.add(tab.id)
-            else offlineBatchReadyTabs.remove(tab.id)
-            if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
-            if (tab.home || tab.id !in committedNormalTabs || pageLoading || mainFrameFailed || manuallyStopped ||
-                browser.url != tab.url || hasObservedExportCredential(tab.url)
-            ) invalidateGuideDocument(tab.id)
-            tab.saved=Bundle();browser.saveState(tab.saved)
-            tab.scrollX = originalScroll?.first ?: browser.scrollX
-            tab.scrollY = originalScroll?.second ?: browser.scrollY
-            popupViews.toList().forEach {it.stopLoading();it.destroy()};popupViews.clear()
-            browser.onPause();browser.stopLoading()
-            (browser.parent as? android.view.ViewGroup)?.removeView(browser)
-            browser.destroy()
+            if (!mainRenderer.gone) {
+                fullscreen.hide()
+                // A same-document URL change can be newer than the tracked page.
+                if (browser.url?.let { it != tab.url } == true) committedNormalTabs.remove(tab.id)
+                if (!tab.home && !pageLoading && !mainFrameFailed && !manuallyStopped &&
+                    browser.url == tab.url && tab.id in committedNormalTabs
+                ) offlineBatchReadyTabs.add(tab.id)
+                else offlineBatchReadyTabs.remove(tab.id)
+                if (hasObservedExportCredential(tab.url)) offlineBatchCredentialTabs.add(tab.id)
+                if (tab.home || tab.id !in committedNormalTabs || pageLoading || mainFrameFailed || manuallyStopped ||
+                    browser.url != tab.url || hasObservedExportCredential(tab.url)
+                ) invalidateGuideDocument(tab.id)
+                tab.saved=Bundle();browser.saveState(tab.saved)
+                tab.scrollX = originalScroll?.first ?: browser.scrollX
+                tab.scrollY = originalScroll?.second ?: browser.scrollY
+                browser.onPause();browser.stopLoading()
+                (browser.parent as? android.view.ViewGroup)?.removeView(browser)
+                browser.destroy()
+            }
+            popupViews.toList().forEach { it.stopLoading(); it.destroy() }; popupViews.clear()
             if (web === browser) { web=null; webTabId="" }
             trackSmartRequests.set(false)
             mediaRequests.clear();sourceOptions.clear();pendingOffer=null
@@ -3538,7 +3578,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 selectedTextCaptureActive = true
                 browser.evaluateJavascript(BrowserSelectedTextSearch.extractionScript) { result ->
                     selectedTextCaptureActive = false
-                    if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage())) return@evaluateJavascript
+                    if (mainRenderer.gone || !BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage())) return@evaluateJavascript
                     val selected = BrowserSelectedTextSearch.decodeWebViewResult(result)
                     if (selected == null) {
                         Toast.makeText(this@DownloadBrowserActivity, "Não há um trecho de texto compatível selecionado.",

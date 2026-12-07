@@ -61,6 +61,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var preview by mutableStateOf<Bitmap?>(null)
     var favicon by mutableStateOf<Bitmap?>(null)
     var permissionRevision by mutableIntStateOf(0)
+    var homeRendererRevision by mutableIntStateOf(0)
+    var rendererRecoveryRequired by mutableStateOf(false)
     var saved=Bundle()
     var scrollX=0;var scrollY=0
 }

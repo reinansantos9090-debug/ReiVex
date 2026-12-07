@@ -316,7 +316,7 @@ internal fun BrowserPrivateScreen(
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        fullscreen.hide()
+                        fullscreen.hide(notifyWebView = false)
                         rendererGone = true
                         navigation = navigation.mainFrameFailed()
                         loading = false

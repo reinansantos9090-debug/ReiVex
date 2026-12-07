@@ -45,7 +45,7 @@ internal class BrowserFullscreen(private val activity:Activity) {
         controls.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controls.hide(WindowInsetsCompat.Type.systemBars())
     }
-    fun hide() {
+    fun hide(notifyWebView: Boolean = true) {
         val holder=container ?: return
         container=null
         holder.removeAllViews()
@@ -56,6 +56,6 @@ internal class BrowserFullscreen(private val activity:Activity) {
         controls.systemBarsBehavior=previousBehavior
         if(barsWereVisible)controls.show(WindowInsetsCompat.Type.systemBars())
         val done=callback;callback=null
-        done?.onCustomViewHidden()
+        if (notifyWebView) done?.onCustomViewHidden()
     }
 }
