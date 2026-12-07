@@ -60,6 +60,7 @@ internal class BrowserSplitWebView(
     private var preferences = preferences
     private val siteControls = BrowserSiteControlPolicy()
     private var view: WebView? = null
+    private var cosmeticReplies: BrowserCosmeticReplyLifetime? = null
     private var cookieManager: CookieManager? = null
     private val requestsAllowed = AtomicBoolean(false)
     private val currentPage = AtomicReference("")
@@ -90,7 +91,9 @@ internal class BrowserSplitWebView(
             cookieManager = manager
             configure(browser)
             updatePreferences(preferences)
-            BrowserAdBlock.install(container.context.applicationContext, browser, scope)
+            val replies = BrowserCosmeticReplyLifetime(scope)
+            cosmeticReplies = replies
+            BrowserAdBlock.install(container.context.applicationContext, browser, replies)
             container.addView(browser, FrameLayout.LayoutParams(-1, -1))
             requestsAllowed.set(true)
             ready = true
@@ -178,6 +181,8 @@ internal class BrowserSplitWebView(
     fun close() = release(rendererGone = false)
 
     private fun release(rendererGone: Boolean) {
+        cosmeticReplies?.close()
+        cosmeticReplies = null
         requestsAllowed.set(false)
         val browser = view ?: return
         view = null
@@ -274,6 +279,7 @@ internal class BrowserSplitWebView(
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (active() !== view) return
+                cosmeticReplies?.onPageStarted()
                 val address = BrowserSplitPolicy.httpsAddress(url)
                 if (address == null) {
                     view.stopLoading()

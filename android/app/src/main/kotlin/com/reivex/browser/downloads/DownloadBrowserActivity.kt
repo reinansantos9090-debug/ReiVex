@@ -1688,6 +1688,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             java.util.concurrent.atomic.AtomicReference(tab.url)
         }
         val mainRenderer = remember { BrowserRendererLifetime() }
+        val cosmeticReplies = remember { BrowserCosmeticReplyLifetime(scope) }
         val browser=remember {
             SelectionSearchWebView(this).apply {
                 BrowserPageDarkening.apply(this, pageDarkening)
@@ -1701,7 +1702,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
                 web=this
                 webTabId=tab.id
-                try { BrowserAdBlock.install(applicationContext,this,scope) }
+                try { BrowserAdBlock.install(applicationContext, this, cosmeticReplies) }
                 catch(e:Exception) { android.util.Log.w("ReiVexBrowser","Filtro visual indisponível",e) }
                 catch(e:LinkageError) { android.util.Log.w("ReiVexBrowser","Filtro visual não suportado",e) }
                 if (browserDownloadsEnabled) applyDetectionScriptRules = BrowserMediaCapture.install(
@@ -1807,6 +1808,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 webViewClient=object: WebViewClient() {
                     override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                         if (!mainRenderer.onGone()) return true
+                        cosmeticReplies.close()
                         // Returning false (WebView's default) takes down the app as well.
                         android.util.Log.w("ReiVexBrowser", "WebView principal encerrado: crash=${detail.didCrash()}")
                         if (web === view) { web = null; webTabId = "" }
@@ -1892,6 +1894,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         ) clearCaptureDismissals()
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
+                        cosmeticReplies.onPageStarted()
                         if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         historySheet = null
                         connectionSheet = null
@@ -2376,6 +2379,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         DisposableEffect(browser) {onDispose {
+            cosmeticReplies.close()
             stopBlobAccess()
             clearCaptureDismissals()
             val originalScroll = if (mainRenderer.gone) null else pageCaptureRun?.originalScrollForTab(tab.url)

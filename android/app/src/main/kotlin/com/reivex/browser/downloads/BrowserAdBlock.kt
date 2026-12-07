@@ -6,7 +6,8 @@ import android.webkit.WebResourceRequest
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.edsuns.adblockclient.ResourceType
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.URI
 import org.json.JSONObject
 
@@ -91,7 +92,7 @@ internal object BrowserAdBlock {
                 referrer != null && BrowserSiteAdExceptionPolicy.isKnownSubresourceDestination(dest)
             })
     }
-    fun install(context:Context,view:WebView,scope:CoroutineScope) {
+    fun install(context: Context, view: WebView, replies: BrowserCosmeticReplyLifetime) {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))return
         // Same bridge discipline as media capture: bounded input, origin checked,
@@ -103,14 +104,17 @@ internal object BrowserAdBlock {
             val url=runCatching {JSONObject(raw).getString("url")}.getOrNull() ?: return@addWebMessageListener
             if(!runCatching {DownloadHttp.sameOrigin(java.net.URL(url),java.net.URL(origin.toString()))}.getOrDefault(false))
                 return@addWebMessageListener
-            scope.launch {
-                val data=withContext(Dispatchers.IO) {
-                    if(mode=="off" || !ready ||
-                        BrowserVerificationPolicy.isVerificationResource(url,url))"{}"
-                    else BrowserFilterLists.cosmetics(url,mode=="advanced")
-                }
-                reply.postMessage(data)
-            }
+            replies.request(
+                resolve = {
+                    withContext(Dispatchers.IO) {
+                        if (mode == "off" || !ready ||
+                            BrowserVerificationPolicy.isVerificationResource(url, url)
+                        ) "{}"
+                        else BrowserFilterLists.cosmetics(url, mode == "advanced")
+                    }
+                },
+                reply = { data -> reply.postMessage(data) },
+            )
         }
         val libraries=context.assets.open("browser-filter/extended-css.min.js").bufferedReader().use {it.readText()}+
             "\n"+context.assets.open("browser-filter/scriptlets.min.js").bufferedReader().use {it.readText()}
