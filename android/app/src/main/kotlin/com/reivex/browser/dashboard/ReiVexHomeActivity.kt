@@ -1,5 +1,6 @@
 package com.reivex.browser.dashboard
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
@@ -524,10 +525,7 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
                     }
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
+                        VexTonalPanel(padding = PaddingValues(vertical = 4.dp)) {
                             Column {
                                 visible.forEach { entry ->
                                     VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }

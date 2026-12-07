@@ -55,6 +55,16 @@ internal fun SettingsToggleRow(
     checked: Boolean,
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
+) = SettingsIconToggleRow(title, description, checked, enabled, null, onChange)
+
+@Composable
+internal fun SettingsIconToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean,
+    icon: ImageVector?,
+    onChange: (Boolean) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp)
@@ -63,6 +73,7 @@ internal fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        icon?.let { Icon(it, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -79,11 +90,12 @@ internal fun SettingsRadioRow(
     title: String,
     description: String? = null,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -93,7 +105,7 @@ internal fun SettingsRadioRow(
             if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        RadioButton(selected = selected, onClick = null)
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
     }
 }
 
@@ -136,35 +148,51 @@ internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modif
 
 @Composable
 internal fun SettingsFlatRow(icon: ImageVector, title: String, description: String? = null, onClick: () -> Unit) {
-    SettingsListRow(icon, title, description, category = false, onClick = onClick)
+    SettingsListRow(icon, title, description, category = false, enabled = true, onClick = onClick)
 }
 
 @Composable
 internal fun SettingsCategoryRow(icon: ImageVector, title: String, preview: String, onClick: () -> Unit) {
-    SettingsListRow(icon, title, preview, category = true, onClick = onClick)
+    SettingsListRow(icon, title, preview, category = true, enabled = true, onClick = onClick)
+}
+
+@Composable
+internal fun SettingsActionRow(
+    title: String,
+    description: String? = null,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    SettingsListRow(icon, title, description, category = false, enabled = enabled, onClick = onClick)
 }
 
 @Composable
 private fun SettingsListRow(
-    icon: ImageVector,
+    icon: ImageVector?,
     title: String,
     description: String?,
     category: Boolean,
-    onClick: () -> Unit,
+    enabled: Boolean,
+    onClick: (() -> Unit)?,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = if (category) 18.dp else 12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).then(interaction)
+            .padding(horizontal = if (category) 20.dp else 16.dp, vertical = if (category) 18.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
-            tint = if (category) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        icon?.let {
+            Icon(it, contentDescription = null, modifier = Modifier.size(24.dp),
+                tint = if (category) colors.primary else colors.onSurfaceVariant)
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = if (category) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+            Text(title, style = if (category) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
             if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = colors.onSurfaceVariant)
         }
     }
 }

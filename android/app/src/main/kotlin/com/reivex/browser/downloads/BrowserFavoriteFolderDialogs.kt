@@ -18,7 +18,7 @@ internal fun FavoriteFolderPicker(
     onChoose: (String?) -> Unit,
     onClose: () -> Unit,
 ) {
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
     BrowserAuxiliaryDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
@@ -42,7 +42,7 @@ internal fun FavoriteFolderManager(
     onUpdate: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
     var editing by remember { mutableStateOf<BrowserFavoriteFolder?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<BrowserFavoriteFolder?>(null) }
@@ -62,10 +62,10 @@ internal fun FavoriteFolderManager(
                             name, { name = it.take(64); failed = false }, label = { Text("Nome da pasta") },
                             singleLine = true, isError = failed,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                         if (failed) Text("Nome inválido, já utilizado ou limite de 40 pastas atingido.", color = MaterialTheme.colorScheme.error)

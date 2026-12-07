@@ -57,7 +57,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -109,7 +108,7 @@ private fun BatchQueueMoveDialog(
     val invalidated = valid.size != chosen.size
     val wouldMove = target != null && items.any { it.id in valid && it.queueGroupId != target.id }
     VexAlertDialog(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Mover vários downloads") },
         text = {
@@ -178,7 +177,7 @@ private fun PauseTransferHostDialog(
         choices.orEmpty().filter { it.host.contains(query.trim(), ignoreCase = true) }
     }
     VexAlertDialog(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Pausar por servidor") },
         text = {
@@ -238,7 +237,7 @@ private fun QueueWindowDialog(
             value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
     }
     VexAlertDialog(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss, title = { Text("Janela semanal de início") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -277,7 +276,7 @@ private fun UnavailableLinkReviewDialog(
     onDismiss: () -> Unit,
 ) {
     VexAlertDialog(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Links indisponíveis") },
         text = {
@@ -740,7 +739,7 @@ internal fun TransferCenterScreen(
     editQueueName?.let { edit ->
         var name by remember(edit) { mutableStateOf(edit.group?.name.orEmpty()) }
         VexAlertDialog(
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { editQueueName = null },
             title = { Text(if (edit.group == null) "Criar fila" else "Renomear fila") },
             text = {
@@ -805,7 +804,7 @@ internal fun TransferCenterScreen(
     }
     queueToDelete?.let { group ->
         VexAlertDialog(
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { queueToDelete = null },
             title = { Text("Excluir ${group.name}?") },
             text = { Text("Os downloads, arquivos e pausas individuais serão preservados. " +
@@ -821,7 +820,7 @@ internal fun TransferCenterScreen(
     }
     downloadToMove?.let { download ->
         VexAlertDialog(
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { downloadToMove = null },
             title = { Text("Mover para outra fila") },
             text = {
@@ -949,7 +948,7 @@ private fun TransferQueueCard(
     }.takeIf { it > now }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
         MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
+        Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleSmall,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (queueLabel != null) {
             Text("Fila: $queueLabel", style = MaterialTheme.typography.bodySmall,

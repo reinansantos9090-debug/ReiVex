@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -882,7 +881,7 @@ onBack: (() -> Unit)? = null) {
                 Box {
                     FilledTonalButton(
                         onClick = { showStatusMenu = true },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1216,7 +1215,7 @@ onBack: (() -> Unit)? = null) {
                 FloatingActionButton(
                     onClick = ::newDownload,
                     modifier = Modifier.size(56.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.large,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ) {
@@ -1379,13 +1378,13 @@ private fun FileLibraryCategoryGrid(
                     Surface(
                         onClick = { onSelect(category) },
                         modifier = Modifier.weight(1f).heightIn(min = 92.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.surfaceContainerLow,
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                                tint = colors.onSurface)
-                            Text(category.label, style = MaterialTheme.typography.titleMedium)
+                                tint = colors.primary)
+                            Text(category.label, style = MaterialTheme.typography.titleSmall)
                             Text(if (count == 1) "1 arquivo" else "$count arquivos",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
@@ -1399,10 +1398,10 @@ private fun FileLibraryCategoryGrid(
 @Composable
 private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
     val context = LocalContext.current
-    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = MaterialTheme.colorScheme.onSecondaryContainer)
             val used = Formatter.formatFileSize(context, storage.usedBytes)
             val total = Formatter.formatFileSize(context, storage.totalBytes)
             Text("$used / $total", style = MaterialTheme.typography.titleLarge)
@@ -2437,7 +2436,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         Surface(
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
         ) {

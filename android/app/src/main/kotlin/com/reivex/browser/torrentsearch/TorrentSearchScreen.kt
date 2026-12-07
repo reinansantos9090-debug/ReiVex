@@ -1,5 +1,6 @@
 package com.reivex.browser.torrentsearch
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -135,8 +136,8 @@ fun TorrentSearchScreen(
                     VexSectionLabel("Resultados", "${results.size} links magnet validados para revisão")
                 }
                 items(results, key = { it.magnetUri }) { result ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(result.title, style = MaterialTheme.typography.titleMedium)
+                    VexTonalPanel(verticalSpacing = 6.dp) {
+                        Text(result.title, style = MaterialTheme.typography.titleSmall)
                         Text("Link magnet validado", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(enabled = !loading, onClick = { onReviewMagnet(result.magnetUri) }) { Text("Revisar link") }
                     }

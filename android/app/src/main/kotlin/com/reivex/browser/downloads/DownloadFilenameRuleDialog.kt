@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ private enum class FilenameRuleKind(val label: String) {
     PREFIX("Prefixo"), SUFFIX("Sufixo"), REPLACE("Trocar texto"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadFilenameRuleDialog(
     originalName: String,
@@ -42,7 +45,7 @@ internal fun DownloadFilenameRuleDialog(
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilenameRuleKind.entries.forEach { option ->
                         FilterChip(selected = kind == option, onClick = { kind = option },
                             label = { Text(option.label) })

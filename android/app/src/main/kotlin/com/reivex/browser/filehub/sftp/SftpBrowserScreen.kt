@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.sftp
 
+import androidx.compose.foundation.background
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -263,7 +264,9 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                     items(listing.entries, key = { it.path.absolute }) { item ->
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium)
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {

@@ -1,5 +1,6 @@
 package com.reivex.browser.nearby
 
+import androidx.compose.foundation.background
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
@@ -831,7 +832,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
 
 @Composable
 private fun SectionBlock(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         VexSectionLabel(title)
         content()
     }

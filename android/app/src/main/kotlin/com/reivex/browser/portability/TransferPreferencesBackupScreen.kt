@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -128,9 +129,9 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
             enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Importar com prévia") }
         VexSectionLabel("Tarefas com senha")
         Text("Backup protegido de até 1.000 tarefas HTTP/HTTPS sem sessão (4 MiB). Não inclui cookies, sessões de perfis, links com parâmetros, torrents, arquivos baixados nem progresso parcial. A restauração cria tarefas pausadas no destino padrão do Android e não altera as existentes.")
-        OutlinedButton(onClick = { password = ""; passwordAction = "export" }, enabled = !busy,
+        FilledTonalButton(onClick = { password = ""; passwordAction = "export" }, enabled = !busy,
             modifier = Modifier.fillMaxWidth()) { Text("Exportar tarefas com senha") }
-        OutlinedButton(onClick = { password = ""; passwordAction = "import" }, enabled = !busy,
+        FilledTonalButton(onClick = { password = ""; passwordAction = "import" }, enabled = !busy,
             modifier = Modifier.fillMaxWidth()) { Text("Importar tarefas com senha") }
         status?.let { Text(it) }
     }

@@ -58,7 +58,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -66,6 +65,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
@@ -993,7 +993,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         captureTabPreview: Boolean) {
         val requested=tab.initialUrl
         val focusManager = LocalFocusManager.current
-        val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+        val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
         var menu by remember {mutableStateOf(false)}
         var menuSection by remember(tab.id) { mutableStateOf(BrowserApprovedMenuSection.ROOT) }
         var editToolbar by remember(activeProfileId) { mutableStateOf(false) }
@@ -3119,7 +3119,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     .putBoolean("custom_search_enabled", false).apply()
                                 chooseSearchEngine = false
                             }, colors = androidx.compose.material3.RadioButtonDefaults.colors(
-                                selectedColor = MaterialTheme.colorScheme.onSurface,
+                                selectedColor = MaterialTheme.colorScheme.primary,
                             ))
                             Text(engine.label)
                         }
@@ -3731,10 +3731,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             Badge { Text(count) }
                         }
                     }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick = openSmartDownloads) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                    else Icon(Icons.Filled.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
+                    else Icon(Icons.Outlined.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
                     Box {
                         IconButton(onClick={menuSection = BrowserApprovedMenuSection.ROOT; menu=true}) {
-                            Icon(Icons.Filled.MoreVert,"Menu do navegador")
+                            Icon(Icons.Outlined.MoreVert,"Menu do navegador")
                         }
                         BrowserApprovedDropdown(expanded = menu, onDismissRequest = {
                             menu = false
@@ -3744,17 +3744,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 BrowserMenuLabel("PÁGINA ATUAL")
                                 DropdownMenuItem(text = { Text(if (pageLoading) "Parar carregamento" else "Atualizar") },
                                     enabled = !tab.home,
-                                    leadingIcon = { Icon(Icons.Filled.Refresh, null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
                                     onClick = { menu = false; toolbarPrimary() })
                                 if (!tab.home) validatedBrowserPage(tab.url)?.let { url ->
                                     DropdownMenuItem(text = { Text("Compartilhar") },
-                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                         onClick = { menu = false; shareWebAddress(url) })
                                 }
                                 if (!tab.home && tab.url.startsWith("http")) {
                                     val saved = favorites.any { it.url == tab.url }
                                     DropdownMenuItem(text = { Text(if (saved) "Remover dos favoritos" else "Adicionar aos favoritos") },
-                                        leadingIcon = { Icon(Icons.Filled.Star, null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Star, null) },
                                         onClick = {
                                             menu = false
                                             startPageStore.toggleFavorite(BrowserStartLink(tab.url, tab.title))
@@ -3763,7 +3763,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 }
                                 if (desktopUA != null) DropdownMenuItem(
                                     text = { Text(if (tab.desktopMode) "Versão móvel" else "Versão para computador") },
-                                    leadingIcon = { Icon(Icons.Filled.DesktopWindows, null) },
+                                    leadingIcon = { Icon(Icons.Outlined.DesktopWindows, null) },
                                     enabled = !pageLoading,
                                     onClick = {
                                         menu = false
@@ -3775,15 +3775,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Download Inteligente") },
-                                    leadingIcon = { Icon(Icons.Filled.Download, null) },
-                                    trailingIcon = { Icon(Icons.Filled.ChevronRight, null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Download, null) },
+                                    trailingIcon = { Icon(Icons.Outlined.ChevronRight, null) },
                                     enabled = !tab.home && protectionReady && !preparingSiteDownload,
                                     onClick = { menu = false; openSmartDownloads() })
                                 HorizontalDivider()
-                                BrowserApprovedMenuSectionItem("Guias e histórico", Icons.Filled.Layers) {
+                                BrowserApprovedMenuSectionItem("Guias e histórico", Icons.Outlined.Layers) {
                                     menuSection = BrowserApprovedMenuSection.TABS
                                 }
-                                BrowserApprovedMenuSectionItem("Sessão privada", Icons.Filled.VisibilityOff) {
+                                BrowserApprovedMenuSectionItem("Sessão privada", Icons.Outlined.VisibilityOff) {
                                     menu = false
                                     if (privateSupported) {
                                         activeBlockToken.set(null)
@@ -3793,10 +3793,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         privateOpen = true
                                     } else privacyNotice = true
                                 }
-                                if (!tab.home) BrowserApprovedMenuSectionItem("Ferramentas da página", Icons.Filled.Build) {
+                                if (!tab.home) BrowserApprovedMenuSectionItem("Ferramentas da página", Icons.Outlined.Build) {
                                     menuSection = BrowserApprovedMenuSection.PAGE
                                 }
-                                BrowserApprovedMenuSectionItem("Configurações", Icons.Filled.Settings) {
+                                BrowserApprovedMenuSectionItem("Configurações", Icons.Outlined.Settings) {
                                     menuSection = BrowserApprovedMenuSection.PREFERENCES
                                 }
                             }
@@ -4282,10 +4282,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 if (findReady && findCount > 0) browser.findNext(true)
                             }),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                             ),
                             modifier = Modifier.weight(1f).focusRequester(findFocus),
                         )
@@ -4599,7 +4599,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (actionableCandidates.isNotEmpty()) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
                                 Text(

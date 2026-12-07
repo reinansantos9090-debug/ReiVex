@@ -1,5 +1,6 @@
 package com.reivex.browser.feeds
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.activity.compose.BackHandler
@@ -102,10 +103,10 @@ fun FeedsScreen(
                     action = { TextButton(onClick = { addDialog = true }, enabled = !busy) { Text("Adicionar fonte") } })
             }
             items(sources, key = { "source:${it.id}" }) { source ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VexTonalPanel(verticalSpacing = 8.dp) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(source.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(source.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(source.url, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         VexToggle(enabled = !busy, checked = source.enabled, onCheckedChange = { enabled -> runTask { repository.setSourceEnabled(source.id, enabled) } })
@@ -129,8 +130,8 @@ fun FeedsScreen(
                 VexEmptyState("Nenhum item para revisar", "Atualize uma fonte para consultar as publicações.")
             }
             items(inbox, key = { "entry:${it.id}" }) { entry ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                VexTonalPanel(verticalSpacing = 6.dp) {
+                    Text(entry.title, style = MaterialTheme.typography.titleSmall)
                     Text(entry.sourceTitle + (entry.publishedAt?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (entry.summary.isNotBlank()) Text(entry.summary, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     val enclosure = entry.enclosureUrl

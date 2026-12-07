@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.material3.FilledTonalButton
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -161,7 +162,7 @@ internal fun DownloadIntegrityScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedButton(onClick = { sfvScreen = true }, enabled = !reading && !reportExport.busy) { Text("Verificar lista SFV") }
+            FilledTonalButton(onClick = { sfvScreen = true }, enabled = !reading && !reportExport.busy) { Text("Verificar lista SFV") }
             VexSectionLabel("Arquivo", if (selection == null) "Nenhum arquivo selecionado." else fileName ?: "Arquivo selecionado")
             OutlinedButton(
                 onClick = {

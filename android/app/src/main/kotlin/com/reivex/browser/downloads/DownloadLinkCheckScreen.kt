@@ -3,7 +3,6 @@ package com.reivex.browser.downloads
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -134,7 +133,7 @@ internal fun DownloadLinkCheckScreen(onBack: () -> Unit) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge) }
             result?.let { value ->
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
-                    RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     VexSectionLabel("Resultado", "Validade apenas para estas respostas do servidor.")
                     LinkCheckDetail("Resposta inicial", "HEAD · HTTP ${value.headStatus}")
                     value.rangeStatus?.let { LinkCheckDetail("Teste de intervalo", "GET Range · HTTP $it") }

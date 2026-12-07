@@ -209,7 +209,8 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 items(entries) { entry ->
                     val checked = entry.rawName in selectedEntries
                     ListItem(
-                        headlineContent = { Text(entry.name) },
+                        headlineContent = { Text(entry.name, style = MaterialTheme.typography.titleSmall) },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         supportingContent = {
                             Text(when {
                                 entry.encrypted -> "Protegido"

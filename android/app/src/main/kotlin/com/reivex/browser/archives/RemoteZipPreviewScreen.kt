@@ -1,5 +1,6 @@
 package com.reivex.browser.archives
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.provider.DocumentsContract
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -266,8 +267,8 @@ internal fun RemoteZipPreviewScreen(isActive: Boolean, onBack: () -> Unit) {
                     )
                 }
                 itemsIndexed(found) { index, row ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                        Text(row.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    VexTonalPanel(verticalSpacing = 4.dp) {
+                        Text(row.name, style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         val kind = when {
                             row.directory -> "Pasta"
                             row.size >= 0 -> Formatter.formatFileSize(context, row.size)

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
@@ -128,10 +129,7 @@ internal fun MetalinkImportControl(
                     activeReview.rows.forEach { row ->
                         val file = row.file
                         val checked = row.enabled && row.index in selected
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        VexTonalPanel(verticalSpacing = 4.dp) {
                             Row(
                                 Modifier.fillMaxWidth().toggleable(
                                     value = checked,

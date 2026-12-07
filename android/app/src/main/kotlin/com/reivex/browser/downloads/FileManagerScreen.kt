@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.background
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.net.Uri
 import android.content.ComponentName
@@ -235,7 +236,8 @@ fun FileManagerScreen(
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.uri.toString() }) { entry ->
                     var menuOpen by remember(entry.uri) { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         if (selecting && !entry.isDirectory) Checkbox(
                             checked = entry.uri in selectedUris,
                             enabled = ready && (entry.uri in selectedUris || selectedUris.size < FILE_BATCH_RENAME_LIMIT),
@@ -255,7 +257,7 @@ fun FileManagerScreen(
                                     navigation = navigation + entry.uri.toString()
                                 } else openFile(entry)
                             }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text(entry.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(entry.name, style = MaterialTheme.typography.titleSmall)
                             Text(if (entry.isDirectory) "Pasta" else entry.size?.let { formatFileManagerSize(it) } ?: "Tamanho desconhecido",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

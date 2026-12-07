@@ -443,7 +443,6 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             smart.setAllLinks(it)
             onChange()
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsSectionLabel("Ações automáticas")
         SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
             openPages = it; smart.setOpenBrowser(it); onChange()
@@ -460,7 +459,6 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         SmartSwitch("Renomear arquivos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
             renameDistinct = it; smart.setRenameDistinct(it)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsSectionLabel("Avisos")
         SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
             vibrate = it; smart.setVibration(it)
@@ -468,18 +466,11 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
         SmartSwitch("Silenciar avisos extras", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
             quiet = it; smart.setQuietStatus(it)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsSectionLabel("Extensões")
-        ListItem(
-            headlineContent = { Text("Extensões ignoradas") },
-            supportingContent = { Text(excluded.ifBlank { "Nenhuma" }) },
-            trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
-            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
-                draftExtensions = excluded
-                editExtensions = true
-            },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        )
+        SettingsActionRow("Extensões ignoradas", excluded.ifBlank { "Nenhuma" }, enabled = enabled) {
+            draftExtensions = excluded
+            editExtensions = true
+        }
 
         SettingsSectionLabel("Séries e episódios")
         SettingsMessage("O ReiVex usa o título e o número do episódio no nome sugerido quando consegue identificá-los.")
@@ -513,7 +504,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
 
 @Composable
 private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    SettingsToggleRow(title, description, checked, enabled, onChange)
+    SettingsToggleRow(title, description, checked, enabled, onChange = onChange)
 }
 
 @Composable
@@ -650,12 +641,7 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
 
 @Composable
 private fun StorageLine(label: String, value: String) {
-    ListItem(
-        headlineContent = { Text(label) },
-        supportingContent = { Text(value) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
-    HorizontalDivider()
+    SettingsActionRow(label, value)
 }
 
 private data class BrowserPrivacyConfirmation(
@@ -681,23 +667,16 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
             "Cookies e dados de sites são limpos no perfil selecionado; o cache vale para todos os perfis.",
         )
         BrowserDataControl.entries.forEach { item ->
-            ListItem(
-                headlineContent = { Text(item.label) },
-                supportingContent = { Text(item.effect) },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary) },
-                modifier = Modifier.clickable(enabled = !clearing, role = Role.Button) {
-                    feedback = null
-                    siteInput = ""
-                    if (item == BrowserDataControl.CACHE) {
-                        confirmation = BrowserPrivacyConfirmation(item, profileId = null, profileLabel = null)
-                    } else {
-                        val profile = profileRepository.selectedProfileOrNull()
-                        confirmation = BrowserPrivacyConfirmation(item, profile?.id, profile?.label)
-                    }
-                },
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
-            HorizontalDivider()
+            SettingsActionRow(item.label, item.effect, enabled = !clearing) {
+                feedback = null
+                siteInput = ""
+                if (item == BrowserDataControl.CACHE) {
+                    confirmation = BrowserPrivacyConfirmation(item, profileId = null, profileLabel = null)
+                } else {
+                    val profile = profileRepository.selectedProfileOrNull()
+                    confirmation = BrowserPrivacyConfirmation(item, profile?.id, profile?.label)
+                }
+            }
         }
         feedback?.let { SettingsMessage(it, error = failed) }
     }
@@ -784,7 +763,6 @@ private fun AboutSettings(onBack: () -> Unit) {
             Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
         SettingsFlatRow(Icons.Filled.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
         SettingsFlatRow(Icons.Filled.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }

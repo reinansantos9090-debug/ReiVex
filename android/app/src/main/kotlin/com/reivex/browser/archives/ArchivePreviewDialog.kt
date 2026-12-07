@@ -1,5 +1,6 @@
 package com.reivex.browser.archives
 
+import androidx.compose.foundation.background
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -78,7 +79,7 @@ internal fun ArchivePreviewDialog(item: DownloadItem, onDismiss: () -> Unit) {
                         )
                         LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                             items(rows) { row ->
-                                Column(Modifier.padding(vertical = 7.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(10.dp)) {
                                     Text(row.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     val kind = if (row.directory) "Pasta" else Formatter.formatFileSize(context, row.size)
                                     Text(kind + if (row.encrypted) " · Criptografado" else "",

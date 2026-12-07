@@ -81,8 +81,9 @@ internal fun DownloadNamingRuleSettings(onDismiss: () -> Unit) {
                     else -> current.forEachIndexed { position, rule ->
                         HorizontalDivider()
                         val match = listOfNotNull(rule.host, rule.extension?.let { ".$it" }).joinToString(" · ")
-                        Text("${position + 1}. $match", style = MaterialTheme.typography.titleSmall)
-                        Text(rule.operation.describe(), style = MaterialTheme.typography.bodySmall)
+                        Text("${position + 1}. $match", style = MaterialTheme.typography.titleMedium)
+                        Text(rule.operation.describe(), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
                             TextButton(enabled = !saving, onClick = { error = null; editingIndex = position }) { Text("Editar") }
                             TextButton(enabled = !saving, onClick = { save(current.filterIndexed { i, _ -> i != position }) }) {

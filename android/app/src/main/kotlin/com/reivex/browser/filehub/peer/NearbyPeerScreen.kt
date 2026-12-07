@@ -267,7 +267,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                                 }
                             }, enabled = !busy) { Text("Receber") }
                         }
-                    }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+                    }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow))
                 }
             }
             if (feedback.isNotEmpty()) item { Text(feedback, color = if (feedback.startsWith("Não") || feedback.startsWith("Confira")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }

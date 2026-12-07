@@ -130,14 +130,15 @@ internal fun ImageLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
                 verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(visible, key = { it.uri.toString() }) { photo ->
                     val tile by produceState<Bitmap?>(null, photo.uri) { value = loadImage(context, photo.uri, 360) }
-                    Surface(onClick = { current = photo.uri.toString() }, color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Surface(onClick = { current = photo.uri.toString() }, shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column {
                             Box(Modifier.fillMaxWidth().aspectRatio(1.15f), contentAlignment = Alignment.Center) {
                                 val bitmap = tile
                                 if (bitmap == null) Icon(Icons.Filled.Image, null)
                                 else Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             }
-                            Text(photo.name, Modifier.padding(10.dp), maxLines = 2)
+                            Text(photo.name, Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall, maxLines = 2)
                         }
                     }
                 }

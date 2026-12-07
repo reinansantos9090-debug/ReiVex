@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -69,7 +70,7 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VexTonalPanel(verticalSpacing = 8.dp) {
                     VexSectionLabel("Lista e pasta", DownloadIntegritySfvPresentation.NOTICE)
                     OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
                         try {

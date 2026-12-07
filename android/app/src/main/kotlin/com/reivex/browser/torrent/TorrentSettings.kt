@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.settings.SettingsActionRow
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Intent
@@ -396,19 +397,11 @@ internal fun TorrentSettings(queue: TorrentQueue) {
 }
 
 @Composable private fun TorrentSwitch(label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    SettingsToggleRow(label, note, checked, enabled, change)
+    SettingsToggleRow(label, note, checked, enabled, onChange = change)
 }
 
 @Composable private fun TorrentSettingRow(label: String, note: String, enabled: Boolean, action: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(label) },
-        supportingContent = { Text(note) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        trailingContent = {
-            if (enabled) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-        },
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = action),
-    )
+    SettingsActionRow(label, note, enabled = enabled, onClick = action)
 }
 
 private data class TorrentEdit(val title: String, val initial: String, val hint: String,

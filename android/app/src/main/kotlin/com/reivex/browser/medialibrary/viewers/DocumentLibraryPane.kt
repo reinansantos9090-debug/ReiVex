@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.viewers
 
+import androidx.compose.foundation.background
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -119,10 +120,11 @@ internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () ->
             result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             result.error != null -> VexEmptyState("Não foi possível ler", result.error)
             result.bitmap != null -> {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
-                    Text("${page + 1} / ${result.pages}")
+                    Text("${page + 1} / ${result.pages}", style = MaterialTheme.typography.labelLarge)
                     TextButton(enabled = page + 1 < result.pages, onClick = { page++ }) { Text("Próxima") }
                 }
                 Image(result.bitmap.asImageBitmap(), "Página ${page + 1}", Modifier.weight(1f).fillMaxWidth().padding(8.dp))

@@ -1,5 +1,9 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.selection.selectableGroup
+import com.reivex.browser.settings.SettingsToggleRow
+import com.reivex.browser.settings.SettingsRadioRow
+import com.reivex.browser.settings.SettingsActionRow
 import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -66,13 +70,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
         }
         item { SettingsSectionLabel("Progresso") }
         item {
-            ListItem(
-                headlineContent = { Text("Informação de progresso") },
-                supportingContent = { Text(remember(revision) { prefs.progressDisplay.label }) },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { menu = true },
-                colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
+            SettingsActionRow("Informação de progresso", remember(revision) { prefs.progressDisplay.label }) { menu = true }
         }
         item {
             presentationSwitch(
@@ -103,13 +101,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
             ) { prefs.showProgressAtBottom = it; revision++ }
         }
         item {
-            ListItem(
-                headlineContent = { Text("Altura da barra") },
-                supportingContent = { Text("${remember(revision) { prefs.progressHeightDp }} dp") },
-                trailingContent = { Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showHeight = true },
-                colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            )
+            SettingsActionRow("Altura da barra", "${remember(revision) { prefs.progressHeightDp }} dp") { showHeight = true }
         }
         item { SettingsSectionLabel("Nomes de arquivos") }
         item {
@@ -157,12 +149,13 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
             onDismissRequest = { menu = false },
             title = { Text("Informação de progresso") },
             text = {
-                Column {
+                Column(Modifier.selectableGroup()) {
                     DownloadProgressDisplay.entries.forEach { format ->
-                        DropdownMenuItem(
-                            text = { Text(format.label) },
-                            onClick = { prefs.progressDisplay = format; revision++; menu = false },
-                        )
+                        SettingsRadioRow(format.label, selected = prefs.progressDisplay == format) {
+                            prefs.progressDisplay = format
+                            revision++
+                            menu = false
+                        }
                     }
                 }
             },
@@ -197,11 +190,5 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
 
 @Composable
 private fun presentationSwitch(title: String, detail: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(detail) },
-        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
-        modifier = Modifier.clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
-        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
+    SettingsToggleRow(title, detail, checked, enabled, onChange = onChange)
 }

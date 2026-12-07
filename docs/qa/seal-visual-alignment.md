@@ -34,3 +34,22 @@ enquanto há downloads ativos, abrir ferramentas, arquivos, backup e
 torrent, conferir toques e medir lentidão/quadros perdidos na mesma
 carga. Verificar player interno e abertura pelo Android, inclusive PiP.
 Um build aprovado não substitui essa medição física.
+
+## Conferência tela por tela
+
+Além da base tonal, houve ajuste direto nas cinco abas e em subtelas:
+arquivos e gerenciador; fila e janelas; navegador, inicial, guias, menus,
+sessão privada, pesquisa, favoritos, galeria/captura e pacote; páginas
+offline e destaques; preferências de aparência, apresentação, rede,
+autenticação, conexões, energia, avançado, destino e nome; checagem,
+SFV, Metalink e diagnóstico; lista de torrents, entrada externa,
+pares, peças, rastreio, opções e pesquisa; ZIP local/remoto, galeria,
+documentos, APKs, conversão, inspeção e legendas; RSS, atividades,
+credenciais, transferência local, SFTP, FTPS, WebDAV e backup protegido.
+Os outros destinos em uso já recebem a aparência pelos componentes
+comuns; não substituir seletores ou permissões que pertencem ao Android.
+
+A revisão não atribui similaridade pixel a pixel a ferramentas que não
+têm equivalente no Seal. Posições e ações do navegador, operações e
+preferências do app, e controles originais do player são critérios de
+preservação, não áreas para reorganizar.

@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.selection.selectableGroup
+import com.reivex.browser.settings.SettingsRadioRow
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
@@ -129,9 +131,11 @@ private fun AddFolderRuleDialog(
                 OutlinedTextField(min, { min = it.filter(Char::isDigit).take(7) }, label = { Text("Mínimo (MiB)") }, singleLine = true, enabled = !busy)
                 OutlinedTextField(max, { max = it.filter(Char::isDigit).take(7) }, label = { Text("Máximo (MiB)") }, singleLine = true, enabled = !busy)
                 Text("Pasta autorizada", style = MaterialTheme.typography.titleSmall)
-                folders.forEach { folder ->
-                    TextButton(enabled = !busy, onClick = { tree = folder.tree }) {
-                        Text(if (tree == folder.tree) "✓ ${folder.label}" else folder.label)
+                Column(Modifier.selectableGroup()) {
+                    folders.forEach { folder ->
+                        SettingsRadioRow(folder.label, selected = tree == folder.tree, enabled = !busy) {
+                            tree = folder.tree
+                        }
                     }
                 }
             }

@@ -1,5 +1,7 @@
 package com.reivex.browser.filehub.webdav
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -286,10 +288,10 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                 }
             }
             VexSectionLabel("Endereço atual", current?.address, modifier = Modifier.padding(vertical = 8.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(entries, key = { it.address }) { entry ->
                     Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -298,8 +300,9 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                             contentDescription = null
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(entry.displayName)
-                            Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes))
+                            Text(entry.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(enabled = !busy, onClick = {
                             if (entry.isCollection) {

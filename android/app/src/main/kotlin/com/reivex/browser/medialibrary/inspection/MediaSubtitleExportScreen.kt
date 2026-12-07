@@ -123,7 +123,7 @@ internal fun MediaSubtitleExportScreen(onBack: () -> Unit) {
                 item { VexSectionLabel("Faixas disponíveis") }
                 if (details.tracks.isEmpty()) item { Text("Este arquivo não tem uma faixa de texto compatível.") }
                 items(details.tracks, key = { it.number }) { track ->
-                    OutlinedButton(enabled = !working && !pendingPicker, onClick = {
+                    FilledTonalButton(enabled = !working && !pendingPicker, onClick = {
                         runWork {
                             val staged = LocalSubtitleExport.prepare(context, selectedFile, details, track)
                             prepared = staged

@@ -1,5 +1,7 @@
 package com.reivex.browser.medialibrary.conversion
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -140,11 +142,15 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
         if (input != null) Text("Arquivo selecionado")
         VexSectionLabel("Formato de saída")
         ConversionMode.entries.forEach { option ->
-            Row(Modifier.fillMaxWidth().selectable(mode == option, enabled = job == null,
+            Row(Modifier.fillMaxWidth().background(
+                if (mode == option) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                MaterialTheme.shapes.medium,
+            ).selectable(mode == option, enabled = job == null,
                 role = Role.RadioButton, onClick = { mode = option }),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 RadioButton(mode == option, onClick = null, enabled = job == null, modifier = Modifier.padding(8.dp))
-                Text(option.label)
+                Text(option.label, style = MaterialTheme.typography.titleSmall,
+                    color = if (mode == option) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
             }
         }
         if (mode.lossless) {

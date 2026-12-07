@@ -1,5 +1,6 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.downloads.BrowserAuxiliaryMenu
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Context
@@ -21,8 +22,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -219,7 +220,7 @@ private fun OfflinePages(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box {
                             TextButton(onClick = { quotaMenu = true }) { Text("Limite") }
-                            DropdownMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
+                            BrowserAuxiliaryMenu(expanded = quotaMenu, onDismissRequest = { quotaMenu = false }) {
                                 BrowserOfflineStore.STORAGE_CEILING_OPTIONS.forEach { bytes ->
                                     DropdownMenuItem(text = { Text("${bytes / (1024 * 1024)} MB") }, onClick = {
                                         quotaMenu = false
@@ -291,10 +292,10 @@ private fun OfflinePages(
                         OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
                             label = { Text("Procurar títulos e conteúdo") }, singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                             ),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
                         Text("Busca em páginas salvas, coleções, tags e anotações.",
@@ -306,7 +307,7 @@ private fun OfflinePages(
                                     Text(appliedCollection ?: "Todas as coleções", maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
-                                DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                                BrowserAuxiliaryMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
                                     DropdownMenuItem(text = { Text("Todas as coleções") },
                                         onClick = { collectionMenu = false; collectionFilter = null; folderSelection = emptyList() })
                                     collections.forEach { name ->
@@ -375,9 +376,9 @@ private fun OfflinePages(
                                             TextButton(onClick = { preview = page }) { Text("Ler") }
                                             Box {
                                                 IconButton(onClick = { actionsOpen = true }) {
-                                                    Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
+                                                    Icon(Icons.Outlined.MoreVert, "Opções de ${page.title}")
                                                 }
-                                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                                                BrowserAuxiliaryMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
                                                     DropdownMenuItem(
                                                         text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
                                                         onClick = {

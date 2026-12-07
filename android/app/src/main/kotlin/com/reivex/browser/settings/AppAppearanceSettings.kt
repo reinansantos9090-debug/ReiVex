@@ -67,12 +67,8 @@ internal fun AppAppearanceControls() {
         },
         "Tema do aplicativo", themeLabel(theme),
     ) { chooseTheme = true }
-    ListItem(
-        headlineContent = { Text("Idioma") },
-        supportingContent = { Text("Português (Brasil). O ReiVex ainda não oferece outros idiomas.") },
-        leadingContent = { Icon(Icons.Filled.Language, null, tint = MaterialTheme.colorScheme.primary) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
+    SettingsActionRow("Idioma", "Português (Brasil). O ReiVex ainda não oferece outros idiomas.",
+        icon = Icons.Filled.Language)
     SettingsFlatRow(Icons.Filled.Apps, "Ícone do aplicativo", launcherIcon?.label ?: "Selecione um ícone") {
         pendingIcon = launcherIcon
         iconError = false

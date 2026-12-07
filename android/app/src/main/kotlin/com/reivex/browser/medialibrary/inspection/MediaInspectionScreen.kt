@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.inspection
 
+import androidx.compose.foundation.background
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,7 +118,8 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
                     }
                     item { VexSectionLabel("Faixas identificadas") }
                     items(info.tracks, key = { it.index }) { track ->
-                        Column {
+                        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val kind = if (track.mime.startsWith("video/", ignoreCase = true)) "Vídeo" else "Áudio"
                             Text("$kind • Faixa ${track.index + 1}", style = MaterialTheme.typography.titleSmall)
                             Text(track.mime)

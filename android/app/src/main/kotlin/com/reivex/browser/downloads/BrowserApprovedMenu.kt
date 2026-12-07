@@ -53,3 +53,20 @@ internal fun BrowserApprovedMenuBack(title: String, onClick: () -> Unit) {
         onClick = onClick,
     )
 }
+
+/** Same Material treatment for nested popups; positioning and width stay platform-default. */
+@Composable
+internal fun BrowserAuxiliaryMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = MaterialTheme.shapes.medium,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        content = content,
+    )
+}

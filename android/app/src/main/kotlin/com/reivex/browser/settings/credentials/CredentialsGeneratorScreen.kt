@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.settings.SettingsNavLayout
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsToggleRow
 import java.security.SecureRandom
 
 internal enum class PasswordCharacterClass(
@@ -99,21 +100,10 @@ internal fun CredentialsGeneratorScreen(onBack: () -> Unit) = ReiVexSettingsStyl
 
         SettingsSectionLabel("Tipos de caractere")
         PasswordCharacterClass.entries.forEach { characterClass ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Checkbox(
-                    checked = characterClass in selectedClasses,
-                    onCheckedChange = { checked ->
-                        selectedClasses = if (checked) selectedClasses + characterClass
-                        else selectedClasses - characterClass
-                        password = ""
-                        message = null
-                    },
-                )
-                Text(characterClass.label)
+            SettingsToggleRow(characterClass.label, "", checked = characterClass in selectedClasses) { checked ->
+                selectedClasses = if (checked) selectedClasses + characterClass else selectedClasses - characterClass
+                password = ""
+                message = null
             }
         }
 

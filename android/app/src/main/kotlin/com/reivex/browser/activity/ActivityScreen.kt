@@ -248,7 +248,7 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                             page = ActivityPage.EVENT
                             if (!event.isRead) execute("Não foi possível marcar como lida.") { repository.markRead(event.key) }
                         },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     )
                 }
             }

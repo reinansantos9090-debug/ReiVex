@@ -1,5 +1,9 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.selection.selectableGroup
+import com.reivex.browser.settings.SettingsRadioRow
+import com.reivex.browser.settings.SettingsToggleRow
+import com.reivex.browser.settings.SettingsActionRow
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.ComponentName
@@ -140,11 +144,9 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                         .getOrDefault("Aplicativo selecionado")
                 } ?: "Perguntar ao abrir") { menu = "opener" }
                 AdvancedRow("Gerenciar hosts e filtros", "$hostCount domínios importados") { menu = "hosts" }
-                ListItem(
-                    headlineContent = { Text("Descompactar ZIP automaticamente") },
-                    supportingContent = { Text("Extrai novos ZIPs concluídos em segundo plano. Mantém o original e pode usar mais espaço e bateria.") },
-                    trailingContent = { SettingsSwitch(automaticZipEnabled, onCheckedChange = null, enabled = !busy) },
-                    modifier = Modifier.toggleable(automaticZipEnabled, enabled = !busy, role = Role.Switch) { enabled ->
+                SettingsToggleRow("Descompactar ZIP automaticamente",
+                    "Extrai novos ZIPs concluídos em segundo plano. Mantém o original e pode usar mais espaço e bateria.",
+                    automaticZipEnabled, enabled = !busy) { enabled ->
                         if (enabled) {
                             task("Escolha uma pasta com permissão de gravação antes de ativar.") {
                                 val writable = withContext(Dispatchers.IO) {
@@ -158,9 +160,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                         } else {
                             prefs.setAutomaticZipEnabled(false)
                         }
-                    },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                )
+                }
                 AdvancedRow("Pasta de extração de ZIP", zipTreeName ?: "Escolher ou autorizar uma pasta separada") {
                     if (!busy) chooseAutomaticZipTree.launch(null)
                 }
@@ -197,9 +197,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     val checked = remember(revision) { prefs.enabled(it.flag) }
                     val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||
                         remember(revision) { prefs.enabled(AdvancedDownloadFlag.CONVERT_TS) }
-                    ListItem(headlineContent = { Text(it.title) }, supportingContent = { Text(it.detail) },
-                        trailingContent = { SettingsSwitch(checked, onCheckedChange = null, enabled = enabled) },
-                        modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { active ->
+                    SettingsToggleRow(it.title, it.detail, checked, enabled) { active ->
                             runCatching {
                                 prefs.set(it.flag, active)
                                 revision++
@@ -209,7 +207,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                                     (wrapper as? Activity)?.let(prefs::applyScreenPolicy)
                                 }
                             }.onFailure { note = "O Android não conseguiu aplicar essa opção." }
-                        }), colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+                    }
                 } }
             }
             item {
@@ -229,19 +227,16 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
         "stream-format" -> VexAlertDialog(onDismissRequest = { menu = "" },
             title = { Text("Formato de saída das transmissões") },
             text = {
-                Column {
+                Column(Modifier.selectableGroup()) {
                     Text("Aplica-se a novas transmissões HLS e DASH. Arquivos diretos mantêm seu formato.")
                     StreamOutputFormat.entries.forEach { format ->
-                        val selected = prefs.streamOutputFormat == format
-                        ListItem(headlineContent = { Text(format.name) },
-                            supportingContent = { Text(if (format == StreamOutputFormat.MP4)
-                                "Ampla compatibilidade." else "Aceita mais tipos de áudio e legendas.") },
-                            leadingContent = { RadioButton(selected, onClick = null) },
-                            modifier = Modifier.clickable(role = Role.RadioButton) {
-                                prefs.streamOutputFormat = format
-                                revision++
-                                menu = ""
-                            })
+                        SettingsRadioRow(format.name,
+                            if (format == StreamOutputFormat.MP4) "Ampla compatibilidade." else "Aceita mais tipos de áudio e legendas.",
+                            selected = prefs.streamOutputFormat == format) {
+                            prefs.streamOutputFormat = format
+                            revision++
+                            menu = ""
+                        }
                     }
                 }
             },
@@ -355,8 +350,5 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
 }
 
 @Composable private fun AdvancedRow(title: String, detail: String, action: () -> Unit) {
-    ListItem(headlineContent = { Text(title) }, supportingContent = { Text(detail) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+    SettingsActionRow(title, detail, onClick = action)
 }
