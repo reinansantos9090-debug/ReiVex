@@ -15,8 +15,10 @@ class SettingsCatalogTest {
     }
 
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
-        assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
-            "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Geral", "Downloads e torrents", "Navegador", "Ferramentas e rede",
+            "Armazenamento e backup", "Sobre o ReiVex"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Fila e conexões", "Rede e limites", "Gerenciamento"),
+            SettingsGroup.DOWNLOADS.sections.map { it.title })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
         assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
         assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })

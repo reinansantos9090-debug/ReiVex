@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -121,6 +124,9 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     var shownMessage by remember { mutableStateOf<String?>(null) }
     var visibleFiles by remember { mutableStateOf(20) }
     var visibleHistory by remember { mutableStateOf(30) }
+    var activePanel by rememberSaveable { mutableStateOf("devices") }
+    val contentScrollState = rememberScrollState()
+    LaunchedEffect(activePanel) { contentScrollState.scrollTo(0) }
     val screenStarted = remember(lifecycleOwner) { AtomicBoolean(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
 
     var screenResumed by remember(lifecycleOwner) {
@@ -473,7 +479,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader(
             title = "Entre dispositivos",
-            subtitle = "Compartilhe itens escolhidos nesta rede Wi‑Fi",
+            subtitle = if (host == null) "Sessão local desligada" else "Sessão segura ativa nesta rede",
             onBack = { stopHost(); onBack() },
             actions = {
                 IconButton(onClick = { refreshNetworks(); refreshStore() }) {
@@ -481,12 +487,26 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             },
         )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("send" to "Enviar", "receive" to "Receber", "devices" to "Dispositivos", "history" to "Histórico")
+                .forEach { (key, label) ->
+                    FilterChip(
+                        selected = activePanel == key,
+                        onClick = { activePanel = key },
+                        label = { Text(label) },
+                    )
+                }
+        }
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(contentScrollState).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (activePanel == "devices") {
             Text(
-                "HTTPS/TLS local protege os dados em trânsito. O certificado muda a cada sessão; clientes ReiVex confirmam a impressão digital do QR antes de enviar o segredo. Um navegador só funciona se confiar legitimamente no certificado. Não ignore avisos; se não confiar, use um cliente ReiVex com pin.",
+                "Transferências protegidas por TLS local. Confirme a impressão digital antes de parear; não ignore alertas de certificado.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -561,6 +581,12 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
+            }
+
+            if (activePanel == "send") {
+            if (host == null) TextButton(onClick = { activePanel = "devices" }) {
+                Text("Configurar conexão local")
+            }
             SectionBlock(title = "Itens para compartilhar") {
                 Text("Arquivos e pastas só entram nesta sessão depois da sua escolha pelo seletor do Android. Uma pasta é oferecida como um ZIP com a estrutura original.", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -613,6 +639,9 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
+            }
+
+            if (activePanel == "devices") {
             SectionBlock(title = "Descoberta na rede Wi-Fi") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Encontrar dispositivos ReiVex", Modifier.weight(1f))
@@ -738,6 +767,12 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
+            }
+
+            if (activePanel == "receive") {
+            if (host == null) TextButton(onClick = { activePanel = "devices" }) {
+                Text("Configurar conexão local")
+            }
             if (receivedFiles.isNotEmpty()) {
                 SectionBlock(title = "Recebidos · armazenamento privado") {
                     Text("Os arquivos ficam no espaço privado do ReiVex. Use Exportar para escolher quando e onde salvá-los.", style = MaterialTheme.typography.bodySmall)
@@ -755,6 +790,14 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                 }
             }
 
+            if (receivedFiles.isEmpty()) {
+                SectionBlock(title = "Recebidos · armazenamento privado") {
+                    Text("Os arquivos aceitos nesta sessão aparecerão aqui. Você escolhe quando e onde exportá-los.")
+                }
+            }
+            }
+
+            if (activePanel == "history") {
             SectionBlock(title = "Histórico local") {
                 TextButton(onClick = {
                     coroutineScope.launch {
@@ -776,6 +819,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     }
                 }
                 if (history.size > visibleHistory) TextButton(onClick = { visibleHistory += 30 }) { Text("Mostrar mais atividades") }
+            }
             }
 
             message?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 8.dp)) }

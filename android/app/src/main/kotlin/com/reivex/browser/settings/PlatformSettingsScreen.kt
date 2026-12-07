@@ -46,6 +46,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -83,7 +85,7 @@ private fun SettingsTarget.downloadPage(): DownloadSettingsPage? = when (this) {
 }
 
 private fun SettingsGroup.icon(): ImageVector = when (this) {
-    SettingsGroup.GENERAL -> Icons.Filled.Palette
+    SettingsGroup.GENERAL -> Icons.Filled.Tune
     SettingsGroup.DOWNLOADS -> Icons.Filled.Download
     SettingsGroup.BROWSER -> Icons.Filled.Language
     SettingsGroup.TOOLS -> Icons.Filled.Build
@@ -125,6 +127,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
+    var requestSearchFocus by remember { mutableStateOf(false) }
     var browserSearchOpen by rememberSaveable { mutableStateOf(false) }
     var browserQuery by rememberSaveable { mutableStateOf("") }
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
@@ -178,18 +181,33 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     "Configurações",
                     onBack = ::back,
                     compactHeader = true,
-                    headerActions = {
-                        if (!searchOpen) IconButton(onClick = { searchOpen = true }) {
-                            Icon(Icons.Filled.Search, contentDescription = "Buscar nas configurações",
-                                tint = MaterialTheme.colorScheme.primary)
-                        }
-                    },
                 ) {
-                    if (searchOpen) {
+                    if (!searchOpen) {
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                            requestSearchFocus = true
+                            searchOpen = true
+                        }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Buscar configurações", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else {
+                        val searchFocus = remember { FocusRequester() }
+                        LaunchedEffect(requestSearchFocus) {
+                            if (requestSearchFocus) {
+                                searchFocus.requestFocus()
+                                requestSearchFocus = false
+                            }
+                        }
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it.take(120); failure = null },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                                .focusRequester(searchFocus),
                             label = { Text("Buscar nas configurações") },
                             singleLine = true,
                             trailingIcon = if (query.isBlank()) null else ({
@@ -238,9 +256,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                             if (results.isEmpty()) Text("Nenhuma configuração do navegador encontrada.",
                                 Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
-                        } else page.sections.forEachIndexed { index, section ->
-                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant)
+                        } else page.sections.forEach { section ->
                             SettingsSectionLabel(section.title)
                             section.targets.forEach { item ->
                                 SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }

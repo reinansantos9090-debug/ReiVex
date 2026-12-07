@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -34,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -54,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -341,6 +345,7 @@ internal fun TransferCenterScreen(
     scheduledOnly: Boolean = false,
     workspaceSelector: (@Composable (enabled: Boolean) -> Unit)? = null,
     isActive: Boolean = true,
+    onAddDownload: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
@@ -382,6 +387,7 @@ internal fun TransferCenterScreen(
     var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showQueues by remember { mutableStateOf(false) }
+    var queueActionsExpanded by rememberSaveable { mutableStateOf(false) }
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
     var editQueueScheduling by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var editQueueWindow by remember { mutableStateOf<DownloadQueueGroup?>(null) }
@@ -573,6 +579,8 @@ internal fun TransferCenterScreen(
             else -> "Central da fila"
         }, subtitle = if (workspaceSelector != null) "Acompanhe a fila e encontre seus arquivos." else null,
             onBack = if (busy) null else onBack) {
+            if (!scheduledOnly && onAddDownload != null) IconButton(onClick = onAddDownload,
+                enabled = !busy) { Icon(Icons.Default.Add, "Novo download") }
             IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
                 Icon(Icons.Default.Refresh, "Atualizar fila")
             }
@@ -627,8 +635,7 @@ internal fun TransferCenterScreen(
             if (loaded) {
                 if (!scheduledOnly) item("queue-groups") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        VexSectionLabel("Filas de downloads",
-                            "Uma fila com inícios suspensos deixa os downloads em andamento terminarem.")
+                        VexSectionLabel("Filas de downloads")
                         Box {
                             TextButton(onClick = { showQueues = true }, enabled = queueControlsEnabled) {
                                 Text(selectedQueue?.name ?: "Todas as filas")
@@ -651,6 +658,11 @@ internal fun TransferCenterScreen(
                                 }
                             }
                         }
+                        TextButton(onClick = { queueActionsExpanded = !queueActionsExpanded },
+                            enabled = queueControlsEnabled) {
+                            Text(if (queueActionsExpanded) "Ocultar opções da fila" else "Gerenciar filas")
+                        }
+                        if (queueActionsExpanded) {
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
@@ -681,6 +693,7 @@ internal fun TransferCenterScreen(
                                     Text("Excluir fila")
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -863,9 +876,24 @@ private fun TransferQueueSummary(
     change: (TransferBucket?) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        VexSectionLabel("Velocidade total")
-        Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
-            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
+                listOf(
+                    running.toString() to "Ativos",
+                    (view.counts.getOrDefault(TransferBucket.WAITING, 0) +
+                        view.counts.getOrDefault(TransferBucket.RETRYING, 0)).toString() to "Aguardando",
+                    (if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "—") to "Velocidade",
+                ).forEach { (value, caption) ->
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(caption, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = filter == null, onClick = { change(null) },
                 label = { Text("Todos (${view.entries.size})") })
@@ -912,7 +940,8 @@ private fun TransferQueueCard(
         TransferBucket.ATTENTION -> item.retryGuardUntil()
         TransferBucket.RUNNING -> 0L
     }.takeIf { it > now }
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
+        RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (queueLabel != null) {

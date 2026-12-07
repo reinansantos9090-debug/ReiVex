@@ -11,11 +11,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -56,8 +64,19 @@ class TorrentActivity : ComponentActivity() {
                             }
                         } else VexScreenHeader("Torrents", onBack = { finish() }) {
                             if (Build.VERSION.SDK_INT >= 26) {
-                                TextButton(onClick = { creating = true }) { Text("Criar") }
-                                TextButton(onClick = { settings = true }) { Text("Configurações") }
+                                var showTorrentMenu by remember { mutableStateOf(false) }
+                                IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "Criar torrent") }
+                                Box {
+                                    IconButton(onClick = { showTorrentMenu = true }) {
+                                        Icon(Icons.Default.MoreVert, "Opções de torrent")
+                                    }
+                                    DropdownMenu(expanded = showTorrentMenu, onDismissRequest = { showTorrentMenu = false }) {
+                                        DropdownMenuItem(text = { Text("Configurações") }, onClick = {
+                                            showTorrentMenu = false
+                                            settings = true
+                                        })
+                                    }
+                                }
                             }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
@@ -99,6 +118,7 @@ class TorrentActivity : ComponentActivity() {
 private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
+    var jobFilter by rememberSaveable { mutableStateOf("Todos") }
     val referenceExport = rememberTorrentPublicReferenceExport(queue, jobs)
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
@@ -203,6 +223,15 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=20.dp,end=20.dp,top=8.dp,bottom=24.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item(key = "torrent-filters") {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Todos", "Baixando", "Semeando").forEach { label ->
+                    FilterChip(selected = jobFilter == label, onClick = { jobFilter = label },
+                        label = { Text(label) })
+                }
+            }
+        }
         item(key = "add-torrent") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 VexSectionLabel("Adicionar torrent", "Cole um magnet ou InfoHash, ou escolha um arquivo .torrent.")
@@ -223,7 +252,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             .onFailure { error="Não foi possível abrir o seletor de arquivos." }
                     }) { Text("Abrir arquivo .torrent") }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy) Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Aguarde…", style = MaterialTheme.typography.bodySmall)
+                }
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
             }
         }
@@ -244,8 +277,13 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
-        items(jobs,key={it.id}) { job ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        items(jobs.filter { job -> when (jobFilter) {
+            "Baixando" -> job.phase == TorrentPhase.DOWNLOADING
+            "Semeando" -> job.seedingNow || job.seedPending
+            else -> true
+        } },key={it.id}) { job ->
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
+                RoundedCornerShape(14.dp)).padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text(job.title,style=MaterialTheme.typography.titleMedium)
                 Text(when(job.phase) {
                     TorrentPhase.QUEUED -> "Na fila"

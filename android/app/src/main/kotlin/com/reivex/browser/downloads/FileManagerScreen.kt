@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.medialibrary.video.ExternalVideoActivity
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -182,7 +184,7 @@ fun FileManagerScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text("Gerenciador de arquivos", style = MaterialTheme.typography.titleLarge)
-                Text("Arquivos da pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                Text(if (navigation.size <= 1) "Pasta escolhida" else "Subpasta · nível ${navigation.size - 1}", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(enabled = !batchRunning && !singleMutationRunning && !selecting, onClick = onChooseFolder) { Text("Escolher pasta") }
@@ -195,6 +197,16 @@ fun FileManagerScreen(
                 color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onChooseFolder) { Text("Escolher pasta novamente") }
         } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (navigation.size > 1) {
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${navigation.size - 1} nível(is) abaixo", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val ready = !loading && loadedDirectory == directory && !batchRunning && !singleMutationRunning
             batchResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
@@ -217,6 +229,9 @@ fun FileManagerScreen(
             }
             if (!ready && entries.isEmpty()) CircularProgressIndicator()
             if (ready && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
+            if (ready && entries.isNotEmpty()) {
+                VexSectionLabel("Conteúdo da pasta", "${entries.size} item(ns)")
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.uri.toString() }) { entry ->
                     var menuOpen by remember(entry.uri) { mutableStateOf(false) }
@@ -229,7 +244,7 @@ fun FileManagerScreen(
                             },
                         )
                         Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
-                            contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
                         Column(Modifier.weight(1f)
                             .clickable(enabled = ready && openingUri != entry.uri.toString() && (!selecting || !entry.isDirectory)) {
                                 if (selecting) {
@@ -266,8 +281,6 @@ fun FileManagerScreen(
                     }
                 }
             }
-            Text("O registro do download permanece no histórico quando o arquivo físico é apagado.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 

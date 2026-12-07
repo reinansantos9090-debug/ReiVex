@@ -743,7 +743,11 @@ onBack: (() -> Unit)? = null) {
         }
         workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
             TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
-                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive)
+                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive,
+                onAddDownload = if (showScheduleCenter) null else ({
+                    showQueueCenter = false
+                    newDownload()
+                }))
         }
         return
     }
@@ -863,6 +867,7 @@ onBack: (() -> Unit)? = null) {
             }
         }
         DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
+        if (initialized) DownloadsSummaryStrip(summary, speedInBits)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -913,11 +918,6 @@ onBack: (() -> Unit)? = null) {
                 Icon(Icons.Filled.SwapVert, if (newestFirst) "Ordenar: mais antigos primeiro" else "Ordenar: mais recentes primeiro")
             }
         }
-        if (initialized && summary.bytesPerSecond > 0) Text(
-            if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-        )
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
         if (includeCancelled) Text(
             "Cancelados aparecem em Todos.",
@@ -1437,19 +1437,45 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 }
 
 @Composable
+private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(
+                summary.active.toString() to "Ativos",
+                summary.queued.toString() to "Aguardando",
+                (summary.bytesPerSecond.takeIf { it > 0 }?.let {
+                    if (speedInBits) formatBitsPerSecond(it) else "${Formatter.formatFileSize(context, it)}/s"
+                } ?: "—") to "Velocidade",
+            ).forEach { (value, caption) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(caption, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queueCount: Int?, onSelect: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        listOf(false to "Downloads", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
+        listOf(false to "Transferências", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
             val selected = inQueue == queue
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) colors.primary else colors.surfaceContainerHigh,
-                contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                shape = RoundedCornerShape(24.dp),
+                color = if (selected) colors.surfaceContainerHighest else colors.surfaceContainerLow,
+                contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant,
             ) {
                 Box(
                     Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(queue) })
