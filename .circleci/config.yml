@@ -1,0 +1,84 @@
+version: 2.1
+
+jobs:
+  android-debug:
+    docker:
+      # JDK 17 + Node; pinned manifest for reproducible toolchain selection.
+      - image: cimg/openjdk:17.0.17-node@sha256:076eb518e61aa02c3a5e7a0d4efb93de81b2b4f5a1d11a9fa5ca49f3e31fd172
+    # 8 GiB leaves room for R8, the test JVM and native tooling in one job.
+    resource_class: large
+    steps:
+      - checkout
+      - run:
+          name: Fingerprint the build dependencies
+          command: |
+            git ls-files -z -- ':(glob)android/**/*.gradle.kts' ':(glob)android/**/*.gradle' \
+                ':(glob)android/**/*.toml' ':(glob)android/**/gradle.properties' \
+                ':(glob)android/**/gradle-wrapper.properties' |
+              xargs -0 -r sha256sum > /tmp/reivex-gradle-inputs
+            test -s /tmp/reivex-gradle-inputs
+      - restore_cache:
+          keys:
+            - reivex-circle-sdk36-build35-36-cmake3221-tools15859902-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-ndk28.0.13004108-linux-amd64-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-gradle8111-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-deps-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+            - reivex-circle-deps-v1-
+      - restore_cache:
+          keys:
+            - reivex-circle-robolectric-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+            - reivex-circle-robolectric-v1-
+      - run:
+          name: Test, build and verify the arm64 ReiVex APK
+          no_output_timeout: 12m
+          command: |
+            export CI_PROJECT_DIR="$PWD" CI_COMMIT_SHA="$CIRCLE_SHA1"
+            export ANDROID_HOME="$PWD/.ci/android-sdk"
+            export GRADLE_USER_HOME="$PWD/.ci/gradle-home"
+            export REIVEX_CI_TEST=1
+            bash ci/gitlab/build-debug.sh
+            find "$GRADLE_USER_HOME/caches/modules-2" -maxdepth 1 -type f \( -name '*.lock' -o -name gc.properties \) -delete
+      - save_cache:
+          key: reivex-circle-sdk36-build35-36-cmake3221-tools15859902-v1
+          paths:
+            - .ci/android-sdk/cmdline-tools
+            - .ci/android-sdk/licenses
+            - .ci/android-sdk/platform-tools
+            - .ci/android-sdk/platforms
+            - .ci/android-sdk/build-tools
+            - .ci/android-sdk/cmake
+      - save_cache:
+          key: reivex-circle-ndk28.0.13004108-linux-amd64-v1
+          paths:
+            - .ci/android-sdk/ndk/28.0.13004108
+      - save_cache:
+          key: reivex-circle-gradle8111-v1
+          paths:
+            - .ci/tools/gradle-8.11.1
+      - save_cache:
+          key: reivex-circle-deps-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+          paths:
+            - .ci/gradle-home/caches/modules-2
+      - save_cache:
+          key: reivex-circle-robolectric-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+          paths:
+            - ~/.m2/repository/org/robolectric/android-all-instrumented
+      - store_test_results:
+          path: android/app/build/test-results/testDebugUnitTest
+      - store_artifacts:
+          path: ci-output
+          destination: ReiVex
+
+workflows:
+  build-reivex:
+    jobs:
+      - android-debug:
+          filters:
+            branches:
+              only: feat/approved-interface-redesign

@@ -1,6 +1,9 @@
 # APK Android de teste; sem publicação e sem assinatura de produção.
 workflow:
   rules:
+    # CircleCI owns automatic builds of MR !5; the GitLab web trigger remains a fallback.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "feat/approved-interface-redesign" && $CI_MERGE_REQUEST_IID == "5"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

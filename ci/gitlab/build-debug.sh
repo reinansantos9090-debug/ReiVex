@@ -9,8 +9,17 @@ sdkmanager="$ANDROID_HOME/cmdline-tools/ci-15859902/bin/sdkmanager"
 gradle="$tools/gradle-8.11.1/bin/gradle"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl unzip python3 git
+missing=()
+for cmd in curl unzip python3 git; do
+    command -v "$cmd" >/dev/null || missing+=("$cmd")
+done
+if ! test -s /etc/ssl/certs/ca-certificates.crt; then missing+=(ca-certificates); fi
+if (( ${#missing[@]} )); then
+    apt=()
+    (( EUID == 0 )) || apt=(sudo)
+    "${apt[@]}" apt-get update -qq
+    "${apt[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+fi
 mkdir -p "$ANDROID_HOME/cmdline-tools" "$tools" "$GRADLE_USER_HOME"
 fetch_checked() {
     curl --fail --location --retry 3 --max-time 600 "$1" -o "$2"
@@ -36,23 +45,59 @@ set -o pipefail
 # Não usar segredos de assinatura de produção no build de teste.
 unset REIVEX_ANDROID_KEYSTORE_PATH REIVEX_ANDROID_KEYSTORE_B64 REIVEX_ANDROID_KEYSTORE_PASSWORD REIVEX_ANDROID_KEY_ALIAS REIVEX_ANDROID_KEY_PASSWORD REIVEX_ALLOW_DEBUG_RELEASE_FOR_PR
 bash scripts/verify_reivex_identity.sh
+tasks=()
+if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
+    node --test android/app/src/test/js/*.test.cjs
+    node scripts/test-offline-local-link-reread.mjs
+    node scripts/test-smart-player-capture.mjs
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_reivex_nearby.py
+    # Match the native host library used by the existing GitHub PR checks.
+    fetch_checked 'https://dl.frostwire.com/maven/com/frostwire/jlibtorrent-linux-x86_64/2.1.3.0/jlibtorrent-linux-x86_64-2.1.3.0.jar' \
+        "$tmp/torrent.jar" dfda2239ce76fea8aa9eb3bc7e8574b9dceef9d4f573e3f08b50dec2fd50d094
+    unzip -jo "$tmp/torrent.jar" lib/x86_64/libjlibtorrent.so -d "$tmp"
+    export LD_LIBRARY_PATH="$tmp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
+    tasks+=(:app:testDebugUnitTest)
+fi
 # Limitar concorrência para o runner compartilhado e manter as otimizações do APK original.
-"$gradle" -p android --no-daemon --console=plain --build-cache --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PreivexCompactDebug=true -PreivexCompactNativeApk=true :app:assembleDebug
+"$gradle" -p android --no-daemon --console=plain --build-cache --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PreivexCompactDebug=true -PreivexCompactNativeApk=true :app:assembleDebug "${tasks[@]}"
+if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
+    python3 - <<'PYTEST'
+from pathlib import Path
+from xml.etree import ElementTree
+
+reports = Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")
+tests = skipped = failures = errors = 0
+for report in reports:
+    suite = ElementTree.parse(report).getroot()
+    tests += int(suite.get("tests", "0"))
+    skipped += int(suite.get("skipped", "0"))
+    failures += int(suite.get("failures", "0"))
+    errors += int(suite.get("errors", "0"))
+if tests <= skipped or failures or errors:
+    raise SystemExit(f"Relatório JVM inválido: {tests=} {skipped=} {failures=} {errors=}")
+print(f"JVM: {tests - skipped} passaram; {skipped} ignorados.")
+PYTEST
+fi
 apk=android/app/build/outputs/apk/debug/app-debug.apk
 test -s "$apk"
-mkdir -p ci-output
-cp "$apk" ci-output/ReiVex-debug.apk
-output=ci-output/ReiVex-debug.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$output" > ci-output/apk-signing.txt
-"$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$output" > ci-output/apk-metadata.txt
-grep -Fq "package: name='com.reivex.browser'" ci-output/apk-metadata.txt
-grep -Fq "application-label:'ReiVex'" ci-output/apk-metadata.txt
+stage="$tmp/validated-apk"
+mkdir "$stage"
+output="$stage/ReiVex-debug.apk"
+cp "$apk" "$output"
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$output" > "$stage"/apk-signing.txt
+"$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$output" > "$stage"/apk-metadata.txt
+grep -Fq "package: name='com.reivex.browser'" "$stage/apk-metadata.txt"
+grep -Fq "application-label:'ReiVex'" "$stage/apk-metadata.txt"
 "$ANDROID_HOME/cmdline-tools/ci-15859902/bin/apkanalyzer" manifest print "$output" > "$tmp/manifest.xml"
 bash scripts/verify_reivex_identity.sh "$tmp/manifest.xml"
 unzip -Z1 "$output" > "$tmp/apk-files.txt"
-grep -Fxq "lib/arm64-v8a/libreivex_fastio.so" "$tmp/apk-files.txt"
-grep -Fxq "lib/arm64-v8a/libjlibtorrent.so" "$tmp/apk-files.txt"
+for lib in libreivex_fastio.so libjlibtorrent.so libadblock-client.so libffmpegkit.so libffmpegkit_abidetect.so libavcodec.so libavdevice.so libavfilter.so libavformat.so libavutil.so libswresample.so libswscale.so libc++_shared.so; do
+    grep -Fxq "lib/arm64-v8a/$lib" "$tmp/apk-files.txt" || { echo "Biblioteca ARM64 ausente: $lib"; exit 1; }
+done
 if grep -Eq "^lib/(armeabi-v7a|x86|x86_64)/" "$tmp/apk-files.txt"; then echo "ABI inesperada no APK compacto"; exit 1; fi
-printf "%s\n" "$CI_COMMIT_SHA" > ci-output/commit.txt
-(cd ci-output && sha256sum ReiVex-debug.apk > SHA256SUMS.txt)
-ls -lh "$output"
+printf "%s\n" "$CI_COMMIT_SHA" > "$stage"/commit.txt
+(cd "$stage" && sha256sum ReiVex-debug.apk > SHA256SUMS.txt)
+mkdir -p ci-output
+mv "$stage"/* ci-output/
+ls -lh ci-output/ReiVex-debug.apk
