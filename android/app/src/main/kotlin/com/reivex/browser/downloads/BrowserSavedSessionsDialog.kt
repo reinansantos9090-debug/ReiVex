@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -38,7 +37,7 @@ internal fun BrowserSavedSessionsDialog(
     if (pending != null) {
         val opening = restore != null
         val deleting = remove != null
-        AlertDialog(
+        BrowserAuxiliaryDialog(
             onDismissRequest = { replace = null; remove = null; restore = null },
             title = { Text(when { opening -> "Abrir sessão?"; deleting -> "Excluir sessão salva?"; else -> "Substituir sessão?" }) },
             text = { Text(when {
@@ -62,7 +61,7 @@ internal fun BrowserSavedSessionsDialog(
         )
         return
     }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Sessões de guias") },
         text = {

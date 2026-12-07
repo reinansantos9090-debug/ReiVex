@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.ui.components.VexEmptyState
 
 /**
  * Manual, one-shot search against a Torznab endpoint the user entered. Neither endpoint nor API key is
@@ -69,6 +70,7 @@ fun TorrentSearchScreen(
         ) {
             item(key = "search-form") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    VexSectionLabel("Provedor de pesquisa")
                     Text(
                         "Use seu próprio provedor Torznab (por exemplo, Jackett ou Prowlarr). O ReiVex não inclui indexadores padrão.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -92,6 +94,7 @@ fun TorrentSearchScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                     )
+                    VexSectionLabel("Consultar torrents")
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it.take(TorznabSearch.MAX_QUERY_CHARS) },
@@ -125,7 +128,7 @@ fun TorrentSearchScreen(
                 }
             }
             if (searched && !loading && error == null && results.isEmpty()) item(key = "empty") {
-                Text("Nenhum resultado seguro com link magnet foi encontrado.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                VexEmptyState("Nenhum torrent encontrado", "O provedor não retornou um link magnet válido para esta consulta.")
             }
             if (results.isNotEmpty()) {
                 item(key = "results-heading") {

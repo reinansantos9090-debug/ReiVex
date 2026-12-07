@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -20,7 +19,7 @@ internal fun BrowserAddressBarPlacementDialog(
     onSelect: (BrowserAddressBarPlacement) -> Unit,
     onClose: () -> Unit,
 ) {
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onClose,
         title = { Text("Posição da barra de endereço") },
         text = {

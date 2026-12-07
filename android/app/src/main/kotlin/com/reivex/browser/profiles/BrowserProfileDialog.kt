@@ -1,5 +1,6 @@
 package com.reivex.browser.profiles
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +14,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +53,7 @@ internal fun BrowserProfileDialog(
     var error by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<BrowserProfile?>(null) }
 
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Perfis de navegação") },
         text = {
@@ -136,7 +136,7 @@ internal fun BrowserProfileDialog(
     )
 
     pendingDelete?.let { profile ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Excluir ${profile.label}?") },
             text = {

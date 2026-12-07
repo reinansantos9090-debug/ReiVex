@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,7 +38,7 @@ internal fun BrowserGuideCollectionDialog(
         page.origin.tabId to "Guia ${index + 1} · ${page.origin.host}"
     }.toMap() }
     val selectedPages = pages.filter { it.linkCount > 0 && it.origin.tabId in selected }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onClose,
         title = { Text("Links coletados") },
         text = {

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -163,7 +164,7 @@ internal fun BrowserLibraryScreen(
     if (manageFolders && favoriteStore != null) FavoriteFolderManager(
         folders, favoriteStore, onUpdate = ::refreshFolders, onClose = { manageFolders = false },
     )
-    if (clear) AlertDialog(
+    if (clear) VexAlertDialog(
         onDismissRequest = { clear = false },
         title = { Text("Limpar histórico?") },
         text = {
@@ -198,7 +199,7 @@ internal fun BrowserLibraryScreen(
         var title by remember(item) { mutableStateOf(item.title) }
         var url by remember(item) { mutableStateOf(item.url) }
         var error by remember(item) { mutableStateOf(false) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { edit = null },
             title = { Text("Editar favorito") },
             text = {

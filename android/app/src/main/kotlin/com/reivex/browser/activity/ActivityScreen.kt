@@ -1,5 +1,6 @@
 package com.reivex.browser.activity
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -253,7 +254,7 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
             }
         }
     }
-    if (confirmClear) AlertDialog(
+    if (confirmClear) VexAlertDialog(
         onDismissRequest = { confirmClear = false }, title = { Text("Limpar atividades?") },
         text = { Text(if (downloadsOnly) "Serão apagados apenas os eventos de downloads e do navegador. Nenhum arquivo será apagado."
             else "O histórico local será apagado. Seus downloads e projetos não serão alterados.") },

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.net.Uri
 import android.content.ComponentName
 import android.content.Intent
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -289,7 +289,7 @@ fun FileManagerScreen(
         val preview = remember(selected, entries, batchPrefix, batchNumber) {
             runCatching { planFileBatchRename(selected, entries, batchPrefix, batchNumber.toIntOrNull() ?: 0) }
         }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { batchDialog = false },
             title = { Text("Renomear ${selected.size} arquivo(s)") },
             text = {
@@ -336,7 +336,7 @@ fun FileManagerScreen(
     }
 
     renameTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Renomear arquivo") },
             text = {
@@ -379,7 +379,7 @@ fun FileManagerScreen(
         )
     }
     deleteTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Apagar arquivo fisicamente?") },
             text = { Text("${target.entry.name} será apagado da pasta. O registro de download, se houver, permanecerá no histórico. Essa ação não pode ser desfeita.") },

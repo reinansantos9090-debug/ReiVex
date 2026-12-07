@@ -1,5 +1,6 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.downloads.BrowserAuxiliaryDialog
 import android.net.http.SslError
 import android.view.View
 import android.webkit.ClientCertRequest
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.downloads.BrowserAdBlock
+import com.reivex.browser.ui.components.VexScreenHeader
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -54,7 +56,7 @@ internal fun OfflineBatchReview(
     onConfirm: (Set<String>) -> Unit,
 ) {
     var selected by remember { mutableStateOf(emptySet<String>()) }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Salvar guias offline") },
         text = {
@@ -107,12 +109,17 @@ internal fun OfflineBatchScreen(
     BackHandler { run.cancel() }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (run.cancelled) "Encerrando…" else "Salvando guias offline (${(results.size + 1).coerceAtMost(entries.size)}/${entries.size})",
-                    Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                )
+            VexScreenHeader(
+                title = if (run.cancelled) "Encerrando…" else "Salvando guias offline",
+                subtitle = "Processadas: ${results.size} de ${entries.size}",
+            ) {
                 TextButton(onClick = run::cancel, enabled = !run.cancelled) { Text("Cancelar") }
+            }
+            if (entries.isNotEmpty()) {
+                LinearProgressIndicator(
+                    progress = { results.size.toFloat() / entries.size },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
             }
             if (entry == null) {
                 LaunchedEffect(run) {

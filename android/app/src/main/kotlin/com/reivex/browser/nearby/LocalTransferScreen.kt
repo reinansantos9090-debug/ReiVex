@@ -1,5 +1,6 @@
 package com.reivex.browser.nearby
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -9,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +36,6 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,7 +86,7 @@ import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -312,7 +314,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     }
 
     pendingDeleteFile?.let { item ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pendingDeleteFile = null },
             title = { Text("Apagar arquivo recebido?") },
             text = { Text("O ReiVex apagará a cópia privada de ${item.name}. As cópias já exportadas não serão apagadas.") },
@@ -330,7 +332,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
         )
     }
     shownMessage?.let { text ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { shownMessage = null },
             title = { Text("Texto recebido nesta sessão") },
             text = {
@@ -349,7 +351,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     }
 
     if (identityEditorOpen) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { identityEditorOpen = false },
             title = { Text("Identificação local") },
             text = {
@@ -395,7 +397,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
     }
 
     if (showStartWarning) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { showStartWarning = false },
             title = { Text("Conexão TLS na rede local") },
             text = {
@@ -560,7 +562,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                         preparingTlsIdentity -> Text("Preparando identidade segura…")
                         preparedTlsIdentity != null -> {
                             SelectionContainerText(preparedTlsIdentity!!.fingerprint.chunked(4).joinToString(" "), monospace = true, size = 12)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(onClick = {
                                     copyToClipboard(context, "Impressão digital TLS ReiVex", preparedTlsIdentity?.fingerprint)
                                     message = "Impressão digital copiada por sua ação."
@@ -589,7 +591,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
             }
             SectionBlock(title = "Itens para compartilhar") {
                 Text("Arquivos e pastas só entram nesta sessão depois da sua escolha pelo seletor do Android. Uma pasta é oferecida como um ZIP com a estrutura original.", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     OutlinedButton(onClick = { openFiles.launch(arrayOf("*/*")) }, enabled = offers.size < NearbySecurityPolicy.MAX_ITEMS) {
                         Icon(Icons.Default.UploadFile, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Arquivos")
                     }
@@ -690,7 +692,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     LocalPairingQr(value = pairingUrl, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
                     Text("Impressão digital SHA-256 do certificado", style = MaterialTheme.typography.titleSmall)
                     SelectionContainerText(host.fingerprint.chunked(4).joinToString(" "), monospace = true, size = 12)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(onClick = { copyToClipboard(context, "Impressão digital do certificado ReiVex", host.fingerprint); message = "Impressão digital copiada por sua ação." }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar impressão")
                         }
@@ -699,7 +701,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                     Text("O certificado PEM contém somente a parte pública. Para obter um arquivo, exporte-o antes de iniciar a sessão; o cliente de desktop também pode conferir o pin visível sem instalar uma CA.", style = MaterialTheme.typography.bodySmall)
                     Text("Código manual de pareamento", style = MaterialTheme.typography.titleSmall)
                     SelectionContainerText(pairingCode, monospace = true, size = 24)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(onClick = { copyToClipboard(context, "Código de pareamento", pairingCode); message = "Código copiado por sua ação." }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copiar código")
                         }
@@ -707,7 +709,7 @@ internal fun LocalTransferScreen(onBack: () -> Unit, onConnectToPeer: () -> Unit
                             Icon(Icons.Default.StopCircle, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Encerrar")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TextButton(onClick = { copyToClipboard(context, "Segredo de pareamento ReiVex", pairingToken); message = "Segredo de pareamento copiado por sua ação." }) { Text("Copiar segredo do QR") }
                         TextButton(onClick = {
                             if (host.rotatePairingCredentials()) {

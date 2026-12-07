@@ -9,7 +9,7 @@ internal fun BrowserHomePreferencesDialog(current: String?, onDismiss: () -> Uni
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
     var address by remember(current) { mutableStateOf(current.orEmpty()) }
     var invalid by remember { mutableStateOf(false) }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Página inicial do navegador") },
         text = {

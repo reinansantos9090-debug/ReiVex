@@ -454,7 +454,7 @@ internal fun BrowserMediaPackageDialog(
         },
         onDismiss = { presetsOpen = false },
     )
-    if (advancedOpen) AlertDialog(
+    if (advancedOpen) BrowserAuxiliaryDialog(
         onDismissRequest = { advancedOpen = false },
         title = { Text("Filtros do pacote") },
         text = {

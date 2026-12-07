@@ -425,7 +425,7 @@ internal fun BrowserPrivateScreen(
         return
     }
     httpPrompt?.let { pending ->
-        AlertDialog(
+        BrowserAuxiliaryDialog(
             onDismissRequest = { httpPrompt = null },
             title = { Text("Conexão HTTP não criptografada") },
             text = {
@@ -451,7 +451,7 @@ internal fun BrowserPrivateScreen(
         )
     }
     if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
-    if (privacyNote) AlertDialog(
+    if (privacyNote) BrowserAuxiliaryDialog(
         onDismissRequest = { privacyNote = false },
         title = { Text("Navegação privada") },
         text = { Text(
@@ -462,7 +462,7 @@ internal fun BrowserPrivateScreen(
         ) },
         confirmButton = { TextButton(onClick = { privacyNote = false }, colors = actionColors) { Text("Entendi") } },
     )
-    if (downloadNote) AlertDialog(
+    if (downloadNote) BrowserAuxiliaryDialog(
         onDismissRequest = { downloadNote = false },
         title = { Text("Downloads") },
         text = { Text("A guia privada não encaminha links ou credenciais ao gerenciador.") },

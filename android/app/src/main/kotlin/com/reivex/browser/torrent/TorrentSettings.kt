@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -17,7 +18,13 @@ import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.reivex.browser.downloads.persistDownloadTree
 import com.reivex.browser.settings.SettingsSectionLabel
-import com.reivex.browser.settings.SettingsSwitch
+import com.reivex.browser.settings.SettingsRadioRow
+import com.reivex.browser.settings.SettingsToggleRow
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -334,7 +341,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         val warning = if (preview.coversEntireFamily) {
             "\n\nA lista bloqueará todos os pares de pelo menos uma família de endereços."
         } else ""
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { blocklistPreview = null },
             title = { Text("Salvar lista para pares?") },
             text = { Text("${preview.linesWithRules} regra(s) lida(s): ${preview.ipv4Count} faixa(s) IPv4 e " +
@@ -343,7 +350,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
             confirmButton = { TextButton(onClick = { saveBlocklist(preview) }) { Text("Salvar lista") } },
         )
     }
-    if (blocklistRemove) AlertDialog(
+    if (blocklistRemove) VexAlertDialog(
         onDismissRequest = { blocklistRemove = false },
         title = { Text("Remover lista de IPs?") },
         text = { Text("A próxima sessão de torrent não usará essa lista. O arquivo selecionado não será excluído.") },
@@ -352,19 +359,20 @@ internal fun TorrentSettings(queue: TorrentQueue) {
     )
     dialog?.let { edit -> TorrentEditDialog(edit) { dialog = null } }
     confirmation?.let { pending ->
-        AlertDialog(onDismissRequest = { confirmation = null }, title = { Text(pending.title) },
+        VexAlertDialog(onDismissRequest = { confirmation = null }, title = { Text(pending.title) },
             text = { Text(pending.detail) },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancelar") } },
             confirmButton = { TextButton(onClick = { confirmation = null; pending.onConfirm() }) { Text("Ativar") } })
     }
-    if (chooseEncryption) AlertDialog(
+    if (chooseEncryption) VexAlertDialog(
         onDismissRequest = { chooseEncryption = false },
         title = { Text("Modo de criptografia") },
         text = {
-            Column {
+            Column(Modifier.selectableGroup()) {
                 TorrentEncryption.entries.forEach { mode ->
-                    TextButton(onClick = { save { it.copy(encryption = mode) }; chooseEncryption = false }) {
-                        Text(if (options.encryption == mode) "${mode.label} (atual)" else mode.label)
+                    SettingsRadioRow(mode.label, selected = options.encryption == mode) {
+                        save { it.copy(encryption = mode) }
+                        chooseEncryption = false
                     }
                 }
             }
@@ -388,16 +396,19 @@ internal fun TorrentSettings(queue: TorrentQueue) {
 }
 
 @Composable private fun TorrentSwitch(label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    ListItem(headlineContent = { Text(label) }, supportingContent = { Text(note) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        trailingContent = { SettingsSwitch(checked, onCheckedChange = change, enabled = enabled,
-            modifier = Modifier.padding(start = 8.dp)) })
+    SettingsToggleRow(label, note, checked, enabled, change)
 }
 
 @Composable private fun TorrentSettingRow(label: String, note: String, enabled: Boolean, action: () -> Unit) {
-    ListItem(headlineContent = { Text(label) }, supportingContent = { Text(note) },
+    ListItem(
+        headlineContent = { Text(label) },
+        supportingContent = { Text(note) },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        trailingContent = { TextButton(onClick = action, enabled = enabled) { Text("Editar") } })
+        trailingContent = {
+            if (enabled) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+        },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = action),
+    )
 }
 
 private data class TorrentEdit(val title: String, val initial: String, val hint: String,
@@ -407,7 +418,7 @@ private data class TorrentConfirmation(val title: String, val detail: String, va
 @Composable private fun TorrentEditDialog(edit: TorrentEdit, close: () -> Unit) {
     var input by remember { mutableStateOf(edit.initial) }
     var invalid by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = close, title = { Text(edit.title) },
+    VexAlertDialog(onDismissRequest = close, title = { Text(edit.title) },
         text = {
             OutlinedTextField(input, { input = it.take(if (edit.numeric) 6 else 8192); invalid = false },
                 modifier = Modifier.fillMaxWidth(), isError = invalid, singleLine = edit.numeric,

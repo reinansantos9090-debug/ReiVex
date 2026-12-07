@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -210,18 +213,20 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 } }
             }
             item {
+                AdvancedHeading("Guias e entrada de links")
                 AdvancedRow("Adicionar novos links ao agendamento", if (remember(revision) { prefs.scheduleMinutes } > 0)
                     "Aguardar ${prefs.scheduleMinutes} min após adicionar" else "Começar normalmente") {
                     delayText = prefs.scheduleMinutes.toString(); menu = "delay"
                 }
                 AdvancedRow("Selecionar guias visíveis", remember(revision) { prefs.filters }.joinToString(", ") { it.label }) { menu = "visibility" }
+                AdvancedHeading("Manutenção")
                 AdvancedRow("Remover sobras de arquivos", "Limpa apenas temporários já separados da transferência.") { menu = "cleanup" }
             }
         }
     }
 
     when (menu) {
-        "stream-format" -> AlertDialog(onDismissRequest = { menu = "" },
+        "stream-format" -> VexAlertDialog(onDismissRequest = { menu = "" },
             title = { Text("Formato de saída das transmissões") },
             text = {
                 Column {
@@ -241,7 +246,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { menu = "" }) { Text("Fechar") } })
-        "opener" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Aplicativo para abrir arquivos") },
+        "opener" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Aplicativo para abrir arquivos") },
             text = { Column(Modifier.heightIn(max = 360.dp)) {
                 TextButton(onClick = { prefs.defaultOpener = null; revision++; menu = "" }) { Text("Sempre perguntar") }
                 LazyColumn {
@@ -252,7 +257,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 }
             } },
             confirmButton = { TextButton(onClick = { menu = "" }) { Text("Fechar") } })
-        "hosts" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Hosts e filtros") },
+        "hosts" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Hosts e filtros") },
             text = { Text("Importe domínios, um por linha, arquivos hosts ou regras de domínio no formato ||domínio^. O bloqueio não se aplica a páginas principais ou verificações essenciais.") },
             confirmButton = { TextButton(onClick = { menu = ""; importHosts.launch(arrayOf("text/*", "application/octet-stream")) }) { Text("Importar lista") } },
             dismissButton = {
@@ -261,7 +266,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     TextButton(onClick = { menu = ""; onFilters() }) { Text("Filtros integrados") }
                 }
             })
-        "remove-hosts" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover lista importada?") },
+        "remove-hosts" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover lista importada?") },
             text = { Text("Os filtros integrados do ReiVex serão mantidos.") },
             dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } },
             confirmButton = { TextButton(onClick = {
@@ -270,7 +275,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     withContext(Dispatchers.IO) { BrowserCustomHosts.clear(context) }; hostCount = 0
                 }
             }) { Text("Remover") } })
-        "traffic-target" -> AlertDialog(onDismissRequest = { menu = "" },
+        "traffic-target" -> VexAlertDialog(onDismissRequest = { menu = "" },
             title = { Text("Metas de tráfego HTTP") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -305,7 +310,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 }) { Text("Salvar") }
             },
             dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } })
-        "delay" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Agendar novos links") },
+        "delay" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Agendar novos links") },
             text = {
                 OutlinedTextField(delayText, { delayText = it.filter(Char::isDigit).take(4) }, singleLine = true,
                     label = { Text("Minutos de espera (0 = desativado)") })
@@ -314,7 +319,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 prefs.scheduleMinutes = delayText.toInt(); revision++; menu = ""
             }) { Text("Salvar") } },
             dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } })
-        "visibility" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Guias visíveis em Downloads") },
+        "visibility" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Guias visíveis em Downloads") },
             text = {
                 Column {
                     AdvancedDownloadFilter.entries.forEach { filter ->
@@ -332,7 +337,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { menu = "" }) { Text("Concluir") } })
-        "cleanup" -> AlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover sobras?") },
+        "cleanup" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover sobras?") },
             text = { Text("Arquivos concluídos, itens pausados e partes em uso serão preservados.") },
             confirmButton = { TextButton(onClick = {
                 menu = ""
@@ -351,6 +356,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
 
 @Composable private fun AdvancedRow(title: String, detail: String, action: () -> Unit) {
     ListItem(headlineContent = { Text(title) }, supportingContent = { Text(detail) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action),
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
 }

@@ -1,11 +1,13 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,13 +44,16 @@ internal fun DownloadSegmentDetailsDialog(item: DownloadItem, onDismiss: () -> U
     val live = inspected?.takeIf { item.state == "DOWNLOADING" && it.lease.id == item.id && it.lease.generation == item.generation && it.observed }
     val details = downloadSegmentDetails(item, plan, live)
     fun size(value: Long) = Formatter.formatFileSize(context, value)
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss,
         title = { Text("Partes e conexões") },
         text = {
-            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+            LazyColumn(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Medições", style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary)
                         details.plannedConnections?.let { Text("Limite configurado: $it") }
                         Text(details.currentConnections?.let { "Respostas de faixa em leitura: $it" }
                             ?: "Respostas de faixa em leitura: sem medição.")
@@ -61,11 +66,11 @@ internal fun DownloadSegmentDetailsDialog(item: DownloadItem, onDismiss: () -> U
                     }
                 }
                 live?.active?.map { it.range }?.sortedBy { it.start }?.let { ranges ->
-                    if (ranges.isNotEmpty()) item { Text("Faixas em leitura", style = MaterialTheme.typography.titleSmall) }
+                    if (ranges.isNotEmpty()) item { Text("Faixas em leitura", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                     items(ranges) { Text("Bytes ${it.start} a ${it.endExclusive - 1}") }
                 }
                 val saved = details.committedRanges.orEmpty()
-                if (saved.isNotEmpty()) item { Text("Faixas gravadas", style = MaterialTheme.typography.titleSmall) }
+                if (saved.isNotEmpty()) item { Text("Faixas gravadas", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                 items(saved) { Text("Bytes ${it.start} a ${it.endExclusive - 1}") }
                 if (details.omittedRangeCount > 0) item { Text("+ ${details.omittedRangeCount} faixas não exibidas") }
             }

@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -96,7 +96,7 @@ internal fun rememberTorrentPublicReferenceExport(
         receipt.stored.takeIf { selected[job.id] == it }?.let { job.id to it }
     }.toMap()
     val frozen = TorrentPublicReferenceReceipt.freeze(included)
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = { choosing = false },
         title = { Text("Exportar referências públicas") },
         text = {

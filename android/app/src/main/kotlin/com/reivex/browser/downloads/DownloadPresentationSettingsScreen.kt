@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -153,7 +153,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     }
 
     if (menu) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { menu = false },
             title = { Text("Informação de progresso") },
             text = {
@@ -171,7 +171,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     }
     if (showHeight) {
         var selected by remember(revision) { mutableIntStateOf(prefs.progressHeightDp) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { showHeight = false },
             title = { Text("Altura da barra") },
             text = {

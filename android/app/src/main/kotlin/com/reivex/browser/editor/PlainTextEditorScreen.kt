@@ -1,5 +1,6 @@
 package com.reivex.browser.editor
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -36,7 +37,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -88,7 +88,7 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
     }
     BackHandler { leave() }
     discardAction?.let { discard ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { discardAction = null },
             title = { Text("Descartar alterações?") },
             text = { Text("Salve uma cópia se quiser manter este texto. O original não foi alterado.") },

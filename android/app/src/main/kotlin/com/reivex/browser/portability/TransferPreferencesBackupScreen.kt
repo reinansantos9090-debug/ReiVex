@@ -1,5 +1,7 @@
 package com.reivex.browser.portability
 
+import com.reivex.browser.ui.components.VexAlertDialog
+import com.reivex.browser.ui.components.VexSectionLabel
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -118,12 +119,14 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         if (!busy) { preview = null; queuePreview = null; passwordAction = null; password = "" }
     }
     PortableBackupPage("Backup da transferência", onBack, busy) {
+        VexSectionLabel("Preferências de transferência")
         Text("Guarde conexões, partes, limites e tentativas num arquivo. Não inclui links, destinos, histórico, feeds ou credenciais.")
         Button(onClick = { create.launch("reivex-transferencia.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text("Exportar opções")
         }
         OutlinedButton(onClick = { open.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
             enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Importar com prévia") }
+        VexSectionLabel("Tarefas com senha")
         Text("Backup protegido de até 1.000 tarefas HTTP/HTTPS sem sessão (4 MiB). Não inclui cookies, sessões de perfis, links com parâmetros, torrents, arquivos baixados nem progresso parcial. A restauração cria tarefas pausadas no destino padrão do Android e não altera as existentes.")
         OutlinedButton(onClick = { password = ""; passwordAction = "export" }, enabled = !busy,
             modifier = Modifier.fillMaxWidth()) { Text("Exportar tarefas com senha") }
@@ -132,7 +135,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         status?.let { Text(it) }
     }
     preview?.let { values ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { preview = null }, title = { Text("Revisar opções") },
             text = {
                 Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
@@ -149,7 +152,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         )
     }
     passwordAction?.let { action ->
-        AlertDialog(onDismissRequest = { passwordAction = null; password = "" },
+        VexAlertDialog(onDismissRequest = { passwordAction = null; password = "" },
             title = { Text(if (action == "export") "Proteger tarefas" else "Abrir backup de tarefas") },
             text = { Column {
                 Text("Use uma senha de 12 a 256 caracteres. Ela não é salva e não pode ser recuperada pelo aplicativo.")
@@ -173,7 +176,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { passwordAction = null; password = "" }) { Text("Cancelar") } })
     }
     queuePreview?.let { tasks ->
-        AlertDialog(onDismissRequest = { if (!busy) queuePreview = null }, title = { Text("Restaurar tarefas pausadas") },
+        VexAlertDialog(onDismissRequest = { if (!busy) queuePreview = null }, title = { Text("Restaurar tarefas pausadas") },
             text = { Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
                 Text("${tasks.size} tarefas. Nenhum download começa automaticamente. Links repetidos são ignorados; os registros atuais não mudam.")
                 tasks.take(30).forEach { Text(it.name) }

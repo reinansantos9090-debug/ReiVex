@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
@@ -151,7 +152,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
     }
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    if (confirmCloseAll) AlertDialog(
+    if (confirmCloseAll) VexAlertDialog(
         onDismissRequest = { confirmCloseAll = false },
         title = { Text(if (hasPins) "Fechar guias não fixadas?" else "Fechar todas as guias?") },
         text = { Text(if (hasPins) "As guias fixadas continuarão abertas." else "O conteúdo e os formulários das páginas abertas serão descartados.") },
@@ -160,7 +161,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     )
     pendingBatch?.takeUnless { privateMode }?.let { plan ->
         val count = plan.closeTabIds.size
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pendingBatch = null },
             title = { Text(if (count == 1) "Fechar a guia ativa?" else "Fechar $count guias?") },
             text = { Text("Guias fixadas e a guia escolhida serão mantidas. Conteúdo não salvo pode ser perdido.") },
@@ -174,7 +175,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         )
     }
     pendingSelectedClose?.takeIf { selectingTabs && !privateMode }?.let { plan ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = ::cancelSelection,
             title = { Text(if (plan.selectedIds.size == 1) "Fechar a guia selecionada?" else "Fechar ${plan.selectedIds.size} guias selecionadas?") },
             text = { Text("As guias fixadas não serão fechadas. Conteúdo e formulários não salvos podem ser perdidos.") },
@@ -565,7 +566,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             }
                         }
                     }
-                    if (chooseGroup) AlertDialog(
+                    if (chooseGroup) VexAlertDialog(
                         onDismissRequest = { chooseGroup = false },
                         title = { Text("Mover guia para grupo") },
                         text = {
@@ -612,7 +613,7 @@ private val browserTabGroupColorNames = listOf("Azul", "Verde", "Laranja", "Roxo
     var label by remember(group.id) { mutableStateOf(group.label) }
     var color by remember(group.id) { mutableIntStateOf(group.color) }
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (exists) "Editar grupo" else "Novo grupo") },
         text = {

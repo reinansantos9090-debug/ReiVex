@@ -1,4 +1,5 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.activity.ActivityKind
 import com.reivex.browser.activity.LocalActivityLog
 
@@ -707,7 +708,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             return
         }
         offlineBatchResult?.let { result ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = { offlineBatchResult = null },
                 title = { Text("Páginas offline") },
                 text = { Text(result) },
@@ -984,6 +985,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val title: String,
     )
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable private fun Browser(tab:BrowserTab,onTabs:()->Unit,onNewTab:()->Unit,
         onOpenLinkTab:(String)->Unit,onOpenChildTab:(String)->Unit,
         onDuplicateTab:(String, Boolean, Boolean?)->Unit,onReopenTab:()->Unit,
@@ -2185,7 +2187,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         pendingQrAddress?.takeIf { pendingQrContext?.let(::qrRequestMatches) == true }?.let { address ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = { pendingQrAddress = null; pendingQrContext = null },
                 title = { Text("Abrir endereço do QR code?") },
                 text = {
@@ -2208,7 +2210,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         qrReaderMessage?.let { message ->
-            AlertDialog(onDismissRequest = { qrReaderMessage = null }, title = { Text("Leitor de QR code") },
+            VexAlertDialog(onDismissRequest = { qrReaderMessage = null }, title = { Text("Leitor de QR code") },
                 text = { Text(message) }, confirmButton = { TextButton(onClick = { qrReaderMessage = null }) { Text("Fechar") } })
         }
         LaunchedEffect(browser, pageDarkening) {
@@ -2599,7 +2601,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 Toast.LENGTH_SHORT).show()
         }
         duplicatePlan?.let { plan ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = { duplicatePlan = null },
                 title = { Text("Duplicar guia?") },
                 text = { Text("O endereço será aberto em uma nova guia do mesmo perfil, sem copiar o histórico da guia, os formulários ou os cabeçalhos originais.") },
@@ -2649,7 +2651,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             job.start()
         }
         blobReview?.let { picker ->
-            if (generatedSaveMatches(picker.request)) AlertDialog(
+            if (generatedSaveMatches(picker.request)) VexAlertDialog(
                 onDismissRequest = ::dismissBlobReview,
                 title = { Text("Arquivos gerados nesta página") },
                 text = {
@@ -2687,7 +2689,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 confirmButton = { TextButton(onClick = ::dismissBlobReview, colors = browserActionColors) { Text("Cancelar") } },
             )
         }
-        if (blobJob != null) AlertDialog(
+        if (blobJob != null) VexAlertDialog(
             onDismissRequest = { stopBlobAccess(closeNavigation = false) },
             title = { Text("Lendo arquivo da página…") },
             text = { Text("O arquivo não será salvo sem confirmar o destino.") },
@@ -2696,7 +2698,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
         )
         generatedReview?.let { review ->
-            if (generatedSaveMatches(review.first)) AlertDialog(
+            if (generatedSaveMatches(review.first)) VexAlertDialog(
                 onDismissRequest = { generatedReview = null },
                 title = { Text("Salvar arquivo da página?") },
                 text = {
@@ -2725,7 +2727,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         val activeLink = linkActions
-        if (activeLink != null) AlertDialog(
+        if (activeLink != null) VexAlertDialog(
             onDismissRequest = { linkActions = null },
             title = { Text("Opções do link") },
             text = {
@@ -2778,7 +2780,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
-        if (privacyNotice) AlertDialog(
+        if (privacyNotice) VexAlertDialog(
             onDismissRequest = { privacyNotice = false },
             title = { Text("Sessão privada indisponível") },
             text = { Text("Este Android ou a versão instalada do Android System WebView não oferece perfis separados. Navegação normal não é usada como alternativa.") },
@@ -2804,7 +2806,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             onDelete = ::requestBrowserProfileDeletion,
         )
         siteDownloadRequest?.let { request ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = { siteDownloadRequest = null },
                 title = { Text("Consultar opção de download?") },
                 text = { Text("Esta página sugeriu uma fonte em ${Uri.parse(request.source.url).host.orEmpty()}. " +
@@ -2817,7 +2819,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         val location = locationConsent
-        if (location != null) AlertDialog(
+        if (location != null) VexAlertDialog(
             onDismissRequest = { cancelLocation() },
             title = { Text("Compartilhar localização aproximada?") },
             text = { Text("${location.verifiedOrigin} pediu acesso à sua localização aproximada. O ReiVex não salva essa autorização.") },
@@ -2839,7 +2841,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             dismissButton = { TextButton(onClick = { cancelLocation() }, colors = browserActionColors) { Text("Negar") } },
         )
         val permission = mediaPermission
-        if (permission != null) AlertDialog(
+        if (permission != null) VexAlertDialog(
             onDismissRequest = { mediaPermission = null; resolveMediaRequest(false, permission) },
             title = { Text("Permitir ${permission.description}?") },
             text = { Text("${permission.origin} pediu acesso. A autorização é para esta solicitação; o Android também pode pedir permissão.") },
@@ -2860,7 +2862,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         )
         pendingHttp?.let { pending ->
             val cancel = { pendingHttp = null; httpsConfirmation.clear() }
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = cancel,
                 title = { Text("Continuar sem HTTPS?") },
                 text = {
@@ -2882,7 +2884,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 dismissButton = { TextButton(onClick = cancel, colors = browserActionColors) { Text("Voltar") } },
             )
         }
-        if (showHttpsSettings) AlertDialog(
+        if (showHttpsSettings) VexAlertDialog(
             onDismissRequest = { showHttpsSettings = false },
             title = { Text("Priorizar HTTPS") },
             text = {
@@ -2910,7 +2912,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             if (origin != null && !tab.home && !pageLoading && currentBrowserWebView === browser &&
                 tab.id in committedNormalTabs && browserDownloadsEnabled) {
                 val enabled = origin !in disabledDetectionOrigins
-                AlertDialog(
+                VexAlertDialog(
                     onDismissRequest = { showDetectionRules = false },
                     title = { Text("Detecção de downloads neste site") },
                     text = {
@@ -3103,7 +3105,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (chooseSearchEngine) {
             var draftTemplate by remember { mutableStateOf(customSearchTemplate.orEmpty()) }
             val validatedTemplate = BrowserCustomSearchProvider.validate(draftTemplate.trim())
-            AlertDialog(
+            VexAlertDialog(
             onDismissRequest = { chooseSearchEngine = false },
             title = { Text("Mecanismo de pesquisa") },
             text = {
@@ -3228,7 +3230,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             return BrowserCredentialFillRequest.Page(activeProfileId, tab.id, browser, mainFrameEpoch, url, url, true)
         }
         vaultPending?.let { pending ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = ::cancelVaultFill,
                 title = { Text("Preencher senha salva?") },
                 text = { Text("Usar a credencial do cofre somente em ${pending.origin}. O login não será enviado automaticamente.") },
@@ -4444,7 +4446,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     catch(_: Exception) { listError=true }
                 }
             }
-            if(choosingReplacement) AlertDialog(
+            if(choosingReplacement) VexAlertDialog(
                 onDismissRequest={choosingReplacement=false},
                 title={Text("Escolher download existente")},
                 text={
@@ -4584,11 +4586,30 @@ class DownloadBrowserActivity: ComponentActivity() {
             val visible = remember(actionableCandidates, activeFilter) {
                 actionableCandidates.filter { activeFilter.accepts(it.format) }
             }
-            AlertDialog(
-                onDismissRequest={showMedia=false},
-                title={Text("Downloads detectados")},
-                text={
-                    Column {
+            BrowserAuxiliaryDialog(
+                onDismissRequest = { showMedia = false },
+                title = { Text("Download Inteligente") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Arquivos detectados na página",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (actionableCandidates.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    if (actionableCandidates.size == 1) "1 arquivo detectado"
+                                    else "${actionableCandidates.size} arquivos detectados",
+                                    modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                        }
                         if (dismissalUi != null && hiddenCount > 0) {
                             Text("$hiddenCount links ocultos nesta página", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4718,7 +4739,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     ) { Text("Exportar links") }
                 },
                 confirmButton={
-                    Row {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
                         TextButton(onClick = packageClick@{
                             val page = browser.url.orEmpty()
                             if (privateOpen || !browserDownloadsEnabled || tab.home || pageLoading || mainFrameFailed ||
@@ -5078,7 +5099,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 },
             )
         }
-        mediaPackageMessage?.let { message -> AlertDialog(
+        mediaPackageMessage?.let { message -> VexAlertDialog(
             onDismissRequest = { mediaPackageMessage = null }, title = { Text("Pacote de downloads") },
             text = { Text(message) }, confirmButton = { TextButton(onClick = { mediaPackageMessage = null }) { Text("Fechar") } },
         ) }
@@ -5131,7 +5152,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             onClose = translationController::close,
         )
         blockedRequestSnapshot?.takeIf { !privateOpen && !tab.home && currentBrowserWebView === browser }?.let { count ->
-            AlertDialog(
+            VexAlertDialog(
                 onDismissRequest = { blockedRequestSnapshot = null },
                 title = { Text("Pedidos bloqueados nesta página") },
                 text = { Text(
@@ -5243,7 +5264,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             val searchHost = searchTarget?.let { BrowserPrivacyPolicy.secureOrigin(it) }
             if (!BrowserSelectedTextSearch.isCurrentRequest(stamp, selectedTextCurrentPage()) || searchHost == null) {
                 LaunchedEffect(stamp) { if (selectedTextPreview?.first == stamp) selectedTextPreview = null }
-            } else AlertDialog(
+            } else VexAlertDialog(
                 onDismissRequest = { selectedTextPreview = null },
                 title = { Text("Pesquisar em outra guia?") },
                 text = {

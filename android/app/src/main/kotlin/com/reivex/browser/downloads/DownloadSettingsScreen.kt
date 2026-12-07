@@ -299,7 +299,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     DownloadSettingsLayout(page, ::back, !enabled, failure) {
         when {
             network -> {
-                SettingsSectionLabel("Condições de download")
+                SettingsSectionLabel("Rede")
                 DownloadConditionSwitch(
                     title = "Somente Wi-Fi",
                     explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
@@ -315,6 +315,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     enabled = enabled,
                 ) { save(UNMETERED_ONLY, it.toString()) }
                 DownloadConditionSwitch(
+                    title = "Exigir VPN ativa",
+                    explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
+                    icon = Icons.Filled.VpnKey,
+                    checked = requireVpn,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
+                SettingsSectionLabel("Bateria")
+                DownloadConditionSwitch(
                     title = "Somente ao carregar",
                     explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
                     icon = Icons.Filled.BatteryChargingFull,
@@ -328,13 +336,6 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     checked = pauseOnLowBattery,
                     enabled = enabled,
                 ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
-                DownloadConditionSwitch(
-                    title = "Exigir VPN ativa",
-                    explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
-                    icon = Icons.Filled.VpnKey,
-                    checked = requireVpn,
-                    enabled = enabled,
-                ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                 SettingsSectionLabel("Velocidade compartilhada")
                 DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
                 SettingsSectionLabel("Quando o ReiVex está em segundo plano")
@@ -348,6 +349,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
                     selected = backgroundSpeedOption
                 }
+                SettingsSectionLabel("Servidores")
                 DownloadSettingRow(hostConnectionOption, values[hostConnectionOption.key], enabled) {
                     selected = hostConnectionOption
                 }
@@ -544,6 +546,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
         }
+        SettingsSectionLabel("Organização automática")
         OutlinedButton(enabled = !loading && !changing, onClick = { showFolderRules = true }) {
             Text("Regras de pasta")
         }
@@ -699,11 +702,12 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
                 } finally { busy = false }
             }
         }) { Text("Carregar opções do link") }
-        SettingsSectionLabel("Credenciais e cabeçalhos")
+        SettingsSectionLabel("Credenciais HTTP")
         OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
             enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("Senha") },
             enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        SettingsSectionLabel("Cabeçalhos da sessão")
         OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie da sessão") },
             enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(referer, { referer = it }, label = { Text("Referer, se exigido") },

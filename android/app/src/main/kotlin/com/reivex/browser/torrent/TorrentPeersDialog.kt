@@ -1,10 +1,11 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,7 +35,8 @@ internal fun TorrentPeersDialog(inspection: TorrentPeerInspection, job: TorrentJ
     val review = current?.takeIf { it.lease.torrentId == job.id }
     val details = review?.result
     fun rate(value: Int?) = value?.let { Formatter.formatShortFileSize(context, it.toLong()) + "/s" }
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss,
         title = { Text("Pares conectados") },
         text = {

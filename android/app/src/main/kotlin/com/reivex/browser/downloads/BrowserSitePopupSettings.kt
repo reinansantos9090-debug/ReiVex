@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,7 +14,7 @@ internal fun BrowserSitePopupSettings(
     current: String?, allowed: Set<String>, onClose: () -> Unit, onResetPage: () -> Unit,
     onChange: (String, Boolean) -> Unit,
 ) {
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Permissões de sites") },
         text = {

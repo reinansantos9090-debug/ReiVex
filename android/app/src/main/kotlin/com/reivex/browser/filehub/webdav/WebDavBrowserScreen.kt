@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.webdav
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,11 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.downloads.DOWNLOAD_DEFAULT_DESTINATION
 import com.reivex.browser.downloads.DownloadScheduling
 import com.reivex.browser.downloads.DownloadSnapshots
@@ -246,7 +245,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
             onBack = { if (busy) leaveConfirm = true else leaveBrowser() })
         if (session == null) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text("Conecte-se apenas a uma pasta HTTPS informada por você. O app não procura servidores.")
+            VexSectionLabel("Pasta autorizada", "Informe a pasta HTTPS. O ReiVex não procura servidores.")
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = directoryUrl,
@@ -286,34 +285,31 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                     Text("Atualizar")
                 }
             }
-            Text(current?.address.orEmpty(), modifier = Modifier.padding(vertical = 8.dp))
-            HorizontalDivider()
+            VexSectionLabel("Endereço atual", current?.address, modifier = Modifier.padding(vertical = 8.dp))
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(entries, key = { it.address }) { entry ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            androidx.compose.material3.Icon(
-                                if (entry.isCollection) Icons.Filled.FolderOpen else Icons.Filled.Folder,
-                                contentDescription = null
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.displayName)
-                                Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes))
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.material3.Icon(
+                            if (entry.isCollection) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+                            contentDescription = null
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.displayName)
+                            Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes))
+                        }
+                        TextButton(enabled = !busy, onClick = {
+                            if (entry.isCollection) {
+                                val target = session?.open(entry)
+                                target?.let { loadDirectory(it) }
+                            } else {
+                                selected = entry
                             }
-                            TextButton(enabled = !busy, onClick = {
-                                if (entry.isCollection) {
-                                    val target = session?.open(entry)
-                                    target?.let { loadDirectory(it) }
-                                } else {
-                                    selected = entry
-                                }
-                            }) {
-                                Text(if (entry.isCollection) "Abrir" else "Revisar")
-                            }
+                        }) {
+                            Text(if (entry.isCollection) "Abrir" else "Revisar")
                         }
                     }
                 }
@@ -331,7 +327,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
         status?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
     }
 
-    if (leaveConfirm) AlertDialog(
+    if (leaveConfirm) VexAlertDialog(
         onDismissRequest = { leaveConfirm = false },
         title = { Text("Sair do WebDAV?") },
         text = { Text("A conexão será encerrada. Se estiver salvando um arquivo, a cópia pode ficar incompleta.") },
@@ -339,7 +335,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
         dismissButton = { TextButton(onClick = { leaveConfirm = false }) { Text("Continuar") } },
     )
     selected?.takeUnless { busy || leaveConfirm }?.let { entry ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!busy) selected = null },
             title = { Text("Revisar download") },
             text = {

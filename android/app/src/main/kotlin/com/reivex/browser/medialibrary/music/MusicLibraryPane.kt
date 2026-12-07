@@ -26,6 +26,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexAlertDialog
 import kotlinx.coroutines.delay
 
 private enum class MusicView(val label: String) {
@@ -298,7 +299,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
             }
         }
     }
-    if (createPlaylist) AlertDialog(
+    if (createPlaylist) VexAlertDialog(
         onDismissRequest = { createPlaylist = false }, title = { Text("Nova playlist") },
         text = { OutlinedTextField(playlistName, { playlistName = it.take(80) }, label = { Text("Nome") }, singleLine = true) },
         confirmButton = { TextButton(onClick = { save(library.create(playlistName)); createPlaylist = false },
@@ -306,7 +307,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
         dismissButton = { TextButton(onClick = { createPlaylist = false }) { Text("Cancelar") } },
     )
     addTrack?.let { track ->
-        AlertDialog(onDismissRequest = { addTrack = null }, title = { Text("Adicionar “${track.title}”") },
+        VexAlertDialog(onDismissRequest = { addTrack = null }, title = { Text("Adicionar “${track.title}”") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 220.dp)) {
                     items(library.playlists, key = LocalPlaylist::id) { list ->
@@ -319,7 +320,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
             dismissButton = { TextButton(onClick = { addTrack = null }) { Text("Voltar") } })
     }
     removeList?.let { target ->
-        AlertDialog(onDismissRequest = { removeList = null }, title = { Text("Excluir playlist?") },
+        VexAlertDialog(onDismissRequest = { removeList = null }, title = { Text("Excluir playlist?") },
             text = { Text("A playlist “${target.name}” será excluída. As músicas serão mantidas.") },
             confirmButton = { TextButton(onClick = {
                 save(library.copy(playlists = library.playlists.filterNot { it.id == target.id }))

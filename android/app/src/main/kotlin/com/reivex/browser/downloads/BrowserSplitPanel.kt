@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -130,7 +131,7 @@ internal fun BrowserSplitAddressDialog(initial: String = "", onDismiss: () -> Un
         val valid = BrowserSplitPolicy.address(address)
         if (valid == null) invalid = true else onOpen(valid)
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Abrir no segundo painel") },
         text = {

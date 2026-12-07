@@ -1,22 +1,20 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import com.reivex.browser.ui.preferences.ReiVexAppearancePreferences
 import com.reivex.browser.ui.preferences.ReiVexLauncherIcon
 import com.reivex.browser.ui.preferences.ReiVexLauncherIcons
@@ -83,16 +80,16 @@ internal fun AppAppearanceControls() {
     }
 
     if (chooseIcon) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { chooseIcon = false },
             title = { Text("Ícone do aplicativo") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                     Text("O novo ícone pode demorar a aparecer. Se o atalho antigo sumir da tela inicial, adicione o ReiVex novamente pelo menu de aplicativos.")
-                    ThemeChoice("Oficial", "Fundo colorido", pendingIcon == ReiVexLauncherIcon.OFFICIAL) {
+                    SettingsRadioRow("Oficial", "Fundo colorido", pendingIcon == ReiVexLauncherIcon.OFFICIAL) {
                         pendingIcon = ReiVexLauncherIcon.OFFICIAL
                     }
-                    ThemeChoice("Fundo preto", "Mesmo símbolo do ReiVex", pendingIcon == ReiVexLauncherIcon.BLACK) {
+                    SettingsRadioRow("Fundo preto", "Mesmo símbolo do ReiVex", pendingIcon == ReiVexLauncherIcon.BLACK) {
                         pendingIcon = ReiVexLauncherIcon.BLACK
                     }
                     if (iconError) Text(
@@ -122,22 +119,22 @@ internal fun AppAppearanceControls() {
     }
 
     if (chooseTheme) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { chooseTheme = false },
             title = { Text("Tema do aplicativo") },
             text = {
                 Column {
-                    ThemeChoice("Escuro", "Preto AMOLED", theme == ReiVexAppearancePreferences.THEME_DARK) {
+                    SettingsRadioRow("Escuro", "Preto AMOLED", theme == ReiVexAppearancePreferences.THEME_DARK) {
                         preferences.setThemeMode(ReiVexAppearancePreferences.THEME_DARK)
                         theme = ReiVexAppearancePreferences.THEME_DARK
                         chooseTheme = false
                     }
-                    ThemeChoice("Claro", "Usar cores claras", theme == ReiVexAppearancePreferences.THEME_LIGHT) {
+                    SettingsRadioRow("Claro", "Usar cores claras", theme == ReiVexAppearancePreferences.THEME_LIGHT) {
                         preferences.setThemeMode(ReiVexAppearancePreferences.THEME_LIGHT)
                         theme = ReiVexAppearancePreferences.THEME_LIGHT
                         chooseTheme = false
                     }
-                    ThemeChoice("Seguir o sistema", "Acompanhar o tema do Android", theme == ReiVexAppearancePreferences.THEME_SYSTEM) {
+                    SettingsRadioRow("Seguir o sistema", "Acompanhar o tema do Android", theme == ReiVexAppearancePreferences.THEME_SYSTEM) {
                         preferences.setThemeMode(ReiVexAppearancePreferences.THEME_SYSTEM)
                         theme = ReiVexAppearancePreferences.THEME_SYSTEM
                         chooseTheme = false
@@ -147,16 +144,6 @@ internal fun AppAppearanceControls() {
             confirmButton = { TextButton(onClick = { chooseTheme = false }) { Text("Fechar") } },
         )
     }
-}
-
-@Composable
-private fun ThemeChoice(title: String, description: String, selected: Boolean, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(description) },
-        trailingContent = { RadioButton(selected = selected, onClick = null) },
-        modifier = Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-    )
 }
 
 private fun themeLabel(mode: String): String = when (mode) {

@@ -19,7 +19,7 @@ internal fun FavoriteFolderPicker(
     onClose: () -> Unit,
 ) {
     val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
         text = {
@@ -53,7 +53,7 @@ internal fun FavoriteFolderManager(
             var name by remember(target) { mutableStateOf(target?.name.orEmpty()) }
             var failed by remember(target) { mutableStateOf(false) }
             fun cancel() { creating = false; editing = null }
-            AlertDialog(
+            BrowserAuxiliaryDialog(
                 onDismissRequest = ::cancel,
                 title = { Text(if (target == null) "Nova pasta" else "Renomear pasta") },
                 text = {
@@ -82,7 +82,7 @@ internal fun FavoriteFolderManager(
         }
         removing != null -> {
             var failed by remember(removing) { mutableStateOf(false) }
-            AlertDialog(
+            BrowserAuxiliaryDialog(
                 onDismissRequest = { deleting = null },
                 title = { Text("Excluir pasta?") },
                 text = {
@@ -97,7 +97,7 @@ internal fun FavoriteFolderManager(
                 dismissButton = { TextButton(onClick = { deleting = null }, colors = actionColors) { Text("Cancelar") } },
             )
         }
-        else -> AlertDialog(
+        else -> BrowserAuxiliaryDialog(
             onDismissRequest = onClose,
             title = { Text("Pastas de favoritos") },
             text = {

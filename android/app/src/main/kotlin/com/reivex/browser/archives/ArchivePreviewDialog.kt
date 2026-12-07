@@ -1,5 +1,6 @@
 package com.reivex.browser.archives
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.downloads.DownloadItem
 import com.reivex.browser.downloads.completedFileUri
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -59,7 +60,7 @@ internal fun ArchivePreviewDialog(item: DownloadItem, onDismiss: () -> Unit) {
             }
         }
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Conteúdo do arquivo") },
         text = {
@@ -67,11 +68,14 @@ internal fun ArchivePreviewDialog(item: DownloadItem, onDismiss: () -> Unit) {
                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 when (val current = state) {
                     PreviewState.Loading -> Text("Lendo o índice…", modifier = Modifier.padding(top = 12.dp))
-                    is PreviewState.Unavailable -> Text(current.message, modifier = Modifier.padding(top = 12.dp))
+                    is PreviewState.Unavailable -> Text(current.message, modifier = Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
                     is PreviewState.Ready -> {
                         val rows = current.rows
-                        Text(if (rows.isEmpty()) "Nenhum item no índice." else "${rows.size} itens no índice · nada foi extraído",
-                            modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
+                        VexSectionLabel(
+                            title = "Índice do ZIP",
+                            subtitle = if (rows.isEmpty()) "Nenhum item no índice." else "${rows.size} itens · nada foi extraído",
+                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                        )
                         LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                             items(rows) { row ->
                                 Column(Modifier.padding(vertical = 7.dp)) {

@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -63,7 +63,7 @@ internal fun DownloadFolderRuleSettings(app: Context, onDismiss: () -> Unit) {
             }
         }
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = { if (!busy && !adding) onDismiss() },
         title = { Text("Regras de pasta") },
         text = {
@@ -118,7 +118,7 @@ private fun AddFolderRuleDialog(
         DownloadFolderRules.entry(id, host.trim().takeIf(String::isNotBlank), extension.trim().takeIf(String::isNotBlank),
             parseSize(min), parseSize(max), it)
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Nova regra de pasta") },
         text = {

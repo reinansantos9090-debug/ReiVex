@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.packages
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -115,7 +116,7 @@ internal fun ApkLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit
             }
         }
     }
-    if (confirm && selected != null && apk != null) AlertDialog(
+    if (confirm && selected != null && apk != null) VexAlertDialog(
         onDismissRequest = { confirm = false }, title = { Text("Abrir este APK?") },
         text = { Text("Prossiga apenas se você confia na origem do arquivo. A instalação é controlada pelo Android.") },
         confirmButton = { TextButton(onClick = {

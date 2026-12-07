@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.sftp
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -11,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,10 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +59,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SftpBrowserScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -244,8 +247,8 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
             connection != null -> {
                 val folder = currentFolder
                 val parent = folder?.parentWithin(connection.root)
-                Text(folder?.absolute.orEmpty(), style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VexSectionLabel("Pasta remota", folder?.absolute)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !blocked && parent != null, onClick = { parent?.let(::openFolder) }) {
                         Text("Pasta acima")
                     }
@@ -257,7 +260,6 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 } else if (listing.entries.isEmpty()) {
                     Text("Nenhum arquivo comum ou pasta disponível aqui.")
                 }
-                HorizontalDivider()
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                     items(listing.entries, key = { it.path.absolute }) { item ->
                         Row(
@@ -286,7 +288,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Identidade confirmada para " + verified?.endpoint?.pinScope + ". A senha não será salva.")
+                VexSectionLabel("Autenticação", "Identidade confirmada para " + verified?.endpoint?.pinScope + ". A senha não será salva.")
                 SftpField(username, { username = it.take(256) }, "Usuário", blocked)
                 OutlinedTextField(
                     value = password,
@@ -298,7 +300,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !blocked, onClick = ::connect) { Text("Conectar") }
                     TextButton(enabled = !blocked, onClick = { disconnect(); error = null; status = null }) {
                         Text("Alterar servidor")
@@ -309,7 +311,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Use uma conta restrita à pasta compartilhada. Obtenha a impressão digital SHA256 da chave ECDSA P-256 ou RSA com o administrador, por um canal confiável.")
+                VexSectionLabel("Identidade do servidor", "Use uma conta restrita à pasta compartilhada. Obtenha a impressão SHA256 da chave ECDSA P-256 ou RSA por um canal confiável.")
                 SftpField(host, { host = it.take(255) }, "Servidor", blocked)
                 SftpField(port, { port = it.take(5) }, "Porta", blocked, KeyboardType.Number)
                 SftpField(directory, { directory = it.take(4096) }, "Pasta autorizada (ex.: /arquivos)", blocked)
@@ -343,7 +345,7 @@ internal fun SftpBrowserScreen(onBack: () -> Unit) {
     }
 
     selected?.takeUnless { pickerOpen || operation != null }?.let { item ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { selected = null },
             title = { Text("Salvar arquivo") },
             text = { Text(item.name + "\n\nEscolha onde guardar uma cópia. A transferência é direta, fora da fila de Downloads.") },

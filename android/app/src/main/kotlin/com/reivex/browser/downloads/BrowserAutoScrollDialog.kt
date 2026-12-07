@@ -2,7 +2,6 @@ package com.reivex.browser.downloads
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -21,7 +20,7 @@ internal fun BrowserAutoScrollDialog(
     var chosen by remember(currentSpeed, speeds) {
         mutableFloatStateOf(currentSpeed.coerceIn(speeds).toFloat())
     }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rolagem automática") },
         text = {

@@ -1,5 +1,6 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -435,7 +436,7 @@ private fun OfflinePages(
         )
         var tags by remember(page.id) { mutableStateOf(page.tags.joinToString(", ")) }
         var notes by remember(page.id) { mutableStateOf(page.notes) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Detalhes da página") },
             text = {
@@ -464,7 +465,7 @@ private fun OfflinePages(
         )
     }
     remove?.let { page ->
-        AlertDialog(onDismissRequest = { remove = null }, title = { Text("Excluir página salva?") },
+        VexAlertDialog(onDismissRequest = { remove = null }, title = { Text("Excluir página salva?") },
             text = { Text("A cópia offline de ${page.title} será apagada deste perfil.") },
             confirmButton = { TextButton(onClick = { remove = null; confirmed = page }) { Text("Excluir") } },
             dismissButton = { TextButton(onClick = { remove = null }) { Text("Cancelar") } })

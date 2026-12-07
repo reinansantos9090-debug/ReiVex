@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.profiles.BrowserProfileRepository
 import android.Manifest
 import android.content.*
@@ -492,7 +493,7 @@ onBack: (() -> Unit)? = null) {
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
-    if (removeRecord != null) AlertDialog(
+    if (removeRecord != null) VexAlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
         text = { Text("O arquivo concluído será mantido. O registro poderá ser restaurado por 30 segundos neste mesmo perfil.") },
@@ -503,7 +504,7 @@ onBack: (() -> Unit)? = null) {
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
     duplicateRecord?.let { item ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!duplicating) duplicateRecord = null },
             title = { Text("Duplicar download?") },
             text = { Text("A cópia de ${item.name} será criada pausada, com outro nome. Senhas, cookies, arquivos parciais e agendamentos não serão copiados.") },
@@ -533,7 +534,7 @@ onBack: (() -> Unit)? = null) {
     }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { rateTarget = null },
             title = { Text("Limite deste download") },
             text = {
@@ -570,7 +571,7 @@ onBack: (() -> Unit)? = null) {
     }
     connectionTarget?.let { item ->
         var choice by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { connectionTarget = null },
             title = { Text("Conexões deste download") },
             text = {
@@ -661,7 +662,7 @@ onBack: (() -> Unit)? = null) {
     }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { speedChartTarget = null },
             title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
             text = {
@@ -1246,7 +1247,7 @@ onBack: (() -> Unit)? = null) {
             }
         }
     }
-    if(add && sourcePicker && edit==null) AlertDialog(
+    if(add && sourcePicker && edit==null) VexAlertDialog(
         onDismissRequest={sourcePicker=false},
         title={Text("Escolher endereço do vídeo")},
         text={
@@ -2039,7 +2040,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
     entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { confirmRemovalId = null },
             title = { Text("Remover do histórico?") },
             text = { Text("O arquivo continuará na pasta onde foi salvo. Você poderá restaurar o registro por 30 segundos, desde que permaneça no mesmo perfil e não surja outro registro para o mesmo arquivo.") },
@@ -2443,7 +2444,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
-                        modifier=Modifier.weight(1f))
+                        modifier=Modifier.weight(1f).semantics { heading() })
                     Box {
                         IconButton(onClick={menuExpanded=true},enabled=!sourceSessionFailed) {
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
@@ -2467,7 +2468,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 }
                 Spacer(Modifier.height(6.dp))
                 Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
                         Text("Usar link em um download existente")
                     }
@@ -2783,7 +2784,7 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
             FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
         }
     }
-    if (showFavoriteFolders) AlertDialog(
+    if (showFavoriteFolders) VexAlertDialog(
         onDismissRequest = { showFavoriteFolders = false },
         title = { Text("Pastas favoritas") },
         text = {

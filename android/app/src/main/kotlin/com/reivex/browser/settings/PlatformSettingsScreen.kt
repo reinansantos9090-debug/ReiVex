@@ -1,5 +1,6 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.Manifest
 import android.content.Intent
 import com.reivex.browser.portability.TransferPreferencesBackupScreen
@@ -129,6 +130,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     var requestSearchFocus by remember { mutableStateOf(false) }
     var browserSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var requestBrowserSearchFocus by remember { mutableStateOf(false) }
     var browserQuery by rememberSaveable { mutableStateOf("") }
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -236,20 +238,33 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     val page = SettingsGroup.valueOf(route.removePrefix("group:"))
                     val isBrowser = page == SettingsGroup.BROWSER
                     SettingsNavLayout(page.label, onBack = ::back, headerActions = {
-                        if (isBrowser && !browserSearchOpen) IconButton(onClick = { browserSearchOpen = true }) {
+                        if (isBrowser && !browserSearchOpen) IconButton(onClick = {
+                            requestBrowserSearchFocus = true
+                            browserSearchOpen = true
+                        }) {
                             Icon(Icons.Filled.Search, contentDescription = "Buscar configurações do navegador")
                         }
                     }) {
-                        if (isBrowser && browserSearchOpen) OutlinedTextField(
-                            value = browserQuery,
-                            onValueChange = { browserQuery = it.take(120); failure = null },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                            label = { Text("Buscar configurações do navegador") },
-                            singleLine = true,
-                            trailingIcon = if (browserQuery.isBlank()) null else ({
-                                TextButton(onClick = { browserQuery = ""; failure = null }) { Text("Limpar") }
-                            }),
-                        )
+                        if (isBrowser && browserSearchOpen) {
+                            val searchFocus = remember { FocusRequester() }
+                            LaunchedEffect(requestBrowserSearchFocus) {
+                                if (requestBrowserSearchFocus) {
+                                    searchFocus.requestFocus()
+                                    requestBrowserSearchFocus = false
+                                }
+                            }
+                            OutlinedTextField(
+                                value = browserQuery,
+                                onValueChange = { browserQuery = it.take(120); failure = null },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                                    .focusRequester(searchFocus),
+                                label = { Text("Buscar configurações do navegador") },
+                                singleLine = true,
+                                trailingIcon = if (browserQuery.isBlank()) null else ({
+                                    TextButton(onClick = { browserQuery = ""; failure = null }) { Text("Limpar") }
+                                }),
+                            )
+                        }
                         failure?.let { SettingsMessage(it, error = true) }
                         if (isBrowser && browserQuery.isNotBlank()) {
                             val results = findBrowserSettingsTargets(browserQuery)
@@ -414,7 +429,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             "No Android 10 ou mais novo, o ReiVex só pode ler a área de transferência com a janela em foco. Enquanto estiver em outro app, toque no atalho da notificação ou use Compartilhar → ReiVex."
         )
     }
-    if (editExtensions) AlertDialog(
+    if (editExtensions) VexAlertDialog(
         onDismissRequest = { editExtensions = false },
         title = { Text("Extensões ignoradas") },
         text = {
@@ -440,15 +455,7 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
 
 @Composable
 private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title, style = MaterialTheme.typography.bodyLarge) },
-        supportingContent = { Text(description, style = MaterialTheme.typography.bodySmall) },
-        trailingContent = {
-            SettingsSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled,
-                modifier = Modifier.semantics { contentDescription = title })
-        },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
+    SettingsToggleRow(title, description, checked, enabled, onChange)
 }
 
 @Composable
@@ -555,7 +562,7 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
         }
     }
 
-    if (confirm) AlertDialog(
+    if (confirm) VexAlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Limpar ícones dos sites?") },
         text = { Text("Remove apenas ícones locais. Não apaga favoritos, sessões, dados dos sites nem downloads.") },
@@ -652,7 +659,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
             }
             append(" Arquivos baixados e favoritos não serão apagados.")
         }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!clearing) confirmation = null },
             title = { Text("Limpar: " + selected.control.label + profileSuffix + "?") },
             text = {

@@ -1,11 +1,11 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -87,7 +87,7 @@ internal fun OfflineCollectionTransfer(
     message?.let { Text(it) }
     question?.let { action ->
         val exporting = action == "export"
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { question = null },
             title = { Text(if (exporting) "Exportar cópias offline?" else "Importar cópias offline?") },
             text = { Text(if (exporting) {

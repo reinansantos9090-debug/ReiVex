@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.text.format.DateFormat
 import android.text.format.Formatter
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,7 +108,8 @@ private fun BatchQueueMoveDialog(
     val target = groups.firstOrNull { it.id == targetId }
     val invalidated = valid.size != chosen.size
     val wouldMove = target != null && items.any { it.id in valid && it.queueGroupId != target.id }
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss,
         title = { Text("Mover vários downloads") },
         text = {
@@ -176,7 +177,8 @@ private fun PauseTransferHostDialog(
     val visible = remember(choices, query) {
         choices.orEmpty().filter { it.host.contains(query.trim(), ignoreCase = true) }
     }
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss,
         title = { Text("Pausar por servidor") },
         text = {
@@ -235,7 +237,8 @@ private fun QueueWindowDialog(
         android.app.TimePickerDialog(context, { _, h, m -> change(h * 60 + m) },
             value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
     }
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss, title = { Text("Janela semanal de início") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -273,7 +276,8 @@ private fun UnavailableLinkReviewDialog(
     rows: List<Pair<UnavailableLinkReviewSummary, String>>,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    VexAlertDialog(
+        shape = RoundedCornerShape(24.dp),
         onDismissRequest = onDismiss,
         title = { Text("Links indisponíveis") },
         text = {
@@ -735,7 +739,8 @@ internal fun TransferCenterScreen(
     }
     editQueueName?.let { edit ->
         var name by remember(edit) { mutableStateOf(edit.group?.name.orEmpty()) }
-        AlertDialog(
+        VexAlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { editQueueName = null },
             title = { Text(if (edit.group == null) "Criar fila" else "Renomear fila") },
             text = {
@@ -759,7 +764,7 @@ internal fun TransferCenterScreen(
         var limit by remember(group.id) { mutableIntStateOf(group.parallelLimit) }
         var high by remember(group.id) { mutableStateOf(group.highPriority) }
         var rate by remember(group.id) { mutableIntStateOf(group.rateKiB) }
-        AlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
+        VexAlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Downloads simultâneos nesta fila")
@@ -799,7 +804,8 @@ internal fun TransferCenterScreen(
             })
     }
     queueToDelete?.let { group ->
-        AlertDialog(
+        VexAlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { queueToDelete = null },
             title = { Text("Excluir ${group.name}?") },
             text = { Text("Os downloads, arquivos e pausas individuais serão preservados. " +
@@ -814,7 +820,8 @@ internal fun TransferCenterScreen(
         )
     }
     downloadToMove?.let { download ->
-        AlertDialog(
+        VexAlertDialog(
+            shape = RoundedCornerShape(24.dp),
             onDismissRequest = { downloadToMove = null },
             title = { Text("Mover para outra fila") },
             text = {
@@ -856,7 +863,7 @@ internal fun TransferCenterScreen(
             TransferQueueAction.RESUME -> "Recoloca os pausados elegíveis na fila, mantendo agendamentos, esperas pendentes e regras de rede."
             TransferQueueAction.RETRY -> "Recoloca falhas na fila. Itens aguardando tentativa automática seguem o horário previsto. Falhas de integridade não serão reiniciadas."
         }
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
+        VexAlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
             text = {
                 val scopeLabel = selectedQueue?.let { "na fila ${it.name}" } ?: "em todas as filas"
                 Text("${confirmation.ids.size} itens $scopeLabel, não apenas no filtro de estado atual. $explanation")

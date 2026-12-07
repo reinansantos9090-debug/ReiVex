@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.ftps
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -289,7 +289,7 @@ internal fun FtpsBrowserScreen(onBack: () -> Unit) {
         }
     }
     selected?.let { reviewed ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { selected = null },
             title = { Text("Salvar arquivo por FTPS?") },
             text = { Text("${reviewed.name}\n${Formatter.formatFileSize(context, reviewed.size)}") },

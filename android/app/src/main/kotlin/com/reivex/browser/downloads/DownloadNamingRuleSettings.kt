@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -65,7 +66,7 @@ internal fun DownloadNamingRuleSettings(onDismiss: () -> Unit) {
             if (index == current.size) updated.add(rule) else updated[index] = rule
             save(updated)
         })
-    } else AlertDialog(
+    } else VexAlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Regras de nome") },
         text = {
@@ -146,7 +147,7 @@ private fun DownloadNamingRuleEditor(
     val candidate = DownloadNamingRules.validated(host.trim().ifEmpty { null }, extension.trim().ifEmpty { null },
         action.operation(literal, replacement))
 
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onBack,
         title = { Text(if (rule == null) "Nova regra de nome" else "Editar regra de nome") },
         text = {
