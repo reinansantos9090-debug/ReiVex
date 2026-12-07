@@ -3,8 +3,8 @@ version: 2.1
 jobs:
   android-debug:
     docker:
-      # JDK 17 + Node; pinned manifest for reproducible toolchain selection.
-      - image: cimg/openjdk:17.0.17-node@sha256:076eb518e61aa02c3a5e7a0d4efb93de81b2b4f5a1d11a9fa5ca49f3e31fd172
+      # Ubuntu 24.04 (glibc 2.39) supports the JVM tests' Linux jlibtorrent.
+      - image: cimg/base:2026.11-24.04@sha256:4e57f523172e8f5bbf9cb57393b80c964ac0e6c75ee70ebd8c980d11bb503c01
     # 8 GiB leaves room for R8, the test JVM and native tooling in one job.
     resource_class: large
     steps:
@@ -34,6 +34,22 @@ jobs:
           keys:
             - reivex-circle-robolectric-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
             - reivex-circle-robolectric-v1-
+      - run:
+          name: Install JDK 17 and verified Node 22
+          command: |
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless
+            tmp="$(mktemp -d)"
+            trap 'rm -rf -- "$tmp"' EXIT
+            mkdir -p "$HOME/.local/reivex-node"
+            curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+              https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz -o "$tmp/node.tar.xz"
+            printf '%s  %s\n' cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 "$tmp/node.tar.xz" | sha256sum -c -
+            tar -xJf "$tmp/node.tar.xz" -C "$HOME/.local/reivex-node" --strip-components=1
+            printf 'export PATH=%q:$PATH\n' "$HOME/.local/reivex-node/bin" >> "$BASH_ENV"
+            java -version
+            "$HOME/.local/reivex-node/bin/node" --version
+            getconf GNU_LIBC_VERSION
       - run:
           name: Test, build and verify the arm64 ReiVex APK
           no_output_timeout: 12m

@@ -56,6 +56,12 @@ if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
         "$tmp/torrent.jar" dfda2239ce76fea8aa9eb3bc7e8574b9dceef9d4f573e3f08b50dec2fd50d094
     unzip -jo "$tmp/torrent.jar" lib/x86_64/libjlibtorrent.so -d "$tmp"
     export LD_LIBRARY_PATH="$tmp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # Some hosts return zero from ldd even when a dependency/version is missing.
+    if ! native_links="$(ldd "$tmp/libjlibtorrent.so" 2>&1)" || grep -Fq 'not found' <<< "$native_links"; then
+        printf 'Dependências incompatíveis no jlibtorrent Linux de teste (%s):\n%s\n' \
+            "$(getconf GNU_LIBC_VERSION)" "$native_links" >&2
+        exit 1
+    fi
     export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
     tasks+=(:app:testDebugUnitTest)
 fi

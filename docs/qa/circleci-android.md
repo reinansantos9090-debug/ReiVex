@@ -22,7 +22,7 @@ Na aba Artifacts, confira que `commit.txt` contém o SHA esperado e que
 alternativa depois de confirmar que o CircleCI não está executando o build.
 
 O APK compacto é arm64, adequado ao Galaxy A15. O job usa JDK 17, SDK 36,
-Gradle 8.11.1, NDK 28 e CMake 3.22.1; testa JS, Python/TLS, Android JVM e
+Gradle 8.11.1, NDK 28 e CMake 3.22.1 em Ubuntu 24.04; testa JS, Python/TLS, Android JVM e
 libtorrent em loopback. Verifica assinatura, manifesto e bibliotecas nativas
 antes de publicar. Os caches não contêm APKs ou chaves de assinatura. O cache
 do SDK/NDK é separado das dependências Gradle/Robolectric, que usam a
@@ -36,3 +36,13 @@ O GitLab não inicia automaticamente seu build para a MR !5. Se for preciso
 usar o GitLab como alternativa, execute manualmente em **Build → Pipelines →
 New pipeline**, na mesma branch, somente se não houver execução equivalente
 no CircleCI. Outras MRs e a branch padrão preservam as regras existentes.
+
+## Relatórios da MR !5
+
+A integração nativa publica o status do workflow externo no GitLab, com
+referência ao commit. Ela não transfere os logs nem os artefatos ao GitLab.
+O acompanhamento atualiza uma nota na própria MR com o SHA e o link do
+workflow. A nota inclui apenas o diagnóstico relevante em caso de erro
+ou o link do APK verificado quando disponível; os logs completos e os
+arquivos continuam protegidos pelo CircleCI. Esse acompanhamento não
+executa builds nem exige segredos novos no projeto.
