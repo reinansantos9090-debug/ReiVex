@@ -47,6 +47,7 @@ internal fun BrowserMediaPackageDialog(
             if (preselectInitialLinks) review.candidates.mapTo(linkedSetOf()) { it.url } else emptySet(),
         )
     }
+    var selectedOnly by remember(reviewId, selectionRevision) { mutableStateOf(false) }
     var nameQuery by remember(reviewId) { mutableStateOf("") }
     var filter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.Filter.ALL) }
     var sizeFilter by remember(reviewId) { mutableStateOf(BrowserMediaPackagePolicy.SizeFilter.ALL) }
@@ -89,15 +90,19 @@ internal fun BrowserMediaPackageDialog(
         }
         return names[candidate.url]
     }
-    val visible = remember(review, filter, nameQuery, sizeFilter, sortOrder, advanced) {
+    val filtered = remember(review, filter, nameQuery, sizeFilter, sortOrder, advanced) {
         val base = BrowserMediaPackagePolicy.visible(review.candidates, filter, nameQuery, sizeFilter,
             BrowserMediaPackagePolicy.SortOrder.DETECTED, ::displayName)
         BrowserPackageAdvancedFilters.visible(base, advanced, sortOrder, ::displayName)
     }
+    // Filter and order first. Reviewing a subset must never change the queued selection.
+    val visible = if (selectedOnly) remember(filtered, selected) {
+        BrowserMediaPackagePolicy.selectedProjection(filtered, selected)
+    } else filtered
     val domainGroups = remember(visible, groupByDomain) {
         if (groupByDomain) BrowserPackageDomainGrouping.group(visible) else emptyList()
     }
-    val visibleSelected = remember(visible, selected) { visible.count { it.url in selected } }
+    val filteredSelected = remember(filtered, selected) { filtered.count { it.url in selected } }
     val selectedCandidates = remember(review, selected) {
         BrowserMediaPackagePolicy.selected(review, selected)
     }
@@ -134,11 +139,18 @@ internal fun BrowserMediaPackageDialog(
                     Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)
                 }
                 if (review.skipped > 0) Text("${review.skipped} itens incompatíveis ou repetidos foram ignorados.")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
-                        Text("Selecionar todos")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (selectedOnly) {
+                        TextButton(onClick = { selectedOnly = false }) { Text("Voltar a todos os resultados") }
+                    } else {
+                        TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
+                            Text("Selecionar todos")
+                        }
+                        TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
+                        TextButton(enabled = selected.isNotEmpty(), onClick = { selectedOnly = true }) {
+                            Text("Somente selecionados")
+                        }
                     }
-                    TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
                 }
                 if (review.candidates.size > 1) {
                     OutlinedTextField(value = nameQuery,
@@ -201,19 +213,20 @@ internal fun BrowserMediaPackageDialog(
                                 }
                             }
                         }
-                        TextButton(
-                            enabled = visible.isNotEmpty(),
-                            onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, visible) },
+                        if (!selectedOnly) TextButton(
+                            enabled = filtered.isNotEmpty(),
+                            onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, filtered) },
                         ) { Text("Inverter visíveis") }
                     }
                 }
                 if (review.candidates.size > 1) {
-                    Text("${visible.size} visíveis · ${selected.size - visibleSelected} selecionados fora do filtro",
+                    val visibleCount = if (selectedOnly) "${visible.size} selecionados visíveis" else "${visible.size} visíveis"
+                    Text("$visibleCount · ${selected.size - filteredSelected} selecionados fora do filtro",
                         style = MaterialTheme.typography.bodySmall)
                     advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(enabled = visible.isNotEmpty(), onClick = {
-                            selected = selected + visible.map { it.url }
+                        if (!selectedOnly) TextButton(enabled = filtered.isNotEmpty(), onClick = {
+                            selected = selected + filtered.map { it.url }
                         }) { Text("Selecionar visíveis") }
                         TextButton(onClick = {
                             nameQuery = ""; filter = BrowserMediaPackagePolicy.Filter.ALL
@@ -232,7 +245,11 @@ internal fun BrowserMediaPackageDialog(
                     Text(if (pagingLabel != null) "Ainda não há links compatíveis na lista."
                         else "Nenhum link compatível com o pacote.")
                 }
-                else if (visible.isEmpty()) Text("Nenhum arquivo corresponde aos filtros.")
+                else if (visible.isEmpty()) Text(when {
+                    !selectedOnly -> "Nenhum arquivo corresponde aos filtros."
+                    selected.isEmpty() -> "Nenhum arquivo selecionado. Volte a todos os resultados para selecionar arquivos."
+                    else -> "Nenhum arquivo selecionado corresponde aos filtros. Limpe os filtros para ver a seleção."
+                })
                 val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
                     val checked = candidate.url in selected
                     Row(

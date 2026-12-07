@@ -107,6 +107,7 @@ private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
 @Composable
 fun ReiVexComposeTheme(
     themeMode: String? = null,
+    transparentWindow: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -127,7 +128,10 @@ fun ReiVexComposeTheme(
             typography = ReiVexTokens.typography,
             shapes = ReiVexTokens.shapes,
             content = {
-                val background = MaterialTheme.colorScheme.background.toArgb()
+                // Floating activities own their scrim. An opaque root view
+                // would cover the caller even with windowIsTranslucent.
+                val background = if (transparentWindow) Color.Transparent.toArgb()
+                    else MaterialTheme.colorScheme.background.toArgb()
                 DisposableEffect(view, background) {
                     view.rootView.setBackgroundColor(background)
                     onDispose { }

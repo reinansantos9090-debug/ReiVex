@@ -57,4 +57,43 @@ class TorrentMagnetSelectionQueueTest {
         assertEquals(listOf(id), scheduled)
     }
 
+
+    @Test fun retainsOnlyVerifiedMatchingV1PreviewMetadataBeforeScheduling() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val context = RuntimeEnvironment.getApplication()
+        fun descriptor(name: String): Pair<TorrentCreateMetainfo.Created, ByteArray> {
+            val bytes = java.io.ByteArrayOutputStream()
+            val payload = byteArrayOf(42, 5, 8, 2)
+            val created = TorrentCreateMetainfo.create(payload.inputStream(), payload.size.toLong(), name, bytes)
+            return created to bytes.toByteArray()
+        }
+        val (validTorrent, validBytes) = descriptor("verified.bin")
+        val (differentTorrent, differentBytes) = descriptor("different.bin")
+        fun preview(bytes: ByteArray, storedResult: ByteArray): TorrentManifest {
+            val parsed = TorrentNativeRunner.descriptorManifest(bytes)
+            return parsed.copy(descriptorRevision = torrentMagnetRevision(parsed.identities, parsed.files),
+                verifiedV1PreviewDescriptor = storedResult)
+        }
+        val scheduled = mutableListOf<String>()
+        val queue = TorrentQueue(context, scheduleWork = { scheduled += it })
+        val sourceTracker = "https://tracker.example/announce"
+        val validMagnet = validTorrent.magnetUri + "&tr=https%3A%2F%2Ftracker.example%2Fannounce"
+        val (validId, badId) = listOf(
+            queue.enqueueMagnet(validMagnet, setOf(0), preview(validBytes, validBytes),
+                startImmediately = false),
+            queue.enqueueMagnet(differentTorrent.magnetUri, setOf(0), preview(differentBytes, validBytes),
+                startImmediately = false),
+        )
+        val verified = java.io.File(queue.progressiveStagingDirectory(validId), "metadata")
+        val mismatched = java.io.File(queue.progressiveStagingDirectory(badId), "metadata")
+        assertTrue(verified.readBytes().contentEquals(validBytes))
+        assertTrue(!mismatched.exists())
+        val trackerReview = queue.trackerReview(validId)
+        assertEquals(TorrentPrivacy.PUBLIC, trackerReview.privacy)
+        assertEquals(listOf(sourceTracker), trackerReview.rows.map { it.url })
+        assertTrue(runCatching { queue.addTrackerOverride(validId, sourceTracker) }.isFailure)
+        assertTrue(queue.jobs.value.all { it.selectedFiles == setOf(0) && it.phase == TorrentPhase.PAUSED })
+        assertTrue(scheduled.isEmpty())
+    }
+
 }

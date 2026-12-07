@@ -64,7 +64,7 @@ class DownloadCopyTest {
             store.enqueue(url, "browser.mp3", "", "", "SHA-256", emptyMap(), sessionWorkspaceId = DEFAULT_BROWSER_PROFILE_ID),
             store.enqueue("$url?token=test", "signed.mp3", "", "", "SHA-256", emptyMap()),
             store.enqueue("https://example.org/other.mp3", "mirror.mp3", "", hash, "SHA-256", emptyMap(),
-                metalinkSources = listOf("https://example.org/other.mp3")),
+                metalinkSources = MetalinkSourceSelection(listOf("https://example.org/other.mp3"))),
         )
         guarded.forEach { candidate ->
             try {

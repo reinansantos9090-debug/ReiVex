@@ -31,6 +31,7 @@ import java.util.Locale
 @Composable
 internal fun TransferSpeedChart(
     transferId: String,
+    generation: Long,
     measuredBytesPerSecond: Long?,
     downloadedBytes: Long?,
     paused: Boolean,
@@ -40,9 +41,10 @@ internal fun TransferSpeedChart(
     val history = remember(transferId) { TransferSpeedHistoryState() }
     var revision by remember { mutableStateOf(0) }
 
-    LaunchedEffect(transferId, measuredBytesPerSecond, downloadedBytes, paused) {
+    LaunchedEffect(transferId, generation, measuredBytesPerSecond, downloadedBytes, paused) {
         val observed = history.observe(
             transferId = transferId,
+            generation = generation,
             elapsedRealtimeMs = SystemClock.elapsedRealtime(),
             measuredBytesPerSecond = measuredBytesPerSecond,
             paused = paused,
@@ -55,7 +57,7 @@ internal fun TransferSpeedChart(
 
     // Reading revision subscribes this composable to the bounded history updates.
     @Suppress("UNUSED_VARIABLE") val stateRevision = revision
-    val points = if (history.transferId == transferId) history.snapshot() else emptyList()
+    val points = history.snapshot(transferId, generation)
     val latest = points.lastOrNull()
     val summary = remember(points) { summarizeTransferSpeed(points) }
     val accent = MaterialTheme.colorScheme.primary

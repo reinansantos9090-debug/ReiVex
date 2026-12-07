@@ -15,8 +15,11 @@ internal object DownloadResourceIdentity {
     private val encodedBidi=Regex("(?i)%e2%80%(?:8e|8f|aa|ab|ac|ad|ae|af)|%e2%81%(?:a6|a7|a8|a9)|%ef%bb%bf")
 
     /** RFC 5987 uses path escaping; preserve literal '+' rather than turning it into a space. */
+    private fun decodePercent(value:String,charset:String):String =
+        URLDecoder.decode(value.replace("+","%2B"),charset)
+
     private fun decode(value:String,charset:String="UTF-8"):String =
-        runCatching {URLDecoder.decode(value.replace("+","%2B"),charset)}.getOrDefault(value)
+        runCatching {decodePercent(value,charset)}.getOrDefault(value)
     private fun decodeQuery(value:String):String =
         runCatching {URLDecoder.decode(value,"UTF-8")}.getOrDefault(value)
 
@@ -60,8 +63,8 @@ internal object DownloadResourceIdentity {
             val charset=extended.substringBefore("'","").uppercase(Locale.ROOT)
             val encoded=extended.substringAfter("''",extended.substringAfterLast("'",""))
             if(charset in setOf("UTF-8","US-ASCII","ISO-8859-1") && encoded.isNotBlank()) {
-                val candidate=clean(decode(encoded,charset))
-                if(candidate.isNotBlank())return candidate
+                val candidate=runCatching {decodePercent(encoded,charset)}.getOrNull()?.let(::clean)
+                if(!candidate.isNullOrBlank())return candidate
             }
         }
         val match=Regex("""(?i)(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;]*))""")

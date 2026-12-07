@@ -99,14 +99,13 @@ class TorrentActivity : ComponentActivity() {
 private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
+    val referenceExport = rememberTorrentPublicReferenceExport(queue, jobs)
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
     var magnet by remember { mutableStateOf("") }
     var pendingMagnet by remember { mutableStateOf<String?>(null) }
     var pendingFile by remember { mutableStateOf<Uri?>(null) }
     var requestedMagnetReview by remember { mutableStateOf<IndexedTorrentReference?>(null) }
-    var magnetManifest by remember { mutableStateOf<TorrentManifest?>(null) }
-    var magnetReviewError by remember { mutableStateOf<String?>(null) }
     var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
     val selectedFiles = remember { mutableStateSetOf<Int>() }
     val highPriorityFiles = remember { mutableStateSetOf<Int>() }
@@ -130,6 +129,10 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var trackerDialogGeneration by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val referenceDraft = rememberTorrentReferenceDraft(enabled = !busy && options.mayDownload) { draft ->
+        magnet = draft
+        error = null
+    }
     fun perform(failure: String, work: suspend () -> Unit) {
         if (busy) return
         busy=true; error=null
@@ -222,6 +225,23 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            }
+        }
+        item(key = "public-torrent-references") {
+            Column {
+                TextButton(enabled = referenceExport.enabled, onClick = referenceExport.open) {
+                    Text("Exportar referências públicas")
+                }
+                TextButton(enabled = referenceDraft.enabled, onClick = referenceDraft.open) {
+                    Text(if (referenceDraft.reading) "Lendo referências…" else "Abrir arquivo de referências")
+                }
+                referenceDraft.error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                referenceExport.result?.let { (ok, message) ->
+                    Text(message, style = MaterialTheme.typography.bodySmall, color =
+                        if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                }
             }
         }
         items(jobs,key={it.id}) { job ->
@@ -439,11 +459,14 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             }) { Text("Remover") } },
         )
     }
-    val indexed = incoming?.takeIf { it.scheme.equals("torrent", true) }?.let { nuvioTorrentReference(it.toString()) }
-    val link = indexed?.magnet ?: incoming?.takeIf { it.scheme.equals("magnet", true) }?.toString()
+    val incomingReference = incoming?.let { torrentHandoffReference(it.toString()) }
+    val link = incomingReference?.magnet
         ?: pendingMagnet?.takeIf { incoming == null && pendingFile == null }
     val document = documentUri(incoming, pendingFile)
-    val review = requestedMagnetReview?.takeIf { it.magnet == link && it.memberIndex == indexed?.memberIndex }
+    val review = requestedMagnetReview?.takeIf { it.magnet == link && it.memberIndex == incomingReference?.memberIndex }
+    val incomingMagnet = incoming?.scheme == "magnet"
+    var magnetManifest by remember(review, incomingMagnet) { mutableStateOf<TorrentManifest?>(null) }
+    var magnetReviewError by remember(review, incomingMagnet) { mutableStateOf<String?>(null) }
     fun dismissMagnet() {
         requestedMagnetReview = null
         magnetManifest = null
@@ -451,7 +474,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         pendingMagnet = null
         onDismiss()
     }
-    LaunchedEffect(review, options.mayDownload) {
+    LaunchedEffect(review, incomingMagnet, options.mayDownload) {
         if (review == null || !options.mayDownload) return@LaunchedEffect
         magnetManifest = null
         magnetReviewError = null
@@ -459,12 +482,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         highPriorityFiles.clear()
         try {
             val checked = queue.inspectMagnet(review.magnet)
-            if (review.memberIndex != null && checked.files.none { it.index == review.memberIndex && it.length > 0L }) {
+            val initialSelection = initialTorrentReviewSelection(checked.files, review.memberIndex,
+                requireExplicitSelection = incomingMagnet)
+            if (initialSelection == null) {
                 magnetReviewError = "O índice recebido não corresponde a um arquivo disponível neste torrent."
             } else {
-                selectedFiles.addAll(checked.files.filter {
-                    it.length > 0L && (review.memberIndex == null || it.index == review.memberIndex)
-                }.map { it.index })
+                selectedFiles.addAll(initialSelection)
                 magnetManifest = checked
             }
         } catch (e: CancellationException) {
@@ -482,14 +505,14 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     if (options.mayDownload && link != null && review == null) {
         AlertDialog(onDismissRequest = ::dismissMagnet, title = { Text("Revisar torrent") },
             text = {
-                Text(if (indexed?.memberIndex != null)
+                Text(if (incomingReference?.memberIndex != null)
                     "O aplicativo enviou um arquivo específico. Busque os metadados P2P para conferir antes de baixar. Os pares podem ver seu endereço IP."
                 else "Busque os metadados P2P para escolher os arquivos. Os pares podem ver seu endereço IP. Se preferir baixar todos, isso pode também enviar partes aos pares.")
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = ::dismissMagnet) { Text("Cancelar") }
-                    if (indexed?.memberIndex == null) TextButton(enabled = !busy, onClick = {
+                    if (incomingReference?.memberIndex == null) TextButton(enabled = !busy, onClick = {
                         dismissMagnet()
                         perform("Não foi possível adicionar. Confira o magnet.") {
                             queue.enqueueMagnet(link)
@@ -499,7 +522,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             },
             confirmButton = { TextButton(enabled = !busy, onClick = {
-                requestedMagnetReview = IndexedTorrentReference(link, indexed?.memberIndex)
+                requestedMagnetReview = IndexedTorrentReference(link, incomingReference?.memberIndex)
             }) { Text("Buscar arquivos") } })
     }
     if (options.mayDownload && (document != null || review != null)) {

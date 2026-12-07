@@ -188,6 +188,10 @@ internal object BrowserMediaPackagePolicy {
     }
 
     /** Invert only the visible rows; retain selections hidden by search, format or size. */
+    /** Local projection of the filtered, sorted rows; never use it as the confirmation input. */
+    fun selectedProjection(filtered: List<Candidate>, selectedUrls: Set<String>): List<Candidate> =
+        if (selectedUrls.isEmpty()) emptyList() else filtered.filter { it.url in selectedUrls }
+
     fun invertVisible(selected: Set<String>, visible: List<Candidate>): Set<String> =
         selected.toMutableSet().apply {
             visible.forEach { if (!remove(it.url)) add(it.url) }

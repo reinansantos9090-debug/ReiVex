@@ -91,7 +91,7 @@ internal fun OfflineCollectionTransfer(
             onDismissRequest = { question = null },
             title = { Text(if (exporting) "Exportar cópias offline?" else "Importar cópias offline?") },
             text = { Text(if (exporting) {
-                "O pacote pode conter conteúdo pessoal das páginas e anotações. Não inclui o armazenamento de cookies nem as configurações do perfil."
+                "O pacote pode conter conteúdo pessoal das páginas e suas notas. Os destaques dos artigos ficam neste dispositivo e não entram no pacote. Cookies e configurações do perfil também ficam de fora."
             } else {
                 "Use um pacote de origem confiável. As páginas serão copiadas para este perfil. Cópias repetidas podem ser adicionadas, mas nenhuma página atual será substituída."
             }) },
@@ -110,7 +110,7 @@ private suspend fun exportOfflinePackage(context: Context, store: BrowserOffline
         val temporary = offlineTransferDirectory(context, "export")
         try {
             val file = File(temporary, "library.zip")
-            store.exportCollection(collection, file, temporary)
+            store.exportCollection(collection, file, temporary) { ensureActive() }
             ensureActive()
             val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output")
             stream.use { output ->
@@ -120,6 +120,7 @@ private suspend fun exportOfflinePackage(context: Context, store: BrowserOffline
                         ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
+                        ensureActive()
                         output.write(buffer, 0, count)
                     }
                 }
@@ -151,7 +152,7 @@ private suspend fun importOfflinePackage(context: Context, store: BrowserOffline
                     }
                 }
             }
-            val data = OfflinePackageCodec.decode(file, payloads)
+            val data = OfflinePackageCodec.decode(file, payloads) { ensureActive() }
             ensureActive()
             store.importPages(data)
         } finally {

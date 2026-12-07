@@ -64,6 +64,55 @@ class DownloadRangesAndroidEntryTest {
         assertEquals(0, reads)
     }
 
+    @Test fun incompleteRangeKeepsVerifiedCheckpointButChangedEntityDoesNot() = runBlocking {
+        val part = 256
+        val data = ByteArray(4 * part) { it.toByte() }
+        val prefix = part.toLong()
+        val tag = "\"fixture\""
+        val generation = 2L
+        for (okHttp in listOf(false, true)) {
+            for (response in listOf(DownloadRangeWindowTest.Response.TRUNCATED,
+                DownloadRangeWindowTest.Response.CHANGED_ETAG, DownloadRangeWindowTest.Response.WRONG_RANGE)) {
+                DownloadRangeWindowTest.Loopback(data, part, AtomicLong(prefix)) { response }.use { server ->
+                    val resource = DownloadStore.digest(ResolvedDownloadResource.key(server.url, server.url).toByteArray())
+                    val row = JSONObject().put("total", data.size).put("generation", generation).put("bytes", prefix)
+                        .put("validator", tag).put("rangeFallbackResource", resource)
+                    SparseHttpCheckpoint(data.size.toLong(), generation, resource, tag).apply {
+                        record(3L * part, data.copyOfRange(3 * part, data.size), prefix, prefix)
+                        store(row)
+                    }
+                    val transfer = DownloadRanges.Transfer(server.url, emptyMap(), prefix, data.size.toLong(),
+                        tag, DownloadGlobalLimiter { 0L }, server.url,
+                        isDownloading = { true }, write = { error("Unexpected write") },
+                        sync = { error("Unexpected sync") }, publish = { _, _, _ -> error("Unexpected progress") },
+                        useOkHttp = okHttp)
+                    val failure = runCatching { transfer.read(prefix until 2L * part) }.exceptionOrNull()
+                    assertTrue("Expected range failure for $response", failure is java.io.IOException)
+                    if (failure is java.io.IOException) {
+                        val truncated = response == DownloadRangeWindowTest.Response.TRUNCATED
+                        assertEquals("$okHttp $response", truncated, failure is DownloadRanges.IncompleteBody)
+                        assertEquals("$okHttp $response", truncated,
+                            DownloadRanges.canRetrySparse(failure, row, prefix, configuredRetryLimit = 0))
+                        if (truncated) {
+                            row.put("attempts", 1)
+                            assertTrue(DownloadRanges.canRetrySparse(failure, row, prefix, configuredRetryLimit = 0))
+                            assertFalse(DownloadRanges.canRetrySparse(failure, row, prefix, configuredRetryLimit = 2))
+                            row.put("attempts", 2)
+                            assertFalse(DownloadRanges.canRetrySparse(failure, row, prefix, configuredRetryLimit = 0))
+                            assertTrue(DownloadRanges.canRetrySparse(failure, row, prefix - 1, configuredRetryLimit = 0))
+                            assertTrue(DownloadRanges.canRetrySparse(java.net.SocketTimeoutException(),
+                                row, prefix, configuredRetryLimit = 2))
+                            assertTrue(DownloadRanges.canRetrySparse(DownloadRetryableHttpFailure(503, "10"),
+                                row, prefix, configuredRetryLimit = 2))
+                        }
+                        row.remove(SPARSE_HTTP_CHECKPOINT)
+                        assertFalse(DownloadRanges.canRetrySparse(failure, row, prefix, configuredRetryLimit = 0))
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun resumedProgressiveDownloadSkipsOnlySparsePartsWithMatchingDigests() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val id = UUID.randomUUID().toString()
@@ -123,21 +172,28 @@ class DownloadRangesAndroidEntryTest {
         val start = 17
         val partBytes = 1024 * 1024
         val data = ByteArray(start + 4 * partBytes + 23).also { java.util.Random(27).nextBytes(it) }
-        val row = JSONObject().put("id", id).put("name", "fixture.mp4")
-            .put("state", "DOWNLOADING").put("bytes", start).put("total", data.size)
-            .put("playerCapture", JSONObject().put("duration", 600))
-        ReiVexDownloadsDatabase(app).use { database ->
-            database.transaction { connection ->
-                connection.insertOrThrow("native_downloads", null, ContentValues().apply {
-                    put("id", id)
-                    put("data", row.toString())
-                })
-            }
-        }
-        val store = DownloadStore(app)
-        val target = DownloadTransferFile(app, store, id)
-        target.legacyFile.writeBytes(data.copyOfRange(0, start) + ByteArray(64))
         DownloadRangeWindowTest.Loopback(data, partBytes, AtomicLong(start.toLong())).use { server ->
+            // The browser stores complete player evidence. The random file bytes deliberately
+            // expose no local media metadata, so the guard should try both partial-wave stages.
+            val capture = PlayerMediaCandidate(
+                url = server.url, page = java.net.URL(java.net.URL(server.url), "watch.html").toString(),
+                frame = "fixture", duration = 600.0, width = 640, height = 360,
+                renderedWidth = 640.0, renderedHeight = 360.0, source = "video",
+            )
+            val row = JSONObject().put("id", id).put("name", "fixture.mp4")
+                .put("state", "DOWNLOADING").put("bytes", start).put("total", data.size)
+                .put("playerCapture", capture.evidence())
+            ReiVexDownloadsDatabase(app).use { database ->
+                database.transaction { connection ->
+                    connection.insertOrThrow("native_downloads", null, ContentValues().apply {
+                        put("id", id)
+                        put("data", row.toString())
+                    })
+                }
+            }
+            val store = DownloadStore(app)
+            val target = DownloadTransferFile(app, store, id)
+            target.legacyFile.writeBytes(data.copyOfRange(0, start) + ByteArray(64))
             assertTrue(DownloadRanges.receive(
                 app, store, id, server.url, emptyMap(), target, start.toLong(), data.size.toLong(),
                 "\"fixture\"", 4, DownloadGlobalLimiter { android.os.SystemClock.elapsedRealtime() },

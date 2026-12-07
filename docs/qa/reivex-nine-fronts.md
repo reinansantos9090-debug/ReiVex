@@ -169,6 +169,7 @@ Escopo solicitado após o build #243. Continuação na PR #43. A PR #37 já est�
 - **O08** versões anteriores
 - **O09** ✓ limite de espaço por perfil, padrão igual ao teto global anterior, não apaga cópias
 - **O10** backup e importação de coleções ✓ ZIP do ReiVex pelo seletor do Android, cota e integridade validadas; sem sobrescrever páginas
+  - No aviso de exportação, confirme que notas podem acompanhar as cópias e que os destaques dos artigos ficam no dispositivo. Cancele para conferir que a cópia local não mudou. Ao exportar e importar uma cópia de teste em outro perfil, confira que notas e pastas são preservadas e que os destaques não são transferidos.
 - **O11** salvamento em lote
 - **O12** ✓ comparação manual do texto local de páginas compatíveis, sem remover automaticamente
 

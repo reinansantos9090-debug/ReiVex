@@ -9,7 +9,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
+import org.json.JSONObject
 
 /** Shares the existing 250 ms pause-state polling cadence across active HTTP parts. */
 internal class DownloadStatePoller(
@@ -40,6 +43,22 @@ internal class DownloadStatePoller(
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
+    // Preserve sparse bytes only for failures that did not disprove the negotiated
+    // entity. The next attempt must still check resource, validator and part hashes.
+    fun canRetrySparse(
+        error: IOException, checkpoint: JSONObject, attemptStart: Long, configuredRetryLimit: Int,
+    ): Boolean {
+        if (!SparseHttpCheckpoint.canKeep(checkpoint)) return false
+        if (error is DownloadRetryableHttpFailure || error is SocketTimeoutException) return true
+        if (error !is IncompleteBody) return false
+        val priorFailures = checkpoint.optInt("attempts").coerceAtLeast(0)
+        // Leave room for one single-connection attempt under a finite retry budget.
+        if (configuredRetryLimit > 0 && priorFailures >= configuredRetryLimit - 1) return false
+        // Repeated short 206 responses should not pin a fixed range forever. Use the
+        // durable retry count, but allow retries that actually advanced the verified prefix.
+        return priorFailures < 2 || checkpoint.optLong("bytes") > attemptStart
+    }
+
     suspend fun receive(
         context: android.content.Context,
         store: DownloadStore,
@@ -395,8 +414,18 @@ internal object DownloadRanges {
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
-                        val count = input.read(bytes, read, bodyPacer.readSize(bytes.size - read))
-                        if (count < 0) throw IOException("Faixa incompleta")
+                        val readSize = bodyPacer.readSize(bytes.size - read)
+                        val count = try {
+                            input.read(bytes, read, readSize)
+                        } catch (failure: EOFException) {
+                            throw IncompleteBody(failure)
+                        } catch (failure: java.net.ProtocolException) {
+                            // Some engines report premature EOF as a protocol error in the
+                            // body. Only classify it here, after matching range and ETag,
+                            // while reading bytes that still won't be committed.
+                            throw IncompleteBody(failure)
+                        }
+                        if (count < 0) throw IncompleteBody()
                         if (count > 0) onBodyBytesRead?.invoke(count)
                         bodyPacer.consume(count)
                         read += count
@@ -456,6 +485,7 @@ internal object DownloadRanges {
     }
 
     internal class Part(val offset: Long, val bytes: ByteArray)
+    class IncompleteBody(cause: IOException? = null) : IOException("Faixa incompleta", cause)
     class Paused : IOException()
     class Refused(val status: Int) : IOException()
 }

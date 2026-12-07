@@ -102,6 +102,7 @@ enum class ProgressiveUnavailableReason {
     CANCELLED,
     FAILED,
     READ_TIMEOUT,
+    READ_UNAVAILABLE,
 }
 
 sealed interface ProgressiveMediaAssessment {
@@ -403,6 +404,44 @@ internal class ProgressiveReadInterruptedException(message: String = "Leitura pr
 internal class ProgressiveReadUnavailableException(val reason: ProgressiveUnavailableReason) : IOException(reason.name)
 internal class ProgressiveReadUnsupportedException(val reason: ProgressiveUnavailableReason) : IOException(reason.name)
 
+internal class ProgressiveReaderNotSeekableException(cause: Throwable) :
+    IOException("A pasta não fornece leitura posicionada", cause)
+
+private fun isConfirmedProgressiveNonSeekable(error: Throwable): Boolean =
+    error is ProgressiveReaderNotSeekableException ||
+        (error is DownloadStorageFailure && error.cause is ProgressiveReaderNotSeekableException)
+
+/** Positional failures affect this read only. Do not change the shared transfer assessment. */
+internal inline fun <T> progressiveLocalRead(isClosed: () -> Boolean = { false }, read: () -> T): T {
+    if (isClosed()) throw ProgressiveReadInterruptedException()
+    val result = try {
+        read()
+    } catch (error: Exception) {
+        if (isClosed() || error is java.nio.channels.ClosedByInterruptException ||
+            (error is DownloadStorageFailure && error.cause is java.nio.channels.ClosedByInterruptException)
+        ) throw ProgressiveReadInterruptedException()
+        if (isConfirmedProgressiveNonSeekable(error))
+            throw ProgressiveReadUnsupportedException(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
+                .also { it.initCause(error) }
+        when (error) {
+            is ProgressiveReadInterruptedException, is ProgressiveReadPausedException,
+            is ProgressiveReadUnavailableException, is ProgressiveReadUnsupportedException -> throw error
+            is IOException, is SecurityException -> throw ProgressiveReadUnavailableException(
+                ProgressiveUnavailableReason.READ_UNAVAILABLE,
+            ).also { it.initCause(error) }
+            else -> throw error
+        }
+    }
+    if (isClosed()) throw ProgressiveReadInterruptedException()
+    return result
+}
+
+internal fun requireProgressiveBytes(count: Int, maximum: Int): Int {
+    if (count !in 1..maximum) throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.READ_UNAVAILABLE)
+    return count
+}
+
+
 /** Provides the typed bridge from an existing virtual download URI to a live local source. */
 object ProgressiveMediaContract {
     fun handle(item: DownloadItem): ProgressiveMediaHandle = ProgressiveMediaHandle(
@@ -448,11 +487,15 @@ internal fun assessAvailablePrefix(session: ProgressiveDownloadSession): Progres
             }
             val assessment = if (count == readLength)
                 ProgressiveContainerDetector.inspect(bytes, before.totalBytes)
-            else ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE)
+            else ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.READ_UNAVAILABLE)
             before.copy(assessment = assessment)
         }
-    } catch (_: Exception) {
-        before.copy(assessment = ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE))
+    } catch (error: IOException) {
+        val reason = if (isConfirmedProgressiveNonSeekable(error)) ProgressiveUnavailableReason.PROVIDER_NOT_SEEKABLE
+            else ProgressiveUnavailableReason.READ_UNAVAILABLE
+        before.copy(assessment = ProgressiveMediaAssessment.Unsupported(reason))
+    } catch (_: SecurityException) {
+        before.copy(assessment = ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.READ_UNAVAILABLE))
     }
 }
 
@@ -489,7 +532,8 @@ internal object ProgressiveTransferRegistry {
                     val current = store.get(key.downloadId)
                     val output = current?.output?.takeIf { current.state == "COMPLETE" && it.isNotBlank() }
                     if (output != null) openPublishedDownload(context.applicationContext, Uri.parse(output))
-                    else DownloadTransferFile(context.applicationContext, store, key.downloadId).openReader()
+                    else DownloadTransferFile(context.applicationContext, store, key.downloadId)
+                        .openReader(requireExplicitSeekability = true)
                 },
             )
         }

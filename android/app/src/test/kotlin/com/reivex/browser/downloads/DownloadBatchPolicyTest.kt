@@ -77,6 +77,32 @@ class DownloadBatchPolicyTest {
         assertEquals(DownloadBatchIssue.INVALID_LINK, file.issues[5])
     }
 
+    @Test fun headerlessCsvKeepsFirstLinkAndCountsAllDataRowsAtTheLimit() {
+        val max = DOWNLOAD_BATCH_IMPORT_MAX_LINKS
+        val firstUrl = "https://sample.example/file?version=1"
+        val text = buildString {
+            appendLine("$firstUrl,link")
+            appendLine("https://sample.example/file?version=2,")
+            for (line in 3..(max - 2)) appendLine("https://sample.example/$line,")
+            appendLine("$firstUrl#duplicate,")
+            appendLine("invalid,")
+        }
+        val file = reviewDownloadBatchFile(text.byteInputStream(), csv = true)
+        assertFalse(file.overLimit)
+        assertEquals(max - 2, file.links.size)
+        assertEquals(listOf(1, 2), file.links.take(2).map { it.line })
+        assertEquals(firstUrl, file.links.first().url)
+        assertEquals(
+            mapOf(max - 1 to DownloadBatchIssue.DUPLICATE, max to DownloadBatchIssue.INVALID_LINK),
+            file.issues,
+        )
+
+        val overflow = reviewDownloadBatchFile((text + firstUrl).byteInputStream(), csv = true)
+        assertTrue(overflow.overLimit)
+        assertTrue(overflow.links.isEmpty())
+        assertTrue(overflow.issues.isEmpty())
+    }
+
     @Test fun refusesFileBeyondRowOrByteBoundAndAmbiguousCsvContinuations() {
         val max = DOWNLOAD_BATCH_IMPORT_MAX_LINKS
         val text = (1..max + 1).joinToString("\n") { "https://sample.example/$it" }

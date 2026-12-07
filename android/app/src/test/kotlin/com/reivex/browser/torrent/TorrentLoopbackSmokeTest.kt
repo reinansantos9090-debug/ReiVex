@@ -26,13 +26,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /** Requires normal Linux network-interface enumeration; no emulator or external peers. */
 class TorrentLoopbackSmokeTest {
-    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED, SELECTED_DESCRIPTOR, SELECTED_MAGNET }
+    private enum class Input { DESCRIPTOR, HYBRID_MAGNET, V2_MAGNET, APP_SEED, SELECTED_DESCRIPTOR, SELECTED_MAGNET, PREVIEW_TRACKER_RACE }
 
     @Test fun downloadsAndChecksACompleteFileFromALocalPeer() = download(Input.DESCRIPTOR)
 
@@ -46,16 +47,38 @@ class TorrentLoopbackSmokeTest {
 
     @Test fun inspectsMagnetWithoutPayloadThenDownloadsOnlyTheReviewedMember() = download(Input.SELECTED_MAGNET)
 
+    @Test fun magnetPreviewFindsPeersWhileTheFirstTrackerIsStillWaiting() = download(Input.PREVIEW_TRACKER_RACE)
+
     private fun download(input: Input) {
         assumeTrue(System.getenv("REIVEX_TORRENT_LOOPBACK") == "1")
+        val raceTrackers = input == Input.PREVIEW_TRACKER_RACE
         val selectedMagnet = input == Input.SELECTED_MAGNET
-        val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET || selectedMagnet
+        val fromMagnet = input == Input.HYBRID_MAGNET || input == Input.V2_MAGNET || selectedMagnet || raceTrackers
         val selective = input == Input.SELECTED_DESCRIPTOR || selectedMagnet
         val root = Files.createTempDirectory("reivex-torrent-loopback").toFile()
         val address = InetAddress.getByName("127.0.0.1")
         val seedPort = ServerSocket(0, 1, address).use { it.localPort }
         val seeder = SessionManager()
         val tracker = ServerSocket(0, 8, address)
+        val stalled = if (raceTrackers) ServerSocket(0, 8, address) else null
+        val firstTrackerAnnounces = AtomicInteger()
+        val stalledWorker = stalled?.let { server ->
+            thread(name = "torrent-stalled-tracker", isDaemon = true) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val request = reader.readLine().orEmpty()
+                        while (!reader.readLine().isNullOrEmpty()) { /* consume request headers */ }
+                        if (request.startsWith("GET /announce?")) firstTrackerAnnounces.incrementAndGet()
+                        // Deliberately don't respond until the fixture is shutting down.
+                        while (!server.isClosed) Thread.sleep(10)
+                    }
+                } catch (error: SocketException) {
+                    if (!server.isClosed) throw error
+                }
+            }
+        }
         val content = ByteArray(119_023) { (it * 11 xor (it ushr 4)).toByte() }
         val downloadAnnounces = AtomicInteger()
         val trackerThread = thread(name = "torrent-loopback-tracker", isDaemon = true) {
@@ -102,6 +125,7 @@ class TorrentLoopbackSmokeTest {
             val builder = TorrentBuilder().path(if (selective) multiFileRoot else fixture)
                 .setPrivate(!fromMagnet).addTracker(trackerUrl)
             if (input == Input.V2_MAGNET) builder.flags(TorrentBuilder.V2_ONLY)
+            if (raceTrackers) builder.flags(TorrentBuilder.V1_ONLY)
             val bytes = builder.generate().entry().bencode()
             val torrent = TorrentInfo(bytes)
             val source = if (fromMagnet) {
@@ -109,11 +133,14 @@ class TorrentLoopbackSmokeTest {
                 val topic = if (input == Input.V2_MAGNET) {
                     "btmh:1220${checkNotNull(torrent.infoHashV2()).toHex()}"
                 } else {
-                    checkNotNull(torrent.infoHashV2())
+                    if (!raceTrackers) checkNotNull(torrent.infoHashV2())
                     "btih:${checkNotNull(torrent.infoHashV1()).toHex()}"
                 }
                 File(root, "magnet").apply {
-                    writeText("magnet:?xt=urn:$topic&tr=$trackerParam")
+                    val slowParam = stalled?.let {
+                        "&tr=" + URLEncoder.encode("http://127.0.0.1:${it.localPort}/announce", Charsets.UTF_8.name())
+                    }.orEmpty()
+                    writeText("magnet:?xt=urn:$topic$slowParam&tr=$trackerParam")
                 }
             } else {
                 File(root, "fixture.torrent").apply { writeBytes(bytes) }
@@ -143,7 +170,7 @@ class TorrentLoopbackSmokeTest {
                     null
                 }
                 try {
-                    withTimeout(8_000) {
+                    val seederStarted = kotlinx.coroutines.withTimeoutOrNull(8_000) {
                         while (true) {
                             val listening = runCatching {
                                 Socket().use { it.connect(InetSocketAddress(address, seedPort), 150) }
@@ -151,23 +178,51 @@ class TorrentLoopbackSmokeTest {
                             if (listening && (activeSeed != null || seeder.find(torrent)?.status()?.isSeeding == true)) break
                             delay(100)
                         }
+                        true
                     }
+                    check(seederStarted == true) { "Loopback seeder could not bind or did not become ready." }
                     val output = File(root, "received")
                     val metadata = File(root, "metadata")
-                    val manifest = if (selectedMagnet) {
+                    val manifest = if (selectedMagnet || raceTrackers) {
                         val temp = File(root, "preview").apply { mkdir() }
-                        val preview = withTimeout(48_000) {
-                            TorrentNativeRunner.inspectMagnet(
-                                requireNotNull(torrentMagnetInput(source.readText())), temp, TorrentOptions(dht = false),
-                                startSession = { session, params ->
-                                    params.getSettings().listenInterfaces("127.0.0.1:0")
-                                    session.start(params)
-                                },
-                            )
+                        val latency = if (raceTrackers) TorrentMetadataLatency() else null
+                        val preview = try {
+                            withTimeout(if (raceTrackers) 8_000L else 48_000L) {
+                                TorrentNativeRunner.inspectMagnet(
+                                    requireNotNull(torrentMagnetInput(source.readText())), temp, TorrentOptions(dht = false),
+                                    startSession = { session, params ->
+                                        params.getSettings().listenInterfaces("127.0.0.1:0")
+                                        session.start(params)
+                                    },
+                                    latency = latency,
+                                )
+                            }
+                        } finally {
+                            latency?.let { println("Loopback metadata lookup phases: ${it.timings()}") }
                         }
                         assertEquals(0L, checkNotNull(seeder.find(torrent)).status().totalPayloadUpload())
                         assertTrue(temp.walkTopDown().none { it.isFile && it.length() > 0L })
                         assertEquals(TorrentNativeRunner.descriptorManifest(bytes).files, preview.files)
+                        if (raceTrackers) {
+                            val exported = checkNotNull(preview.verifiedV1PreviewDescriptor)
+                            val exportedMetadata = TorrentNativeRunner.descriptorTrackerMetadata(exported)
+                            assertTrue(exportedMetadata.trackers.isEmpty())
+                            assertEquals(preview.identities, exportedMetadata.identities)
+                            assertEquals(preview.files, TorrentNativeRunner.descriptorManifest(exported).files)
+                            assertTrue("the supplied alternate tracker was not used", downloadAnnounces.get() > 0)
+                            assertTrue("the first tracker did not actually stall", firstTrackerAnnounces.get() > 0)
+                            val timings = checkNotNull(latency).timings()
+                            val sessionReady = checkNotNull(timings.sessionReadyMs)
+                            val started = checkNotNull(timings.discoveryStartedMs)
+                            val verified = checkNotNull(timings.verifiedMetadataMs)
+                            val cleanup = checkNotNull(timings.cleanupStartedMs)
+                            val finished = checkNotNull(timings.completedMs)
+                            assertTrue(sessionReady <= started && started <= verified && verified <= cleanup && cleanup <= finished)
+                            assertTrue("Metadata validation exceeded 8 s: $timings", verified < 8_000L)
+                            return@runBlocking
+                        }
+                        assertNull("hybrid preview must not be cached without v2 piece layers",
+                            preview.verifiedV1PreviewDescriptor)
                         preview
                     } else TorrentNativeRunner.descriptorManifest(bytes)
                     val selected = if (selective) manifest.files.single { it.path.endsWith("selected.bin") } else null
@@ -206,7 +261,9 @@ class TorrentLoopbackSmokeTest {
         } finally {
             seeder.stop()
             tracker.close()
+            stalled?.close()
             trackerThread.join(3_000)
+            stalledWorker?.join(3_000)
             root.deleteRecursively()
         }
     }

@@ -15,6 +15,26 @@ class BrowserMediaPackagePolicyTest {
         targetAllowed: Boolean = true,
     ) = BrowserMediaPackagePolicy.Candidate(url, pageUrl, format, bytes, credential, targetAllowed)
 
+    @Test fun selectedOnlyIsAnOrderedProjectionNotAConfirmationFilter() {
+        val first = candidate(url = "https://cdn.test/first.mp4")
+        val second = candidate(url = "https://edge.test/second.mp4")
+        val hidden = candidate(url = "https://edge.test/file.pdf", format = "file")
+        val unselected = candidate(url = "https://cdn.test/unselected.mp4")
+        val review = checkNotNull(BrowserMediaPackagePolicy.review(
+            listOf(first, second, hidden, unselected), page, eligible = true,
+        ))
+        val selected = setOf(first.url, hidden.url, second.url)
+        val filteredAndSorted = listOf(second, unselected, first)
+        val projection = BrowserMediaPackagePolicy.selectedProjection(filteredAndSorted, selected)
+        assertEquals(listOf(second, first), projection)
+        assertEquals(listOf(listOf(second), listOf(first)),
+            BrowserPackageDomainGrouping.group(projection).map { it.candidates })
+        assertEquals(listOf(first, second, hidden), BrowserMediaPackagePolicy.selected(review, selected))
+        assertTrue(BrowserMediaPackagePolicy.selectedProjection(filteredAndSorted, emptySet()).isEmpty())
+        assertTrue(BrowserMediaPackagePolicy.selectedProjection(filteredAndSorted, setOf(hidden.url)).isEmpty())
+        assertEquals(listOf(second), BrowserMediaPackagePolicy.selectedProjection(filteredAndSorted, selected - first.url))
+    }
+
     @Test fun morePagesDoNotReplacePreviouslyReviewedItemsOrAutoSelectNewOnes() {
         val page = "https://example.test/files"
         val first = BrowserMediaPackagePolicy.Candidate("https://example.test/first.pdf#old", page, "file", 20L,
@@ -31,6 +51,8 @@ class BrowserMediaPackagePolicyTest {
         assertEquals(BrowserCaptureSourceEvidence.Source.PAGE_LINK, expanded.candidates.last().captureEvidence?.source)
         assertNull(expanded.candidates.last().captureEvidence?.receivedAt)
         assertEquals(listOf(first), BrowserMediaPackagePolicy.selected(expanded, setOf(first.url)))
+        assertEquals(listOf(first),
+            BrowserMediaPackagePolicy.selectedProjection(expanded.candidates, setOf(first.url)))
     }
 
     @Test fun localRereadReplacesTheDraftWithoutCarryingGoneSelectionsOrChangingSignedLinks() {
@@ -48,6 +70,7 @@ class BrowserMediaPackagePolicyTest {
         assertEquals(3, next.skipped)
         assertTrue(next.candidatesMayBeTruncated)
         assertNull(BrowserMediaPackagePolicy.selected(next, setOf(old.url)))
+        assertTrue(BrowserMediaPackagePolicy.selectedProjection(next.candidates, setOf(old.url)).isEmpty())
         assertNull(BrowserMediaPackagePolicy.selected(next, emptySet()))
         val emptyAfterCompleteReread = BrowserMediaPackagePolicy.replaceWithLocalRead(next, emptyList(), finished = true)
         assertTrue(emptyAfterCompleteReread.candidates.isEmpty())

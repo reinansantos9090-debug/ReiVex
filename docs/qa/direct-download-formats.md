@@ -42,3 +42,19 @@ provedores de rede se comportam do mesmo modo. Aplicativos, navegadores
 privados, arquivos com histórico anterior e permissões da pasta escolhida
 podem exigir validação no Galaxy A15. Para medir 1DM/ADM e quedas no
 Candy Browser, use [o roteiro separado](github-assets-and-share.md).
+
+## Confirmar nome e destino de um download novo
+
+- Com uma regra por extensão, confira que um nome explícito de arquivo direto
+  em uma resposta válida pode atualizar a sugestão antes de enfileirar. A regra
+  usa o domínio do link inicial, não o do servidor de redirecionamento. A
+  sugestão não exige nova consulta nem muda um destino escolhido manualmente.
+- Durante a atualização do nome ou da pasta, uma confirmação antiga não deve
+  enfileirar o novo par. Uma pasta sugerida por regra precisa estar identificada.
+  Para uma pasta já definida cujo nome o Android não informe, a confirmação
+  explícita deve manter a mesma pasta ou permitir trocá-la por **Usar padrão**.
+- Troque o endereço ou as credenciais durante uma revisão e confira que a
+  evidência antiga não muda o destino do pedido novo. Teste uma resposta HTML,
+  um HEAD recusado e um manifesto redirecionado. O que foi confirmado no
+  formulário não impede o tratamento existente de colisões de nomes nem altera
+  a pasta de uma tarefa já gravada.

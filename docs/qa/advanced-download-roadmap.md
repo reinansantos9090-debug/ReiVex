@@ -98,9 +98,11 @@ encerramento do processo ou troca de rede.
 O seletor aceita SHA-256 e SHA-512 completos. O algoritmo indicado
 acompanha a tarefa até a verificação final; um hash incorreto impede
 a publicação. O verificador calcula as referências aplicáveis em
-uma leitura. Os espelhos ainda não são combinados por partes: cada
-origem alternativa começa no byte zero quando a política de espelhos
-permite, e a verificação se aplica ao arquivo completo.
+uma leitura. Em Metalink v4 com tabela completa de hashes por parte,
+uma troca de espelho pode preservar o prefixo que foi relido e conferido.
+A retomada exige uma faixa HTTP coerente com o tamanho do manifesto e
+ainda verifica o hash do arquivo completo. Sem a tabela de partes, outro
+espelho só é tentado antes de gravar bytes, começando no byte zero.
 
 ## Mover downloads em lote
 

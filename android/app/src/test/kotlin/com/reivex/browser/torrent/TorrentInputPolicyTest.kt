@@ -73,4 +73,13 @@ class TorrentInputPolicyTest {
         assertEquals(setOf(TorrentIdentity("btmh", "b".repeat(64))), second)
         assertEquals(first + second, hybrid)
     }
+
+    @Test fun metadataPreviewRequiresDhtOrAnExplicitTracker() {
+        val magnet = "magnet:?xt=urn:btih:" + "a".repeat(40)
+        val trackerless = requireNotNull(torrentMagnetInput(magnet))
+        val tracked = requireNotNull(torrentMagnetInput(magnet + "&tr=https%3A%2F%2Ftracker.example%2Fannounce"))
+        org.junit.Assert.assertFalse(canStartMagnetMetadataDiscovery(trackerless, dhtEnabled = false))
+        org.junit.Assert.assertTrue(canStartMagnetMetadataDiscovery(trackerless, dhtEnabled = true))
+        org.junit.Assert.assertTrue(canStartMagnetMetadataDiscovery(tracked, dhtEnabled = false))
+    }
 }

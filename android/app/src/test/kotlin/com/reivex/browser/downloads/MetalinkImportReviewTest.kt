@@ -52,7 +52,7 @@ class MetalinkImportReviewTest {
         val candidate = MetalinkImportReview.create(plan).selectedQueueCandidates().single()
         assertEquals("release.bin", candidate.name)
         assertEquals(urls.first(), candidate.url)
-        assertEquals(urls, candidate.sourceUrls)
+        assertEquals(urls, candidate.sourceUrls.urls)
         assertEquals(7L, candidate.declaredSize)
         assertEquals(digest.lowercase(), candidate.expectedHash)
         assertEquals("SHA-256", candidate.hashType)

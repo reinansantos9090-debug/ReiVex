@@ -67,6 +67,14 @@ internal fun torrentMagnetInput(input: String): TorrentMagnetInput? = runCatchin
     TorrentMagnetInput(hashes,raw,trackers)
 }.getOrNull()
 
+/** Previews do not join LAN discovery or add other trackers before knowing privacy. */
+internal fun canStartMagnetMetadataDiscovery(input: TorrentMagnetInput, dhtEnabled: Boolean): Boolean =
+    dhtEnabled || input.trackers.isNotEmpty()
+
+internal class TorrentMetadataDiscoveryUnavailable : java.io.IOException(
+    "O link não inclui rastreadores e a descoberta DHT está desativada. Use um magnet com rastreador ou ative DHT nas configurações de torrent.",
+)
+
 internal fun torrentTrackerAllowed(url: String): Boolean = runCatching {
     val uri = URI(url)
     uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https", "udp") &&

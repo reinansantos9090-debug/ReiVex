@@ -821,3 +821,11 @@ recarregamento com JavaScript ou imagens desativados. Teste um provedor
 de WebView sem a API de mundo isolado para confirmar a ausência da ação.
 Não use credenciais reais nesse ensaio. Nenhum resultado físico é
 inferido da compilação ou dos testes de política.
+
+## Reordenação em um grupo de guias
+
+No perfil normal, abra um grupo com pelo menos duas guias não fixadas.
+Reordene-as pela alça ou pelas opções de mover no menu. As guias fixadas,
+as guias fora do grupo e a guia ativa não devem mudar. Volte à visão geral,
+feche e reabra o navegador e confira se a ordem reaparece. Busca e seleção
+em lote não devem aceitar reordenação.

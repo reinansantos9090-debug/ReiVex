@@ -21,7 +21,7 @@ internal data class OfflinePage(
     val isArticle: Boolean = false,
     /** Trusted only when supplied by finishLocalNormalPage; absent on legacy/imported snapshots. */
     val sourceUrl: String? = null,
-    /** Stable root snapshot ID shared by immutable recapture revisions. */
+    /** Stable group key shared by immutable recapture revisions, even if the anchor was deleted. */
     val lineageId: String? = null,
     /** Immediate same-profile parent for a revision. */
     val parentId: String? = null,
@@ -50,17 +50,24 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
 
-    fun exportCollection(collection: String?, destination: File, staging: File) {
+    fun exportCollection(
+        collection: String?,
+        destination: File,
+        staging: File,
+        checkCancelled: () -> Unit = {},
+    ) {
+        checkCancelled()
         val items = synchronized(lock) {
             listUnlocked().filter { collection == null || it.collection == collection }.map { page ->
                 OfflinePackageCodec.ExportItem(page, File(dir, "${page.id}.mhtml"))
             }
         }
-        OfflinePackageCodec.encode(items, dir, destination, staging)
+        OfflinePackageCodec.encode(items, dir, destination, staging, checkCancelled)
     }
 
     /** Decoded archive files live in a private staging directory until this succeeds. */
     fun importPages(bundle: OfflinePackageCodec.DecodedPackage): Int = synchronized(lock) {
+        OfflinePackageCodec.validateImportedRevisions(bundle.pages)
         val current = listUnlocked()
         val global = root.listFiles()?.asSequence().orEmpty()
             .filter { it.isDirectory && it.name.length == 64 }.flatMap { it.listFiles()?.asSequence().orEmpty() }
@@ -74,8 +81,10 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
         val created = mutableListOf<File>()
         try {
-            val imports = bundle.pages.map { item ->
-                val id = UUID.randomUUID().toString().replace("-", "")
+            val ids = List(bundle.pages.size) { UUID.randomUUID().toString().replace("-", "") }
+            if (ids.distinct().size != ids.size) throw IOException("Duplicate import identifiers")
+            val imports = bundle.pages.mapIndexed { position, item ->
+                val id = ids[position]
                 val index = File(dir, "$id.json")
                 val archive = File(dir, "$id.mhtml")
                 val part = File(dir, "$id.part.mhtml")
@@ -94,7 +103,10 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                 }
                 created.add(archive)
                 val page = OfflinePage(id, item.title, item.site, item.savedAt, item.bytes, item.collection,
-                    item.tags, item.notes, item.isRead, item.isArticle, folderComponents = item.folderComponents)
+                    item.tags, item.notes, item.isRead, item.isArticle,
+                    lineageId = ids.getOrNull(item.lineageIndex),
+                    parentId = ids.getOrNull(item.parentIndex),
+                    folderComponents = item.folderComponents)
                 page to index
             }
             for ((page, index) in imports) {
@@ -203,7 +215,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
             temp, title, parent.site, isArticle,
             sourceUrl = safeUrl,
             parentId = parent.id,
-            lineageId = parent.lineageId?.takeIf { candidate -> existingPages.any { it.id == candidate } } ?: parent.id,
+            lineageId = parent.lineageId ?: parent.id,
             copyAnnotationsFrom = parent,
         )
     }

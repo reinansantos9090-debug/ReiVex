@@ -73,6 +73,21 @@ class DownloadResourceIdentityTest {
             original,"application/octet-stream"))
     }
 
+    @Test fun redirectedGenericMimeUsesValidFilenameEvidenceWhenExtendedEscapeIsInvalid() {
+        val original = "https://files.example/Original.docx"
+        val resolved = "https://cdn.example/object"
+        val mime = "application/octet-stream"
+        val malformed = "filename*=UTF-8''Manual%ZZ.bin"
+
+        assertEquals("Manual.pdf", DownloadResourceIdentity.resolvedName(
+            "attachment; filename=Manual.pdf; $malformed", resolved, original, mime))
+        assertEquals("Original.docx", DownloadResourceIdentity.resolvedName(
+            "attachment; $malformed", resolved, original, mime))
+        assertEquals("Manual+Final.epub", DownloadResourceIdentity.resolvedName(
+            "attachment; filename=Manual.pdf; filename*=UTF-8''Manual+Final.epub",
+            resolved, original, mime))
+    }
+
     @Test fun sanitizesEncodedSeparatorsBidiAndKeepsExtensionWhenLong() {
         val unsafe="..%252f..%252fsecret%25E2%2580%25AEgpj.exe"
         val cleaned=DownloadResourceIdentity.disposition(

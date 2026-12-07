@@ -52,7 +52,7 @@ class DownloadHttpMetadataTest {
             val result=runBlocking {DownloadSizeProbe.inspect(url,emptyMap())}
             assertEquals(146800640L,result.bytes)
             assertTrue(result.exact)
-            assertEquals("Solo Leveling - Episodio 01.mp4",result.name)
+            assertEquals("Solo Leveling - Episodio 01.mp4",result.directDispositionName)
         }
     }
 
@@ -79,7 +79,61 @@ class DownloadHttpMetadataTest {
             val result=runBlocking {DownloadSizeProbe.inspect(url,emptyMap())}
             assertEquals(146800640L,result.bytes)
             assertEquals("get",result.source)
-            assertEquals("Episodio 01.mp4",result.name)
+            assertEquals("Episodio 01.mp4",result.directDispositionName)
+        }
+    }
+    @Test fun initialHeaderDoesNotSurviveAuthenticationDenialAsFallbackName() {
+        for (status in listOf("401 Unauthorized", "403 Forbidden")) {
+            withServer(listOf(
+                { req ->
+                    assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-"))
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/pdf\r\n" +
+                        "Content-Disposition: attachment; filename=Manual-final.pdf\r\nConnection: close\r\n\r\n0\r\n\r\n"
+                },
+                { req ->
+                    assertTrue(req.startsWith("HEAD "))
+                    "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                },
+                { req ->
+                    assertTrue(req.startsWith("GET ") && req.endsWith("|bytes=0-0"))
+                    "HTTP/1.1 404 Not Found\r\nX-File-Size: 10000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                },
+            )) { fixture ->
+                val url=fixture.substringBefore("/files/") + "/opaque"
+                val result=runBlocking { DownloadSizeProbe.inspect(url,emptyMap()) }
+                assertEquals("access-denied",result.source)
+                assertNull(result.bytes)
+                assertNull(result.directDispositionName)
+                assertNotEquals("Manual-final.pdf",result.name)
+                assertNotEquals("Manual-final.pdf",suggestedDownloadReviewName(
+                    "download.bin",result.name,result.directDispositionName,true,
+                ))
+            }
+        }
+    }
+    @Test fun boundedGetCanIndependentlyRecoverMetadataWhenOnlyHeadIsDenied() {
+        withServer(listOf(
+            { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Disposition: attachment; filename=wrong.pdf\r\nConnection: close\r\n\r\n0\r\n\r\n" },
+            { "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
+            { req ->
+                assertTrue(req.endsWith("|bytes=0-0"))
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/8192\r\nContent-Type: application/pdf\r\n" +
+                    "Content-Length: 1\r\nContent-Disposition: attachment; filename=verified.pdf\r\nConnection: close\r\n\r\nx"
+            },
+        )) { fixture ->
+            val result=runBlocking { DownloadSizeProbe.inspect(fixture.substringBefore("/files/") + "/opaque",emptyMap()) }
+            assertEquals(8192L,result.bytes)
+            assertEquals("verified.pdf",result.directDispositionName)
+        }
+    }
+
+    @Test fun advancedMetadataIgnoresErrorResponseHints() {
+        val missing: (String) -> String = {
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/pdf\r\nX-File-Size: 5000\r\n" +
+                "Content-Disposition: attachment; filename=error-report.pdf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        withServer(List(3) { missing }) { fixture ->
+            assertNull(DownloadAdvancedHttp.inspect(fixture.substringBefore("/files/") + "/opaque", emptyMap()))
         }
     }
 }

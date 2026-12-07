@@ -81,6 +81,21 @@ internal fun TorrentOptions.networkSettings(): SettingsPack {
     return settings
 }
 
+/**
+ * A stalled tracker must not block discovery through another explicit magnet tracker.
+ * Never add a tracker or broaden anonymous-mode routing. This affects only the
+ * isolated metadata preview, not torrents loaded from a private descriptor.
+ */
+internal fun configureMagnetPreviewTrackerRace(
+    settings: SettingsPack,
+    magnet: TorrentMagnetInput,
+    options: TorrentOptions,
+) {
+    if (options.anonymous || magnet.trackers.size < 2) return
+    settings.setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
+    settings.setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
+}
+
 /** One native network budget (connections and ports) across the download and all seed workers. */
 internal class TorrentSessionPool {
     private val lock = Mutex()
