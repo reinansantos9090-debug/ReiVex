@@ -537,9 +537,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     }
                     // Explicit transient transport/server failures can retry our
                     // same-range plan; an invalid range must take the normal fallback.
-                    if ((error is DownloadRetryableHttpFailure || error is java.net.SocketTimeoutException) &&
-                        SparseHttpCheckpoint.canKeep(checkpoint.json)
-                    ) throw error
+                    val retryLimit = readDownloadRetryLimit(prefs.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
+                    if (DownloadRanges.canRetrySparse(error, checkpoint.json, resume, retryLimit)) throw error
                     // On the next attempt transfer() trims any bytes beyond
                     // the committed checkpoint before opening the response.
                     if (!keep) restart(id,target,progressiveSession)

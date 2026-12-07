@@ -25,7 +25,7 @@ import java.util.Locale
 internal object DownloadSizeProbe {
     data class Result(val bytes: Long?, val exact: Boolean, val source: String,
         val name: String? = null, val mime: String? = null,
-        val resolvedUrl: String? = null) {
+        val resolvedUrl: String? = null, val directDispositionName: String? = null) {
         companion object { val Unknown = Result(null, false, "unknown") }
     }
     internal data class HlsPlan(val segments: List<String>, val init: String?, val durationSeconds: Double,
@@ -163,14 +163,16 @@ internal object DownloadSizeProbe {
                 (if(browserProfileBound)null else DownloadSpecialMetadata.inspectCloud(url))?.let {
                     return@withContext it.copy(name=it.name ?: hint)
                 }
-                val response=probe(url,headers,cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
+                val response=probe(url,headers,cookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
+                    directReview=true)
+                if(response.accessDenied) return@withContext Result(null,false,response.source,hint)
                 if(response.dash) return@withContext DownloadDashMetadata.inspect(url,headers,cookieProvider,browserProfileBound)
                     .copy(name=response.name ?: hint, mime=response.mime)
                 if(response.manifest) return@withContext inspectHls(url,headers,cookieProvider,browserProfileBound)
                     .copy(name=response.name ?: hint, mime=response.mime)
                 if(response.length!=null)
                     return@withContext Result(response.length,true,response.source,
-                        response.name ?: hint,response.mime,response.resolvedUrl)
+                        response.name ?: hint,response.mime,response.resolvedUrl,response.directDispositionName)
                 if(response.page) DownloadSpecialMetadata.inspectPage(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
@@ -180,18 +182,20 @@ internal object DownloadSizeProbe {
                 val advanced=DownloadAdvancedHttp.inspect(url,headers,cookieProvider,browserProfileBound)
                 if(advanced?.exact==true)
                     return@withContext advanced.copy(name=advanced.name ?: response.name ?: hint,
-                        mime=advanced.mime ?: response.mime)
+                        mime=advanced.mime ?: response.mime,directDispositionName=response.directDispositionName)
                 val native=DownloadContainerMetadata.inspect(url,headers,cookieProvider,browserProfileBound)
                 if(native!=null && native.exact)
-                    return@withContext Result(native.bytes,true,native.source,response.name ?: hint,response.mime)
+                    return@withContext Result(native.bytes,true,native.source,response.name ?: hint,response.mime,
+                        directDispositionName=response.directDispositionName)
                 if(advanced!=null) return@withContext advanced.copy(name=advanced.name ?: response.name ?: hint,
-                    mime=advanced.mime ?: response.mime)
-                native?.let {return@withContext Result(it.bytes,false,it.source,response.name ?: hint,response.mime)}
+                    mime=advanced.mime ?: response.mime,directDispositionName=response.directDispositionName)
+                native?.let {return@withContext Result(it.bytes,false,it.source,response.name ?: hint,response.mime,
+                    directDispositionName=response.directDispositionName)}
                 DownloadSpecialMetadata.inspectWebDav(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
                 Result(null,false,"unknown",response.name ?: hint,response.mime,
-                    response.resolvedUrl)
+                    response.resolvedUrl,response.directDispositionName)
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }
             catch(_: Exception) { Result(null,false,"unknown",hint) }
         }
@@ -216,24 +220,31 @@ internal object DownloadSizeProbe {
                     redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                     browserProfileBound=browserProfileBound)
                 val c=connection
-                val bytes=directLength(c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
-                    c.getHeaderField("Content-Range"),c.contentEncoding,c.contentType)
-                val source=when {
-                    !boundedS3Range && c.responseCode in setOf(405,501) -> "head-not-supported"
-                    boundedS3Range -> "signed-range"
-                    else -> "headers-only"
-                }
-                Result(bytes,bytes!=null,source,
-                    DownloadResourceIdentity.resolvedName(c.getHeaderField("Content-Disposition"),
-                        c.url.toString(), url, c.contentType),c.contentType)
+                directHeadersResult(url,c.url.toString(),c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
+                    c.getHeaderField("Content-Range"),c.contentType,c.getHeaderField("Content-Disposition"),
+                    c.contentEncoding,boundedS3Range)
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }
             catch(_: Exception) { Result.Unknown }
             finally { connection?.disconnect() }
         }
 
+    internal fun directHeadersResult(url: String, endpoint: String, status: Int, length: Long, range: String?,
+        mime: String?, disposition: String?, encoding: String?, boundedS3Range: Boolean): Result {
+        val bytes=directLength(status,length,range,encoding,mime)
+        val source=when {
+            !boundedS3Range && status in setOf(405,501) -> "head-not-supported"
+            boundedS3Range -> "signed-range"
+            else -> "headers-only"
+        }
+        val declared=directReviewDispositionName(status,length,range,mime,disposition,url,endpoint,encoding)
+        return Result(bytes,bytes!=null,source,DownloadResourceIdentity.resolvedName(null,endpoint,url,mime),
+            mime,directDispositionName=declared)
+    }
+
     private data class Headers(
         val length: Long?, val manifest: Boolean, val name: String?, val mime: String?, val source: String,
-        val dash:Boolean = false, val page:Boolean = false, val resolvedUrl:String? = null
+        val dash:Boolean = false, val page:Boolean = false, val resolvedUrl:String? = null,
+        val directDispositionName:String? = null, val accessDenied:Boolean = false,
     )
 
     /**
@@ -243,14 +254,18 @@ internal object DownloadSizeProbe {
      * Name and MIME remain useful even when size is unavailable.
      */
     private fun probe(url: String, headers: Map<String,String>, credentialOrigin: String = url,
-        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Headers {
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false,directReview:Boolean=false): Headers {
         var bestName=DownloadResourceIdentity.bestName(null,url,null)
         var bestMime:String?=null
         var manifest=false
         var resolvedMediaUrl:String?=null
+        var dispositionName:String?=null
+        var validOpenRange=false
+        var headDenied=false
         // Start with the same open-ended Range that direct transfers use.
         // Some CDNs reject HEAD and a one-byte range but serve bytes=0-.
         for(phase in listOf("GET_OPEN_RANGE","HEAD","GET_RANGE","GET")) {
+            if (headDenied && phase != "GET_RANGE") break
             currentThreadCheck()
             var c:HttpURLConnection?=null
             try {
@@ -267,6 +282,19 @@ internal object DownloadSizeProbe {
                 val code=c.responseCode
                 val mime=c.contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
                 val endpoint=c.url.toString()
+                if (directReview && (code == 401 || code == 403)) {
+                    if (phase != "HEAD" || !validOpenRange)
+                        return Headers(null,false,null,null,"access-denied",accessDenied=true)
+                    // The server already accepted GET. A method-specific denial
+                    // invalidates that response's metadata, but permits one bounded GET.
+                    headDenied=true
+                    bestName=DownloadResourceIdentity.bestName(null,url,null)
+                    bestMime=null
+                    resolvedMediaUrl=null
+                    dispositionName=null
+                    continue
+                }
+                if (directReview && code !in setOf(200,206)) continue
                 if(code in setOf(200,206) && endpoint!=url &&
                     (mime.startsWith("video/") ||
                         DownloadSourceSelection.kind(endpoint)==
@@ -277,26 +305,40 @@ internal object DownloadSizeProbe {
                     bestMime=mime
                 if(mime.contains("dash+xml"))
                     return Headers(null,false,bestName,bestMime,"dash-manifest",dash=true)
-                if(mime.startsWith("text/html"))
+                if(mime == "text/html" || (directReview && mime == "application/xhtml+xml"))
                     return Headers(null,false,bestName,bestMime,"html-page",page=true)
-                val resolved=DownloadResourceIdentity.bestName(c.getHeaderField("Content-Disposition"),
-                    c.url.toString(),c.contentType)
+                val length=c.getHeaderFieldLong("Content-Length",-1)
+                val range=c.getHeaderField("Content-Range")
+                val encoding=c.getHeaderField("Content-Encoding")
+                val disposition=c.getHeaderField("Content-Disposition")
+                val declared=if(directReview) directReviewDispositionName(code,length,range,mime,disposition,
+                    url,endpoint,encoding) else null
+                // Keep a direct-only header out of the ordinary fallback. A later
+                // probe may invalidate it without invalidating the URL-based name.
+                val resolved=DownloadResourceIdentity.bestName(
+                    disposition.takeUnless { directReview },endpoint,c.contentType)
                 if(resolved!=null && (bestName==null ||
                     DownloadResourceIdentity.opaque(bestName) || resolved.contains("Episódio",true)))
                     bestName=resolved
                 if(mime.contains("mpegurl")) {manifest=true;break}
-                val size=directLength(code,c.getHeaderFieldLong("Content-Length",-1),
-                    c.getHeaderField("Content-Range"),c.getHeaderField("Content-Encoding"),c.contentType)
+                if(code in setOf(200,206))
+                    dispositionName=declared
+                val size=directLength(code,length,range,encoding,c.contentType)
                 if(size!=null)return Headers(size,false,bestName,bestMime,
-                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl)
+                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName)
+                if (directReview && phase == "GET_OPEN_RANGE" && code == 200) validOpenRange=true
                 // Some CDNs reject ranges but permit GET. A missing Content-Length
                 // in a 200 chunked response cannot be treated as an exact size.
-                if(code in setOf(401,403))break
+                if(code in setOf(401,403)) {
+                    dispositionName=null
+                    break
+                }
             } catch(_:java.io.IOException) { /* try the next header-only strategy */ }
             finally {c?.disconnect()}
         }
+        if (headDenied) return Headers(null,false,null,null,"access-denied",accessDenied=true)
         return Headers(null,manifest,bestName,bestMime,"unknown",
-            resolvedUrl=resolvedMediaUrl)
+            resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName)
     }
 
     private suspend fun inspectHls(url: String, headers: Map<String,String>,

@@ -69,7 +69,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
     onSavedSessions: (() -> Unit)? = null,
     onSaveOfflineBatch: (() -> Unit)? = null,
-    onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
+    onReorder: ((BrowserTabReorderPolicy.Overview, movingId: String, targetId: String) -> Unit)? = null,
     treeEnabled: Boolean = false,
     onToggleTree: (() -> Unit)? = null,
     overviewLayout: BrowserTabOverviewLayout = BrowserTabOverviewLayout.GRID,
@@ -115,21 +115,26 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     LaunchedEffect(allVisible, selectingTabs) {
         if (selectingTabs) selectedTabIds.retainAll(allVisible) else selectedTabIds.clear()
     }
-    val reorderAvailable = treeLayout == null && organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
+    val reorderOverview = if (treeLayout == null && organized && !selectingTabs && onReorder != null &&
+        (filter == null || activeGroup != null)) BrowserTabReorderPolicy.capture(
         tabs.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
+        profileId = profileScope,
         privateMode = privateMode,
         query = query,
-        groupFilter = filter,
-    )
+        groupFilter = activeGroup?.id,
+    ) else null
+    val movableTabIds = reorderOverview?.movableIds?.toSet().orEmpty()
+    val reorderOverviewState = rememberUpdatedState(reorderOverview)
     val reorderBounds = remember { mutableStateMapOf<String, Rect>() }
     var reorderGridBounds by remember { mutableStateOf<Rect?>(null) }
     var draggingTabId by remember { mutableStateOf<String?>(null) }
     var reorderDragDelta by remember { mutableStateOf(Offset.Zero) }
     var reorderPointerRoot by remember { mutableStateOf(Offset.Zero) }
     var reorderDropTargetId by remember { mutableStateOf<String?>(null) }
-    val currentOrderState = rememberUpdatedState(tabs.map(BrowserTab::id))
-    val reorderAvailableState = rememberUpdatedState(reorderAvailable)
     val reorderCallbackState = rememberUpdatedState(onReorder)
+    fun reorderContextMatches(expected: BrowserTabReorderPolicy.Overview): Boolean =
+        !selectingTabs && query.isBlank() && filter == expected.groupId &&
+            expected == reorderOverviewState.value
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
@@ -324,7 +329,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     val group = organizationGroups.firstOrNull { it.id == tab.placement.groupId }
                     var dragOffset by remember(tab.id) { mutableFloatStateOf(0f) }
                     var handleCoordinates by remember(tab.id) { mutableStateOf<LayoutCoordinates?>(null) }
-                    var expectedOrderAtDragStart by remember(tab.id) { mutableStateOf<List<String>?>(null) }
+                    val canMoveTab = tab.id in movableTabIds
+                    var expectedOrderAtDragStart by remember(tab.id) { mutableStateOf<BrowserTabReorderPolicy.Overview?>(null) }
                     DisposableEffect(tab.id) {
                         onDispose {
                             reorderBounds.remove(tab.id)
@@ -373,7 +379,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 val bounds = coordinates.boundsInRoot()
                                 if (reorderBounds[tab.id] != bounds) reorderBounds[tab.id] = bounds
                             }
-                            .then(if (selectingTabs || reorderAvailable) Modifier else closeSwipe),
+                            .then(if (selectingTabs || canMoveTab) Modifier else closeSwipe),
                         shape=RoundedCornerShape(12.dp),
                         border=when {
                             draggingTabId != null && tab.id == reorderDropTargetId ->
@@ -387,7 +393,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     ) {
                         Column(
                             (if (treeLayout == null && !compactLayout) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                                .then(if (compactLayout && reorderAvailable && !selectingTabs) closeSwipe else Modifier)
+                                .then(if (compactLayout && canMoveTab && !selectingTabs) closeSwipe else Modifier)
                                 .padding(10.dp),
                         ) {
                             Row(
@@ -421,14 +427,14 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
-                                if (reorderAvailable && !selectingTabs) {
+                                if (canMoveTab && !selectingTabs) {
                                     Box(
                                         Modifier.size(if (compactLayout) 48.dp else 36.dp)
                                             .onGloballyPositioned { handleCoordinates = it }
-                                            .pointerInput(tab.id, reorderAvailable) {
+                                            .pointerInput(tab.id, canMoveTab) {
                                                 detectDragGesturesAfterLongPress(
                                                     onDragStart = { start ->
-                                                        expectedOrderAtDragStart = currentOrderState.value.toList()
+                                                        expectedOrderAtDragStart = reorderOverviewState.value
                                                         draggingTabId = tab.id
                                                         reorderDragDelta = Offset.Zero
                                                         reorderPointerRoot = handleCoordinates?.localToRoot(start)
@@ -442,21 +448,19 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                         val viewport = reorderGridBounds
                                                         // The dragged card follows the pointer; its updated bounds
                                                         // must never win over the stationary card below it.
-                                                        reorderDropTargetId = currentOrderState.value.firstOrNull { id ->
+                                                        reorderDropTargetId = reorderOverviewState.value?.movableIds?.firstOrNull { id ->
                                                             id != tab.id && viewport?.contains(reorderPointerRoot) == true &&
                                                                 reorderBounds[id]?.contains(reorderPointerRoot) == true
                                                         }
                                                     },
                                                     onDragEnd = {
                                                         val expected = expectedOrderAtDragStart
-                                                        val current = currentOrderState.value
                                                         val source = draggingTabId
                                                         val target = reorderDropTargetId
-                                                        val moved = if (expected != null && source != null && target != null &&
-                                                            reorderAvailableState.value &&
+                                                        if (expected != null && reorderContextMatches(expected) &&
+                                                            source != null && target != null && source != target &&
                                                             reorderGridBounds?.contains(reorderPointerRoot) == true
-                                                        ) BrowserTabReorderPolicy.move(expected, current, source, target) else null
-                                                        if (moved != null && expected != null) reorderCallbackState.value?.invoke(expected, moved)
+                                                        ) reorderCallbackState.value?.invoke(expected, source, target)
                                                         expectedOrderAtDragStart = null
                                                         draggingTabId = null
                                                         reorderDragDelta = Offset.Zero
@@ -481,18 +485,19 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                 "Opções de ${tab.title}", modifier = Modifier.size(18.dp))
                                         }
                                         DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
-                                            if (reorderAvailable) {
-                                                val expectedOrder = tabs.map(BrowserTab::id)
-                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, -1)?.let { moved ->
+                                            reorderOverview?.takeIf { canMoveTab }?.let { expected ->
+                                                BrowserTabReorderPolicy.adjacentTarget(expected, tab.id, -1)?.let { target ->
                                                     DropdownMenuItem(text = { Text("Mover para cima") }, onClick = {
                                                         actions = false
-                                                        onReorder?.invoke(expectedOrder, moved)
+                                                        if (reorderContextMatches(expected))
+                                                            reorderCallbackState.value?.invoke(expected, tab.id, target)
                                                     })
                                                 }
-                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, 1)?.let { moved ->
+                                                BrowserTabReorderPolicy.adjacentTarget(expected, tab.id, 1)?.let { target ->
                                                     DropdownMenuItem(text = { Text("Mover para baixo") }, onClick = {
                                                         actions = false
-                                                        onReorder?.invoke(expectedOrder, moved)
+                                                        if (reorderContextMatches(expected))
+                                                            reorderCallbackState.value?.invoke(expected, tab.id, target)
                                                     })
                                                 }
                                             }
@@ -529,7 +534,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             if (treeLayout == null && !compactLayout) Box(
                                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.background)
-                                    .then(if (reorderAvailable && !selectingTabs) closeSwipe else Modifier),
+                                    .then(if (canMoveTab && !selectingTabs) closeSwipe else Modifier),
                                 contentAlignment=Alignment.Center,
                             ) {
                                 val bitmap=tab.preview

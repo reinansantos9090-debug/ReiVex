@@ -2029,6 +2029,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var nameTouched by remember {
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
     }
+    var directNameReview by remember { mutableStateOf<DirectDownloadReviewName?>(null) }
+    var directReviewInputRevision by remember { mutableIntStateOf(0) }
+    fun restoreDirectReviewName() {
+        directNameReview?.let { name = it.restore(name, nameTouched) }
+        directNameReview = null
+    }
     var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
     var reviewedName by remember(editing?.id) { mutableStateOf(false) }
     var namingRules by remember(editing?.id) { mutableStateOf(emptyList<DownloadNamingRules.Rule>()) }
@@ -2058,7 +2064,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
-    var destinationName by remember { mutableStateOf("") }
+    var destinationLookupRetry by remember { mutableIntStateOf(0) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) pickerScope.launch {
             destinationChecking = true
@@ -2067,6 +2073,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 destination = uri.toString()
                 destinationManual = true
                 destinationError = ""
+                destinationLookupRetry++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2118,20 +2125,40 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var sizeProbeUrl by remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
     }
-    val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
-    val suggestedFolder = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
-        if (editing == null && !destinationManual) folderRules?.suggest(url.trim(), name.trim(), ruleSize) else null
-    }
-    val effectiveDestination = suggestedFolder ?: destination
-    LaunchedEffect(effectiveDestination) {
-        destinationName = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }.orEmpty()
-    }
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
+    fun invalidateReviewMetadata() {
+        directReviewInputRevision++
+        sizeProbeUrl = ""
+        sizeResult = null
+        resolvedMediaUrl = null
+        restoreDirectReviewName()
+    }
+    fun currentSuggestedFolder(): String? {
+        if (editing != null || destinationManual) return null
+        val source = url.trim()
+        val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == source }?.bytes
+        return folderRules?.suggest(source, name.trim(), ruleSize)
+    }
+    val suggestedFolder = currentSuggestedFolder()
+    val effectiveDestination = suggestedFolder ?: destination
+    var destinationLabel by remember(effectiveDestination, destinationLookupRetry) {
+        mutableStateOf<DownloadReviewFolderLabel?>(null)
+    }
+    LaunchedEffect(effectiveDestination, destinationLookupRetry) {
+        if (effectiveDestination.isNotBlank()) {
+            val label = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }
+            destinationLabel = DownloadReviewFolderLabel(effectiveDestination, label)
+        }
+    }
+    val displayedReview = DisplayedDownloadReview(name, effectiveDestination, destinationLabel,
+        suggestedByRule = suggestedFolder != null)
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    val probeInputRevision = directReviewInputRevision
     // Discard HLS preview evidence on any source/session edit or new attempt.
     // The evidence itself does not retain headers, URLs or credentials.
     val hlsReviewAttempt = remember(
+        probeInputRevision,
         url, initialUrl, originalHeaders, cookie, referer, user, password, hlsHint,
         initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser,
         activeSessionWorkspaceId, browserProfileBound, sourceLoading, sourceSessionFailed,
@@ -2154,16 +2181,19 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     // Debounce edits and inspect metadata automatically without enqueuing a transfer.
     // The exact same authenticated redirect policy applies as in downloads.
     LaunchedEffect(hlsReviewAttempt) {
+        if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
+        restoreDirectReviewName()
         sizeLoading=true
         try {
             if(sourceLoading || sourceSessionFailed) return@LaunchedEffect
-            if(initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
+            val providedForAttempt = initialDownloadReviewSize(providedSize, probeInputRevision)
+            if(providedForAttempt?.exact == true && initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
                 !hlsHint && editing==null) {
                 sizeResult=DownloadSizeProbe.Result(initialKnownSize,true,"webview-content-length")
                 sizeProbeUrl=url.trim()
                 return@LaunchedEffect
             }
-            sizeResult=providedSize?.takeIf {url.trim()==initialUrl.trim()}
+            sizeResult=providedForAttempt?.takeIf {url.trim()==initialUrl.trim()}
             sizeProbeUrl=if(sizeResult!=null)url.trim() else ""
             // The browser already saw this VOD's master bitrate and duration.
             // Keep the estimate explicitly approximate, without another fragment
@@ -2171,7 +2201,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             if(hlsHint && sizeRetry==0 && sizeResult?.bytes?.let {it>0L}==true &&
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
-            val initialHls = hlsHint && url.trim() == initialUrl.trim()
+            val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
             val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
@@ -2203,6 +2233,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 }
             } ?: BrowserHlsSize.Preview(DownloadSizeProbe.Result.Unknown)
             currentCoroutineContext().ensureActive()
+            if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
             val inspected = preview.size
             // Do not reconcile a URL estimate as if it described a playlist we
             // just verified is incompatible. An unverified failure is only size evidence.
@@ -2217,7 +2248,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             }
             // The probe may fail even though the source app supplied an estimated
             // size. Keep useful evidence; never turn an estimate into Content-Length.
-            val fallback=providedSize?.takeIf{target==initialUrl.trim()}
+            val fallback=providedForAttempt?.takeIf{target==initialUrl.trim()}
                 ?: DownloadSizeIntelligence.fromUrlMetadata(target)?.let {
                     DownloadSizeProbe.Result(it.bytes,it.exact,it.source)
                 }
@@ -2238,17 +2269,17 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             resolvedMediaUrl=inspected.resolvedUrl?.takeIf {
                 it!=target && runCatching{DownloadHttp.validateUrl(it)}.isSuccess
             }
-            if(!nameTouched && editing==null) {
-                val suggested=sizeResult?.name
-                if(!suggested.isNullOrBlank() && !DownloadIdentity.isGenericMediaName(suggested)) {
-                    val currentStem=name.substringBeforeLast('.',name)
-                    val suggestedStem=suggested.substringBeforeLast('.',suggested)
-                    val episodeContext=Regex("""(?i)(?:epis[oó]dio|episode|ep)[\s._-]*\d+""")
-                        .containsMatchIn(name)
-                    if(!episodeContext && (DownloadIdentity.isGenericMediaName(name) ||
-                        currentStem.equals(suggestedStem,true))) name=suggested
-                }
-            }
+            val declaredName = inspected.directDispositionName
+                .takeIf { initialName.isBlank() && !initialHls && !replaceWithInitialSource }
+            val suggestedName = suggestedDownloadReviewName(
+                current = name,
+                metadataName = sizeResult?.name,
+                directDispositionName = declaredName,
+                canSuggestName = !nameTouched && editing == null && url.trim() == target,
+            )
+            if (suggestedName == inspected.directDispositionName && suggestedName != name)
+                directNameReview = DirectDownloadReviewName(name, suggestedName)
+            name = suggestedName
         } finally { sizeLoading=false }
     }
     LaunchedEffect(editing?.id) {
@@ -2282,10 +2313,26 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
     fun begin() {
-        if (hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())?.preventsStart == true) return
+        if (destinationChecking ||
+            hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())?.preventsStart == true) return
         try {
             DownloadHttp.validateUrl(url)
             require(name.isNotBlank()) { "Informe o nome do arquivo" }
+            val currentRuleFolder = currentSuggestedFolder()
+            val target = currentRuleFolder ?: destination
+            val reviewError = when (displayedReview.confirm(name, target, currentSuggestedByRule = currentRuleFolder != null)) {
+                DisplayedDownloadReview.Confirmation.READY -> null
+                DisplayedDownloadReview.Confirmation.DESTINATION_CHANGED ->
+                    "O destino mudou. Confira a nova pasta antes de continuar."
+                DisplayedDownloadReview.Confirmation.NAME_CHANGED ->
+                    "O nome do arquivo mudou. Confira o nome antes de continuar."
+                DisplayedDownloadReview.Confirmation.FOLDER_UNIDENTIFIED ->
+                    "Aguarde a identificação da pasta ou escolha outro destino."
+            }
+            if (reviewError != null) {
+                error = reviewError
+                return
+            }
             val headers=if(browserProfileBound) downloadHeadersForStorage(originalHeaders,true).toMutableMap()
                 else originalHeaders.filterKeys { it.lowercase() !in setOf("cookie","referer") }.toMutableMap().apply {
                     if(cookie.isNotBlank())this["Cookie"]=cookie.trim()
@@ -2297,10 +2344,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
             }
-            val target = effectiveDestination
             val targetAuthorized = target.isBlank() || selectedDownloadTree(context, target) != null
-            if (!targetAuthorized && suggestedFolder != null) {
-                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - suggestedFolder) }
+            if (!targetAuthorized && currentRuleFolder != null) {
+                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - currentRuleFolder) }
                 error = "A pasta da regra perdeu acesso. Confira o destino antes de continuar."
                 return
             }
@@ -2308,7 +2354,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
-            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured)
+            onSubmit(url.trim(),displayedReview.name.trim(),displayedReview.destination,
+                hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
     }
     renameRuleOriginal?.let { original ->
@@ -2371,6 +2418,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextField(
                         value=url,
                         onValueChange={ next ->
+                            if (next != url) invalidateReviewMetadata()
                             val nextOrigin=runCatching {
                                 java.net.URL(DownloadHttp.validateUrl(next).toASCIIString())
                             }.getOrNull()
@@ -2442,7 +2490,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
                         } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
-                            IconButton(onClick={sizeRetry++},modifier=Modifier.size(48.dp)) {
+                            IconButton(onClick={ invalidateReviewMetadata(); sizeRetry++ },modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
                             }
@@ -2492,7 +2540,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             color=muted,style=MaterialTheme.typography.bodySmall)
                     }
                     TextField(
-                        value=name,
+                        value=displayedReview.name,
                         onValueChange={name=it;nameTouched=true;reviewedName=true},
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit && editing==null,
@@ -2527,9 +2575,14 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             }) { Text("Manter meu nome") }
                         }
                     }
+                    val folderDisplay = when {
+                        displayedReview.destination.isBlank() -> "Downloads/ReiVex"
+                        displayedReview.usesUnlabeledDestination -> "Pasta já definida (nome indisponível)"
+                        displayedReview.folderLookupFailed -> "Não foi possível identificar a pasta"
+                        else -> displayedReview.resolvedLabel ?: "Identificando pasta…"
+                    }
                     Text(
-                        if (effectiveDestination.isBlank()) "Destino: Downloads/ReiVex"
-                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
+                        "Destino: $folderDisplay${if (displayedReview.suggestedByRule) " (regra)" else ""}",
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2540,6 +2593,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         if (effectiveDestination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
                             destination = ""; destinationManual = true; destinationError = ""
                         }) { Text("Usar padrão") }
+                        if (displayedReview.folderLookupFailed) TextButton(enabled = canEdit, onClick = {
+                            destinationLookupRetry++
+                        }) { Text("Tentar identificar pasta") }
                     }
                     if (editing != null && destination != editing.json.optString("destination")) Text(
                         "Ao mudar de pasta, esta transferência começa do zero.",
@@ -2561,13 +2617,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "Este download usa a sessão do perfil de navegador que o iniciou.",
                             color=muted,style=MaterialTheme.typography.bodySmall,
                         ) else {
-                            TextField(referer,{referer=it},label={Text("Referer")},
+                            TextField(referer,{ if (it != referer) { invalidateReviewMetadata(); referer=it } },label={Text("Referer")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(cookie,{cookie=it},label={Text("Cookie")},
+                            TextField(cookie,{ if (it != cookie) { invalidateReviewMetadata(); cookie=it } },label={Text("Cookie")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(user,{user=it},label={Text("Usuário (opcional)")},
+                            TextField(user,{ if (it != user) { invalidateReviewMetadata(); user=it } },label={Text("Usuário (opcional)")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(password,{password=it},label={Text("Senha (opcional)")},
+                            TextField(password,{ if (it != password) { invalidateReviewMetadata(); password=it } },label={Text("Senha (opcional)")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,
                                 visualTransformation=PasswordVisualTransformation(),colors=lines)
                         }
@@ -2581,9 +2637,16 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
+                    Button(onClick=::begin,enabled=canEdit && displayedReview.canConfirm &&
+                        hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
                         (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
-                        Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
+                        Text(when {
+                            busy -> "Iniciando…"
+                            displayedReview.usesUnlabeledDestination && editing == null -> "Iniciar na pasta definida"
+                            displayedReview.usesUnlabeledDestination -> "Retomar na pasta definida"
+                            editing == null -> "Iniciar"
+                            else -> "Retomar"
+                        })
                     }
                 }
             }

@@ -664,14 +664,16 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             closeTabsByIds(ids, activeTabId)
         }
-        fun reorderOverview(expected: List<String>, proposed: List<String>) {
-            if (!overview || privateOpen || !profileAvailable) return
+        fun reorderOverview(expected: BrowserTabReorderPolicy.Overview, movingId: String, targetId: String) {
+            if (!overview || privateOpen || !profileAvailable || activeProfileId != expected.profileId ||
+                (expected.groupId != null && tabGroups.none { it.id == expected.groupId })) return
             val current = tabs.toList()
-            val currentIds = current.map { it.id }
-            if (expected != currentIds || proposed == currentIds ||
-                proposed.size != currentIds.size || proposed.toSet().size != proposed.size ||
-                proposed.toSet() != currentIds.toSet() || activeTabId !in currentIds ||
-                current.any { it.placement.pinned || it.placement.groupId != null }) return
+            if (current.none { it.id == activeTabId }) return
+            val currentOverview = BrowserTabReorderPolicy.capture(
+                current.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
+                activeProfileId, privateMode = privateOpen, query = "", groupFilter = expected.groupId,
+            )
+            val proposed = BrowserTabReorderPolicy.resolve(expected, currentOverview, movingId, targetId) ?: return
             val byId = current.associateBy { it.id }
             // Avoid transient duplicate or missing IDs in snapshotFlow and the lazy grid.
             // Reuse the original tab objects, including the active tab's state and identity.

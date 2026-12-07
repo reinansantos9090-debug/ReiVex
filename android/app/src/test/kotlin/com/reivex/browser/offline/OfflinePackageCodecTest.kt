@@ -135,6 +135,49 @@ class OfflinePackageCodecTest {
         assertTrue(stage.list().orEmpty().isEmpty())
     }
 
+    @Test fun rejectsMalformedRevisionGraphsWithoutStagingAnyPages() {
+        val cases = listOf(
+            listOf(0 to 1, 0 to 0), // cycle
+            listOf(0 to 0, 0 to -1), // self parent
+            listOf(0 to -1, 1 to 0), // parent from another group
+            listOf(0 to -1, 0 to 2), // nonexistent parent
+            listOf(0 to -1, 2 to -1), // nonexistent lineage anchor
+            listOf(1 to -1, 0 to -1), // inconsistent anchor
+            listOf(-1 to -1, -1 to 0), // parent while no group is declared
+            listOf(0 to -1, "0" to 0), // reject coercions
+        )
+        cases.forEachIndexed { case, refs ->
+            val packageFile = File(temp.root, "invalid-$case.zip")
+            val body = "abc".toByteArray()
+            val pages = refs.mapIndexed { i, (lineage, parent) ->
+                JSONObject().put("entry", "pages/0000000$i.mhtml").put("bytes", body.size)
+                    .put("sha256", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+                    .put("title", "Page").put("site", "example.test").put("savedAt", 10)
+                    .put("collection", "Salvos").put("tags", JSONArray()).put("notes", "")
+                    .put("isRead", false).put("isArticle", false).put("folderComponents", JSONArray())
+                    .put("lineageIndex", lineage).put("parentIndex", parent)
+            }
+            val manifest = JSONObject().put("format", "reivex-offline").put("version", 3)
+                .put("pages", JSONArray(pages))
+            ZipOutputStream(packageFile.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(manifest.toString().toByteArray())
+                zip.closeEntry()
+                pages.forEach { page ->
+                    zip.putNextEntry(ZipEntry(page.getString("entry")))
+                    zip.write(body)
+                    zip.closeEntry()
+                }
+            }
+            val stage = temp.newFolder("bad-graph-$case")
+            val failure = assertThrows(java.io.IOException::class.java) {
+                OfflinePackageCodec.decode(packageFile, stage)
+            }
+            assertTrue(failure.message.orEmpty().contains("revision"))
+            assertTrue(stage.list().orEmpty().isEmpty())
+        }
+    }
+
     @Test fun enforcesPageCountOnExport() {
         val root = temp.newFolder("profile")
         val stage = temp.newFolder("export")
