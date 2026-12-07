@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,13 +47,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import java.net.URI
 
 /** A regular translucent activity in the caller's flow, without system overlay permission. */
 class TorrentHandoffActivity : ComponentActivity() {
@@ -131,10 +132,12 @@ private fun TorrentHandoffPanel(
     val options = remember(queue) { queue?.readOptions() }
     val input = remember(request) { request?.let { torrentMagnetInput(it.magnet) } }
     val index = request?.memberIndex
+    var advancedExpanded by remember { mutableStateOf(false) }
     var manifest by remember { mutableStateOf<TorrentManifest?>(null) }
     var work by remember { mutableStateOf(false) }
     var lookupError by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var lookupReport by remember { mutableStateOf<TorrentMetadataDiagnosis?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     // A cancelled lookup may still be unwinding when a new focus/retry starts.
     var lookingUp by remember(visible, retry, request) { mutableStateOf(false) }
@@ -164,9 +167,10 @@ private fun TorrentHandoffPanel(
             throw cancelled
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            if (isCurrent())
-                lookupError = if (error is TorrentMetadataDiscoveryUnavailable) error.message
-                else "Não foi possível buscar os dados do arquivo. Verifique a conexão e tente novamente."
+            if (isCurrent()) {
+                lookupReport = (error as? TorrentMetadataLookupFailure)?.diagnosis
+                lookupError = torrentHandoffLookupMessage(error)
+            }
         } finally {
             lookingUp = false
         }
@@ -199,32 +203,46 @@ private fun TorrentHandoffPanel(
         }
     }
     BackHandler { if (!work) close() }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .56f))
-        .windowInsetsPadding(WindowInsets.safeDrawing).padding(20.dp), contentAlignment = Alignment.Center) {
-        Surface(Modifier.widthIn(max = 520.dp).fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Baixar torrent", style = MaterialTheme.typography.headlineSmall)
-                if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
-                else if (input != null && request != null) {
-                    val title = manifest?.title?.let(::torrentHandoffDisplayTitle) ?: request.displayTitle ?: "Torrent"
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    Text(input.identities.joinToString("\n") { "${it.algorithm.uppercase()}: ${it.hex}" },
-                        style = MaterialTheme.typography.bodySmall)
-                    val trackerHosts = remember(input) { input.trackers.mapNotNull { runCatching { URI(it).host }.getOrNull() }.distinct() }
-                    if (trackerHosts.isNotEmpty())
-                        Text("${input.trackers.size} rastreador(es) • ${trackerHosts.take(3).joinToString()}", style = MaterialTheme.typography.bodySmall)
-                    if (index == null) Text("Todos os arquivos do torrent.")
-                    if (index != null) {
-                        if (file != null) Text(
-                            "${torrentHandoffDisplayTitle(file.path.substringAfterLast('/')) ?: "Arquivo ${index + 1}"} • ${Formatter.formatShortFileSize(context, file.length)}",
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                        else if (lookupError == null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = .56f))
+            .windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.widthIn(max = 620.dp).fillMaxWidth(.84f),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Editor", style = MaterialTheme.typography.titleLarge)
+                    if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
+                    else if (input != null && request != null && options != null) {
+                        val link = remember(input, index) { torrentHandoffEditorLink(input, index) }
+                        TorrentEditorField("Link torrent", link, singleLine = true)
+                        val title = file?.path?.substringAfterLast('/')?.let(::torrentHandoffDisplayTitle)
+                            ?: manifest?.title?.let(::torrentHandoffDisplayTitle)
+                            ?: request.displayTitle ?: "Torrent"
+                        val size = remember(manifest, file, context) {
+                            torrentHandoffEditorSize(manifest?.files.orEmpty(), file) {
+                                Formatter.formatShortFileSize(context, it)
+                            }
+                        }
+                        TorrentEditorField(if (size == null) "Nome" else "Nome • $size", title)
+                        if (index == null) {
+                            Text("Todos os arquivos do torrent.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = visible && !work, onClick = chooseFiles) { Text("Escolher arquivos") }
+                        } else if (file == null && lookupError == null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 if (visible && lookingUp)
-                                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                                    CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
                                 Text(
                                     if (visible && lookingUp) "Buscando dados do arquivo ${index + 1}…"
                                     else "Aguardando a busca dos dados do arquivo ${index + 1}.",
@@ -232,31 +250,92 @@ private fun TorrentHandoffPanel(
                                 )
                             }
                         }
-                    }
-                    Text("Os pares podem ver seu endereço IP. O torrent pode enviar dados a outros participantes.",
-                        style = MaterialTheme.typography.bodySmall)
-                    lookupError?.let {
-                        Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            color = MaterialTheme.colorScheme.error)
-                        TextButton(enabled = visible && !lookingUp, onClick = {
-                            if (isCurrent()) {
-                                lookupError = null
-                                retry++
+                        lookupError?.let {
+                            Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(enabled = visible && !lookingUp, onClick = {
+                                if (isCurrent()) {
+                                    lookupError = null
+                                    lookupReport = null
+                                    retry++
+                                }
+                            }) { Text("Buscar novamente") }
+                        }
+                        actionError?.let {
+                            Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { advancedExpanded = !advancedExpanded },
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Avançado")
+                                Text(if (advancedExpanded) "Recolher" else "Expandir")
                             }
-                        }) { Text("Buscar novamente") }
+                        }
+                        if (advancedExpanded) {
+                            lookupReport?.let {
+                                Text(torrentMetadataTechnicalSummary(it), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("Limite de download: " + if (options.maxDownloadKiB > 0)
+                                "${options.maxDownloadKiB} KiB/s" else "sem limite",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("Conexões por torrent: ${options.effectivePerTorrentConnections}",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (index != null) Text("Arquivo selecionado: ${index + 1}",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (input.trackers.isNotEmpty())
+                                Text("Rastreadores no link: ${input.trackers.size}",
+                                    style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Os pares podem ver seu IP. O torrent pode enviar dados a outros participantes.",
+                            style = MaterialTheme.typography.bodySmall)
                     }
-                    actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-                FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(enabled = !work, onClick = close) { Text(if (problem == null) "Cancelar" else "Fechar") }
-                    if (problem == null && request != null) {
-                        val ready = visible && !work && (index == null || file != null)
-                        if (index == null) TextButton(enabled = ready, onClick = chooseFiles) { Text("Escolher arquivos") }
+                if (problem == null && request != null) {
+                    val ready = visible && !work && (index == null || file != null)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    ) {
                         TextButton(enabled = ready, onClick = { enqueue(false) }) { Text("Adicionar") }
-                        TextButton(enabled = ready, onClick = { enqueue(true) }) { Text("Iniciar") }
+                        FlowRow(horizontalArrangement = Arrangement.End) {
+                            TextButton(enabled = !work, onClick = close) { Text("Cancelar") }
+                            TextButton(enabled = ready, onClick = { enqueue(true) }) { Text("Iniciar") }
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(enabled = !work, onClick = close) { Text("Fechar") }
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun TorrentEditorField(label: String, value: String, singleLine: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (singleLine) 1 else 3, overflow = TextOverflow.Ellipsis)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+/** Keep the approved source private: tracker URL queries may contain passkeys. This label is not re-enqueued. */
+internal fun torrentHandoffEditorLink(input: TorrentMagnetInput, index: Int?): String = "magnet:?" +
+    input.identities.joinToString("&") {
+        val multihashPrefix = if (it.algorithm == "btmh") "1220" else ""
+        "xt=urn:${it.algorithm}:$multihashPrefix${it.hex}"
+    } + index?.let { "&so=$it" }.orEmpty()
+
+
+/** Called only with positive selected members from the verified manifest. */
+internal fun torrentHandoffEditorSize(
+    files: List<TorrentMember>,
+    selected: TorrentMember?,
+    format: (Long) -> String,
+): String? = selected?.let { "${format(it.length)} / ${format(files.sumOf(TorrentMember::length))}" }

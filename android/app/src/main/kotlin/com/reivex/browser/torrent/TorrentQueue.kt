@@ -288,31 +288,32 @@ internal class TorrentQueue(
             // releasing its native session. Give that cleanup a bounded chance.
             if (!magnetPreviewLock.tryLock(previewOwner) &&
                 withTimeoutOrNull(2_500L) { magnetPreviewLock.lock(previewOwner); true } != true
-            ) throw IOException("Já há uma busca de arquivos de torrent em andamento.")
+            ) throw TorrentMetadataPreflightFailure("Já há uma busca de arquivos de torrent em andamento.")
             val policy = ReiVexPreferences(app)
             suspend fun requireAllowedNetwork() {
                 checkAdding()
                 if (policy.getPreference("downloads.wifi_only", "false") == "true") {
                     val connectivity = app.getSystemService(ConnectivityManager::class.java)
                     if (connectivity?.activeNetwork == null || connectivity.isActiveNetworkMetered)
-                        throw IOException("Conecte-se a uma rede sem limite de dados para buscar a lista.")
+                        throw TorrentMetadataPreflightFailure("Conecte-se a uma rede sem limite de dados para buscar a lista.")
                 }
                 if (policy.getPreference(DOWNLOAD_CHARGING_ONLY, "false") == "true" &&
                     app.getSystemService(BatteryManager::class.java)?.isCharging != true)
-                    throw IOException("Conecte o carregador para buscar a lista.")
+                    throw TorrentMetadataPreflightFailure("Conecte o carregador para buscar a lista.")
             }
             requireAllowedNetwork()
             val options = readOptions()
             if (!canStartMagnetMetadataDiscovery(input, options.dht)) throw TorrentMetadataDiscoveryUnavailable()
             val preview = Files.createTempDirectory(app.cacheDir.toPath(), "torrent-metadata-").toFile()
             temporary = preview
-            TorrentNativeRunner.inspectMagnet(
-                input, preview, options,
-                startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
-                onPoll = ::requireAllowedNetwork,
-            )
-        } catch (error: LinkageError) {
-            throw IOException("O motor nativo não está disponível neste aparelho.", error)
+            withTorrentPreviewDiagnosis { latency ->
+                TorrentNativeRunner.inspectMagnet(
+                    input, preview, options,
+                    startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
+                    onPoll = ::requireAllowedNetwork,
+                    latency = latency,
+                )
+            }
         } finally {
             try { temporary?.deleteRecursively() } finally {
                 if (magnetPreviewLock.holdsLock(previewOwner)) magnetPreviewLock.unlock(previewOwner)

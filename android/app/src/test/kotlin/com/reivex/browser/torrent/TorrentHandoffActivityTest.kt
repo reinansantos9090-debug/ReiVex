@@ -22,6 +22,29 @@ class TorrentHandoffActivityTest {
     private val firstMagnet = "magnet:?xt=urn:btih:$hash"
     private val secondMagnet = "magnet:?xt=urn:btih:${"28".repeat(20)}"
 
+    @Test fun editorShowsReadOnlyMagnetIdentityAndExactIndexWithoutTrackerCredentials() {
+        val source = "$firstMagnet&tr=https%3A%2F%2Ftracker.example.com%2Fannounce%3Fpasskey%3Dsynthetic"
+        val parsed = requireNotNull(torrentMagnetInput(source))
+
+        assertEquals("$firstMagnet&so=16", torrentHandoffEditorLink(parsed, 16))
+        assertEquals(firstMagnet, torrentHandoffEditorLink(parsed, null))
+        assertEquals(source, parsed.source)
+    }
+
+    @Test fun editorPreservesV2MultihashPrefix() {
+        val v2 = "magnet:?xt=urn:btmh:1220${"ab".repeat(32)}"
+        assertEquals("$v2&so=0", torrentHandoffEditorLink(requireNotNull(torrentMagnetInput(v2)), 0))
+    }
+
+    @Test fun editorDisplaysSelectedAndTotalSizeOnlyAfterMetadataIsAvailable() {
+        val first = TorrentMember("one.bin", 2L, index = 0)
+        val selected = TorrentMember("two.bin", 3L, index = 16)
+        val files = listOf(first, selected)
+
+        assertNull(torrentHandoffEditorSize(emptyList(), null) { error("Size is not known yet") })
+        assertEquals("3 B / 5 B", torrentHandoffEditorSize(files, selected) { "$it B" })
+    }
+
     @Test fun lateCompletionCannotCloseNewIndexedHandoffBeforeRecomposition() {
         val first = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=0"), "video/*")
         val second = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("torrent://$hash?index=2"), "video/*")

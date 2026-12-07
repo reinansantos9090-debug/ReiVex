@@ -168,16 +168,30 @@ internal object TorrentNativeRunner {
         )
         onPoll()
         latency?.beginSession()
-        val session = pool.acquire(limited) { manager, params ->
-            // The isolated preview can race already-provided trackers. The normal
-            // download/seed pool still follows the original tracker-tier policy.
-            configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
-            startSession(manager, params)
+        val listener = latency?.let(::TorrentMetadataAlerts)
+        val session = try {
+            pool.acquire(limited) { manager, params ->
+                // Register before start so the initial socket events can be captured.
+                listener?.let(manager::addListener)
+                // The isolated preview can race already-provided trackers. The normal
+                // download/seed pool still follows the original tracker-tier policy.
+                configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
+                startSession(manager, params)
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: LinkageError) {
+            latency?.observe(TorrentMetadataSignal.JNI_ERROR)
+            throw error
+        } catch (error: Exception) {
+            latency?.observe(TorrentMetadataSignal.SESSION_START_ERROR)
+            throw error
         }
         latency?.sessionReady()
         var added: TorrentHandle? = null
         try {
             val handle = fetchMagnetMetadata(session, magnet, staging, onPoll, latency) { added = it }
+            latency?.observe(TorrentMetadataSignal.METADATA_RECEIVED)
             val info = handle.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             try {
                 val files = validatedFiles(info)
@@ -192,12 +206,19 @@ internal object TorrentNativeRunner {
             } finally {
                 info.swigParams().delete()
             }
+        } catch (error: LinkageError) {
+            latency?.observe(TorrentMetadataSignal.JNI_ERROR)
+            throw error
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 latency?.cleanupStarted()
                 try { added?.let { session.remove(it) } } finally {
-                    pool.release(session)
-                    latency?.cleanupCompleted()
+                    try {
+                        pool.release(session)
+                        latency?.cleanupCompleted()
+                    } finally {
+                        listener?.let(session::removeListener)
+                    }
                 }
             }
         }
@@ -479,7 +500,12 @@ internal object TorrentNativeRunner {
             flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
                 .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY).or_(TorrentFlags.APPLY_IP_FILTER))
         }
-        val handle = addHandle(session, params).also(onAdded)
+        val handle = try {
+            addHandle(session, params).also(onAdded)
+        } catch (error: IOException) {
+            latency?.observe(TorrentMetadataSignal.NATIVE_ADD_ERROR)
+            throw error
+        }
         handle.resume()
         latency?.discoveryStarted()
         // A hybrid torrent can switch its preferred hash when metadata arrives.
@@ -489,7 +515,10 @@ internal object TorrentNativeRunner {
             latency?.observeConnectedPeers(status.numPeers())
             while (!status.hasMetadata()) {
                 onPoll()
-                if (status.errorCode().isError) throw IOException("Não foi possível obter os metadados.")
+                if (status.errorCode().isError) {
+                    latency?.observe(TorrentMetadataSignal.NATIVE_STATUS_ERROR)
+                    throw IOException("Não foi possível obter os metadados.")
+                }
                 delay(500)
                 status = handle.status()
                 latency?.observeConnectedPeers(status.numPeers())
