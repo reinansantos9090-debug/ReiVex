@@ -518,9 +518,10 @@ internal object ProgressiveTransferRegistry {
 
     fun forDownload(context: Context, item: DownloadItem): ProgressiveDownloadSession {
         val key = ProgressiveMediaKey(item.id, item.json.optLong("episodeId").coerceAtLeast(0L))
-        return sessions.computeIfAbsent(key) {
-            val store = DownloadStore(context.applicationContext)
-            ProgressiveDownloadSession(
+        val app = context.applicationContext
+        fun createSession(): ProgressiveDownloadSession {
+            val store = DownloadStore(app)
+            return ProgressiveDownloadSession(
                 key, item.virtualUri,
                 refreshObserved = {
                     val current = store.get(key.downloadId)
@@ -531,12 +532,14 @@ internal object ProgressiveTransferRegistry {
                 readerFactory = {
                     val current = store.get(key.downloadId)
                     val output = current?.output?.takeIf { current.state == "COMPLETE" && it.isNotBlank() }
-                    if (output != null) openPublishedDownload(context.applicationContext, Uri.parse(output))
-                    else DownloadTransferFile(context.applicationContext, store, key.downloadId)
+                    if (output != null) openPublishedDownload(app, Uri.parse(output))
+                    else DownloadTransferFile(app, store, key.downloadId)
                         .openReader(requireExplicitSeekability = true)
                 },
             )
         }
+        // Completed playback has no producer and must not resurrect a global transfer entry.
+        return if (item.state == "COMPLETE") createSession() else sessions.computeIfAbsent(key) { createSession() }
     }
 
     fun register(session: ProgressiveDownloadSession) { sessions[session.key] = session }

@@ -4,15 +4,35 @@ import android.net.Uri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 class ProgressiveMediaCoreTest {
+    @Test fun completedPlaybackDoesNotRecreateSharedTransferEntries() {
+        val app = RuntimeEnvironment.getApplication()
+        val id = "00000000-0000-0000-0000-000000000007"
+        val complete = DownloadItem(JSONObject().put("id", id).put("state", "COMPLETE").put("name", "clip.mp4"))
+        val active = DownloadItem(JSONObject(complete.json.toString()).put("state", "DOWNLOADING"))
+        val session = ProgressiveTransferRegistry.forDownload(app, active)
+        try {
+            assertSame(session, ProgressiveTransferRegistry.forDownload(app, active))
+            val opened = ProgressiveTransferRegistry.forDownload(app, complete)
+            assertNotSame(session, opened)
+            assertNotSame(opened, ProgressiveTransferRegistry.forDownload(app, complete))
+            assertSame(session, ProgressiveTransferRegistry.forDownload(app, active))
+        } finally {
+            ProgressiveTransferRegistry.remove(session)
+        }
+    }
+
     private fun session(
         state: () -> String = { "DOWNLOADING" },
         generation: () -> Long = { 7L },

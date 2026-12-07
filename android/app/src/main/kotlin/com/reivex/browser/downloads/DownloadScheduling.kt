@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 object DownloadScheduling {
     const val NOTICE=8701
     private const val JOB=8702
+    internal const val WORKER_NOTICE=8703
     // Completed notifications must outlive the temporary WorkManager/UIDT
     // foreground group, which Android removes when the transfer job ends.
     private const val COMPLETED_CHANNEL = DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID
@@ -352,40 +353,102 @@ object DownloadScheduling {
 
 }
 
+/** Mutable ownership lives only on the JobService main looper. */
+internal class DownloadTransferJobOwnership {
+    private var active: Any? = null
+    fun start(): Any = Any().also { active = it }
+    fun stop() { active = null }
+    fun owns(token: Any): Boolean = active === token
+    fun finish(token: Any): Boolean {
+        if (!owns(token)) return false
+        stop()
+        return true
+    }
+}
+
 /** API 34+: user-initiated transfers avoid Android 16 long-worker quota for an explicit download. */
-class DownloadTransferJob: JobService() {
-    private var running: Job?=null
-    @Volatile private var stopped=false
+class DownloadTransferJob : JobService() {
+    private var running: Job? = null
+    private val ownership = DownloadTransferJobOwnership()
+    private val progress = android.os.Handler(android.os.Looper.getMainLooper())
+
     override fun onStartJob(params: JobParameters): Boolean {
-        if(Build.VERSION.SDK_INT<34) return false
-        stopped=false
-        setNotification(params,DownloadScheduling.NOTICE,DownloadScheduling.notification(this,"Preparando downloads"),JOB_END_NOTIFICATION_POLICY_REMOVE)
-        running=CoroutineScope(SupervisorJob()+Dispatchers.IO).launch {
-            var retry=false
+        if (Build.VERSION.SDK_INT < 34) return false
+        stopCurrent()
+        val token = ownership.start()
+        try {
+            setNotification(params, DownloadScheduling.NOTICE, DownloadScheduling.notification(this, "Preparando downloads"),
+                JOB_END_NOTIFICATION_POLICY_REMOVE)
+        } catch (failure: RuntimeException) {
+            stopCurrent()
+            android.util.Log.w("ReiVexDownloads", "Não foi possível iniciar a notificação da transferência.", failure)
+            scheduleFallback()
+            return false
+        }
+        running = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            var retry = false
             try {
-                retry=DownloadEngine(applicationContext).run({ text ->
-                    setNotification(params,DownloadScheduling.NOTICE,DownloadScheduling.notification(this@DownloadTransferJob,text),JOB_END_NOTIFICATION_POLICY_REMOVE)
-                    DownloadScheduling.publish(this@DownloadTransferJob)
+                retry = DownloadEngine(applicationContext).run({ text ->
+                    val notification = DownloadScheduling.notification(applicationContext, text)
+                    progress.post {
+                        if (ownership.owns(token)) {
+                            try {
+                                setNotification(params, DownloadScheduling.NOTICE, notification, JOB_END_NOTIFICATION_POLICY_REMOVE)
+                            } catch (failure: RuntimeException) {
+                                android.util.Log.w("ReiVexDownloads", "Não foi possível atualizar a notificação da transferência.", failure)
+                            }
+                        }
+                    }
+                    DownloadScheduling.publish(applicationContext)
                 })
-            } catch(cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { retry=true }
-            finally { withContext(NonCancellable+Dispatchers.Main) { if(!stopped) jobFinished(params,retry) } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("ReiVexDownloads", "Transferência interrompida; a fila pode tentar novamente.", failure)
+                retry = true
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (ownership.finish(token)) {
+                        running = null
+                        jobFinished(params, retry)
+                    }
+                }
+            }
         }
         return true
     }
+
     override fun onStopJob(params: JobParameters): Boolean {
-        stopped=true
-        running?.cancel()
-        running=null
-        // Android may defer this user-initiated job under competing network/system
-        // work. Start the durable fallback immediately, without waiting for an
-        // unrelated browser download to finish.
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching { DownloadScheduling.schedule(applicationContext,userInitiated=false) }
-        }
+        stopCurrent()
+        // Android may defer this job under competing system work; keep the durable fallback.
+        scheduleFallback()
         return true
     }
-    override fun onDestroy() { stopped=true; running?.cancel(); super.onDestroy() }
+
+    private fun stopCurrent() {
+        ownership.stop()
+        progress.removeCallbacksAndMessages(null)
+        running?.cancel()
+        running = null
+    }
+
+    private fun scheduleFallback() {
+        val app = applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                DownloadScheduling.schedule(app, userInitiated = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("ReiVexDownloads", "Não foi possível agendar a retomada da fila.", failure)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopCurrent()
+        super.onDestroy()
+    }
 }
 
 @androidx.annotation.Keep
@@ -397,17 +460,17 @@ class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWo
         return try {
             // On modern Android the durable fallback uses bounded, resumable work. Explicit
             // user transfers use UIDT above; older Android uses WorkManager's foreground API.
-            if(Build.VERSION.SDK_INT<34) setForeground(ForegroundInfo(DownloadScheduling.NOTICE,
+            if(Build.VERSION.SDK_INT<34) setForeground(ForegroundInfo(DownloadScheduling.WORKER_NOTICE,
                 DownloadScheduling.notification(applicationContext,"Preparando downloads")))
             val again=DownloadEngine(applicationContext).run({ text ->
                 runCatching { applicationContext.getSystemService(NotificationManager::class.java)
-                    .notify(DownloadScheduling.NOTICE,DownloadScheduling.notification(applicationContext,text)) }
+                    .notify(DownloadScheduling.WORKER_NOTICE,DownloadScheduling.notification(applicationContext,text)) }
                 DownloadScheduling.publish(applicationContext)
             }, if(Build.VERSION.SDK_INT>=34) 8*60_000L else Long.MAX_VALUE)
             if(again) Result.retry() else Result.success()
         } catch(cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { Result.retry() }
-        finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
+        finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.WORKER_NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
     }
 }
 
