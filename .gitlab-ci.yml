@@ -21,7 +21,7 @@ variables:
 
 android_debug:
   stage: build
-  image: eclipse-temurin:17-jdk-noble@sha256:cf9ad69f32bce949ed2aaa93624755a7c5a4f9a25e2ac2d3fb125662723c62c5
+  image: eclipse-temurin:17-jdk-noble@sha256:577fa5d980cb739487b0799a26f1acedcb0eb5b2987db536c14419ada7338521
   interruptible: true
   timeout: 45m
   rules:
