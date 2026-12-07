@@ -16,7 +16,7 @@ internal fun canMoveDownloadInBatch(state: String): Boolean = when (state) {
     else -> false
 }
 
-internal const val MAX_QUEUE_SIMULTANEOUS = 4
+internal const val MAX_QUEUE_SIMULTANEOUS = 5
 internal data class DownloadQueueGroup(
     val id: String,
     val name: String,
