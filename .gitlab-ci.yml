@@ -57,6 +57,6 @@ android_debug:
     reports:
       junit:
         - ci-test-results/regular/TEST-*.xml
-        - android/app/build/test-results/reivexNativeRobolectric/TEST-*.xml
+        - ci-test-results/robolectric/TEST-*.xml
     paths:
       - ci-output/

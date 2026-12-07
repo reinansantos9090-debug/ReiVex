@@ -100,15 +100,24 @@ if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
         cp -a android/app/build/test-results/testDebugUnitTest/. ci-test-results/regular/
     fi
     if (( regular_status != 0 )); then exit "$regular_status"; fi
-    "$gradle" -p android "${gradle_options[@]}" -PreivexNativeTestPartition=robolectric :app:testDebugUnitTest
+    # Android Gradle Plugin owns the test report directory. Keep a separate CI copy
+    # of each run, including a failing isolated run, before validating both reports.
+    report_dir=android/app/build/test-results/testDebugUnitTest
+    rm -f -- "$report_dir"/TEST-*.xml
+    isolated_status=0
+    "$gradle" -p android "${gradle_options[@]}" -PreivexNativeTestPartition=robolectric :app:testDebugUnitTest || isolated_status=$?
+    mkdir -p ci-test-results/robolectric
+    if [[ -d "$report_dir" ]]; then
+        cp -a "$report_dir"/. ci-test-results/robolectric/
+    fi
+    if (( isolated_status != 0 )); then exit "$isolated_status"; fi
 
     python3 - <<'PYTEST'
 from pathlib import Path
 from xml.etree import ElementTree
 
-base = Path("android/app/build/test-results")
 regular = list(Path("ci-test-results/regular").glob("TEST-*.xml"))
-isolated = list((base / "reivexNativeRobolectric").glob("TEST-*.xml"))
+isolated = list(Path("ci-test-results/robolectric").glob("TEST-*.xml"))
 required = {
     ("TorrentMagnetSelectionQueueTest", "retainsOnlyVerifiedMatchingV1PreviewMetadataBeforeScheduling"),
     ("TorrentPreviewCacheQueueTest", "coldTrackerlessPreviewCannotStartOfflineButExactWarmPreviewNeedsNoDiscovery"),

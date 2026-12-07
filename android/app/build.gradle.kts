@@ -170,9 +170,6 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
             "robolectric" -> {
                 filter { nativeRobolectricSuites.forEach { includeTestsMatching(it) } }
                 forkEvery = 1L
-                reports.junitXml.outputLocation.set(
-                    project.layout.buildDirectory.dir("test-results/reivexNativeRobolectric"),
-                )
             }
         }
     }
