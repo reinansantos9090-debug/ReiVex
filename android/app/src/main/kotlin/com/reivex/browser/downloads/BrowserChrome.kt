@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -33,16 +34,20 @@ internal fun BrowserAddressBar(
     privateMode: Boolean = false,
     enabled: Boolean = true,
     onAddressFocus: (Boolean) -> Unit = {},
+    centeredHome: Boolean = false,
     actions: @Composable RowScope.() -> Unit,
 ) {
+    val foreground = if (centeredHome) Color.White else MaterialTheme.colorScheme.onSurface
+    val hint = if (centeredHome) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = if (centeredHome) Modifier.fillMaxWidth()
+            else Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = if (centeredHome) CircleShape else MaterialTheme.shapes.extraLarge,
+        color = if (centeredHome) Color(0xFF49494B) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = hint,
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = if (centeredHome) 54.dp else 52.dp).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -58,7 +63,7 @@ internal fun BrowserAddressBar(
                 },
                 modifier = Modifier.size(20.dp),
                 tint = if (privateMode) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    else hint,
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
@@ -67,7 +72,7 @@ internal fun BrowserAddressBar(
                 modifier = Modifier.weight(1f).onFocusChanged { onAddressFocus(it.isFocused) },
                 enabled = enabled,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = foreground),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onGo = { onGo() }),
@@ -75,8 +80,8 @@ internal fun BrowserAddressBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (address.isBlank()) Text(
                             "Endereço ou pesquisa",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                            color = hint,
+                            style = if (centeredHome) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                         )
                         inner()

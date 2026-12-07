@@ -73,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
@@ -1119,7 +1120,6 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         SideEffect { BrowserAdBlock.updateSiteExceptions(activeProfileId, siteAdExceptions) }
         var address by remember { mutableStateOf(if(tab.home)"" else tab.url) }
-        var homeSearch by remember(tab.id) { mutableStateOf("") }
         val startPageStore = remember(activeProfileId) { BrowserStartPageStore(applicationContext, activeProfileId) }
         var recents by remember { mutableStateOf(startPageStore.recents()) }
         var favorites by remember { mutableStateOf(startPageStore.favorites()) }
@@ -2116,20 +2116,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
-            }
-        }
-        fun submitHomeSearch() {
-            val query=homeSearch.trim()
-            if(query.isBlank())return
-            val destination=BrowserAddress.resolve(query, searchEngine, customSearchTemplate.takeIf { customSearchEnabled })
-            if(destination==null)error="Endereço inválido"
-            else {
-                error=""
-                address=query
-                homeSearch=""
-                tab.home=false
-                browser.onResume()
-                navigate { loadNormalPage(browser, destination) }
             }
         }
         var qrCaptureContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
@@ -3705,7 +3691,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                         } },2600)
                     }
         }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val appCanvas = MaterialTheme.colorScheme.background
+        DisposableEffect(tab.home, appCanvas) {
+            val bars = if (tab.home) WindowCompat.getInsetsController(window, window.decorView) else null
+            val previous = bars?.isAppearanceLightStatusBars
+            if (bars != null) bars.isAppearanceLightStatusBars = false
+            onDispose { if (bars != null && previous != null) bars.isAppearanceLightStatusBars = previous }
+        }
+        Surface(Modifier.fillMaxSize(), color = if (tab.home) androidx.compose.ui.graphics.Color.Black
+            else MaterialTheme.colorScheme.background) {
             // Move the existing chrome, not the WebView or a second address field.
             val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
             val addressChrome: @Composable () -> Unit = {
@@ -3724,6 +3718,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     },
                     onAddressFocus = { addressFocused = it },
+                    centeredHome = tab.home,
                     httpsLoaded = !tab.home && committedOrigin != null &&
                         committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
                 ) {
@@ -3742,6 +3737,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                             menuSection = BrowserApprovedMenuSection.ROOT
                         }) {
                             if (menuSection == BrowserApprovedMenuSection.ROOT) {
+                                if (tab.home && !privateOpen && profileAvailable) DropdownMenuItem(
+                                    text = { Text("Recentes") },
+                                    leadingIcon = { Icon(Icons.Outlined.History, null) },
+                                    onClick = { menu = false; browsingLibrary = BrowserLibrarySection.HISTORY },
+                                )
                                 BrowserMenuLabel("PÁGINA ATUAL")
                                 DropdownMenuItem(text = { Text(if (pageLoading) "Parar carregamento" else "Atualizar") },
                                     enabled = !tab.home,
@@ -4317,41 +4317,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                 )
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
-                // Startup diagnostics are shown in Settings, never over the visited page.
-                if(!protectionReady) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-                    CircularProgressIndicator()
-                } else if(tab.home) BrowserStartPage(
-                    search = homeSearch,
-                    onSearchChange = { homeSearch = it },
-                    onSearch = { submitHomeSearch(); focusManager.clearFocus() },
-                    recents = recents,
-                    favorites = favorites,
-                    onOpen = { url ->
-                        val destination = validatedBrowserPage(url)
-                        if (destination != null) {
-                            error = ""
-                            homeSearch = ""
-                            address = destination
-                            tab.home = false
-                            browser.onResume()
-                            navigate { loadNormalPage(browser, destination) }
-                        }
-                    },
-                    onToggleFavorite = { link ->
-                        startPageStore.toggleFavorite(link)
-                        favorites = startPageStore.favorites()
-                    },
-                    onRemoveRecent = { url ->
-                        startPageStore.removeRecent(url)
-                        recents = startPageStore.recents()
-                    },
-                    onClearRecents = {
-                        startPageStore.clearRecents()
-                        recents = emptyList()
-                    },
-                    modifier = Modifier.weight(1f),
-                ) else Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (!tab.home && !pageFocus && addressBarPlacement == BrowserAddressBarPlacement.TOP) addressSlot(addressChrome)
+                // Use one movable address field; only the initial page overrides its saved position.
+                if (tab.home) {
+                    BrowserCenteredHome(modifier = Modifier.weight(1f)) { addressSlot(addressChrome) }
+                } else if (!protectionReady) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else Box(Modifier.weight(1f).fillMaxWidth()) {
                     BrowserSplitViewport(
                         modifier = Modifier.fillMaxSize(),
                         secondary = activeSplit?.let { split ->
@@ -4394,7 +4368,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                     ) { Text("Parar rolagem") }
                 }
-                if (!pageFocus && addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
+                if (!tab.home && !pageFocus && addressBarPlacement == BrowserAddressBarPlacement.BOTTOM) addressSlot(addressChrome)
                 if (!pageFocus && toolbarSwipeEnabled && !privateOpen && profileAvailable && !keyboardVisible &&
                     !addressFocused && tabs.size > 1 && !menu && !editToolbar && !showPageFind &&
                     !fullscreen.active && pendingOffer == null) {

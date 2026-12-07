@@ -11,6 +11,8 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,10 +26,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.R
@@ -331,6 +336,37 @@ private fun BrandMark(modifier: Modifier = Modifier) {
         contentDescription = "Símbolo ReiVex",
         modifier = modifier
     )
+}
+
+/** The normal home displays the actual address field and no duplicate search box. */
+@Composable
+internal fun BrowserCenteredHome(
+    modifier: Modifier = Modifier,
+    addressBar: @Composable () -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = BiasAlignment(horizontalBias = 0f, verticalBias = -0.20f),
+    ) {
+        val compact = maxHeight < 320.dp
+        Box(Modifier.fillMaxWidth(0.84f), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                BrandMark(Modifier.size(if (compact) 52.dp else 72.dp))
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                Text("ReiVex", color = Color(0xFF3D7CFF), style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("Pesquise e acesse seus sites.", color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(if (compact) 12.dp else 28.dp))
+                addressBar()
+            }
+        }
+    }
 }
 
 @Composable
