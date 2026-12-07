@@ -21,6 +21,49 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Web
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SignalWifi4Bar
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.ManageSearch
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Https
+import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.FilterAltOff
+import androidx.compose.material.icons.rounded.FileDownloadDone
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Domain
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.Cookie
+import androidx.compose.material.icons.rounded.ContentPasteSearch
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Palette
@@ -102,24 +145,47 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
     SettingsGroup.ABOUT -> Icons.Rounded.RoundedInfo
 }
 
-private fun SettingsTarget.icon(): ImageVector = when (this) {
+/** The same action has the same icon in the menu, search and submenu. */
+internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.APPEARANCE -> Icons.Rounded.Palette
-    SettingsTarget.QUICK_TILES, SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.ADVANCED, SettingsTarget.VIDEO_PLAYER -> Icons.Rounded.Tune
-    SettingsTarget.SITE_DISPLAY, SettingsTarget.PROFILES -> Icons.Rounded.Language
+    SettingsTarget.QUICK_TILES -> Icons.Rounded.DashboardCustomize
+    SettingsTarget.DOWNLOAD_DISPLAY -> Icons.Rounded.ViewList
+    SettingsTarget.VIDEO_PLAYER -> Icons.Rounded.PlayCircle
+    SettingsTarget.PASSWORD_GENERATOR -> Icons.Rounded.Password
+    SettingsTarget.SITE_DISPLAY -> Icons.Rounded.Web
     SettingsTarget.NOTIFICATIONS -> Icons.Rounded.Notifications
-    SettingsTarget.ACTIVITY, SettingsTarget.STATS -> Icons.Rounded.History
-    SettingsTarget.TORRENT, SettingsTarget.QUEUE, SettingsTarget.SMART, SettingsTarget.BATCH -> Icons.Rounded.Download
-    SettingsTarget.NETWORK, SettingsTarget.DEVICES -> Icons.Rounded.Wifi
-    SettingsTarget.LINK_AUTH, SettingsTarget.PASSWORD_GENERATOR -> Icons.Rounded.Key
-    SettingsTarget.FOLDER -> Icons.Rounded.FolderOpen
-    SettingsTarget.ADS -> Icons.Rounded.Shield
-    SettingsTarget.PRIVACY, SettingsTarget.INTEGRITY, SettingsTarget.HTTPS_FIRST -> Icons.Rounded.Security
-    SettingsTarget.FAVORITES_BACKUP, SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.Archive
-    SettingsTarget.SPACE, SettingsTarget.CLEANUP -> Icons.Rounded.Storage
+    SettingsTarget.ACTIVITY -> Icons.Rounded.History
+    SettingsTarget.TORRENT -> Icons.Rounded.Hub
+    SettingsTarget.TORRENT_SEARCH -> Icons.Rounded.ManageSearch
+    SettingsTarget.QUEUE -> Icons.Rounded.FormatListNumbered
+    SettingsTarget.NETWORK -> Icons.Rounded.SignalWifi4Bar
+    SettingsTarget.STATS -> Icons.Rounded.QueryStats
+    SettingsTarget.SMART -> Icons.Rounded.AutoAwesome
     SettingsTarget.FEEDS -> Icons.Rounded.RssFeed
-    SettingsTarget.LINK_CHECK, SettingsTarget.TORRENT_SEARCH -> Icons.Rounded.Search
-    SettingsTarget.SCHEDULE -> Icons.Rounded.Schedule
+    SettingsTarget.LINK_AUTH -> Icons.Rounded.VpnKey
+    SettingsTarget.FOLDER -> Icons.Rounded.FolderOpen
+    SettingsTarget.ADVANCED -> Icons.Rounded.Tune
+    SettingsTarget.PROFILES -> Icons.Rounded.ManageAccounts
+    SettingsTarget.ADS -> Icons.Rounded.GppGood
+    SettingsTarget.HTTPS_FIRST -> Icons.Rounded.Https
+    SettingsTarget.PRIVACY -> Icons.Rounded.PrivacyTip
+    SettingsTarget.FAVORITES_BACKUP -> Icons.Rounded.BookmarkAdded
+    SettingsTarget.BATCH -> Icons.Rounded.PlaylistAdd
+    SettingsTarget.LINK_CHECK -> Icons.Rounded.Link
+    SettingsTarget.INTEGRITY -> Icons.Rounded.FactCheck
+    SettingsTarget.SCHEDULE -> Icons.Rounded.EventAvailable
+    SettingsTarget.DEVICES -> Icons.Rounded.Devices
+    SettingsTarget.SPACE -> Icons.Rounded.Storage
+    SettingsTarget.CLEANUP -> Icons.Rounded.CleaningServices
+    SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.CloudUpload
     SettingsTarget.ABOUT -> Icons.Rounded.Info
+}
+
+internal fun BrowserDataControl.icon(): ImageVector = when (this) {
+    BrowserDataControl.COOKIES -> Icons.Rounded.Cookie
+    BrowserDataControl.SITES -> Icons.Rounded.Dns
+    BrowserDataControl.SITE_DOMAIN -> Icons.Rounded.Domain
+    BrowserDataControl.CACHE -> Icons.Rounded.Cached
 }
 
 @Composable
@@ -184,7 +250,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
     val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
-    ReiVexPageTransition(screen, label = "Páginas de configurações", modifier = Modifier.fillMaxSize()) { route ->
+    ReiVexPageTransition(screen, modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
                 route == "root" -> SettingsNavLayout(
@@ -413,13 +479,12 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
     }
     SettingsPageLayout("Download inteligente", onBack) {
         SettingsSectionLabel("Detecção de links")
-        SmartSwitch("Detectar links copiados", "Nada começa só por copiar um link. Escolha o que fazer com a sugestão.", enabled) {
+        SmartSwitch(Icons.Rounded.ContentPasteSearch, "Detectar links copiados", "Nada começa só por copiar um link. Escolha o que fazer com a sugestão.", enabled) {
             enabled = it
             smart.setEnabled(it)
             onChange()
         }
-        SmartSwitch(
-            "Notificações e atalho",
+        SmartSwitch(Icons.Rounded.NotificationsActive, "Notificações e atalho",
             if (Build.VERSION.SDK_INT < 29) "Mantém a detecção em segundo plano enquanto a notificação estiver ativa."
             else "Mostra avisos de links detectados e um atalho para conferir o link copiado.",
             notification,
@@ -434,36 +499,36 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
             else onChange()
         }
         if (denied) SettingsMessage("Notificações não permitidas. A detecção dentro do ReiVex continua disponível.")
-        SmartSwitch("Sugerir qualquer link", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
+        SmartSwitch(Icons.Rounded.Link, "Sugerir qualquer link", "Inclui URLs sem extensão e páginas; desligado, sugere só arquivos reconhecidos.", all, enabled) {
             all = it
             smart.setAllLinks(it)
             onChange()
         }
         SettingsSectionLabel("Ações automáticas")
-        SmartSwitch("Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
+        SmartSwitch(Icons.Rounded.Public, "Abrir páginas no navegador", "Abre endereços reconhecidos como páginas no navegador integrado.", openPages, enabled) {
             openPages = it; smart.setOpenBrowser(it); onChange()
         }
-        SmartSwitch("Pular editor de download", "Adiciona arquivos HTTPS reconhecidos com as opções padrão. Links com acesso especial continuam no editor.", skipEditor, enabled) {
+        SmartSwitch(Icons.Rounded.SkipNext, "Pular editor de download", "Adiciona arquivos HTTPS reconhecidos com as opções padrão. Links com acesso especial continuam no editor.", skipEditor, enabled) {
             skipEditor = it; smart.setSkipEditor(it); onChange()
         }
-        SmartSwitch("Revisar links repetidos", "Abre o editor para decidir. Desligado, mantém a entrada existente sem reiniciar nem sobrescrever.", reviewDuplicates, enabled && skipEditor) {
+        SmartSwitch(Icons.Rounded.Difference, "Revisar links repetidos", "Abre o editor para decidir. Desligado, mantém a entrada existente sem reiniciar nem sobrescrever.", reviewDuplicates, enabled && skipEditor) {
             reviewDuplicates = it; smart.setReviewDuplicates(it)
         }
-        SmartSwitch("Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
+        SmartSwitch(Icons.Rounded.PlayArrow, "Iniciar automaticamente", "Depois de confirmar a inclusão sem editor. Desligado, o item fica pausado até você tocar em iniciar.", autoStart, enabled && skipEditor) {
             autoStart = it; smart.setAutoStart(it)
         }
-        SmartSwitch("Renomear arquivos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
+        SmartSwitch(Icons.Rounded.DriveFileRenameOutline, "Renomear arquivos diferentes", "Sugere um nome numerado nos downloads novos quando o tamanho exato difere de um arquivo salvo com o mesmo nome.", renameDistinct) {
             renameDistinct = it; smart.setRenameDistinct(it)
         }
         SettingsSectionLabel("Avisos")
-        SmartSwitch("Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
+        SmartSwitch(Icons.Rounded.Vibration, "Vibrar ao detectar link", "Usa o retorno tátil do Android quando aparece uma sugestão no ReiVex.", vibrate, enabled) {
             vibrate = it; smart.setVibration(it)
         }
-        SmartSwitch("Silenciar avisos extras", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
+        SmartSwitch(Icons.Rounded.NotificationsOff, "Silenciar avisos extras", "Oculta avisos extras de inclusão e falha. Mantém os registros, as conclusões e o progresso exigido pelo Android.", quiet) {
             quiet = it; smart.setQuietStatus(it)
         }
         SettingsSectionLabel("Extensões")
-        SettingsActionRow("Extensões ignoradas", excluded.ifBlank { "Nenhuma" }, enabled = enabled) {
+        SettingsActionRow("Extensões ignoradas", excluded.ifBlank { "Nenhuma" }, enabled = enabled, icon = Icons.Rounded.FilterAltOff) {
             draftExtensions = excluded
             editExtensions = true
         }
@@ -499,8 +564,8 @@ private fun SmartDownloadSettings(onBack: () -> Unit, onChange: () -> Unit) {
 }
 
 @Composable
-private fun SmartSwitch(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    SettingsToggleRow(title, description, checked, enabled, onChange = onChange)
+private fun SmartSwitch(icon: ImageVector, title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    SettingsToggleRow(title, description, checked, enabled, icon = icon, onChange = onChange)
 }
 
 @Composable
@@ -582,27 +647,35 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
                 loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 measurementFailed -> SettingsMessage("Não foi possível calcular o espaço ocupado.", error = true)
                 usage != null -> {
-                    StorageLine("Espaço neste volume", formatted(usage.total))
-                    StorageLine("Aplicativo instalado", formatted(usage.app))
-                    StorageLine("Dados locais sem cache", formatted(usage.dataWithoutCache))
-                    StorageLine("Cache total", formatted(usage.cache))
+                    StorageLine(Icons.Rounded.Storage, "Espaço neste volume", formatted(usage.total))
+                    StorageLine(Icons.Rounded.Android, "Aplicativo instalado", formatted(usage.app))
+                    StorageLine(Icons.Rounded.SdStorage, "Dados locais sem cache", formatted(usage.dataWithoutCache))
+                    StorageLine(Icons.Rounded.Cached, "Cache total", formatted(usage.cache))
                 }
                 else -> SettingsMessage("O Android não disponibilizou o total de armazenamento neste aparelho.")
             }
             if (!measurementFailed) details?.let {
-                StorageLine("Dados nas pastas externas do app", it.externalFiles?.let(::formatted) ?: "Indisponível")
-                StorageLine("Arquivos dos bancos locais", formatted(it.databases))
-                StorageLine("Ícones locais do navegador", formatted(it.favicons))
+                StorageLine(Icons.Rounded.FolderOpen, "Dados nas pastas externas do app", it.externalFiles?.let(::formatted) ?: "Indisponível")
+                StorageLine(Icons.Rounded.Dns, "Arquivos dos bancos locais", formatted(it.databases))
+                StorageLine(Icons.Rounded.Image, "Ícones locais do navegador", formatted(it.favicons))
             }
-            TextButton(onClick = { refresh++ }, enabled = !loading && !cleaning) { Text("Atualizar medição") }
+            TextButton(onClick = { refresh++ }, enabled = !loading && !cleaning) {
+                Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Atualizar medição")
+            }
 
             SettingsSectionLabel("Downloads e backups")
-            StorageLine("Downloads concluídos (tamanho registrado)", formatted(completedBytes))
+            StorageLine(Icons.Rounded.FileDownloadDone, "Downloads concluídos (tamanho registrado)", formatted(completedBytes))
             SettingsMessage("O aplicativo não mede os backups fora do local escolhido para exportação.")
         } else {
             SettingsSectionLabel("Ícones dos sites")
             SettingsMessage("Remove apenas os ícones guardados neste aparelho. Favoritos, sessões e downloads são preservados.")
-            OutlinedButton(onClick = { confirm = true }, enabled = !cleaning) { Text("Limpar ícones locais") }
+            OutlinedButton(onClick = { confirm = true }, enabled = !cleaning) {
+                Icon(Icons.Rounded.CleaningServices, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Limpar ícones locais")
+            }
             feedback?.let { SettingsMessage(it) }
         }
     }
@@ -636,8 +709,8 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
 }
 
 @Composable
-private fun StorageLine(label: String, value: String) {
-    SettingsActionRow(label, value)
+private fun StorageLine(icon: ImageVector, label: String, value: String) {
+    SettingsActionRow(label, value, icon = icon)
 }
 
 private data class BrowserPrivacyConfirmation(
@@ -663,7 +736,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
             "Cookies e dados de sites são limpos no perfil selecionado; o cache vale para todos os perfis.",
         )
         BrowserDataControl.entries.forEach { item ->
-            SettingsActionRow(item.label, item.effect, enabled = !clearing) {
+            SettingsActionRow(item.label, item.effect, enabled = !clearing, icon = item.icon()) {
                 feedback = null
                 siteInput = ""
                 if (item == BrowserDataControl.CACHE) {
@@ -695,6 +768,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
         VexAlertDialog(
             onDismissRequest = { if (!clearing) confirmation = null },
             title = { Text("Limpar: " + selected.control.label + profileSuffix + "?") },
+            icon = { Icon(selected.control.icon(), contentDescription = null) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (isDomain) {
@@ -702,6 +776,7 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                             value = siteInput, onValueChange = { siteInput = it.take(2048) },
                             label = { Text("Domínio ou endereço do site") },
                             placeholder = { Text("exemplo.com") },
+                            leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
                             singleLine = true, enabled = !clearing,
                         )
                     }

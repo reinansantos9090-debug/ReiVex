@@ -1,11 +1,23 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.dashboard.toolSections
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsCatalogTest {
+    @Test fun catalogPrivacyAndToolsUseDistinctRoundedGlyphs() {
+        val catalog = SettingsTarget.entries.map { it.icon().name }
+        val privacy = BrowserDataControl.entries.map { it.icon().name }
+        val tools = toolSections.flatMap { section -> section.tools.map { it.route.icon.name } }
+        listOf(catalog, privacy, tools).forEach { icons ->
+            assertTrue(icons.isNotEmpty())
+            assertTrue(icons.all { it.startsWith("Rounded.") })
+            assertEquals(icons.size, icons.toSet().size)
+        }
+    }
+
     @Test fun browserSearchUsesOnlyExistingBrowserRoutes() {
         assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
         assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))

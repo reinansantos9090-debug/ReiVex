@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
@@ -423,8 +425,8 @@ private fun BoxMenu(
     androidx.compose.foundation.layout.Box {
         IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Rounded.MoreVert, "Ações do arquivo") }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, onClick = onOpenWithAnotherApp)
-            DropdownMenuItem(text = { Text("Renomear") }, onClick = onRename)
+            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = onOpenWithAnotherApp)
+            DropdownMenuItem(text = { Text("Renomear") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) }, onClick = onRename)
             DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) }, onClick = onDelete)
         }
     }

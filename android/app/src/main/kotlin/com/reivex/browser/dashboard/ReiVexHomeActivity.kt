@@ -23,6 +23,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PublishedWithChanges
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.DevicesOther
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
@@ -217,22 +232,22 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
     BROWSER("Navegador", Icons.Outlined.Language),
     FILES("Arquivos", Icons.Rounded.Folder),
     TRANSFER("Fila", Icons.Filled.Speed),
-    SCHEDULED("Agendados", Icons.Filled.Schedule),
-    BATCH("Importar links", Icons.Filled.PlaylistAdd),
-    INTEGRITY("Integridade", Icons.Filled.Verified),
-    LINK_CHECK("Checar link", Icons.Filled.Link),
-    MEDIA_CONVERSION("Converter mídia", Icons.Filled.Build),
-    MEDIA_INSPECTION("Informações da mídia", Icons.Filled.Info),
-    TEXT_EDITOR("Editor de texto", Icons.Filled.Edit),
-    REMOTE_ZIP("Prévia de ZIP remoto", Icons.Filled.FolderOpen),
-    WEBDAV_TOOL("WebDAV", Icons.Filled.FolderOpen),
-    SFTP_TOOL("SFTP", Icons.Filled.FolderOpen),
-    FTPS_TOOL("FTPS", Icons.Filled.FolderOpen),
-    ACTIVITY("Atividades", Icons.Filled.History),
-    DEVICES("Entre dispositivos", Icons.Filled.Devices),
-    DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
+    SCHEDULED("Agendados", Icons.Rounded.EventAvailable),
+    BATCH("Importar links", Icons.Rounded.PlaylistAdd),
+    INTEGRITY("Integridade", Icons.Rounded.FactCheck),
+    LINK_CHECK("Checar link", Icons.Rounded.Link),
+    MEDIA_CONVERSION("Converter mídia", Icons.Rounded.PublishedWithChanges),
+    MEDIA_INSPECTION("Informações da mídia", Icons.Rounded.Info),
+    TEXT_EDITOR("Editor de texto", Icons.Rounded.EditNote),
+    REMOTE_ZIP("Prévia de ZIP remoto", Icons.Rounded.FolderZip),
+    WEBDAV_TOOL("WebDAV", Icons.Rounded.CloudQueue),
+    SFTP_TOOL("SFTP", Icons.Rounded.Lock),
+    FTPS_TOOL("FTPS", Icons.Rounded.EnhancedEncryption),
+    ACTIVITY("Atividades", Icons.Rounded.History),
+    DEVICES("Entre dispositivos", Icons.Rounded.Devices),
+    DEVICE_PEER("Conectar a outro ReiVex", Icons.Rounded.DevicesOther),
     SETTINGS("Configurações", Icons.Rounded.Settings),
-    BACKUP("Backup de favoritos", Icons.Filled.Backup),
+    BACKUP("Backup de favoritos", Icons.Rounded.BookmarkAdded),
     TOOLS("Ferramentas", Icons.Rounded.Build),
     MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
 
@@ -346,7 +361,7 @@ private fun ReiVexShell(
             val active = selectedPrimaryRoute(destination, toolParent)
             val body: @Composable (Modifier) -> Unit = { modifier ->
                 Box(modifier) {
-                    ReiVexPageTransition(destination, label = "ReiVex page", modifier = Modifier.fillMaxSize()) { page ->
+                    ReiVexPageTransition(destination, modifier = Modifier.fillMaxSize()) { page ->
                         holder.SaveableStateProvider(page.name) {
                             when (page) {
                                 Destination.DOWNLOADS -> Column(Modifier.fillMaxSize().imePadding()) {
@@ -397,7 +412,7 @@ private fun ReiVexShell(
                                     com.reivex.browser.filehub.webdav.WebDavBrowserScreen(onBack = ::goBack)
                                 }
                                 Destination.DEVICES -> if (page == destination) {
-                                    // Never retain a live network session in an outgoing animated page.
+                                    // The route owns the local session only while displayed.
                                     LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
                                 }
                                 Destination.DEVICE_PEER -> if (page == destination) {
@@ -484,10 +499,10 @@ private fun PrimaryRouteLabel(entry: Destination) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-private data class ToolEntry(val route: Destination, val label: String = route.label)
-private data class ToolSection(val title: String, val tools: List<ToolEntry>)
+internal data class ToolEntry(val route: Destination, val label: String = route.label)
+internal data class ToolSection(val title: String, val tools: List<ToolEntry>)
 
-private val toolSections = listOf(
+internal val toolSections = listOf(
     ToolSection("Links e downloads", listOf(
         ToolEntry(Destination.BATCH, "Importar links em lote"),
         ToolEntry(Destination.LINK_CHECK, "Verificar link"),

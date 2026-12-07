@@ -6,6 +6,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +34,7 @@ internal fun DownloadOutcomeNotificationSettings(onBack: () -> Unit) {
         failure = runCatching { context.startActivity(intent()) }.isFailure
     }
     SettingsNavLayout("Notificações", onBack = onBack) {
-        SettingsFlatRow(Icons.Filled.Notifications, "Permissões e categorias no Android") {
+        SettingsFlatRow(Icons.Rounded.Notifications, "Permissões e categorias no Android") {
             open {
                 if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -39,20 +43,20 @@ internal fun DownloadOutcomeNotificationSettings(onBack: () -> Unit) {
         }
         if (Build.VERSION.SDK_INT >= 26) {
             SettingsSectionLabel("Resultado dos downloads")
-            SettingsFlatRow(Icons.Filled.Vibration, "Som e vibração de downloads concluídos") {
+            SettingsFlatRow(Icons.Rounded.TaskAlt, "Som e vibração de downloads concluídos") {
                 open {
                     DownloadOutcomeChannels.ensureOriginal(context)
                     DownloadOutcomeChannels.settings(context, DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID)
                 }
             }
-            SettingsToggleRow("Separar notificações de falha", "", separate) { value ->
+            SettingsToggleRow("Separar notificações de falha", "", separate, icon = Icons.Rounded.AltRoute) { value ->
                 failure = runCatching {
                     if (value) DownloadOutcomeChannels.ensureFailure(context)
                     DownloadOutcomeChannels.setOptIn(context, value)
                     separate = value
                 }.isFailure
             }
-            if (separate) SettingsFlatRow(Icons.Filled.Vibration, "Som e vibração de falhas de download") {
+            if (separate) SettingsFlatRow(Icons.Rounded.ErrorOutline, "Som e vibração de falhas de download") {
                 open { DownloadOutcomeChannels.settings(context, DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID) }
             }
             Text("O canal de falhas começa sem som ou vibração. O Android aplica suas escolhas e o Não Perturbe. " +

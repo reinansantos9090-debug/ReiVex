@@ -15,6 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LooksTwo
+import androidx.compose.material.icons.rounded.LooksOne
+import androidx.compose.material.icons.rounded.Looks4
+import androidx.compose.material.icons.rounded.Looks3
+import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.foundation.selection.selectableGroup
@@ -48,6 +53,7 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
         "Atalho 3" to ReiVexTorrentsTile::class.java,
         "Atalho 4" to ReiVexHomeTile::class.java,
     )
+    val slotIcons = remember { listOf(Icons.Rounded.LooksOne, Icons.Rounded.LooksTwo, Icons.Rounded.Looks3, Icons.Rounded.Looks4) }
     val selected = remember { mutableStateMapOf<Int, String>().apply {
         (0..3).forEach { put(it, QuickSettingsTilePreferences.actionId(context, it)) }
     } }
@@ -70,10 +76,10 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             slots.forEachIndexed { index, (title, service) ->
-                SettingsFlatRow(Icons.Filled.Tune, title, labels[selected[index]] ?: "Downloads") {
+                SettingsFlatRow(slotIcons[index], title, labels[selected[index]] ?: "Downloads") {
                     editingSlot = index
                 }
-                SettingsFlatRow(Icons.Filled.Add, "Adicionar ${title.lowercase()} ao painel") {
+                SettingsFlatRow(Icons.Rounded.AddToHomeScreen, "Adicionar ${title.lowercase()} ao painel") {
                     if (Build.VERSION.SDK_INT >= 33) {
                         val owner = activity
                         if (owner == null) {

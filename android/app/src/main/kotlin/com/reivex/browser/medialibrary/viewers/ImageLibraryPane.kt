@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoAlbum
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -112,7 +113,7 @@ internal fun ImageLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
             if (current == null) Box {
                 IconButton(onClick = { albumMenu = true }) { Icon(Icons.Filled.FilterList, "Álbuns e ordem") }
                 DropdownMenu(albumMenu, { albumMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todos os álbuns") }, onClick = { album = null; albumMenu = false })
+                    DropdownMenuItem(text = { Text("Todos os álbuns") }, leadingIcon = { Icon(Icons.Rounded.PhotoAlbum, contentDescription = null) }, onClick = { album = null; albumMenu = false })
                     albums.forEach { name ->
                         DropdownMenuItem(text = { Text(name) }, onClick = { album = name; albumMenu = false })
                     }

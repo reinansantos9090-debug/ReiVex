@@ -1,5 +1,10 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material3.Icon
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +48,7 @@ internal fun BrowserAppearanceSettings(
     val darkeningPolicy = remember(context, darkening) { BrowserPageDarkening.inspect(context, darkening) }
     val darkeningAvailable = darkeningPolicy.availability == BrowserPageDarkening.Availability.AVAILABLE &&
         darkeningPolicy.webViewThemeIsDark == true
+    val legacy = LocalReiVexLegacyBrowserChrome.current
     val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SettingsHeader("Visualização de sites", onBack = onBack)
@@ -58,6 +64,7 @@ internal fun BrowserAppearanceSettings(
             SettingsSectionLabel("Versão dos sites")
             ListItem(
                 headlineContent = { Text("Preferir versão para computador") },
+                leadingContent = if (legacy) null else ({ Icon(Icons.Rounded.DesktopWindows, contentDescription = null) }),
                 supportingContent = { Text("Vale para novas guias normais. Você pode trocar a versão no menu de cada guia.") },
                 trailingContent = { SettingsSwitch(checked = desktop, onCheckedChange = null) },
                 modifier = Modifier.fillMaxWidth().toggleable(value = desktop, role = Role.Switch) { enabled ->
@@ -72,6 +79,7 @@ internal fun BrowserAppearanceSettings(
             val canToggleDarkening = darkeningAvailable || darkeningChecked
             ListItem(
                 headlineContent = { Text("Escurecer sites compatíveis") },
+                leadingContent = if (legacy) null else ({ Icon(Icons.Rounded.DarkMode, contentDescription = null) }),
                 supportingContent = {
                     Text(when {
                         darkeningPolicy.availability != BrowserPageDarkening.Availability.AVAILABLE ->

@@ -64,8 +64,9 @@ internal fun SettingsToggleRow(
     description: String,
     checked: Boolean,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     onChange: (Boolean) -> Unit,
-) = SettingsIconToggleRow(title, description, checked, enabled, null, onChange)
+) = SettingsIconToggleRow(title, description, checked, enabled, icon, onChange)
 
 @Composable
 internal fun SettingsIconToggleRow(

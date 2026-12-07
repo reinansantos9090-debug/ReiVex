@@ -19,6 +19,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
@@ -73,7 +79,7 @@ class TorrentActivity : ComponentActivity() {
                                         Icon(Icons.Default.MoreVert, "Opções de torrent")
                                     }
                                     DropdownMenu(expanded = showTorrentMenu, onDismissRequest = { showTorrentMenu = false }) {
-                                        DropdownMenuItem(text = { Text("Configurações") }, onClick = {
+                                        DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = {
                                             showTorrentMenu = false
                                             settings = true
                                         })
@@ -311,7 +317,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 Box {
                     TextButton(onClick = { detailsExpanded = true }) { Text("Diagnóstico e rastreadores") }
                     DropdownMenu(expanded = detailsExpanded, onDismissRequest = { detailsExpanded = false }) {
-                        DropdownMenuItem(text = { Text("Rastreadores") }, enabled = !busy, onClick = {
+                        DropdownMenuItem(text = { Text("Rastreadores") }, leadingIcon = { Icon(Icons.Rounded.Radar, contentDescription = null) }, enabled = !busy, onClick = {
                             detailsExpanded = false
                             trackerDialogJob = job.id
                             trackerDialogGeneration++
@@ -319,21 +325,21 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             loadTrackerReview(job.id, trackerDialogGeneration)
                         })
                         if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
-                            DropdownMenuItem(text = { Text("Pares conectados") }, onClick = {
+                            DropdownMenuItem(text = { Text("Pares conectados") }, leadingIcon = { Icon(Icons.Rounded.Group, contentDescription = null) }, onClick = {
                                 detailsExpanded = false
                                 peerDialogJob = job.id
                             })
-                            DropdownMenuItem(text = { Text("Peças verificadas") }, onClick = {
+                            DropdownMenuItem(text = { Text("Peças verificadas") }, leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null) }, onClick = {
                                 detailsExpanded = false
                                 piecesDialogJob = job.id
                             })
-                            DropdownMenuItem(text = { Text("Disponibilidade das peças") }, onClick = {
+                            DropdownMenuItem(text = { Text("Disponibilidade das peças") }, leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) }, onClick = {
                                 detailsExpanded = false
                                 availabilityDialogJob = job.id
                             })
                         }
                         if (job.canInspectLocalPieces && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            DropdownMenuItem(text = { Text("Verificar peças locais (v1)") }, enabled = !busy, onClick = {
+                            DropdownMenuItem(text = { Text("Verificar peças locais (v1)") }, leadingIcon = { Icon(Icons.Rounded.FactCheck, contentDescription = null) }, enabled = !busy, onClick = {
                                 detailsExpanded = false
                                 localCheckJob = job.id
                             })

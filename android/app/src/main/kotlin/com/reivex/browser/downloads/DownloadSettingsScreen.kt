@@ -15,6 +15,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GppBad
+import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -618,6 +622,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // The browser checks the effective ad mode when it resumes. Let the
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
+    val legacy = LocalReiVexLegacyBrowserChrome.current
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
         SettingsSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
         Column(Modifier.fillMaxWidth().selectableGroup()) {
@@ -626,7 +631,17 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                 ListItem(
                     headlineContent = { Text(label) },
                     supportingContent = { Text(description) },
-                    leadingContent = { RadioButton(selected = active, onClick = null, enabled = loaded && !saving) },
+                    leadingContent = {
+                        if (legacy) RadioButton(selected = active, onClick = null, enabled = loaded && !saving)
+                        else Icon(when (id) {
+                            "off" -> Icons.Rounded.GppBad
+                            "aggressive" -> Icons.Rounded.GppGood
+                            else -> Icons.Rounded.Shield
+                        }, contentDescription = null)
+                    },
+                    trailingContent = if (legacy) null else ({
+                        RadioButton(selected = active, onClick = null, enabled = loaded && !saving)
+                    }),
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                     modifier = Modifier.fillMaxWidth().selectable(
                         selected = active, enabled = loaded && !saving, role = Role.RadioButton,
@@ -667,7 +682,13 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                 catch (_: Exception) { error = "Não foi possível atualizar. As listas salvas continuam ativas." }
                 finally { refreshing = false }
             } },
-        ) { Text(if (refreshing) "Atualizando…" else "Atualizar filtros") }
+        ) {
+            if (!legacy) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (refreshing) "Atualizando…" else "Atualizar filtros")
+        }
     }
 }
 

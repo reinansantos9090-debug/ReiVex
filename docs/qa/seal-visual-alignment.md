@@ -39,3 +39,23 @@ A comparação física pós-correção permanece em aberto até haver novas capt
 - A fila HTTP e os torrents passam a compartilhar cartão de tarefa (forma padrão Material 3 e 16 dp internos), com indicador circular de 24 dp e traço de 5 dp, conforme a referência de tarefas do Seal. O cartão principal de download mantém a opção de espessura e posição da barra.
 - A lista de arquivos usa linhas planas e ícones arredondados de 24 dp; o estado vazio dos downloads usa a hierarquia centralizada e um glifo existente do ReiVex. O conteúdo e os cliques não mudam.
 - A barra compacta de ferramentas e subtelas, as linhas de navegação das ferramentas, as folhas de seleção e os diálogos usam as medidas e os padrões Material do Seal. Esses ajustes não alteram os componentes do navegador ou do player.
+
+## Ajustes finais: ícones e transições
+
+- Conferência por rota: Configurações e busca, Navegador (catálogo de
+  configurações, visualização de sites, bloqueio e privacidade), Ferramentas,
+  Downloads e Fila, Arquivos, Torrents e seus ajustes, registros, modo offline,
+  apresentação, armazenamento, atalhos, avisos e opções avançadas. Ações
+  distintas nas mesmas listas receberam glifos Material Rounded diferentes;
+  um mesmo comando continua reconhecível quando aparece em mais de um lugar.
+  O teste do catálogo valida unicidade e estilo em Configurações, Privacidade
+  e Ferramentas. Valores de um único seletor mantêm a seleção nativa.
+- Somente a rota ativa é composta, sem zoom, fade nem interpolação de tamanho
+  na entrada e saída de Ferramentas, submenus e outras rotas do shell. O estado
+  salvável de cada destino e a pilha de Voltar foram preservados. Não se
+  desativaram indicadores de progresso, feedback de toque ou transições do
+  sistema. A sessão privada e o player não foram alterados. As preferências
+  compartilhadas com o navegador conservam o visual anterior no host dele.
+- Verificar no A15: abrir e fechar Ferramentas e duas subtelas rapidamente,
+  trocar entre as abas, voltar de Privacidade e confirmar que nenhum controle
+  muda de posição ou ação no navegador normal ou privado.

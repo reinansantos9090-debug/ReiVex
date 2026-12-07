@@ -29,6 +29,31 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack as Rounded
 import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.EventBusy
+import androidx.compose.material.icons.rounded.FilePresent
+import androidx.compose.material.icons.rounded.HistoryToggleOff
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Segment
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TableView
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
@@ -802,13 +827,13 @@ onBack: (() -> Unit)? = null) {
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
                     onImportLinks?.let { open ->
-                        DropdownMenuItem(text = { Text("Importar links") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Importar links") }, leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     onOpenSettings?.let { open ->
-                        DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     DropdownMenuItem(
-                        text = { Text("Exportar downloads em CSV") },
+                        text = { Text("Exportar downloads em CSV") }, leadingIcon = { Icon(Icons.Rounded.TableView, contentDescription = null) },
                         enabled = visible.isNotEmpty() && !exportingHistory,
                         onClick = {
                             queueMenu = false
@@ -823,11 +848,11 @@ onBack: (() -> Unit)? = null) {
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Torrents") },
+                        text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
                     )
                     if (AdvancedDownloadFilter.SCHEDULED in availableFilters) DropdownMenuItem(
-                        text = { Text("Agendador") },
+                        text = { Text("Agendador") }, leadingIcon = { Icon(Icons.Rounded.EventAvailable, contentDescription = null) },
                         onClick = { queueMenu = false; showScheduleCenter = true },
                     )
                     DropdownMenuItem(
@@ -857,7 +882,7 @@ onBack: (() -> Unit)? = null) {
                     }
                 }
                 DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todas as categorias") },
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
                         trailingIcon = { if (category == null) Icon(Icons.Filled.Check, "Selecionada") },
                         onClick = { categoryName = ""; showCategoryMenu = false })
                     DownloadCategory.entries.forEach { entry ->
@@ -1046,20 +1071,20 @@ onBack: (() -> Unit)? = null) {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                                     if (downloadCopyEligibleState(item.json)) DropdownMenuItem(
-                                        text = { Text("Duplicar tarefa") },
+                                        text = { Text("Duplicar tarefa") }, leadingIcon = { Icon(Icons.Rounded.LibraryAdd, contentDescription = null) },
                                         onClick = { menu = false; duplicateRecord = item },
                                     )
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
-                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") },
+                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") }, leadingIcon = { Icon(Icons.Rounded.ShowChart, contentDescription = null) },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                        DropdownMenuItem(text = { Text("Partes e conexões") }, leadingIcon = { Icon(Icons.Rounded.Segment, contentDescription = null) },
                                             onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
-                                        DropdownMenuItem(text = { Text("Agendar início") },
+                                        DropdownMenuItem(text = { Text("Agendar início") }, leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
                                             onClick = { menu = false; pickEarliest(item) })
                                         if (item.json.optLong("earliestStart") > System.currentTimeMillis())
-                                            DropdownMenuItem(text = { Text("Remover agendamento") },
+                                            DropdownMenuItem(text = { Text("Remover agendamento") }, leadingIcon = { Icon(Icons.Rounded.EventBusy, contentDescription = null) },
                                                 onClick = { menu = false; updateEarliest(item, 0L) })
                                         val high = item.json.optInt("priority") > 0
                                         DropdownMenuItem(
@@ -1069,25 +1094,25 @@ onBack: (() -> Unit)? = null) {
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
                                         !item.json.optBoolean("hls")) {
-                                        DropdownMenuItem(text = { Text("Conexões deste download") },
+                                        DropdownMenuItem(text = { Text("Conexões deste download") }, leadingIcon = { Icon(Icons.Rounded.Cable, contentDescription = null) },
                                             onClick = { menu = false; connectionTarget = item })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
-                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
+                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") }, leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                             onClick = { menu = false; rateTarget = item })
                                     }
                                     if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
                                     if (item.state == "COMPLETE") {
-                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) }, onClick = { menu = false; useCompletedFile(item, true) })
                                         if (canPreviewArchive(item)) DropdownMenuItem(
-                                            text = { Text("Ver conteúdo do arquivo") },
+                                            text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                             onClick = { menu = false; archiveTarget = item },
                                         )
                                         if (fileCategory == DownloadCategory.VIDEO) DropdownMenuItem(
-                                            text = { Text("Adicionar legenda por link") },
+                                            text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                             onClick = { menu = false; subtitleTarget = item },
                                         )
-                                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
+                                        DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = { menu = false; removeRecord = item })
                                     }
                                     if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
                                         text={Text("Copiar diagnóstico")},
@@ -1113,7 +1138,7 @@ onBack: (() -> Unit)? = null) {
                                         }
                                     )
                                     if (item.state in setOf("ERROR", "WAITING", "CORRUPT")) DropdownMenuItem(
-                                        text = { Text("Salvar diagnóstico sem dados sensíveis") },
+                                        text = { Text("Salvar diagnóstico sem dados sensíveis") }, leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
                                         enabled = !exportingDiagnostic,
                                         onClick = {
                                             menu = false
@@ -1127,7 +1152,7 @@ onBack: (() -> Unit)? = null) {
                                                 }
                                         },
                                     )
-                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")}, leadingIcon = { Icon(Icons.Rounded.Autorenew, contentDescription = null) },onClick={menu=false;edit=item;add=true})
                                 }
                             }
                         }),
@@ -1848,7 +1873,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Text(if (extension.isBlank()) "Formato" else extension.uppercase(Locale.ROOT))
                             }
                             DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
-                                DropdownMenuItem(text = { Text("Todos os formatos") }, onClick = { extension = ""; extensionMenu = false })
+                                DropdownMenuItem(text = { Text("Todos os formatos") }, leadingIcon = { Icon(Icons.Rounded.FilePresent, contentDescription = null) }, onClick = { extension = ""; extensionMenu = false })
                                 extensions.forEach { option ->
                                     DropdownMenuItem(text = { Text(option.uppercase(Locale.ROOT)) },
                                         leadingIcon = { if (option == extension) Icon(Icons.Filled.Check, "Selecionado") },
@@ -2002,7 +2027,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
                             }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Abrir em outro app") }, onClick = {
+                                DropdownMenuItem(text = { Text("Abrir em outro app") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = {
                                     menu = false
                                     perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, false) }
                                 })
@@ -2013,14 +2038,14 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                         perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
                                     })
                                 if (canPreviewArchive(file.item)) DropdownMenuItem(
-                                    text = { Text("Ver conteúdo do arquivo") },
+                                    text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                     onClick = { menu = false; archiveTarget = file.item },
                                 )
                                 if (file.category == DownloadCategory.VIDEO) DropdownMenuItem(
-                                    text = { Text("Adicionar legenda por link") },
+                                    text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                     onClick = { menu = false; subtitleTarget = file.item },
                                 )
-                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = {
                                     menu = false
                                     confirmRemovalId = file.item.id
                                 })
@@ -2453,13 +2478,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
                             if (editing == null) DropdownMenuItem(
-                                text = { Text("Ajustar nome com uma regra") },
+                                text = { Text("Ajustar nome com uma regra") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
                                 enabled = canEdit && name.isNotBlank(),
                                 onClick = { menuExpanded = false; renameRuleOriginal = name },
                             )
-                            DropdownMenuItem(text={Text("Sessão e autenticação")},
+                            DropdownMenuItem(text={Text("Sessão e autenticação")}, leadingIcon = { Icon(Icons.Rounded.VpnKey, contentDescription = null) },
                                 onClick={menuExpanded=false;showSession=!showSession})
-                            DropdownMenuItem(text={Text("Copiar link")},
+                            DropdownMenuItem(text={Text("Copiar link")}, leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                                 onClick={
                                     menuExpanded=false
                                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)

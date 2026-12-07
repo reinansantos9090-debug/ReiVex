@@ -23,7 +23,42 @@ import com.reivex.browser.settings.SettingsRadioRow
 import com.reivex.browser.settings.SettingsToggleRow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WifiFind
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Percent
+import androidx.compose.material.icons.rounded.Outbox
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LastPage
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Input
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FirstPage
+import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DeviceHub
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.AltRoute
+import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.CancellationException
@@ -159,15 +194,15 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         item {
             SettingsSectionLabel("Downloads", "Rede e carregamento continuam seguindo as preferências gerais.")
             error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
-            TorrentSwitch("Ativar torrents", "Permite usar o módulo e a rede BitTorrent.", options.enabled) {
+            TorrentSwitch(Icons.Rounded.Hub, "Ativar torrents", "Permite usar o módulo e a rede BitTorrent.", options.enabled) {
                 save { old -> old.copy(enabled = it) }
             }
-            TorrentSwitch("Baixar torrents", "Controla novos downloads e itens na fila.", options.downloading, options.enabled) {
+            TorrentSwitch(Icons.Rounded.Download, "Baixar torrents", "Controla novos downloads e itens na fila.", options.downloading, options.enabled) {
                 save { old -> old.copy(downloading = it) }
             }
-            TorrentSwitch("Baixar em sequência", "Usada em novos downloads e ao retomar. A reprodução progressiva ainda pode antecipar trechos necessários.",
+            TorrentSwitch(Icons.Rounded.SortByAlpha, "Baixar em sequência", "Usada em novos downloads e ao retomar. A reprodução progressiva ainda pode antecipar trechos necessários.",
                 options.sequentialDownload, options.enabled) { on -> save { it.copy(sequentialDownload = on) } }
-            TorrentSettingRow("Rastreadores padrão", if (options.defaultTrackers.isEmpty()) "Desativado" else
+            TorrentSettingRow(Icons.Rounded.Radar, "Rastreadores padrão", if (options.defaultTrackers.isEmpty()) "Desativado" else
                 "${options.defaultTrackers.size} rastreador(es). Nunca são adicionados a torrents privados.", options.enabled) {
                 dialog = TorrentEdit("Rastreadores padrão", options.defaultTrackers.joinToString("\n"),
                     "Até 20 URLs HTTP, HTTPS ou UDP, uma por linha. Deixe vazio para desativar.") { raw ->
@@ -176,50 +211,50 @@ internal fun TorrentSettings(queue: TorrentQueue) {
                     true
                 }
             }
-            TorrentSettingRow("Limite de download", limitText(options.maxDownloadKiB, "KiB/s", "Sem limite"), options.enabled) {
+            TorrentSettingRow(Icons.Rounded.DownloadForOffline, "Limite de download", limitText(options.maxDownloadKiB, "KiB/s", "Sem limite"), options.enabled) {
                 number("Limite de download (KiB/s; 0 = sem limite)", options.maxDownloadKiB, 0..65536) { old, n ->
                     old.copy(maxDownloadKiB = n)
                 }
             }
-            TorrentSettingRow("Limite de envio durante o download", "${options.maxUploadKiB} KiB/s", options.enabled) {
+            TorrentSettingRow(Icons.Rounded.Upload, "Limite de envio durante o download", "${options.maxUploadKiB} KiB/s", options.enabled) {
                 number("Envio durante download (KiB/s)", options.maxUploadKiB, 16..4096) { old, n -> old.copy(maxUploadKiB = n) }
             }
         }
         item {
             TorrentGroup("Semeadura")
-            TorrentSwitch("Semear torrents", "Continua enviando dados após concluir.", options.seeding, options.enabled) { on ->
+            TorrentSwitch(Icons.Rounded.Share, "Semear torrents", "Continua enviando dados após concluir.", options.seeding, options.enabled) { on ->
                 if (!on) save { it.copy(seeding = false) }
                 else confirm("Ativar semeadura?", "O aparelho poderá enviar arquivos concluídos aos pares e consumir dados.") {
                     it.copy(seeding = true)
                 }
             }
             val enabled = options.enabled && options.seeding
-            TorrentSettingRow("Semeaduras simultâneas", options.simultaneousSeeds.toString(), enabled) {
+            TorrentSettingRow(Icons.Rounded.Groups, "Semeaduras simultâneas", options.simultaneousSeeds.toString(), enabled) {
                 number("Semeaduras simultâneas", options.simultaneousSeeds, 1..16) { old, n -> old.copy(simultaneousSeeds = n) }
             }
-            TorrentSettingRow("Velocidade de upload", limitText(options.seedUploadKiB, "KiB/s", "Sem limite"), enabled) {
+            TorrentSettingRow(Icons.Rounded.CloudUpload, "Velocidade de upload", limitText(options.seedUploadKiB, "KiB/s", "Sem limite"), enabled) {
                 number("Envio das sementes (KiB/s; 0 = sem limite)", options.seedUploadKiB, 0..65536) { old, n ->
                     old.copy(seedUploadKiB = n)
                 }
             }
-            TorrentSettingRow("Limitar proporção de compartilhamento", limitText(options.seedRatioPercent, "%"), enabled) {
+            TorrentSettingRow(Icons.Rounded.Percent, "Limitar proporção de compartilhamento", limitText(options.seedRatioPercent, "%"), enabled) {
                 number("Proporção em % (100% = 1:1; 0 = desativado)", options.seedRatioPercent, 0..10000) { old, n ->
                     old.copy(seedRatioPercent = n)
                 }
             }
-            TorrentSettingRow("Limitar tempo de semeadura", limitText(options.seedMinutes, "min"), enabled) {
+            TorrentSettingRow(Icons.Rounded.Timer, "Limitar tempo de semeadura", limitText(options.seedMinutes, "min"), enabled) {
                 number("Tempo em minutos (0 = desativado)", options.seedMinutes, 0..10080) { old, n -> old.copy(seedMinutes = n) }
             }
         }
         item {
             TorrentGroup("Armazenamento")
-            TorrentSwitch("Configurações individuais", "Use preferências de pasta e organização próprias para torrents.",
+            TorrentSwitch(Icons.Rounded.Tune, "Configurações individuais", "Use preferências de pasta e organização próprias para torrents.",
                 options.separateStorage, options.enabled) { on -> save { it.copy(separateStorage = on) } }
             val enabled = options.enabled && options.separateStorage
-            TorrentSwitch("Catalogar", "Cria uma pasta separada para cada torrent salvo.", options.catalog, enabled) { on ->
+            TorrentSwitch(Icons.Rounded.CreateNewFolder, "Catalogar", "Cria uma pasta separada para cada torrent salvo.", options.catalog, enabled) { on ->
                 save { it.copy(catalog = on) }
             }
-            TorrentSettingRow("Pasta para os arquivos", torrentFolderLabel(options.outputTree, "Escolher ao salvar"), enabled) {
+            TorrentSettingRow(Icons.Rounded.FolderOpen, "Pasta para os arquivos", torrentFolderLabel(options.outputTree, "Escolher ao salvar"), enabled) {
                 runCatching { outputPicker.launch(null) }.onFailure { error = "Seletor de pasta indisponível." }
             }
             if (enabled && options.outputTree != null) TextButton(
@@ -228,21 +263,21 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         }
         item {
             TorrentGroup("Monitoramento")
-            TorrentSwitch("Adicionar torrents automaticamente", "Importa arquivos .torrent da pasta autorizada.",
+            TorrentSwitch(Icons.Rounded.AddToQueue, "Adicionar torrents automaticamente", "Importa arquivos .torrent da pasta autorizada.",
                 options.autoAdd, options.enabled) { on ->
                 if (!on) save { it.copy(autoAdd = false) }
                 else confirm("Adicionar automaticamente?", "Arquivos válidos da pasta selecionada entram na fila sem outra confirmação.") {
                     it.copy(autoAdd = true)
                 }
             }
-            TorrentSwitch("Remover torrents adicionados", "Apaga apenas o .torrent original depois de importado e agendado.",
+            TorrentSwitch(Icons.Rounded.DeleteSweep, "Remover torrents adicionados", "Apaga apenas o .torrent original depois de importado e agendado.",
                 options.removeImported, options.enabled && options.autoAdd && watchWritable) { on ->
                 if (!on) save { it.copy(removeImported = false) }
                 else confirm("Remover descritores importados?", "O arquivo .torrent original será excluído da pasta monitorada. Arquivos baixados não são apagados.") {
                     it.copy(removeImported = true)
                 }
             }
-            TorrentSettingRow("Diretório de monitoramento", torrentFolderLabel(options.watchTree, "Escolher pasta"),
+            TorrentSettingRow(Icons.Rounded.FindInPage, "Diretório de monitoramento", torrentFolderLabel(options.watchTree, "Escolher pasta"),
                 options.enabled && options.autoAdd) {
                 runCatching { watchPicker.launch(null) }.onFailure { error = "Seletor de pasta indisponível." }
             }
@@ -251,30 +286,30 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         }
         item {
             TorrentGroup("Limites de conexões")
-            TorrentSettingRow("Número de conexões", options.globalConnections.toString(), options.enabled) {
+            TorrentSettingRow(Icons.Rounded.Lan, "Número de conexões", options.globalConnections.toString(), options.enabled) {
                 number("Conexões no total", options.globalConnections, 10..1000) { old, n -> old.copy(globalConnections = n) }
             }
-            TorrentSettingRow("Número de conexões por torrent", options.perTorrentConnections.toString(), options.enabled) {
+            TorrentSettingRow(Icons.Rounded.FormatListNumbered, "Número de conexões por torrent", options.perTorrentConnections.toString(), options.enabled) {
                 number("Conexões por torrent", options.perTorrentConnections, 2..500) { old, n -> old.copy(perTorrentConnections = n) }
             }
-            TorrentSettingRow("Slots de upload por torrent", options.uploadSlots.toString(), options.enabled) {
+            TorrentSettingRow(Icons.Rounded.Outbox, "Slots de upload por torrent", options.uploadSlots.toString(), options.enabled) {
                 number("Slots de upload", options.uploadSlots, 1..50) { old, n -> old.copy(uploadSlots = n) }
             }
         }
         item {
             TorrentGroup("Descoberta e transporte")
-            TorrentSwitch("Usar DHT", "Descobre pares sem um rastreador.", options.dht, options.enabled) { on -> save { it.copy(dht = on) } }
-            TorrentSwitch("Usar LSD", "Descobre pares na rede local. Inativo no modo anônimo.", options.lsd,
+            TorrentSwitch(Icons.Rounded.DeviceHub, "Usar DHT", "Descobre pares sem um rastreador.", options.dht, options.enabled) { on -> save { it.copy(dht = on) } }
+            TorrentSwitch(Icons.Rounded.WifiFind, "Usar LSD", "Descobre pares na rede local. Inativo no modo anônimo.", options.lsd,
                 options.enabled && !options.anonymous) { on -> save { it.copy(lsd = on) } }
-            TorrentSwitch("Usar uTP", "Permite conexões BitTorrent por UDP.", options.utp, options.enabled) { on -> save { it.copy(utp = on) } }
-            TorrentSwitch("Usar UPnP", "Solicita encaminhamento de porta no roteador.", options.upnp,
+            TorrentSwitch(Icons.Rounded.Speed, "Usar uTP", "Permite conexões BitTorrent por UDP.", options.utp, options.enabled) { on -> save { it.copy(utp = on) } }
+            TorrentSwitch(Icons.Rounded.Router, "Usar UPnP", "Solicita encaminhamento de porta no roteador.", options.upnp,
                 options.enabled && options.incoming && !options.anonymous) { on -> save { it.copy(upnp = on) } }
-            TorrentSwitch("Usar NAT-PMP", "Alternativa para mapear a porta no roteador.", options.natPmp,
+            TorrentSwitch(Icons.Rounded.AltRoute, "Usar NAT-PMP", "Alternativa para mapear a porta no roteador.", options.natPmp,
                 options.enabled && options.incoming && !options.anonymous) { on -> save { it.copy(natPmp = on) } }
-            TorrentSwitch("Aceitar conexões de entrada", "Permite que pares iniciem conexões TCP/uTP.", options.incoming, options.enabled) { on ->
+            TorrentSwitch(Icons.Rounded.Input, "Aceitar conexões de entrada", "Permite que pares iniciem conexões TCP/uTP.", options.incoming, options.enabled) { on ->
                 save { it.copy(incoming = on) }
             }
-            TorrentSwitch("Modo anônimo", "Reduz identificadores do cliente. Não oculta seu IP dos pares.", options.anonymous, options.enabled) { on ->
+            TorrentSwitch(Icons.Rounded.VisibilityOff, "Modo anônimo", "Reduz identificadores do cliente. Não oculta seu IP dos pares.", options.anonymous, options.enabled) { on ->
                 save { it.copy(anonymous = on) }
             }
         }
@@ -286,7 +321,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
                 (blocklistCount ?: 0) > 0 -> "$blocklistCount faixa(s) de IP salvas."
                 else -> "Nenhuma lista salva."
             }
-            TorrentSettingRow("Importar lista de IPs", status, !blocklistBusy) {
+            TorrentSettingRow(Icons.Rounded.Block, "Importar lista de IPs", status, !blocklistBusy) {
                 val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
@@ -313,25 +348,25 @@ internal fun TorrentSettings(queue: TorrentQueue) {
         }
         item {
             TorrentGroup("Criptografia")
-            TorrentSettingRow("Modo de criptografia", options.encryption.label, options.enabled) { chooseEncryption = true }
+            TorrentSettingRow(Icons.Rounded.Shield, "Modo de criptografia", options.encryption.label, options.enabled) { chooseEncryption = true }
             val enabled = options.enabled && options.encryption != TorrentEncryption.OFF
-            TorrentSwitch("Criptografia nas conexões de entrada", "Aplica o modo à direção de entrada.", options.encryptIncoming,
+            TorrentSwitch(Icons.Rounded.Lock, "Criptografia nas conexões de entrada", "Aplica o modo à direção de entrada.", options.encryptIncoming,
                 enabled && options.incoming) { on -> save { it.copy(encryptIncoming = on) } }
-            TorrentSwitch("Criptografia nas conexões de saída", "Aplica o modo à direção de saída.", options.encryptOutgoing,
+            TorrentSwitch(Icons.Rounded.EnhancedEncryption, "Criptografia nas conexões de saída", "Aplica o modo à direção de saída.", options.encryptOutgoing,
                 enabled) { on -> save { it.copy(encryptOutgoing = on) } }
         }
         item {
             TorrentGroup("Portas")
-            TorrentSwitch("Usar porta aleatória", "O sistema escolhe uma porta disponível.", options.randomPort, options.enabled) { on ->
+            TorrentSwitch(Icons.Rounded.Shuffle, "Usar porta aleatória", "O sistema escolhe uma porta disponível.", options.randomPort, options.enabled) { on ->
                 save { it.copy(randomPort = on) }
             }
             val enabled = options.enabled && !options.randomPort
-            TorrentSettingRow("Início do alcance", options.portStart.toString(), enabled) {
+            TorrentSettingRow(Icons.Rounded.FirstPage, "Início do alcance", options.portStart.toString(), enabled) {
                 number("Primeira porta da faixa", options.portStart, 1024..65535) { old, n ->
                     old.copy(portStart = n, portEnd = old.portEnd.coerceIn(n, minOf(65535, n + 100)))
                 }
             }
-            TorrentSettingRow("Fim do alcance", options.portEnd.toString(), enabled) {
+            TorrentSettingRow(Icons.Rounded.LastPage, "Fim do alcance", options.portEnd.toString(), enabled) {
                 number("Última porta da faixa", options.portEnd, options.portStart..minOf(65535, options.portStart + 100)) { old, n ->
                     old.copy(portEnd = n)
                 }
@@ -396,12 +431,12 @@ internal fun TorrentSettings(queue: TorrentQueue) {
     SettingsSectionLabel(title)
 }
 
-@Composable private fun TorrentSwitch(label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    SettingsToggleRow(label, note, checked, enabled, onChange = change)
+@Composable private fun TorrentSwitch(icon: ImageVector, label: String, note: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    SettingsToggleRow(label, note, checked, enabled, icon = icon, onChange = change)
 }
 
-@Composable private fun TorrentSettingRow(label: String, note: String, enabled: Boolean, action: () -> Unit) {
-    SettingsActionRow(label, note, enabled = enabled, onClick = action)
+@Composable private fun TorrentSettingRow(icon: ImageVector, label: String, note: String, enabled: Boolean, action: () -> Unit) {
+    SettingsActionRow(label, note, enabled = enabled, icon = icon, onClick = action)
 }
 
 private data class TorrentEdit(val title: String, val initial: String, val hint: String,

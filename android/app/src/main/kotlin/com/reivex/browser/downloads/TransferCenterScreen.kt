@@ -25,6 +25,12 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Add
@@ -597,16 +603,21 @@ internal fun TransferCenterScreen(
                     TransferQueueAction.entries.forEach { action ->
                         val targets = view.availableActions.getValue(action)
                         DropdownMenuItem(text = { Text("${action.bulkLabel} (${targets.size})") },
+                            leadingIcon = { Icon(when (action) {
+                                TransferQueueAction.PAUSE -> Icons.Rounded.Pause
+                                TransferQueueAction.RESUME -> Icons.Rounded.PlayArrow
+                                TransferQueueAction.RETRY -> Icons.Rounded.Refresh
+                            }, contentDescription = null) },
                             enabled = targets.isNotEmpty(), onClick = {
                                 showMenu = false
                                 pending = TransferQueueSelection(action, targets)
                             })
                     }
-                    DropdownMenuItem(text = { Text("Revisar links indisponíveis") }, onClick = {
+                    DropdownMenuItem(text = { Text("Revisar links indisponíveis") }, leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null) }, onClick = {
                         showMenu = false
                         if (isActive && queueControlsEnabled) unavailableReviewOpen = true
                     })
-                    DropdownMenuItem(text = { Text("Pausar por servidor") }, onClick = {
+                    DropdownMenuItem(text = { Text("Pausar por servidor") }, leadingIcon = { Icon(Icons.Rounded.Dns, contentDescription = null) }, onClick = {
                         showMenu = false
                         val group = selectedQueue
                         if (group == null) notice = "Escolha uma fila específica antes de pausar por servidor."
@@ -646,7 +657,7 @@ internal fun TransferCenterScreen(
                                 Text(selectedQueue?.name ?: "Todas as filas")
                             }
                             DropdownMenu(expanded = showQueues, onDismissRequest = { showQueues = false }) {
-                                DropdownMenuItem(text = { Text("Todas as filas") }, onClick = {
+                                DropdownMenuItem(text = { Text("Todas as filas") }, leadingIcon = { Icon(Icons.Rounded.FormatListNumbered, contentDescription = null) }, onClick = {
                                     selectedQueueId = null
                                     filter = null
                                     showQueues = false

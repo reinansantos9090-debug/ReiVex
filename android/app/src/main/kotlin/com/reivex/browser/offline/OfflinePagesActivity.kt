@@ -21,6 +21,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.*
@@ -307,7 +312,7 @@ private fun OfflinePages(
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
-                                    DropdownMenuItem(text = { Text("Todas as coleções") },
+                                    DropdownMenuItem(text = { Text("Todas as coleções") }, leadingIcon = { Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null) },
                                         onClick = { collectionMenu = false; collectionFilter = null; folderSelection = emptyList() })
                                     collections.forEach { name ->
                                         DropdownMenuItem(text = { Text(name, maxLines = 1) },
@@ -389,22 +394,22 @@ private fun OfflinePages(
                                                         },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Editar coleção, pasta, tags e nota") },
+                                                        text = { Text("Editar coleção, pasta, tags e nota") }, leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
                                                         onClick = { actionsOpen = false; editing = page },
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Ler sem internet") },
+                                                        text = { Text("Ler sem internet") }, leadingIcon = { Icon(Icons.Rounded.OfflinePin, contentDescription = null) },
                                                         onClick = { actionsOpen = false; preview = page },
                                                     )
                                                     if (onRefreshSelection != null && refreshSource(page) != null) {
                                                         DropdownMenuItem(
-                                                            text = { Text("Atualizar página salva") },
+                                                            text = { Text("Atualizar página salva") }, leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                                                             onClick = { actionsOpen = false; refresh = page },
                                                         )
                                                     }
                                                     if (versionGroup(page, current).size > 1) {
                                                         DropdownMenuItem(
-                                                            text = { Text("Ver versões salvas") },
+                                                            text = { Text("Ver versões salvas") }, leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
                                                             onClick = { actionsOpen = false; showVersions = page },
                                                         )
                                                     }
