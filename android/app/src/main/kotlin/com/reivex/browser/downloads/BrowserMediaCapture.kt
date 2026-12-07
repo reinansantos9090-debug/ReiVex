@@ -1,4 +1,5 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
 import com.reivex.browser.diagnostics.DiagnosticEvent
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
@@ -19,10 +20,11 @@ internal object BrowserMediaCapture {
         onDownload: (BrowserMediaOption,String)->Unit = { _,_ -> },
         captureSubtitles: Boolean = false,
         acceptOrigin: (String) -> Boolean = { true },
+        isolation: BrowserDiagnosticIsolation = BrowserDiagnosticIsolation.STANDARD,
     ): ((Set<String>) -> Unit)? {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
-        WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,_,_ ->
+        if (isolation.mediaListener) WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,_,_ ->
             if(sourceOrigin.scheme !in setOf("http","https") || !acceptOrigin(sourceOrigin.toString()))return@addWebMessageListener
             if(message.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=message.data ?: return@addWebMessageListener
@@ -46,6 +48,8 @@ internal object BrowserMediaCapture {
                 onMedia(frame,item)
             }
         }
+        if (isolation.mediaListener) ReiVexDiagnostics.note(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 1)
+        if (!isolation.mediaScript) return null
         val subtitles = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
         var registration: ScriptHandler? = null
         return { disabled ->
@@ -53,6 +57,7 @@ internal object BrowserMediaCapture {
             val origins = JSONArray(BrowserDetectionRules.clean(disabled)).toString()
             val script = "(() => { if ($origins.includes(location.origin)) return; " + subtitles + SCRIPT + " })();"
             registration = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
+            ReiVexDiagnostics.note(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 2)
         }
     }
     val SCRIPT="""

@@ -111,6 +111,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.dashboard.Destination
 import com.reivex.browser.downloads.DownloadAdvancedScreen
@@ -835,6 +836,8 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
     var status by remember { mutableStateOf<String?>(null) }
     var lines by remember { mutableStateOf(emptyList<String>()) }
     var clearPrompt by rememberSaveable { mutableStateOf(false) }
+    var showIsolation by rememberSaveable { mutableStateOf(false) }
+    var isolation by remember { mutableStateOf(store.browserTrial.pending()) }
     var exportSnapshot by remember { mutableStateOf<List<String>?>(null) }
     fun operation(action: suspend () -> Unit) {
         if (busy) return
@@ -884,12 +887,18 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
             Switch(checked = recording, enabled = !busy, onCheckedChange = { value ->
                 operation {
                     withContext(Dispatchers.IO) { store.setRecording(value) }
+                    isolation = store.browserTrial.pending()
                     refresh()
                 }
             }, modifier = Modifier.semantics { contentDescription = "Registrar diagnóstico" })
         }
         SettingsMessage("O Android pode não fornecer a pilha nativa da falha. O registro mantém até 512 KiB; os eventos são gravados em pequenos lotes.")
         status?.let { SettingsMessage(it, error = failure) }
+        SettingsSectionLabel("Isolamento do navegador")
+        SettingsMessage("Ative o registro e escolha um teste. Feche o navegador se ele já estiver aberto e entre de novo. A opção vale só para essa abertura e não altera suas preferências.")
+        TextButton(enabled = recording && !busy, onClick = { showIsolation = true }) {
+            Text(isolation.label)
+        }
         TextButton(enabled = !busy, onClick = { operation { refresh() } }) { Text("Atualizar relatório") }
         TextButton(enabled = !busy && lines.isNotEmpty(), onClick = {
             exportSnapshot = lines
@@ -925,6 +934,25 @@ private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
             }
         }
     }
+    if (showIsolation) VexAlertDialog(
+        onDismissRequest = { showIsolation = false },
+        title = { Text("Isolar um componente") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                BrowserDiagnosticIsolation.entries.forEach { option ->
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            store.browserTrial.arm(option)
+                            isolation = option
+                            showIsolation = false
+                        },
+                    ) { Text(option.label, Modifier.fillMaxWidth()) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showIsolation = false }) { Text("Voltar") } },
+    )
     if (clearPrompt) VexAlertDialog(
         onDismissRequest = { clearPrompt = false },
         title = { Text("Limpar diagnósticos?") },

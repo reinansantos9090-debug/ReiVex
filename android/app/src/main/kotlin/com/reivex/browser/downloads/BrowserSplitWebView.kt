@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
+
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -56,6 +58,7 @@ internal class BrowserSplitWebView(
     private val sessionCurrent: () -> Boolean,
     private val bindProfile: (WebView) -> CookieManager?,
     preferences: BrowserSplitPreferences,
+    private val isolation: BrowserDiagnosticIsolation = BrowserDiagnosticIsolation.STANDARD,
 ) {
     private var preferences = preferences
     private val siteControls = BrowserSiteControlPolicy()
@@ -93,7 +96,7 @@ internal class BrowserSplitWebView(
             updatePreferences(preferences)
             val replies = BrowserCosmeticReplyLifetime(scope)
             cosmeticReplies = replies
-            BrowserAdBlock.install(container.context.applicationContext, browser, replies)
+            BrowserAdBlock.install(container.context.applicationContext, browser, replies, isolation)
             container.addView(browser, FrameLayout.LayoutParams(-1, -1))
             requestsAllowed.set(true)
             ready = true

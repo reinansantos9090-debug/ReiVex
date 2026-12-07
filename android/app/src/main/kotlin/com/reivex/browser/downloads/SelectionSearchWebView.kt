@@ -10,7 +10,7 @@ import android.view.View
 import android.webkit.WebView
 
 /** Adds one command to Chromium's floating selection toolbar without replacing its own actions. */
-internal class SelectionSearchWebView(context: Context) : WebView(context) {
+internal class SelectionSearchWebView(context: Context, private val customSelection: Boolean = true) : WebView(context) {
     var requestSelectedTextSearch: ((ActionMode) -> Unit)? = null
     private val searchItemId = View.generateViewId()
     var onUserTouchStart: (() -> Unit)? = null
@@ -28,7 +28,7 @@ internal class SelectionSearchWebView(context: Context) : WebView(context) {
         computeVerticalScrollRange().takeIf { it > 0 && computeVerticalScrollExtent() == height }
 
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-        if (type != ActionMode.TYPE_FLOATING || requestSelectedTextSearch == null) {
+        if (!customSelection || type != ActionMode.TYPE_FLOATING || requestSelectedTextSearch == null) {
             return super.startActionMode(callback, type)
         }
         return super.startActionMode(object : ActionMode.Callback2() {

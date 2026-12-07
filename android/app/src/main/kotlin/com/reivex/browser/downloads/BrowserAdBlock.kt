@@ -1,4 +1,5 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
 import com.reivex.browser.diagnostics.DiagnosticEvent
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
@@ -94,12 +95,12 @@ internal object BrowserAdBlock {
                 referrer != null && BrowserSiteAdExceptionPolicy.isKnownSubresourceDestination(dest)
             })
     }
-    fun install(context: Context, view: WebView, replies: BrowserCosmeticReplyLifetime) {
+    fun install(context: Context, view: WebView, replies: BrowserCosmeticReplyLifetime, isolation: BrowserDiagnosticIsolation) {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))return
         // Same bridge discipline as media capture: bounded input, origin checked,
         // no enqueue/file/network operations exposed to page JavaScript.
-        WebViewCompat.addWebMessageListener(view,"ReiVexFilters",setOf("*")) { _,msg,origin,_,reply ->
+        if (isolation.cosmeticListener) WebViewCompat.addWebMessageListener(view,"ReiVexFilters",setOf("*")) { _,msg,origin,_,reply ->
             if(msg.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=msg.data ?: return@addWebMessageListener
             if(raw.length>16384 || origin.scheme !in setOf("http","https"))return@addWebMessageListener
@@ -117,11 +118,16 @@ internal object BrowserAdBlock {
                     }
                 },
                 reply = { data ->
-                    ReiVexDiagnostics.sample(DiagnosticEvent.COSMETIC_REPLY)
-                    reply.postMessage(data)
+                    if (isolation.cosmeticReply) {
+                        val sampled = ReiVexDiagnostics.beginSample(DiagnosticEvent.COSMETIC_REPLY)
+                        reply.postMessage(data)
+                        if (sampled) ReiVexDiagnostics.note(DiagnosticEvent.COSMETIC_REPLY_RETURNED)
+                    } else ReiVexDiagnostics.sample(DiagnosticEvent.COSMETIC_REPLY_SKIPPED)
                 },
             )
         }
+        if (isolation.cosmeticListener) ReiVexDiagnostics.note(DiagnosticEvent.COSMETIC_SETUP, 1)
+        if (!isolation.cosmeticScript) return
         val libraries=context.assets.open("browser-filter/extended-css.min.js").bufferedReader().use {it.readText()}+
             "\n"+context.assets.open("browser-filter/scriptlets.min.js").bufferedReader().use {it.readText()}
         val script="""
@@ -166,5 +172,6 @@ internal object BrowserAdBlock {
             })();
         """.trimIndent()
         WebViewCompat.addDocumentStartJavaScript(view,script,setOf("*"))
+        ReiVexDiagnostics.note(DiagnosticEvent.COSMETIC_SETUP, 2)
     }
 }

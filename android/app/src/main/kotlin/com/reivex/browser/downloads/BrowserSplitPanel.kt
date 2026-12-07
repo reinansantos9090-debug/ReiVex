@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
 import com.reivex.browser.ui.components.VexAlertDialog
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -67,12 +68,13 @@ internal fun BrowserSplitPanel(
     sessionCurrent: () -> Boolean,
     bindProfile: (WebView) -> CookieManager?,
     onClose: () -> Unit,
+    isolation: BrowserDiagnosticIsolation = BrowserDiagnosticIsolation.STANDARD,
 ) {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(sessionCurrent)
     val binder by rememberUpdatedState(bindProfile)
     val secondary = remember(request) {
-        BrowserSplitWebView(request, scope, { current() }, { binder(it) }, preferences)
+        BrowserSplitWebView(request, scope, { current() }, { binder(it) }, preferences, isolation)
     }
     var edit by remember(request) { mutableStateOf(false) }
     SideEffect { secondary.applyPreferences(preferences) }

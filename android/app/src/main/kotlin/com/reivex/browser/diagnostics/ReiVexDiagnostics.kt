@@ -30,7 +30,9 @@ internal enum class DiagnosticEvent {
     NORMAL_PAGE_ERROR, NORMAL_HTTP_ERROR, NORMAL_RENDERER_GONE, NORMAL_WEBVIEW_RELEASE,
     NORMAL_POPUP_REQUEST, NORMAL_SW_BIND, NORMAL_SW_UNBIND,
     PRIVATE_WEBVIEW_CREATE, PRIVATE_NAV_START, PRIVATE_NAV_COMMIT, PRIVATE_RENDERER_GONE,
-    COSMETIC_REQUEST, COSMETIC_REPLY, MEDIA_SIGNAL, EXCEPTION_CAUGHT,
+    BROWSER_ISOLATION, COSMETIC_SETUP, MEDIA_BRIDGE_SETUP,
+    COSMETIC_REQUEST, COSMETIC_REPLY, COSMETIC_REPLY_RETURNED, COSMETIC_REPLY_SKIPPED,
+    MEDIA_SIGNAL, EXCEPTION_CAUGHT,
     DOWNLOAD_QUEUE_RECOVERED, TORRENT_QUEUE_RECOVERED, FEED_SCHEDULE_RECOVERED,
     HTTP_JOB_BEGIN, HTTP_WORKER_BEGIN, HTTP_WORKER_END, TORRENT_WORKER_BEGIN, TORRENT_WORKER_END,
 }
@@ -48,6 +50,7 @@ internal object ReiVexDiagnostics {
         ScheduledThreadPoolExecutor(1) { task -> Thread(task, "ReiVex-diagnostics").apply { isDaemon = true } }
     }
     private var app: Application? = null
+    val browserTrial = BrowserDiagnosticTrial()
     private val prefs get() = app?.getSharedPreferences("advanced_diagnostics", Context.MODE_PRIVATE)
     private val journal get() = app?.let { DiagnosticJournal(File(it.noBackupFilesDir, "advanced_diagnostics")) }
     @Volatile var enabled: Boolean = false
@@ -102,11 +105,16 @@ internal object ReiVexDiagnostics {
         scheduleFlush()
     }
 
-    fun sample(event: DiagnosticEvent) {
-        if (!enabled) return
+    fun sample(event: DiagnosticEvent) { beginSample(event) }
+
+    /** A caller can mark completion for the same sampled operation, without a second limiter. */
+    fun beginSample(event: DiagnosticEvent): Boolean {
+        if (!enabled) return false
         val now = SystemClock.elapsedRealtime()
         val before = lastSamples.get(event.ordinal)
-        if (now - before >= 250L && lastSamples.compareAndSet(event.ordinal, before, now)) note(event)
+        if (now - before < 250L || !lastSamples.compareAndSet(event.ordinal, before, now)) return false
+        note(event)
+        return true
     }
 
     fun caught(failure: Throwable) {
@@ -119,6 +127,7 @@ internal object ReiVexDiagnostics {
         check(prefs?.edit()?.putBoolean("enabled", value)?.commit() == true)
         if (!value) {
             enabled = false
+            browserTrial.arm(BrowserDiagnosticIsolation.STANDARD)
             drainLocked()
         } else {
             enabled = true

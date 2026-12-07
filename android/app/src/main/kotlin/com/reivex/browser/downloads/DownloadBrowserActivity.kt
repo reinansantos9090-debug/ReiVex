@@ -1,4 +1,5 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
 import com.reivex.browser.diagnostics.DiagnosticEvent
 import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.ui.components.VexAlertDialog
@@ -149,6 +150,7 @@ private fun mediaRequestKey(url:String):String = runCatching {
 
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
+    private var browserIsolation = BrowserDiagnosticIsolation.STANDARD
     private val paneMotion = ReiVexPaneMotion(this, sealBrowserChrome = true)
     private val tabs=mutableStateListOf<BrowserTab>()
     private val tabGroups = mutableStateListOf<BrowserTabGroup>()
@@ -353,6 +355,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             (!fromSiteShortcut && routeSharedDownload(intent))) {
             finish(); return
         }
+        browserIsolation = ReiVexDiagnostics.browserTrial.claim(ReiVexDiagnostics.enabled)
         activeProfileId = profileRepository.selectedId()
         if (fromSiteShortcut) {
             requested = siteShortcutAddress(intent).orEmpty()
@@ -1466,7 +1469,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun reloadNormalPage(view: WebView) {
             val url = view.url.orEmpty()
             applySiteRestrictions(view, url)
-            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+            if (browserIsolation != BrowserDiagnosticIsolation.VAULT_BRIDGE &&
+                profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, url)
             else browserVaultFill.close()
             view.reload()
@@ -1502,11 +1506,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
             applySiteDisplayPreference(view, target)
             applySiteRestrictions(view, target)
-            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+            if (browserIsolation != BrowserDiagnosticIsolation.VAULT_BRIDGE &&
+                profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, target)
             else browserVaultFill.close()
             val anticipatedBlobUrl = GeneratedBlobDownloadPolicy.browserCommitUrl(target)
-            if (!privateOpen && profileAvailable && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
+            if (browserIsolation != BrowserDiagnosticIsolation.BLOB_BRIDGE &&
+                !privateOpen && profileAvailable && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
                 activeTabId == tab.id && currentBrowserWebView === view && tab.headers.isEmpty() &&
                 !tab.home && headers.isEmpty() && view.settings.javaScriptEnabled &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
@@ -1693,8 +1699,11 @@ class DownloadBrowserActivity: ComponentActivity() {
         val mainRenderer = remember { BrowserRendererLifetime() }
         val cosmeticReplies = remember { BrowserCosmeticReplyLifetime(scope) }
         val browser=remember {
+            ReiVexDiagnostics.note(DiagnosticEvent.BROWSER_ISOLATION, browserIsolation.code)
             ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_CREATE)
-            SelectionSearchWebView(this).apply {
+            SelectionSearchWebView(this, customSelection = browserIsolation != BrowserDiagnosticIsolation.SELECTION_CALLBACK).apply {
+                if (android.os.Build.VERSION.SDK_INT >= 26 && browserIsolation == BrowserDiagnosticIsolation.ANDROID_AUTOFILL)
+                    importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 BrowserPageDarkening.apply(this, pageDarkening)
                 darkeningApplied.set(pageDarkening)
                 if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
@@ -1706,7 +1715,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
                 web=this
                 webTabId=tab.id
-                try { BrowserAdBlock.install(applicationContext, this, cosmeticReplies) }
+                try { BrowserAdBlock.install(applicationContext, this, cosmeticReplies, browserIsolation) }
                 catch(e:Exception) { android.util.Log.w("ReiVexBrowser","Filtro visual indisponível",e) }
                 catch(e:LinkageError) { android.util.Log.w("ReiVexBrowser","Filtro visual não suportado",e) }
                 if (browserDownloadsEnabled) applyDetectionScriptRules = BrowserMediaCapture.install(
@@ -1736,6 +1745,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             refreshCandidates()
                         }
                     },
+                    isolation = browserIsolation,
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                     acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
                 )?.also { it(disabledDetectionOrigins) }
@@ -1840,7 +1850,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             blockCounter.record(load, blocked = true)
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
-                        rememberMediaRequest(request)
+                        if (browserIsolation != BrowserDiagnosticIsolation.MEDIA_NETWORK_OBSERVER) rememberMediaRequest(request)
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
@@ -2082,7 +2092,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
                         ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_POPUP_REQUEST, if (isUserGesture) 1 else 0)
-                        if(!isUserGesture) return false
+                        if (!isUserGesture || browserIsolation == BrowserDiagnosticIsolation.POPUP_VIEW) return false
                         val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
                         if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
@@ -2181,7 +2191,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         // this view owns the foreground and never clear a more recent binding.
         DisposableEffect(browser, lifecycle, browserDownloadsEnabled) {
             val token = Any()
-            val controller = if (browserDownloadsEnabled &&
+            val controller = if (browserIsolation != BrowserDiagnosticIsolation.SERVICE_WORKER_OBSERVER &&
+                browserDownloadsEnabled &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
             ) ServiceWorkerControllerCompat.getInstance() else null
@@ -2339,7 +2350,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             if (mainRenderer.gone || web !== browser) return@LaunchedEffect
             protectionReady=true
-            if (tab.saved.isEmpty || runCatching {
+            if (browserIsolation == BrowserDiagnosticIsolation.WEBVIEW_RESTORE || tab.saved.isEmpty || runCatching {
                     applySiteDisplayPreference(browser, tab.url)
                     applySiteRestrictions(browser, tab.url)
                     browser.restoreState(tab.saved)
@@ -4467,6 +4478,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             {
                                 BrowserSplitPanel(
                                     request = split,
+                                    isolation = browserIsolation,
                                     preferences = BrowserSplitPreferences(blockThirdPartyCookies, defaultDesktop, mobileUA,
                                         desktopUA, pageTextScale, siteDisplayPreferences, siteImagePreferences,
                                         siteTextScalePreferences, pageDarkening, siteJavaScriptOrigins, siteThirdPartyCookieOrigins),
