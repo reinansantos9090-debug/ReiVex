@@ -285,7 +285,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         beforePackageInsert: (suspend () -> Unit)? = null,
         recordQueueActivity: Boolean = true,
         sessionWorkspaceId: String? = null,
-        metalinkSources: List<String> = emptyList(),
+        metalinkSources: MetalinkSourceSelection? = null,
         pausedCopy: DownloadCopySettings? = null,
         webDavScope: String? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
@@ -297,7 +297,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         if (webDavScope != null) {
             require(webDavScope.matches(Regex("[a-f0-9-]{36}")) &&
                 validatedUrl.scheme == "https" && validatedUrl.rawQuery == null && validatedUrl.rawFragment == null &&
-                sessionWorkspaceId == null && metalinkSources.isEmpty() && playerCapture == null &&
+                sessionWorkspaceId == null && metalinkSources == null && playerCapture == null &&
                 !hlsHint && pausedCopy == null && headers.all { (key, value) ->
                     key == "Authorization" && value.startsWith("Basic ")
                 }) { "O arquivo não foi validado para a sessão WebDAV." }
@@ -310,7 +310,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val hash = expectedHash.trim().lowercase()
         require(hash.isEmpty() || normalizeExpectedDownloadDigest(hash, hashType) != null) { "Hash de referência inválido" }
         if(playerCapture!=null)require(PlayerMediaCandidate.parse(playerCapture)?.url==url.trim()) {"Não foi possível confirmar o player principal"}
-        val confirmedSources = metalinkSources.distinct()
+        val confirmedSources = metalinkSources?.urls.orEmpty().distinct()
         if (confirmedSources.isNotEmpty()) {
             require(confirmedSources.first() == url && confirmedSources.size <= MetalinkMirrorPolicy.MAX_SOURCES &&
                 confirmedSources.sumOf { it.length } <= 128 * 1024) { "As fontes deste manifesto não são válidas." }
@@ -336,6 +336,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
+        metalinkSources?.pieces?.takeIf { confirmedSources.size > 1 && detectedSize == it.size }
+            ?.let { payload.put(METALINK_PIECES, it.toJson()) }
         webDavScope?.let { payload.put(DOWNLOAD_WEBDAV_SCOPE, it) }
         val signature = if (webDavScope == null) downloadSourceSignature(url, workspaceId, browserProfileBound)
             else digest(("webdav" + '\u0000' + webDavScope + '\u0000' + url).toByteArray())
@@ -952,6 +954,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             it.remove("metalinkMirrorIndex")
             it.remove("metalinkFallbackAttempts")
+            it.remove(METALINK_RECHECK_PREFIX)
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)

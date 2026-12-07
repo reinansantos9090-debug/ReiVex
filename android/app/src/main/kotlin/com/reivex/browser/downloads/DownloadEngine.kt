@@ -192,6 +192,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
         var httpResponse: DownloadHttpResponse? = null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
+        var mirrorPieces: MetalinkPieces? = null
+        var interruptedBody = false
         val target = DownloadTransferFile(context, store, id)
         activeTransfers.add(id)
         try {
@@ -209,9 +211,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val secret=store.secret(item); val headers=secret.optJSONObject("headers") ?: JSONObject()
             val sources = secret.optJSONArray("metalinkSources")
             val metalinkTransfer = sources != null
+            if (sources != null && sources.length() > 1) {
+                mirrorPieces = secret.optJSONObject(METALINK_PIECES)?.let(MetalinkPieces::fromJson)
+            }
+            val pieces = mirrorPieces
             val webDavTransfer = secret.has(DOWNLOAD_WEBDAV_SCOPE)
-            // WebDAV does not use the system CookieHandler or the browser's cookie jars.
-            val useOkHttp = webDavTransfer || advanced.enabled(AdvancedDownloadFlag.OKHTTP)
+            // Use the isolated client for WebDAV and piece-verified mirrors so
+            // system CookieHandler or Authenticator state stays out of these requests.
+            val useOkHttp = webDavTransfer || pieces != null || advanced.enabled(AdvancedDownloadFlag.OKHTTP)
             val ordinaryOnly = metalinkTransfer || webDavTransfer
             val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
@@ -231,13 +238,35 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
                     it.remove(ADAPTIVE_OUTPUT_FORMAT)
+                    it.remove(METALINK_RECHECK_PREFIX)
                     it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
                     if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
                 }
                 progressiveSession?.reset(item.generation)
             }
             // A crash can leave uncommitted bytes. Only persisted, fsynced bytes are reusable.
-            val offset=minOf(item.bytes,target.size())
+            var offset=minOf(item.bytes,target.size())
+            val recheckMirror = pieces != null && item.json.optBoolean(METALINK_RECHECK_PREFIX)
+            if (pieces != null && recheckMirror && offset > 0) {
+                // Validators belong to their origin. Only complete pieces that
+                // still match the approved manifest may seed the next response.
+                val expectedGeneration = item.generation
+                val coroutine = currentCoroutineContext()
+                val statePoller = DownloadStatePoller({ isDownloading(id) }, elapsed)
+                offset = target.inputStream().use { input ->
+                    pieces.verifiedPrefix(input, offset) {
+                        coroutine.ensureActive()
+                        statePoller.isDownloading()
+                    }
+                } ?: return
+                if (!isDownloading(id)) return
+                item = store.mutate(id) {
+                    if (it.optLong("generation") == expectedGeneration && it.optString("state") == "DOWNLOADING") {
+                        it.put("bytes", offset).put("total", pieces.size)
+                    }
+                }
+                if (item.generation != expectedGeneration || item.state != "DOWNLOADING") return
+            }
             // Keep candidate sparse bytes physically present until negotiation and
             // digest validation. Neither the player nor progress sees them yet.
             val savedSparse = item.json.optJSONObject(SPARSE_HTTP_CHECKPOINT)?.takeIf {
@@ -264,11 +293,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val adaptiveConnections = advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS)
             val connections = effectiveAdaptiveConnections(configuredConnections,
                 item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP), adaptiveConnections, connectionOverride)
-            var validator=item.json.optString("validator").takeIf { it.isNotBlank() }
+            val validator=item.json.optString("validator").takeIf { !recheckMirror && it.isNotBlank() }
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
             val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
-            if(resume>0 && validator==null && !hls && !dash) {
+            if(resume>0 && validator==null && !recheckMirror && !hls && !dash) {
                 restart(id,target,progressiveSession); resume=0
                 item=store.get(id) ?: return
             }
@@ -303,7 +332,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 verifyAndSave(id,target); return
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
+            val mirrorRangeEnd = pieces?.size?.minus(1)?.takeIf { recheckMirror && resume > 0 }
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
+                end=mirrorRangeEnd,
                 preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
@@ -333,8 +364,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
+            if (mirrorRangeEnd != null && code == 206 &&
+                (range == null || range.start != resume || range.end != mirrorRangeEnd ||
+                    range.total != mirrorRangeEnd + 1)
+            ) {
+                restart(id,target,progressiveSession)
+                throw IOException("O espelho não confirmou a faixa do arquivo; reiniciando com segurança")
+            }
             val fallbackResource=item.json.optString("rangeFallbackResource")
-            if (resume > 0L && code == 206 && fallbackResource.isNotBlank() &&
+            if (resume > 0L && code == 206 && !recheckMirror && fallbackResource.isNotBlank() &&
                 !RangeFallbackCheckpoint.matches(item.total, validator, fallbackResource, range?.total,
                     connection.getHeaderField("ETag"), DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, connection.url.toString()).toByteArray()))) {
                 restart(id,target,progressiveSession)
@@ -345,13 +383,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession); resume=0
                 item=store.get(id) ?: return
             }
-            val newValidator=connection.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
+            val responseETag = connection.getHeaderField("ETag")
+            val newValidator=responseETag?.takeUnless { it.startsWith("W/") }
                 ?: connection.getHeaderField("Last-Modified")
             val length=connection.getHeaderFieldLong("Content-Length",-1)
             if(range!=null && length>=0 && length!=range.end-range.start+1) throw PermanentFailure("O tamanho e a faixa retornados pelo servidor não conferem")
             val responseEnd=range?.end?.plus(1)
-            val total=range?.total ?: length
-            if(resume>0 && code==206 && !confirmedDownloadResume(
+            val total=range?.total ?: length.takeIf { it >= 0L } ?: pieces?.size ?: -1L
+            if(resume>0 && code==206 && !recheckMirror && !confirmedDownloadResume(
                     resume,code,validator,newValidator,item.total,total,
                 )) {
                 restart(id,target,progressiveSession)
@@ -445,7 +484,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("total",total).put("validator",newValidator ?: "")
                 if(contentType.startsWith("video/")) it.put("mime",contentType)
                 if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
-                if(responseResourceFingerprint!=null) it.put("rangeFallbackResource",responseResourceFingerprint)
+                if (responseResourceFingerprint != null) {
+                    it.put("rangeFallbackResource", responseResourceFingerprint)
+                    // The validated remainder and its strong ETag now bind retries to this mirror.
+                    if (mirrorRangeEnd != null && code == 206 && responseETag == newValidator &&
+                        it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING"
+                    ) it.remove(METALINK_RECHECK_PREFIX)
+                }
                 if(serverHash!=null) it.put("serverHash",serverHash.first).put("serverHashType",serverHash.second)
             }
             item = store.get(id) ?: return
@@ -521,6 +566,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 catch(error: IOException) {
                     if (isDownloadStorageFailure(error, DownloadFailureMessage.Phase.TRANSFER)) throw error
                     val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
+                    if (pieces != null && mirrorIndex < requireNotNull(sources).length() - 1 &&
+                        (error is DownloadRanges.IncompleteBody || error is java.net.SocketException ||
+                            error is java.net.SocketTimeoutException || error is DownloadRetryableHttpFailure)
+                    ) {
+                        interruptedBody = true
+                        throw error
+                    }
                     val keep = checkpoint.total == total &&
                         RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
                             checkpoint.json.optString("validator"),newValidator)
@@ -579,7 +631,20 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 return
                             }
                         }
-                        val read=input.read(buffer, 0, hostPacer.readSize(buffer.size))
+                        val readSize = hostPacer.readSize(buffer.size)
+                        val read = try {
+                            input.read(buffer, 0, readSize)
+                        } catch (error: IOException) {
+                            if (pieces != null && error !is javax.net.ssl.SSLException) {
+                                output.sync()
+                                store.mutate(id) {
+                                    if (it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING")
+                                        it.put("bytes", count)
+                                }
+                                interruptedBody = true
+                            }
+                            throw error
+                        }
                         if(read<0) break
                         bodyHistory.record(read)
                         hostPacer.consume(read)
@@ -646,7 +711,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("bytes",count).put("speed",0)
                 progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
             }
-            if(total>=0 && count!=total) throw IOException("Transferência interrompida antes do fim")
+            if(total>=0 && count!=total) {
+                interruptedBody = true
+                throw IOException("Transferência interrompida antes do fim")
+            }
             if(count==0L) throw PermanentFailure("O arquivo recebido está vazio")
             if(!isDownloading(id)) return
             // A chunked response has no authoritative Content-Length; only EOF
@@ -700,42 +768,56 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val retryLimit = readDownloadRetryLimit(preferences.getPreference(DOWNLOAD_RETRY_LIMIT, "0"))
             val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
             val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
-            if (meta != null && item.state == "DOWNLOADING" && phase == DownloadFailureMessage.Phase.CONNECTION &&
-                !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
+            val beforeBody = phase == DownloadFailureMessage.Phase.CONNECTION
+            if (meta != null && item.state == "DOWNLOADING" &&
+                (beforeBody || (mirrorPieces != null && interruptedBody)) &&
+                !storageFailure && !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
             ) {
                 val nextSource = MetalinkMirrorPolicy.nextSourceIndex(
                     sourceCount = meta.length(),
                     currentIndex = item.json.optInt("metalinkMirrorIndex"),
                     fallbackAttempts = item.json.optInt("metalinkFallbackAttempts"),
                     httpStatus = confirmedStatus.takeIf { it > 0 },
-                    connectionFailureBeforeHeaders = connection == null && retryable &&
-                        !storageFailure && error !is javax.net.ssl.SSLException,
+                    connectionFailureBeforeHeaders = beforeBody && connection == null && retryable &&
+                        error !is javax.net.ssl.SSLException,
                     bodyStarted = item.bytes > 0L,
+                    hasPieceHashes = mirrorPieces != null,
+                    interruptedBody = interruptedBody,
                 )
                 if (nextSource != null) {
                     val minimum = readDownloadRetryMinimum(preferences.getPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "0"))
                     val next = DownloadRetryPolicy.nextAttempt(attempts, id, retryResponse?.retryAfter, now, minimum)
+                    val preservePrefix = mirrorPieces != null && item.bytes > 0L
+                    val nextGeneration = if (preservePrefix) item.generation + 1 else item.generation
                     val scheduled = store.mutate(id) {
                         if (it.optLong("generation") == item.generation &&
                             it.optString("signature") == item.json.optString("signature") &&
-                            it.optString("state") == "DOWNLOADING" && it.optLong("bytes") == 0L
+                            it.optString("state") == "DOWNLOADING" && it.optLong("bytes") == item.bytes
                         ) {
                             it.put("state", "WAITING").put("metalinkMirrorIndex", nextSource)
                                 .put("metalinkFallbackAttempts", item.json.optInt("metalinkFallbackAttempts") + 1)
-                                .put("restart", true).put("bytes", 0).put("total", -1)
+                                .put("restart", !preservePrefix).put(METALINK_RECHECK_PREFIX, preservePrefix)
+                                .put("generation", nextGeneration).put("bytes", if (preservePrefix) item.bytes else 0L)
+                                .put("total", -1)
                                 .put("attempts", attempts).put("speed", 0).put("nextAttempt", next)
                                 .put(DOWNLOAD_SERVER_RETRY_UNTIL, serverDeadline)
                                 .put("lastHttpStatus", confirmedStatus)
                                 .put("lastFailureKind", error.javaClass.simpleName.take(64))
                                 .put("lastFailurePhase", phase.name)
-                                .put("message", "A próxima fonte confirmada será tentada desde o início.")
-                            listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost", DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
+                                .put("message", if (preservePrefix) "A parte salva será conferida antes de tentar o próximo espelho."
+                                    else "A próxima fonte confirmada será tentada desde o início.")
+                            listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost",
+                                DOWNLOAD_ADAPTIVE_CONNECTION_CAP, "progressiveRanges", SPARSE_HTTP_CHECKPOINT)
                                 .forEach(it::remove)
                         }
                     }
                     if (scheduled.state == "WAITING" &&
+                        scheduled.generation == nextGeneration &&
                         scheduled.json.optInt("metalinkMirrorIndex", -1) == nextSource
-                    ) return
+                    ) {
+                        progressiveSession?.reset(scheduled.generation)
+                        return
+                    }
                 }
             }
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
@@ -832,6 +914,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
             it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
+            it.remove(METALINK_RECHECK_PREFIX)
             it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
             if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
         }

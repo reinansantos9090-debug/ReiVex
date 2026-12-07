@@ -9,11 +9,13 @@ internal data class MetalinkImportRow(
     val enabled: Boolean get() = disabledReason == null
 }
 
+internal data class MetalinkSourceSelection(val urls: List<String>, val pieces: MetalinkPieces? = null)
+
 internal data class MetalinkQueueCandidate(
     val index: Int,
     val name: String,
     val url: String,
-    val sourceUrls: List<String>,
+    val sourceUrls: MetalinkSourceSelection,
     val declaredSize: Long,
     val expectedHash: String,
     val hashType: String,
@@ -51,7 +53,7 @@ internal data class MetalinkImportReview(
                 index = row.index,
                 name = file.name,
                 url = sources.first(),
-                sourceUrls = sources,
+                sourceUrls = MetalinkSourceSelection(sources, file.pieces?.takeIf { sources.size > 1 }),
                 declaredSize = file.size,
                 expectedHash = requireNotNull(normalizeExpectedDownloadDigest(digest.hex, digest.algorithm)),
                 hashType = requireNotNull(canonicalDownloadHashAlgorithm(digest.algorithm)),

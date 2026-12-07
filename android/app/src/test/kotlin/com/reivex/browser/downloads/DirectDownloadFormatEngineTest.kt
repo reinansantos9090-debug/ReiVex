@@ -146,7 +146,7 @@ class DirectDownloadFormatEngineTest {
                 store.enqueue(url, basename, "", expected, algorithm,
                     if (isMetalink) emptyMap() else mapOf("Authorization" to "Basic fixture"),
                     automaticName = !manuallyRenamed, recordQueueActivity = false,
-                    metalinkSources = if (isMetalink) listOf(url) else emptyList())
+                    metalinkSources = if (isMetalink) MetalinkSourceSelection(listOf(url)) else null)
             }
             withTimeout(25_000) { DownloadEngine(context, store).run({}) }
             for ((index, case) in cases.withIndex()) {
@@ -172,4 +172,127 @@ class DirectDownloadFormatEngineTest {
             ShadowStatFs.unregisterStats(store.directory)
         }
     }
+    @Test fun interruptedMetalinkDownloadsVerifyTheSavedPrefixAndTheCompletedFile() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val codec = object : DownloadSecretCodec {
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
+        }
+        val store = DownloadStore(context, codec)
+        val payload = "abcdefghijklmn".toByteArray()
+        val pieces = requireNotNull(MetalinkPieces.create(payload.size.toLong(), 4, "SHA-256",
+            payload.toList().chunked(4).map { sha(it.toByteArray()) }))
+        val alternateRequests = ConcurrentLinkedQueue<Pair<String, Map<String, String>>>()
+        val primary = Endpoint { _, _, socket ->
+            socket.getOutputStream().apply {
+                write(("HTTP/1.1 200 OK\r\nContent-Length: 14\r\nETag: \"primary\"\r\n" +
+                    "Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n").toByteArray())
+                write(payload, 0, 10)
+                flush()
+            }
+        }
+        val retryTags = mapOf("retry-strong" to "\"alternate\"", "retry-weak" to "W/\"alternate\"", "retry-missing" to null)
+        val alternate = Endpoint { path, headers, socket ->
+            val firstRequest = alternateRequests.none { it.first == path }
+            alternateRequests.add(path to headers)
+            val name = path.removePrefix("/")
+            val tag = if (name in retryTags) retryTags[name] else "\"alternate\""
+            val etag = tag?.let { "ETag: $it\r\n" }.orEmpty()
+            val range = headers["range"]
+            val start = when {
+                path == "/full-response" -> 0
+                range == "bytes=8-13" -> 8
+                range == "bytes=4-13" -> 4
+                range == "bytes=10-" -> 10
+                else -> 0
+            }
+            val bytes = payload.copyOfRange(start, payload.size)
+            if (path == "/bad-suffix") bytes[bytes.lastIndex] = 0
+            val status = if (start > 0) "206 Partial Content" else "200 OK"
+            val contentRange = if (start > 0) "Content-Range: bytes $start-13/14\r\n" else ""
+            socket.getOutputStream().apply {
+                write(("HTTP/1.1 $status\r\n${contentRange}Content-Length: ${bytes.size}\r\n" +
+                    "Content-Type: application/octet-stream\r\n${etag}Connection: close\r\n\r\n").toByteArray())
+                write(bytes, 0, if (firstRequest && name in retryTags) 2 else bytes.size)
+                flush()
+            }
+        }
+        try {
+            ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 190_000)
+            ReiVexPreferences(context).setPreference(DOWNLOAD_RETRY_MINIMUM_SECONDS, "60")
+            val cases = listOf("intact", "tampered", "bad-suffix", "full-response") + retryTags.keys
+            val rows = cases.associateWith { name ->
+                val source = "http://127.0.0.1:${primary.port}/$name"
+                store.enqueue(source, "$name.bin", "", sha(payload), "SHA-256", emptyMap(),
+                    detectedSize = payload.size.toLong(), recordQueueActivity = false,
+                    metalinkSources = MetalinkSourceSelection(
+                        listOf(source, "http://127.0.0.1:${alternate.port}/$name"), pieces))
+            }
+            withTimeout(15_000) { DownloadEngine(context, store).run({}) }
+            assertTrue(alternateRequests.isEmpty())
+            for ((name, row) in rows) {
+                val waiting = requireNotNull(store.get(row.id))
+                assertEquals("WAITING", waiting.state)
+                assertEquals(1, waiting.json.optInt("metalinkMirrorIndex"))
+                assertEquals(10L, waiting.bytes)
+                assertTrue(waiting.json.optLong("nextAttempt") > System.currentTimeMillis())
+                if (name == "tampered") java.io.RandomAccessFile(store.partial(row.id), "rw").use {
+                    it.seek(5)
+                    it.write('X'.code)
+                }
+                // Cross the scheduled backoff without waiting for wall time.
+                store.mutate(row.id) { it.put("nextAttempt", 0L) }
+            }
+            withTimeout(15_000) { DownloadEngine(context, store).run({}) }
+            assertEquals(cases.size, alternateRequests.size)
+            val actual = alternateRequests.toList().toMap()
+            assertEquals(cases.map { "/$it" }.toSet(), actual.keys)
+            assertEquals("bytes=8-13", actual["/intact"]?.get("range"))
+            assertEquals("bytes=4-13", actual["/tampered"]?.get("range"))
+            assertEquals("bytes=8-13", actual["/bad-suffix"]?.get("range"))
+            assertEquals("bytes=8-13", actual["/full-response"]?.get("range"))
+            assertTrue(actual.values.all { headers -> listOf("if-range", "authorization", "cookie", "referer")
+                .none(headers::containsKey) })
+            for (name in retryTags.keys) {
+                val waiting = requireNotNull(store.get(rows.getValue(name).id))
+                assertEquals("WAITING", waiting.state)
+                assertEquals(1, waiting.json.optInt("metalinkMirrorIndex"))
+                assertEquals(10L, waiting.bytes)
+                assertEquals(name, name != "retry-strong", waiting.json.optBoolean(METALINK_RECHECK_PREFIX))
+                if (name == "retry-strong") {
+                    assertEquals("\"alternate\"", waiting.json.optString("validator"))
+                    assertEquals(DownloadStore.digest("http://127.0.0.1:${alternate.port}/$name".toByteArray()),
+                        waiting.json.optString("rangeFallbackResource"))
+                }
+                store.mutate(waiting.id) { it.put("nextAttempt", 0L) }
+            }
+            withTimeout(15_000) { DownloadEngine(context, store).run({}) }
+            val retries = alternateRequests.toList().drop(cases.size).toMap()
+            assertEquals(retryTags.keys.map { "/$it" }.toSet(), retries.keys)
+            assertEquals("bytes=10-", retries.getValue("/retry-strong")["range"])
+            assertEquals("\"alternate\"", retries.getValue("/retry-strong")["if-range"])
+            for (name in listOf("retry-weak", "retry-missing")) {
+                assertEquals("bytes=8-13", retries.getValue("/$name")["range"])
+                assertNull(retries.getValue("/$name")["if-range"])
+            }
+            assertTrue(retries.values.all { headers ->
+                listOf("authorization", "cookie", "referer").none(headers::containsKey)
+            })
+            for (name in listOf("intact", "tampered", "full-response") + retryTags.keys) {
+                val item = requireNotNull(store.get(rows.getValue(name).id))
+                assertEquals(item.json.optString("message"), "COMPLETE", item.state)
+                assertArrayEquals(payload, File(requireNotNull(Uri.parse(item.output).path)).readBytes())
+            }
+            val corrupt = requireNotNull(store.get(rows.getValue("bad-suffix").id))
+            assertEquals("CORRUPT", corrupt.state)
+            assertTrue(corrupt.output.isBlank())
+        } finally {
+            primary.close()
+            alternate.close()
+            assertTrue(primary.failures.toString(), primary.failures.isEmpty())
+            assertTrue(alternate.failures.toString(), alternate.failures.isEmpty())
+            ShadowStatFs.unregisterStats(store.directory)
+        }
+    }
+
 }
