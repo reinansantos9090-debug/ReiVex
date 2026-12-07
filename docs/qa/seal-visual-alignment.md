@@ -32,3 +32,10 @@ Comparar a compilação nova no Galaxy A15, nas mesmas condições de fonte, esc
 5. Navegador: comparar abertura, barra, menus, configurações internas, guias e sessão privada com o **ReiVex anterior ao Seal**, não com o Seal.
 
 A comparação física pós-correção permanece em aberto até haver novas capturas do APK validado. A comparação de medidas no código e os testes locais não substituem essa etapa.
+
+## Rodada adicional
+
+- Não há opção AMOLED nas configurações nem consulta de busca para “AMOLED” ou “preto AMOLED”. Escuro continua disponível, mas usa a paleta tonal do ReiVex. O preto legado fica isolado no navegador e no player, conforme as exceções.
+- A fila HTTP e os torrents passam a compartilhar cartão de tarefa (forma padrão Material 3 e 16 dp internos), com indicador circular de 24 dp e traço de 5 dp, conforme a referência de tarefas do Seal. O cartão principal de download mantém a opção de espessura e posição da barra.
+- A lista de arquivos usa linhas planas e ícones arredondados de 24 dp; o estado vazio dos downloads usa a hierarquia centralizada e um glifo existente do ReiVex. O conteúdo e os cliques não mudam.
+- A barra compacta de ferramentas e subtelas, as linhas de navegação das ferramentas, as folhas de seleção e os diálogos usam as medidas e os padrões Material do Seal. Esses ajustes não alteram os componentes do navegador ou do player.

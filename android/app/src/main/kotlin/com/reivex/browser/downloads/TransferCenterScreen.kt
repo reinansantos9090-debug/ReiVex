@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexTransferCard
+import com.reivex.browser.ui.components.VexTransferProgress
 import com.reivex.browser.ui.components.VexSectionLabel
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -946,8 +948,7 @@ private fun TransferQueueCard(
         TransferBucket.ATTENTION -> item.retryGuardUntil()
         TransferBucket.RUNNING -> 0L
     }.takeIf { it > now }
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
-        MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    VexTransferCard {
         Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleSmall,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (queueLabel != null) {
@@ -963,9 +964,7 @@ private fun TransferQueueCard(
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (entry.bucket == TransferBucket.RUNNING) {
             val percent = downloadPercent(item)
-            if (percent != null) {
-                LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            VexTransferProgress(percent?.let { it / 100f })
         }
         if (nextAllowed != null) {
             val date = remember(context, nextAllowed) {

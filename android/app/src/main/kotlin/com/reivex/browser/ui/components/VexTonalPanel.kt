@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -27,5 +30,29 @@ internal fun VexTonalPanel(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(verticalSpacing), content = content)
+    }
+}
+
+
+/** Task summaries use the same shape and spacing regardless of transfer protocol. */
+@Composable
+internal fun VexTransferCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CardDefaults.shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    }
+}
+
+/** A real percentage, or the compact indeterminate indicator when the total is unknown. */
+@Composable
+internal fun VexTransferProgress(progress: Float?, modifier: Modifier = Modifier) {
+    val sized = modifier.size(24.dp)
+    if (progress == null) {
+        CircularProgressIndicator(modifier = sized, strokeWidth = 5.dp)
+    } else {
+        CircularProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = sized, strokeWidth = 5.dp)
     }
 }

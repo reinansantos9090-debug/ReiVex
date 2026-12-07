@@ -1,6 +1,5 @@
 package com.reivex.browser.downloads
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import com.reivex.browser.ui.components.VexTransferCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -46,10 +46,7 @@ internal fun DownloadFileCard(
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxWidth().background(colors.surfaceContainerLow, MaterialTheme.shapes.large).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    VexTransferCard {
             @Composable
             fun progressBar() {
                 when (progress) {

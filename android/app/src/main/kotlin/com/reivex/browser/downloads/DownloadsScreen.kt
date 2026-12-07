@@ -84,6 +84,7 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexHistoryEmpty
 import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -989,19 +990,12 @@ onBack: (() -> Unit)? = null) {
                     val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
                         (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
                         selectedFilter != AdvancedDownloadFilter.ALL
-                    Column(
-                        Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(if (filtered) "Nada encontrado" else "Nenhum download",
-                            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                        Text(if (filtered) "Ajuste os filtros ou a busca." else "Seus downloads aparecerão aqui.",
-                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    VexHistoryEmpty(
+                        text = if (filtered) "Nada encontrado. Ajuste os filtros ou a busca."
+                            else "Nenhum download. Seus downloads aparecerão aqui.",
+                        icon = Icons.Outlined.OutlinedFileDownload,
+                        modifier = Modifier.fillParentMaxHeight().fillMaxWidth(),
+                    )
                 }
                 items(visible, key = { it.id }) { item ->
                     var menu by remember(item.id) { mutableStateOf(false) }

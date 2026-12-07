@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexTransferCard
+import com.reivex.browser.ui.components.VexTransferProgress
 import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.settings.SettingsHeader
@@ -283,8 +285,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             else -> true
         } },key={it.id}) { job ->
             var detailsExpanded by remember(job.id) { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow,
-                MaterialTheme.shapes.medium).padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            VexTransferCard {
                 Text(job.title,style=MaterialTheme.typography.titleSmall)
                 Text(when(job.phase) {
                     TorrentPhase.QUEUED -> "Na fila"
@@ -296,8 +297,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }, style=MaterialTheme.typography.bodySmall,
                     color=if(job.phase==TorrentPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (job.total > 0L) {
-                    LinearProgressIndicator(progress={ (job.downloaded.toDouble()/job.total).coerceIn(0.0,1.0).toFloat() },
-                        modifier=Modifier.fillMaxWidth().padding(top = 4.dp))
+                    VexTransferProgress((job.downloaded.toDouble() / job.total).toFloat())
                     Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total),
                         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
