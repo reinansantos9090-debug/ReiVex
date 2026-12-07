@@ -1,4 +1,6 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.content.Context
 import android.webkit.WebView
@@ -104,6 +106,7 @@ internal object BrowserAdBlock {
             val url=runCatching {JSONObject(raw).getString("url")}.getOrNull() ?: return@addWebMessageListener
             if(!runCatching {DownloadHttp.sameOrigin(java.net.URL(url),java.net.URL(origin.toString()))}.getOrDefault(false))
                 return@addWebMessageListener
+            ReiVexDiagnostics.sample(DiagnosticEvent.COSMETIC_REQUEST)
             replies.request(
                 resolve = {
                     withContext(Dispatchers.IO) {
@@ -113,7 +116,10 @@ internal object BrowserAdBlock {
                         else BrowserFilterLists.cosmetics(url, mode == "advanced")
                     }
                 },
-                reply = { data -> reply.postMessage(data) },
+                reply = { data ->
+                    ReiVexDiagnostics.sample(DiagnosticEvent.COSMETIC_REPLY)
+                    reply.postMessage(data)
+                },
             )
         }
         val libraries=context.assets.open("browser-filter/extended-css.min.js").bufferedReader().use {it.readText()}+

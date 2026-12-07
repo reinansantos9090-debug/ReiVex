@@ -1,4 +1,6 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.net.Uri
 import android.webkit.WebView
@@ -25,6 +27,7 @@ internal object BrowserMediaCapture {
             if(message.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=message.data ?: return@addWebMessageListener
             if(raw.length>32768)return@addWebMessageListener
+            ReiVexDiagnostics.sample(DiagnosticEvent.MEDIA_SIGNAL)
             runCatching {
                 val obj=JSONObject(raw)
                 val frame=obj.optString("frame")

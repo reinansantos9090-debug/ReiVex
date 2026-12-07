@@ -1,4 +1,6 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.activity.ActivityKind
 import com.reivex.browser.activity.LocalActivityLog
@@ -343,6 +345,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ReiVexDiagnostics.note(DiagnosticEvent.BROWSER_OPEN)
         paneMotion.onCreate(intent, savedInstanceState)
         sweepAbandonedPrivateProfiles()
         val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
@@ -1690,6 +1693,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val mainRenderer = remember { BrowserRendererLifetime() }
         val cosmeticReplies = remember { BrowserCosmeticReplyLifetime(scope) }
         val browser=remember {
+            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_CREATE)
             SelectionSearchWebView(this).apply {
                 BrowserPageDarkening.apply(this, pageDarkening)
                 darkeningApplied.set(pageDarkening)
@@ -1735,6 +1739,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                     acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
                 )?.also { it(disabledDetectionOrigins) }
+                ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_READY)
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
                 settings.setGeolocationEnabled(true)
                 settings.allowFileAccess=false; settings.allowContentAccess=false
@@ -1808,6 +1813,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 webViewClient=object: WebViewClient() {
                     override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                         if (!mainRenderer.onGone()) return true
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_RENDERER_GONE, if (detail.didCrash()) 1 else 0)
                         cosmeticReplies.close()
                         // Returning false (WebView's default) takes down the app as well.
                         android.util.Log.w("ReiVexBrowser", "WebView principal encerrado: crash=${detail.didCrash()}")
@@ -1895,6 +1901,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         cosmeticReplies.onPageStarted()
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_START)
                         if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         historySheet = null
                         connectionSheet = null
@@ -1953,6 +1960,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         showMedia=false;candidates=emptyList()
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_COMMIT)
                         if (view.url == url) {
                             applySiteRestrictions(view, url)
                             if (!mainFrameFailed && !manuallyStopped) applySiteTextScale(view, url)
@@ -1971,6 +1979,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     }
                     override fun onPageFinished(view: WebView,url: String) {
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_FINISH)
                         if (manuallyStopped || url != view.url) return
                         pageLoading=false
                         if(!tab.home)address=url
@@ -1985,6 +1994,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
                         if (request.isForMainFrame) {
+                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_PAGE_ERROR, failure.errorCode)
                             historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
@@ -1996,6 +2006,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (request.isForMainFrame) {
+                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_HTTP_ERROR, response.statusCode)
                             historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
@@ -2070,6 +2081,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onProgressChanged(view: WebView,n: Int) { if (!manuallyStopped) progress=n }
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_POPUP_REQUEST, if (isUserGesture) 1 else 0)
                         if(!isUserGesture) return false
                         val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
@@ -2186,6 +2198,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browserServiceWorkerOwner.set(token)
                 try {
                     controller.setServiceWorkerClient(client)
+                    ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_SW_BIND)
                 } catch (failure: RuntimeException) {
                     browserServiceWorkerOwner.compareAndSet(token, null)
                     android.util.Log.w("ReiVexBrowser", "Observação de Service Workers indisponível.", failure)
@@ -2195,6 +2208,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (controller != null && browserServiceWorkerOwner.compareAndSet(token, null)) {
                     try {
                         controller.setServiceWorkerClient(null)
+                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_SW_UNBIND)
                     } catch (failure: RuntimeException) {
                         android.util.Log.w("ReiVexBrowser", "Não foi possível remover a observação de Service Workers.", failure)
                     }
@@ -2378,7 +2392,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        LaunchedEffect(tab.home) {
+            if (tab.home) ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_HOME)
+        }
         DisposableEffect(browser) {onDispose {
+            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_RELEASE)
             cosmeticReplies.close()
             stopBlobAccess()
             clearCaptureDismissals()
@@ -3843,7 +3861,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick = openSmartDownloads) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
                     else Icon(Icons.Outlined.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
                     Box {
-                        IconButton(onClick={menuSection = BrowserApprovedMenuSection.ROOT; menu=true}) {
+                        IconButton(onClick={
+                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_MENU_OPEN)
+                            menuSection = BrowserApprovedMenuSection.ROOT; menu = true
+                        }) {
                             Icon(Icons.Outlined.MoreVert,"Menu do navegador")
                         }
                         BrowserApprovedDropdown(expanded = menu, onDismissRequest = {

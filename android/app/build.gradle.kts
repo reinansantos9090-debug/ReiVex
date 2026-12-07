@@ -50,6 +50,10 @@ android {
                 !githubClientId.matches(Regex("(?i)(?:gh[pousr]_|github_pat_).*|[0-9a-f]{40}"))
             )) { "Configure apenas o Client ID público da GitHub App. Não forneça tokens nem segredos." }
         buildConfigField("String", "REIVEX_GITHUB_APP_CLIENT_ID", "\"$githubClientId\"")
+        val diagnosticCommit = providers.environmentVariable("CI_COMMIT_SHA")
+            .orElse(providers.environmentVariable("GITHUB_SHA"))
+            .orNull?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) } ?: "unknown"
+        buildConfigField("String", "REIVEX_BUILD_COMMIT", "\"$diagnosticCommit\"")
         applicationId = "com.reivex.browser"
         minSdk = 24
         targetSdk = 36

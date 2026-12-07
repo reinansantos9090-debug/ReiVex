@@ -33,6 +33,7 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     SPACE("Espaço do ReiVex", "Aplicativo, dados e cache", "Espaço do ReiVex Aplicativo, dados locais, cache e downloads. downloads espaço volume armazenamento arquivos ícones navegador"),
     CLEANUP("Limpeza", "Limpar itens locais", "Limpar itens locais Remova os ícones de sites guardados neste aparelho. ícones de sites guardados limpeza cache armazenamento"),
     TRANSFER_BACKUP("Backup da transferência", "Preferências e tarefas públicas", "Backup da transferência Exporte ou restaure as preferências de download e tarefas públicas protegidas por senha. fila tarefas senha exporte restaure preferências conexões partes limites tentativas exportar importar"),
+    DIAGNOSTICS("Diagnóstico avançado", "Registro offline de falhas e eventos internos", "log logcat erro relatório crash webview JNI ART exportar"),
     ABOUT("Sobre o ReiVex", "Versão, licenças, créditos e avisos.", "compilação código termos privacidade"),
     ;
 
@@ -65,7 +66,7 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
         section("Armazenamento local", SettingsTarget.SPACE, SettingsTarget.CLEANUP),
         section("Backup e restauração", SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
     )),
-    ABOUT("Sobre o ReiVex", "Versão e informações", listOf(section("Informações", SettingsTarget.ABOUT))),
+    ABOUT("Sobre o ReiVex", "Versão e informações", listOf(section("Informações", SettingsTarget.ABOUT, SettingsTarget.DIAGNOSTICS))),
 }
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())

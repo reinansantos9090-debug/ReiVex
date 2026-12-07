@@ -110,6 +110,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.BuildConfig
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.dashboard.Destination
 import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
@@ -179,6 +180,7 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.CLEANUP -> Icons.Rounded.CleaningServices
     SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.CloudUpload
     SettingsTarget.ABOUT -> Icons.Rounded.Info
+    SettingsTarget.DIAGNOSTICS -> Icons.Rounded.QueryStats
 }
 
 internal fun BrowserDataControl.icon(): ImageVector = when (this) {
@@ -375,7 +377,11 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     }
                     SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
                     SettingsTarget.PASSWORD_GENERATOR -> com.reivex.browser.settings.credentials.CredentialsGeneratorScreen(::back)
-                    SettingsTarget.ABOUT -> AboutSettings(::back)
+                    SettingsTarget.ABOUT -> AboutSettings(::back) {
+                        previousTarget = SettingsTarget.ABOUT
+                        target = SettingsTarget.DIAGNOSTICS
+                    }
+                    SettingsTarget.DIAGNOSTICS -> AdvancedDiagnosticsSettings(::back)
                     else -> item.downloadPage()?.let { DownloadSettingsScreen(page = it, onBack = ::back) }
                 }
             }
@@ -818,7 +824,126 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
 }
 
 @Composable
-private fun AboutSettings(onBack: () -> Unit) {
+private fun AdvancedDiagnosticsSettings(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val store = ReiVexDiagnostics
+    val scope = rememberCoroutineScope()
+    var recording by remember { mutableStateOf(store.enabled) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var lines by remember { mutableStateOf(emptyList<String>()) }
+    var clearPrompt by rememberSaveable { mutableStateOf(false) }
+    var exportSnapshot by remember { mutableStateOf<List<String>?>(null) }
+    fun operation(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        status = null
+        failure = false
+        scope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = true
+                status = "Não foi possível concluir a operação de diagnóstico."
+            } finally {
+                recording = store.enabled
+                busy = false
+            }
+        }
+    }
+    suspend fun refresh() { lines = withContext(Dispatchers.IO) { store.report() } }
+    LaunchedEffect(Unit) {
+        try { refresh() } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { failure = true; status = "Não foi possível ler o relatório." }
+    }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val snapshot = exportSnapshot
+        exportSnapshot = null
+        if (uri != null && snapshot != null) operation {
+            withContext(Dispatchers.IO) {
+                checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { writer ->
+                    snapshot.forEach { writer.appendLine(it) }
+                }
+            }
+            status = "Relatório salvo."
+        }
+    }
+
+    SettingsPageLayout("Diagnóstico avançado", onBack) {
+        SettingsMessage("O registro é opcional e funciona offline. Não grava endereços, buscas, senhas, cookies, arquivos nem conteúdo de páginas.")
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Registrar diagnóstico", Modifier.weight(1f))
+            Switch(checked = recording, enabled = !busy, onCheckedChange = { value ->
+                operation {
+                    withContext(Dispatchers.IO) { store.setRecording(value) }
+                    refresh()
+                }
+            }, modifier = Modifier.semantics { contentDescription = "Registrar diagnóstico" })
+        }
+        SettingsMessage("O Android pode não fornecer a pilha nativa da falha. O registro mantém até 512 KiB; os eventos são gravados em pequenos lotes.")
+        status?.let { SettingsMessage(it, error = failure) }
+        TextButton(enabled = !busy, onClick = { operation { refresh() } }) { Text("Atualizar relatório") }
+        TextButton(enabled = !busy && lines.isNotEmpty(), onClick = {
+            exportSnapshot = lines
+            try {
+                exporter.launch("ReiVex-diagnostico.txt")
+            } catch (_: Exception) {
+                exportSnapshot = null
+                failure = true
+                status = "Não foi possível abrir o seletor de arquivos."
+            }
+        }) { Text("Exportar relatório") }
+        TextButton(enabled = !busy && lines.isNotEmpty(), onClick = {
+            operation {
+                val uri = withContext(Dispatchers.IO) { store.createShare(context, lines) }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("Diagnóstico ReiVex", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Compartilhar relatório"))
+            }
+        }) { Text("Compartilhar relatório") }
+        TextButton(enabled = !busy && lines.isNotEmpty(), onClick = { clearPrompt = true }) { Text("Limpar relatórios locais") }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        SettingsSectionLabel("Registros recentes")
+        if (lines.isEmpty()) SettingsMessage("Nenhum evento registrado.")
+        else {
+            SettingsMessage("Mostrando os últimos ${minOf(lines.size, 120)} registros. Exportar inclui o histórico disponível.")
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(lines.takeLast(120).joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+        }
+    }
+    if (clearPrompt) VexAlertDialog(
+        onDismissRequest = { clearPrompt = false },
+        title = { Text("Limpar diagnósticos?") },
+        text = { Text("Remove os registros locais, mas não apaga arquivos que você já exportou.") },
+        confirmButton = {
+            TextButton(onClick = {
+                clearPrompt = false
+                operation {
+                    withContext(Dispatchers.IO) { store.clear() }
+                    refresh()
+                    status = "Registros locais limpos."
+                }
+            }) { Text("Limpar") }
+        },
+        dismissButton = { TextButton(onClick = { clearPrompt = false }) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun AboutSettings(onBack: () -> Unit, onDiagnostics: () -> Unit) {
     val uri = LocalUriHandler.current
     var failure by remember { mutableStateOf<String?>(null) }
     fun open(url: String) {
@@ -838,6 +963,7 @@ private fun AboutSettings(onBack: () -> Unit) {
         SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
         SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
         SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
+        SettingsFlatRow(Icons.Rounded.QueryStats, "Diagnóstico avançado", "Registros locais e relatórios", onClick = onDiagnostics)
         SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
         failure?.let { SettingsMessage(it, error = true) }
         } else {

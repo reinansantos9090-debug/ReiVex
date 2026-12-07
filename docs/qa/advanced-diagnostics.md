@@ -1,0 +1,10 @@
+# Diagnóstico avançado offline
+
+Abra **Configurações → Sobre o ReiVex → Diagnóstico avançado** (também aparece na busca). Ative o registro, use o aplicativo normalmente e, depois de um fechamento, reabra o ReiVex e volte ao diagnóstico. O Android pode levar alguns segundos para registrar a saída. Use **Atualizar relatório** se necessário e confira o texto antes de exportar ou compartilhar.
+
+- Eventos internos têm código fixo, horários em milissegundos, PID e thread. As etapas do navegador normal, privado, filtros, mídia, gerenciamento de processos e filas deixam registros separados.
+- Nenhuma URL, pesquisa, senha, cookie, cabeçalho, conteúdo, texto de exceção ou memória do processo vai para o relatório. A sessão privada registra etapas técnicas sem conteúdo; deixe o registro desligado se não quiser esse histórico.
+- A opção fica desligada por padrão. O registro usa no máximo duas gerações de 256 KiB fora do backup e grava em lotes fora da UI. Um aborto pode perder o último lote ainda em memória. Ações de compartilhar geram cópias temporárias privadas; por ação são mantidas até três cópias, removidas ao limpar o diagnóstico. Arquivos exportados ficam sob controle da pessoa.
+- API 30+ informa saídas recentes de processos do ReiVex; API 31+ pode oferecer uma pilha nativa retida pelo Android. Só são extraídos rótulos conhecidos e módulos/offsets permitidos; não se copia o tombstone bruto. JNI não é interceptado e nenhum erro nativo deixa de ser fatal por causa desta ferramenta.
+- Builds do CI incorporam o SHA exato. Para APKs compilados fora do CI sem a variável de commit, a compilação é identificada pelo código/versão e o commit consta como desconhecido.
+- Verificação física: comprovar o modo desligado; ativar; abrir normalmente a página inicial, menu, página neutra e sessão privada; verificar os eventos distintos; fechar/reabrir; conferir visualização e cópia antes de exportar/compartilhar; limpar e verificar que saídas anteriores não reaparecem. Se ocorrer a falha conhecida no A15, registrar hora e guardar o relatório. Não é necessário provocar falhas nativas nem limpar os dados do app.

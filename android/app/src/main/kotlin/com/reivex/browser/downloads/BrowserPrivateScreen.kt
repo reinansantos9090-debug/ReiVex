@@ -1,4 +1,6 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import com.reivex.browser.ui.theme.ReiVexPreservedBrowserNavigationChrome
 import android.annotation.SuppressLint
@@ -173,6 +175,7 @@ internal fun BrowserPrivateScreen(
             var cookies: CookieManager? = null
             var session: PrivateWebSession? = null
             try {
+                ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_WEBVIEW_CREATE)
                 val browser = WebView(context).also { view = it }
                 WebViewCompat.setProfile(browser, name)
                 val profile = WebViewCompat.getProfile(browser)
@@ -253,6 +256,7 @@ internal fun BrowserPrivateScreen(
                         canForward = view.canGoForward()
                     }
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_START)
                         if (PrivateBrowserHttpPolicy.page(url) == null) {
                             view.stopLoading()
                             navigation = navigation.mainFrameFailed()
@@ -270,6 +274,7 @@ internal fun BrowserPrivateScreen(
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_COMMIT)
                         if (loading && view.url == url && PrivateBrowserHttpPolicy.page(url) != null) {
                             navigation = navigation.pageCommitted(url)
                             if (!home) address = url.take(4096)
@@ -316,6 +321,7 @@ internal fun BrowserPrivateScreen(
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_RENDERER_GONE, if (detail.didCrash()) 1 else 0)
                         fullscreen.hide(notifyWebView = false)
                         rendererGone = true
                         navigation = navigation.mainFrameFailed()
