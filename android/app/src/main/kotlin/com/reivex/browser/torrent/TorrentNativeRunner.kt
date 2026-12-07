@@ -190,7 +190,10 @@ internal object TorrentNativeRunner {
         latency?.sessionReady()
         var added: TorrentHandle? = null
         try {
-            val handle = fetchMagnetMetadata(session, magnet, staging, onPoll, latency) { added = it }
+            val handle = fetchMagnetMetadata(
+                session, magnet, staging, onPoll, latency,
+                awaitDhtStartup = limited.waitForDhtBeforeTrackerlessPreview(magnet),
+            ) { added = it }
             latency?.observe(TorrentMetadataSignal.METADATA_RECEIVED)
             val info = handle.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             try {
@@ -493,6 +496,7 @@ internal object TorrentNativeRunner {
         staging: File,
         onPoll: suspend () -> Unit = {},
         latency: TorrentMetadataLatency? = null,
+        awaitDhtStartup: Boolean = false,
         onAdded: (TorrentHandle) -> Unit,
     ): TorrentHandle {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
@@ -506,11 +510,18 @@ internal object TorrentNativeRunner {
             latency?.observe(TorrentMetadataSignal.NATIVE_ADD_ERROR)
             throw error
         }
-        handle.resume()
-        latency?.discoveryStarted()
         // A hybrid torrent can switch its preferred hash when metadata arrives.
         // Keep its handle so v2 piece layers can come from the peer during transfer.
         return withTimeoutOrNull(45_000) {
+            resumeTorrentPreview(
+                awaitDhtStartup = awaitDhtStartup,
+                isDhtRunning = session::isDhtRunning,
+                checkAllowed = onPoll,
+                wait = { delay(250) },
+                onWaiting = { latency?.observe(TorrentMetadataSignal.DHT_STARTUP_WAIT) },
+                resume = handle::resume,
+            )
+            latency?.discoveryStarted()
             var status = handle.status()
             latency?.observeConnectedPeers(status.numPeers())
             while (!status.hasMetadata()) {

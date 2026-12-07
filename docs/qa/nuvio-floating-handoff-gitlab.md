@@ -43,3 +43,25 @@ metadados e o índice, mas não comprova DHT público, tempo no Galaxy ou
 aparência atrás da janela. Confira também que Cancelar não cria tarefa, que
 Adicionar deixa pausado, e que Iniciar baixa apenas o arquivo revisado,
 com o Nuvio novamente ativo quando a janela fechar.
+
+## Inicialização a frio do DHT
+
+Na revisão nativa de libtorrent usada pelo app, a sessão pode começar
+antes de terminar a resolução de DNS dos roteadores DHT. Se o magnet for
+retomado nessa janela, a primeira consulta não ganha prioridade e pode
+ficar para depois do prazo da prévia.
+
+Para magnet v1 simples (campos de hash e de nome, sem rastreador),
+com DHT ligado e modo anônimo desligado,
+a prévia mantém o mesmo handle pausado até a instância DHT iniciar.
+Desse ponto, a retomada única deixa a biblioteca priorizar a primeira
+consulta. Isso não modifica o prazo total da prévia, os endereços dos
+roteadores nem as regras de rede. Também não espera que a tabela esteja
+populada e não dispara consultas adicionais. O diagnóstico
+`DHT_STARTUP_WAIT` indica que a prévia esperou o início da instância;
+não comprova resposta do DHT, descoberta de pares ou sucesso.
+
+Para validar no aparelho, compare um magnet autorizado sem rastreador
+na primeira abertura (DHT frio), numa repetição e com um rastreador
+explícito como controle. Registre os sinais de diagnóstico e diferencie
+o início da consulta, a conexão com pares e o recebimento de metadados.
