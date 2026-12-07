@@ -53,3 +53,13 @@ internal fun normalizedLibraryExtension(name: String): String {
     val extension = leaf.substring(separator + 1).lowercase(Locale.ROOT)
     return extension.takeIf { it.length in 1..12 && it.all { c -> c in 'a'..'z' || c in '0'..'9' } }.orEmpty()
 }
+
+
+internal data class FileLibraryStorageSummary(val totalBytes: Long, val usedBytes: Long) {
+    val usedFraction: Float get() = (usedBytes.toDouble() / totalBytes.toDouble()).toFloat()
+}
+
+internal fun fileLibraryStorageSummary(totalBytes: Long, availableBytes: Long): FileLibraryStorageSummary? {
+    if (totalBytes <= 0 || availableBytes !in 0..totalBytes) return null
+    return FileLibraryStorageSummary(totalBytes, totalBytes - availableBytes)
+}

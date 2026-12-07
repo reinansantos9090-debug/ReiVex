@@ -81,6 +81,7 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -1364,30 +1365,47 @@ private val FileLibraryCategory.icon: ImageVector
     }
 
 @Composable
-private fun FileLibraryCategoryList(
+private fun FileLibraryCategoryGrid(
+    counts: Map<FileLibraryCategory, Int>,
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FileLibraryCategory.entries.forEach { category ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .heightIn(min = 68.dp)
-                    .clickable(role = Role.Button, onClick = { onSelect(category) })
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(category.icon, contentDescription = null, modifier = Modifier.size(28.dp),
-                    tint = colors.onSurface)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(category.label, style = MaterialTheme.typography.titleMedium)
-                    Text(category.description, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FileLibraryCategory.entries.chunked(2).forEach { categories ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { category ->
+                    val count = counts[category] ?: 0
+                    Surface(
+                        onClick = { onSelect(category) },
+                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceContainer,
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                                tint = colors.onSurface)
+                            Text(category.label, style = MaterialTheme.typography.titleMedium)
+                            Text(if (count == 1) "1 arquivo" else "$count arquivos",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                    }
                 }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
-                    modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
+        }
+    }
+}
+
+@Composable
+private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
+    val context = LocalContext.current
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val used = Formatter.formatFileSize(context, storage.usedBytes)
+            val total = Formatter.formatFileSize(context, storage.totalBytes)
+            Text("$used / $total", style = MaterialTheme.typography.titleLarge)
+            LinearProgressIndicator(progress = { storage.usedFraction }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1458,6 +1476,8 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
     var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
+    var filesMenuOpen by remember { mutableStateOf(false) }
+    var internalStorage by remember { mutableStateOf<FileLibraryStorageSummary?>(null) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1552,6 +1572,19 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
     val showGrid = category == null && !searchAll
+    LaunchedEffect(showGrid, isActive, refresh) {
+        if (showGrid && isActive) internalStorage = withContext(Dispatchers.IO) {
+            // StatFs reads the filesystem counters; it never scans user folders.
+            runCatching {
+                val stats = StatFs(Environment.getDataDirectory().absolutePath)
+                fileLibraryStorageSummary(stats.totalBytes, stats.availableBytes)
+            }.getOrNull()
+        }
+    }
+    val categoryCounts = remember(entries, showGrid) {
+        if (!showGrid) emptyMap()
+        else entries.groupingBy { FileLibraryCategory.classify(it.item.mime, it.name) }.eachCount()
+    }
     val categoryEntries = remember(entries, category) {
         if (category == null) entries
         else entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == category }
@@ -1732,27 +1765,21 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (showGrid) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) IconButton(onClick = ::goBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
-                }
-                Text("Arquivos",
-                    modifier = Modifier.weight(1f)
-                        .padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                        .semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-                )
-                IconButton(onClick = { storageReviewOpen = true }) {
-                    Icon(Icons.Filled.Storage, contentDescription = "Downloads grandes e antigos")
-                }
-                IconButton(onClick = { fileManagerOpen = true }) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
-                }
+            VexScreenHeader("Arquivos", onBack = onBack?.let { { goBack() } }) {
                 IconButton(onClick = { searchAll = true }) {
                     Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
+                }
+                Box {
+                    IconButton(onClick = { filesMenuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos")
+                    }
+                    DropdownMenu(expanded = filesMenuOpen, onDismissRequest = { filesMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Downloads grandes e antigos") },
+                            leadingIcon = { Icon(Icons.Filled.Storage, contentDescription = null) },
+                            onClick = { filesMenuOpen = false; storageReviewOpen = true },
+                        )
+                    }
                 }
             }
         } else {
@@ -1866,8 +1893,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     modifier = Modifier.padding(top = 16.dp),
                     action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
                 )
-            } else if (initialized && showGrid) item(key = "categories") {
-                FileLibraryCategoryList { categoryName = it.name; nameQuery = "" }
+            } else if (initialized && showGrid) {
+                internalStorage?.let { storage ->
+                    item(key = "internal-storage") { FileLibraryStorageCard(storage) }
+                }
+                item(key = "categories") {
+                    FileLibraryCategoryGrid(categoryCounts) { categoryName = it.name; nameQuery = "" }
+                }
             } else if (initialized && visible.isEmpty() && visibleActiveVideos.isEmpty()) item(key = "empty") {
                 val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
@@ -1876,6 +1908,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         else "Os downloads desse tipo aparecem aqui após serem salvos.",
                     modifier = Modifier.padding(top = 16.dp),
                 )
+            }
+            if (showGrid) item(key = "file-manager") {
+                VexNavigationRow(Icons.Filled.FolderOpen, "Gerenciador de arquivos") { fileManagerOpen = true }
             }
             if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
                 val progress = row.progress

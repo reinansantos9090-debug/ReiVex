@@ -21,7 +21,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
@@ -78,6 +77,7 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexNavigationRow
+import com.reivex.browser.ui.components.VexSectionLabel
 
 class ReiVexHomeActivity : ComponentActivity() {
     private val smartClipboard by lazy { SmartDownloadClipboard(applicationContext) }
@@ -479,38 +479,58 @@ private fun PrimaryRouteLabel(entry: Destination) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-@Composable
-private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
-    title = "Ferramentas",
-    subtitle = "Cada tarefa abre em sua própria tela",
-    tools = listOf(
-        Destination.SCHEDULED to "Consulte os próximos downloads agendados",
-        Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
-        Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
-        Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
-        Destination.MEDIA_CONVERSION to "Recorte vídeo MP4 ou extraia áudio M4A de um arquivo local",
-        Destination.MEDIA_INSPECTION to "Consulte formato, duração e faixas de um arquivo local",
-        Destination.TEXT_EDITOR to "Abra um texto UTF-8 e salve uma cópia editada",
-        Destination.REMOTE_ZIP to "Liste o conteúdo de um ZIP a partir de um link HTTPS",
-        Destination.WEBDAV_TOOL to "Navegue por uma pasta HTTPS e salve arquivos que você escolher",
-        Destination.SFTP_TOOL to "Abra um servidor verificado e salve os arquivos escolhidos",
-        Destination.FTPS_TOOL to "Navegue e salve arquivos de um servidor FTP com TLS",
-        Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
-        Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
-    ).filterNot { (entry, _) -> entry == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O },
-    onBack = onBack, go = go,
+private data class ToolEntry(val route: Destination, val label: String = route.label)
+private data class ToolSection(val title: String, val tools: List<ToolEntry>)
+
+private val toolSections = listOf(
+    ToolSection("Links e downloads", listOf(
+        ToolEntry(Destination.BATCH, "Importar links em lote"),
+        ToolEntry(Destination.LINK_CHECK, "Verificar link"),
+        ToolEntry(Destination.SCHEDULED, "Agendamentos"),
+    )),
+    ToolSection("Arquivos e mídia", listOf(
+        ToolEntry(Destination.INTEGRITY, "Verificar integridade"),
+        ToolEntry(Destination.MEDIA_CONVERSION),
+        ToolEntry(Destination.REMOTE_ZIP),
+        ToolEntry(Destination.MEDIA_INSPECTION),
+        ToolEntry(Destination.TEXT_EDITOR),
+    )),
+    ToolSection("Rede e dispositivos", listOf(
+        ToolEntry(Destination.DEVICES),
+        ToolEntry(Destination.WEBDAV_TOOL),
+        ToolEntry(Destination.SFTP_TOOL),
+        ToolEntry(Destination.FTPS_TOOL),
+    )),
+    ToolSection("Registros", listOf(ToolEntry(Destination.ACTIVITY))),
 )
 
 @Composable
-private fun Directory(
-    title: String, subtitle: String, tools: List<Pair<Destination, String>>,
-    onBack: () -> Unit, go: (Destination) -> Unit,
-) {
+private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { VexScreenHeader(title, subtitle, onBack = onBack) }
-            items(tools, key = { it.first.name }) { (entry, description) ->
-                VexNavigationRow(entry.icon, entry.label, description) { go(entry) }
+        LazyColumn(
+            Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            item(key = "tools-header") { VexScreenHeader("Ferramentas", onBack = onBack) }
+            toolSections.forEach { section ->
+                item(key = section.title) {
+                    val visible = section.tools.filterNot {
+                        it.route == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    }
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Column {
+                                visible.forEach { entry ->
+                                    VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
