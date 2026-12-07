@@ -29,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -482,7 +484,8 @@ internal fun BrowserPrivateScreen(
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu do navegador") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    BrowserApprovedDropdown(expanded = menu, onDismissRequest = { menu = false }) {
+                        BrowserMenuLabel("SESSÃO PRIVADA")
                         DropdownMenuItem(
                             text = { Text("Sobre a navegação privada") },
                             leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
@@ -490,10 +493,12 @@ internal fun BrowserPrivateScreen(
                         )
                         DropdownMenuItem(
                             text = { Text("Compatibilidade do WebView") },
+                            leadingIcon = { Icon(Icons.Filled.Settings, null) },
                             onClick = { menu = false; showWebViewDiagnostics = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Encerrar sessão privada") },
+                            leadingIcon = { Icon(Icons.Filled.Close, null) },
                             onClick = { menu = false; onClose() },
                         )
                     }

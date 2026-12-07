@@ -993,6 +993,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val focusManager = LocalFocusManager.current
         val browserActionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         var menu by remember {mutableStateOf(false)}
+        var menuSection by remember(tab.id) { mutableStateOf(BrowserApprovedMenuSection.ROOT) }
         var editToolbar by remember(activeProfileId) { mutableStateOf(false) }
         var toolbarLayout by remember(activeProfileId) {
             mutableStateOf(BrowserToolbarCustomization.decode(runCatching {
@@ -3652,47 +3653,23 @@ class DownloadBrowserActivity: ComponentActivity() {
         val activeSplit = splitRequest?.takeIf {
             splitSessionCurrent(it.session) && !pageFocus && !fullscreen.active
         }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            // Move the existing chrome, not the WebView or a second address field.
-            val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
-            val addressChrome: @Composable () -> Unit = {
-                BrowserAddressBar(
-                    address = address,
-                    onAddressChange = { address = it },
-                    onGo = {
-                        val destination = BrowserAddress.resolve(address, searchEngine, customSearchTemplate.takeIf { customSearchEnabled })
-                        if (destination == null) error = "Endereço inválido"
-                        else {
-                            error = ""
-                            tab.home = false
-                            focusManager.clearFocus()
-                            browser.onResume()
-                            navigate { loadNormalPage(browser, destination) }
-                        }
-                    },
-                    onAddressFocus = { addressFocused = it },
-                    httpsLoaded = !tab.home && committedOrigin != null &&
-                        committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
-                ) {
-                    BadgedBox(badge = {
-                        if (!tab.home) BrowserDiscoveryBadge.text(actionableCandidates.size)?.let { count ->
-                            Badge { Text(count) }
-                        }
-                    }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick={
+        val openSmartDownloads: () -> Unit = openSmartDownloads@{
+            if (!protectionReady || preparingSiteDownload) return@openSmartDownloads
+
                         if (tab.home) {
                             startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
-                            return@IconButton
+                            return@openSmartDownloads
                         }
                         if (!browserDownloadsEnabled) {
                             Toast.makeText(this@DownloadBrowserActivity,
                                 "Captura, consulta e encaminhamento de downloads só estão disponíveis no perfil padrão.",
                                 Toast.LENGTH_LONG).show()
-                            return@IconButton
+                            return@openSmartDownloads
                         }
                     if (!detectionAllowed(browser.url)) {
                         menu = false
                         showDetectionRules = true
-                        return@IconButton
+                        return@openSmartDownloads
                     }
                     refreshCandidates(immediate = true)
                     discoveryGeneration++
@@ -3724,13 +3701,105 @@ class DownloadBrowserActivity: ComponentActivity() {
                             discoverHls();refreshCandidates(immediate = true)
                         } },2600)
                     }
-                    }) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+        }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            // Move the existing chrome, not the WebView or a second address field.
+            val addressSlot = remember { movableContentOf<@Composable () -> Unit> { content -> content() } }
+            val addressChrome: @Composable () -> Unit = {
+                BrowserAddressBar(
+                    address = address,
+                    onAddressChange = { address = it },
+                    onGo = {
+                        val destination = BrowserAddress.resolve(address, searchEngine, customSearchTemplate.takeIf { customSearchEnabled })
+                        if (destination == null) error = "Endereço inválido"
+                        else {
+                            error = ""
+                            tab.home = false
+                            focusManager.clearFocus()
+                            browser.onResume()
+                            navigate { loadNormalPage(browser, destination) }
+                        }
+                    },
+                    onAddressFocus = { addressFocused = it },
+                    httpsLoaded = !tab.home && committedOrigin != null &&
+                        committedOrigin == BrowserPrivacyPolicy.secureOrigin(tab.url) && error.isBlank(),
+                ) {
+                    BadgedBox(badge = {
+                        if (!tab.home) BrowserDiscoveryBadge.text(actionableCandidates.size)?.let { count ->
+                            Badge { Text(count) }
+                        }
+                    }) { IconButton(enabled=protectionReady && !preparingSiteDownload,onClick = openSmartDownloads) { if(preparingSiteDownload)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
                     else Icon(Icons.Filled.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
                     Box {
-                        IconButton(onClick={menu=true}) {
+                        IconButton(onClick={menuSection = BrowserApprovedMenuSection.ROOT; menu=true}) {
                             Icon(Icons.Filled.MoreVert,"Menu do navegador")
                         }
-                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        BrowserApprovedDropdown(expanded = menu, onDismissRequest = {
+                            menu = false
+                            menuSection = BrowserApprovedMenuSection.ROOT
+                        }) {
+                            if (menuSection == BrowserApprovedMenuSection.ROOT) {
+                                BrowserMenuLabel("PÁGINA ATUAL")
+                                DropdownMenuItem(text = { Text(if (pageLoading) "Parar carregamento" else "Atualizar") },
+                                    enabled = !tab.home,
+                                    leadingIcon = { Icon(Icons.Filled.Refresh, null) },
+                                    onClick = { menu = false; toolbarPrimary() })
+                                if (!tab.home) validatedBrowserPage(tab.url)?.let { url ->
+                                    DropdownMenuItem(text = { Text("Compartilhar") },
+                                        leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                        onClick = { menu = false; shareWebAddress(url) })
+                                }
+                                if (!tab.home && tab.url.startsWith("http")) {
+                                    val saved = favorites.any { it.url == tab.url }
+                                    DropdownMenuItem(text = { Text(if (saved) "Remover dos favoritos" else "Adicionar aos favoritos") },
+                                        leadingIcon = { Icon(Icons.Filled.Star, null) },
+                                        onClick = {
+                                            menu = false
+                                            startPageStore.toggleFavorite(BrowserStartLink(tab.url, tab.title))
+                                            favorites = startPageStore.favorites()
+                                        })
+                                }
+                                if (desktopUA != null) DropdownMenuItem(
+                                    text = { Text(if (tab.desktopMode) "Versão móvel" else "Versão para computador") },
+                                    leadingIcon = { Icon(Icons.Filled.DesktopWindows, null) },
+                                    enabled = !pageLoading,
+                                    onClick = {
+                                        menu = false
+                                        val wasLoading = pageLoading
+                                        tab.desktopModeOverride = !tab.desktopMode
+                                        applySiteDisplayPreference(browser, browser.url.orEmpty())
+                                        if (!tab.home && !wasLoading && browser.url != null) navigate { reloadNormalPage(browser) }
+                                    },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Download Inteligente") },
+                                    leadingIcon = { Icon(Icons.Filled.Download, null) },
+                                    trailingIcon = { Icon(Icons.Filled.ChevronRight, null) },
+                                    enabled = !tab.home && protectionReady && !preparingSiteDownload,
+                                    onClick = { menu = false; openSmartDownloads() })
+                                HorizontalDivider()
+                                BrowserApprovedMenuSectionItem("Guias e histórico", Icons.Filled.Layers) {
+                                    menuSection = BrowserApprovedMenuSection.TABS
+                                }
+                                BrowserApprovedMenuSectionItem("Sessão privada", Icons.Filled.VisibilityOff) {
+                                    menu = false
+                                    if (privateSupported) {
+                                        activeBlockToken.set(null)
+                                        blockCounter.activate(null)
+                                        captureTab()
+                                        clearGuideCollection()
+                                        privateOpen = true
+                                    } else privacyNotice = true
+                                }
+                                if (!tab.home) BrowserApprovedMenuSectionItem("Ferramentas da página", Icons.Filled.Build) {
+                                    menuSection = BrowserApprovedMenuSection.PAGE
+                                }
+                                BrowserApprovedMenuSectionItem("Configurações", Icons.Filled.Settings) {
+                                    menuSection = BrowserApprovedMenuSection.PREFERENCES
+                                }
+                            }
+                            if (menuSection == BrowserApprovedMenuSection.TABS) {
+                            BrowserApprovedMenuBack("Guias e histórico") { menuSection = BrowserApprovedMenuSection.ROOT }
                             BrowserMenuLabel("Navegação")
                             DropdownMenuItem(text={Text("Nova guia")},leadingIcon={Icon(Icons.Filled.Add,null)},
                                 onClick={menu=false;captureTab();onNewTab()})
@@ -3748,16 +3817,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     qrCaptureContext == null && !qrDecoding,
                                 onClick = { menu = false; startQrReader() },
                             )
-                            DropdownMenuItem(text={Text("Sessão privada")},leadingIcon={Icon(Icons.Filled.Lock,null)},onClick={
-                                menu=false
-                                if (privateSupported) {
-                                    activeBlockToken.set(null)
-                                    blockCounter.activate(null)
-                                    captureTab()
-                                    clearGuideCollection()
-                                    privateOpen = true
-                                } else privacyNotice = true
-                            })
                             DropdownMenuItem(
                                 text = { Text("Perfil: ${currentProfile.label}") },
                                 onClick = { menu = false; showProfileDialog = true },
@@ -3798,7 +3857,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 menu = false
                                 onOpenOffline(null)
                             })
-                            HorizontalDivider()
+                            }
+                            if (menuSection == BrowserApprovedMenuSection.PREFERENCES) {
+                            BrowserApprovedMenuBack("Configurações") { menuSection = BrowserApprovedMenuSection.ROOT }
                             BrowserMenuLabel("Preferências")
                             if (!privateOpen && profileAvailable) {
                                 DropdownMenuItem(text = { Text("Personalizar barra inferior") }, onClick = {
@@ -3887,8 +3948,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
                                 menu=false;captureTab();onOpenLinkTab("")
                             })
+                            }
+                            if (menuSection == BrowserApprovedMenuSection.PAGE) {
+                            BrowserApprovedMenuBack("Ferramentas da página") { menuSection = BrowserApprovedMenuSection.ROOT }
                             if (!tab.home) {
-                                HorizontalDivider()
                                 BrowserMenuLabel("Página atual")
                                 if (!privateOpen && profileAvailable && activeBlockToken.get() != null) DropdownMenuItem(
                                     text = { Text("Pedidos bloqueados nesta página") },
@@ -4119,30 +4182,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     onClick = { menu = false; showPageFind = true },
                                 )
                             }
-                            if (!tab.home && tab.url.startsWith("http")) {
-                                val saved = favorites.any { it.url == tab.url }
-                                DropdownMenuItem(
-                                    text={Text(if(saved) "Remover dos favoritos" else "Adicionar aos favoritos")},
-                                    onClick={
-                                        menu=false
-                                        startPageStore.toggleFavorite(
-                                            BrowserStartLink(tab.url, tab.title)
-                                        )
-                                        favorites=startPageStore.favorites()
-                                    },
-                                )
-                            }
-                            if (desktopUA != null) DropdownMenuItem(
-                                text={Text(if (tab.desktopMode) "Versão móvel nesta guia" else "Versão para computador nesta guia")},
-                                enabled = !pageLoading,
-                                onClick={
-                                    menu=false
-                                    val wasLoading = pageLoading
-                                    tab.desktopModeOverride = !tab.desktopMode
-                                    applySiteDisplayPreference(browser, browser.url.orEmpty())
-                                    if (!tab.home && !wasLoading && browser.url != null) navigate { reloadNormalPage(browser) }
-                                },
-                            )
                             if (!tab.home) {
                                 DropdownMenuItem(
                                     text = { Text("Abrir Downloads") },
@@ -4192,10 +4231,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         menu=false
                                         copyWebAddress(url)
                                     })
-                                    DropdownMenuItem(text={Text("Compartilhar página")},onClick={
-                                        menu=false
-                                        shareWebAddress(url)
-                                    })
                                     if (BrowserPageQrPolicy.canReveal(url, privateOpen)) DropdownMenuItem(
                                         text = { Text("QR code da página") },
                                         enabled = !pageLoading && !mainFrameFailed && currentBrowserWebView === browser &&
@@ -4224,6 +4259,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         shareWebAddress(cleanLink)
                                     })
                                 }
+                            }
                             }
                         }
                     }
@@ -5421,7 +5457,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 }
 
 @Composable
-private fun BrowserMenuLabel(title: String) {
+internal fun BrowserMenuLabel(title: String) {
     Text(
         title,
         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

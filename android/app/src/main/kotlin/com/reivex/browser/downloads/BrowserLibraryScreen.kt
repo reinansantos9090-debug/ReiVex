@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexSectionLabel
 import java.text.DateFormat
 import java.util.Date
 
@@ -63,6 +64,14 @@ internal fun BrowserLibraryScreen(
         }
     }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    val historyGroups = remember(displayed, history) {
+        if (!history) emptyMap() else {
+            val dayFormat = DateFormat.getDateInstance(DateFormat.LONG)
+            displayed.groupBy { link ->
+                link.visitedAtMillis?.let { dayFormat.format(Date(it)) } ?: "Sem data"
+            }
+        }
+    }
     BackHandler(onBack = onBack)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
@@ -116,42 +125,23 @@ internal fun BrowserLibraryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(displayed, key = { it.url }) { link ->
-                    var options by remember { mutableStateOf(false) }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.weight(1f).heightIn(min = 64.dp).clickable { onOpen(link.url) }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!history && favoriteStore != null) {
-                                val favicon = rememberBrowserFavicon(link.url, favoriteStore)
-                                if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
-                                else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface)
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(link.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                                Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                val folderName = folderNames[link.folderId]
-                                if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.bodyMedium)
-                                if (history) Text(
-                                    link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                if (history) {
+                    historyGroups.forEach { (day, links) ->
+                        item(key = "day:$day") {
+                            VexSectionLabel(day, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
                         }
-                        Box {
-                            IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
-                            DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
-                                if (!history) DropdownMenuItem(text = { Text("Editar") }, onClick = { options = false; edit = link })
-                                if (!history && favoriteStore != null) DropdownMenuItem(
-                                    text = { Text("Mover para pasta") }, onClick = { options = false; move = link },
-                                )
-                                DropdownMenuItem(text = { Text("Remover") }, onClick = { options = false; onRemove(link) })
-                            }
+                        items(links, key = { "history:${it.url}:${it.visitedAtMillis}" }) { link ->
+                            BrowserLibraryRow(link, true, favoriteStore, folderNames, date,
+                                onOpen = onOpen, onRemove = onRemove, onEdit = { edit = it }, onMove = { move = it })
                         }
+                    }
+                } else {
+                    item(key = "favorite-heading") {
+                        VexSectionLabel("Páginas salvas", modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                    }
+                    items(displayed, key = { "favorite:${it.url}" }) { link ->
+                        BrowserLibraryRow(link, false, favoriteStore, folderNames, date,
+                            onOpen = onOpen, onRemove = onRemove, onEdit = { edit = it }, onMove = { move = it })
                     }
                 }
             }
@@ -243,5 +233,60 @@ internal fun BrowserLibraryScreen(
             },
             dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
         )
+    }
+}
+
+@Composable
+private fun BrowserLibraryRow(
+    link: BrowserStartLink,
+    history: Boolean,
+    favoriteStore: BrowserStartPageStore?,
+    folderNames: Map<String, String>,
+    date: DateFormat,
+    onOpen: (String) -> Unit,
+    onRemove: (BrowserStartLink) -> Unit,
+    onEdit: (BrowserStartLink) -> Unit,
+    onMove: (BrowserStartLink) -> Unit,
+) {
+    var options by remember(link.url) { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.weight(1f).heightIn(min = 64.dp).clickable { onOpen(link.url) }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!history && favoriteStore != null) {
+                val favicon = rememberBrowserFavicon(link.url, favoriteStore)
+                if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
+                else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(link.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge)
+                Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val folderName = folderNames[link.folderId]
+                if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (history) Text(
+                    link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
+            DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
+                if (!history) DropdownMenuItem(text = { Text("Editar") },
+                    onClick = { options = false; onEdit(link) })
+                if (!history && favoriteStore != null) DropdownMenuItem(
+                    text = { Text("Mover para pasta") }, onClick = { options = false; onMove(link) },
+                )
+                DropdownMenuItem(text = { Text("Remover") }, onClick = { options = false; onRemove(link) })
+            }
+        }
     }
 }

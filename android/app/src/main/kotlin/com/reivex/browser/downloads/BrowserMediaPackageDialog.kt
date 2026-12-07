@@ -1,6 +1,8 @@
 package com.reivex.browser.downloads
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -8,6 +10,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,7 +30,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.text.format.Formatter
 import com.reivex.browser.downloads.BrowserCaptureSourceEvidence.Source
+import com.reivex.browser.ui.components.VexScreenHeader
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -109,245 +125,309 @@ internal fun BrowserMediaPackageDialog(
     val summary = remember(selectedCandidates) {
         selectedCandidates?.let(BrowserMediaPackagePolicy::summary)
     }
-    AlertDialog(
+    val context = LocalContext.current
+    val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
+        val checked = candidate.url in selected
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).toggleable(
+                value = checked, role = Role.Checkbox,
+            ) {
+                selected = if (checked) selected - candidate.url else selected + candidate.url
+            }.padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val icon = when (candidate.format) {
+                "video", "hls", "dash" -> Icons.Filled.Movie
+                "audio" -> Icons.Filled.MusicNote
+                "subtitle" -> Icons.Filled.Subtitles
+                "file" -> when (DownloadCategory.from(candidate.mime.orEmpty(),
+                    displayName(candidate).orEmpty())) {
+                    DownloadCategory.VIDEO -> Icons.Filled.Movie
+                    DownloadCategory.AUDIO -> Icons.Filled.MusicNote
+                    DownloadCategory.IMAGE -> Icons.Filled.Image
+                    DownloadCategory.DOCUMENT -> Icons.Filled.Description
+                    else -> Icons.Filled.InsertDriveFile
+                }
+                else -> Icons.Filled.InsertDriveFile
+            }
+            Icon(icon, contentDescription = null, modifier = Modifier.size(30.dp),
+                tint = MaterialTheme.colorScheme.onSurface)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    displayName(candidate) ?: "Arquivo detectado",
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    candidate.knownBytes?.let {
+                        val formatted = Formatter.formatFileSize(context, it)
+                        if (candidate.sizeEstimated) "~$formatted (estimativa)" else formatted
+                    } ?: "Tamanho desconhecido",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (candidate.url in exactExistingLinks) {
+                    Text("Já registrado neste perfil (mesmo endereço)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+                BrowserPackageAdvancedFilters.knownDuration(candidate)
+                    ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
+                        val display = if (duration < 1) "menos de 1 s"
+                            else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
+                        Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
+                    }
+                BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
+                    val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                        maximumFractionDigits = 3
+                    }
+                    val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
+                    Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
+                }
+                BrowserPackageVideoDeclarations.known(candidate)?.let { hints ->
+                    hints.maximumFrameRateMilliFps?.let { rate ->
+                        val formatter = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                            maximumFractionDigits = 3
+                        }
+                        val fps = formatter.format(java.math.BigDecimal.valueOf(rate.toLong(), 3))
+                        Text("Máximo declarado no HLS: $fps FPS", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (hints.codecIds.isNotEmpty()) Text(
+                        "Codecs declarados: ${hints.codecIds.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Checkbox(checked, onCheckedChange = null)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pacote de downloads") },
-        text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${review.candidates.size} itens compatíveis · ${selected.size} selecionados")
-                if (exactExistingLinks.isNotEmpty() || existingLookupLimited) {
-                    val explanation = if (existingLookupLimited)
-                        "A consulta local é limitada aos primeiros ${BrowserPackageDuplicateAdvisory.MAX_LINKS} links."
-                    else "A fila confirma novamente quando você adicionar o pacote."
-                    Text(explanation, style = MaterialTheme.typography.bodySmall)
-                }
-                summary?.let {
-                    val number = NumberFormat.getNumberInstance(Locale.getDefault())
-                    if (it.knownBytes.signum() > 0) Text("Total confirmado: ${number.format(it.knownBytes)} bytes")
-                    if (it.estimatedSizes > 0) Text("Estimativa: ${number.format(it.estimatedBytes)} bytes em ${it.estimatedSizes} itens")
-                    if (it.unknownSizes > 0) Text("${it.unknownSizes} sem tamanho informado")
-                }
-                if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
-                    Text(if (pagingBusy) "Lendo links…" else pagingLabel)
-                }
-                if (onRereadLocalLinks != null) TextButton(
-                    onClick = { onRereadLocalLinks() }, enabled = !pagingBusy,
-                ) { Text("Limpar e reler links da página") }
-                if (pagingStatus != null) Text(pagingStatus, style = MaterialTheme.typography.bodySmall)
-                else if (review.candidatesMayBeTruncated && pagingLabel == null) {
-                    Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)
-                }
-                if (review.skipped > 0) Text("${review.skipped} itens incompatíveis ou repetidos foram ignorados.")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (selectedOnly) {
-                        TextButton(onClick = { selectedOnly = false }) { Text("Voltar a todos os resultados") }
-                    } else {
-                        TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
-                            Text("Selecionar todos")
-                        }
-                        TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
-                        TextButton(enabled = selected.isNotEmpty(), onClick = { selectedOnly = true }) {
-                            Text("Somente selecionados")
-                        }
-                    }
-                }
-                if (review.candidates.size > 1) {
-                    OutlinedTextField(value = nameQuery,
-                        onValueChange = { nameQuery = it.take(120) },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Buscar pelo nome") })
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box {
-                            TextButton(onClick = { filterMenu = true }) { Text("Filtrar e ordenar") }
-                            DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
-                                PackageMenuHeading("Tipo de arquivo")
-                                BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
-                                    PackageMenuOption(type.label, filter == type) {
-                                        filter = type
-                                        filterMenu = false
-                                    }
-                                }
-                                HorizontalDivider()
-                                PackageMenuHeading("Tamanho")
-                                BrowserMediaPackagePolicy.SizeFilter.entries.forEach { size ->
-                                    PackageMenuOption(size.label, sizeFilter == size) {
-                                        sizeFilter = size
-                                        filterMenu = false
-                                    }
-                                }
-                                HorizontalDivider()
-                                PackageMenuHeading("Origem da captura")
-                                PackageMenuOption("Todas as origens", captureSource == null) {
-                                    captureSource = null
-                                    filterMenu = false
-                                }
-                                Source.entries.forEach { source ->
-                                    PackageMenuOption(source.portugueseLabel, captureSource == source) {
-                                        captureSource = source
-                                        filterMenu = false
-                                    }
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Filtros avançados") }, onClick = {
-                                    filterMenu = false
-                                    advancedOpen = true
-                                })
-                                PackageMenuOption("Agrupar por domínio", groupByDomain) {
-                                    groupByDomain = !groupByDomain
-                                    filterMenu = false
-                                }
-                                if (presetProfileId != null) DropdownMenuItem(text = { Text("Filtros salvos") }, onClick = {
-                                    filterMenu = false
-                                    if (presetScopeCurrent()) presetsOpen = true
-                                })
-                                PackageMenuHeading("Ordenar por")
-                                BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
-                                    if (!hasHlsPeak && order != sortOrder &&
-                                        (order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_HIGH ||
-                                            order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_LOW)) return@forEach
-                                    PackageMenuOption(order.label, sortOrder == order) {
-                                        sortOrder = order
-                                        filterMenu = false
-                                    }
-                                }
-                            }
-                        }
-                        if (!selectedOnly) TextButton(
-                            enabled = filtered.isNotEmpty(),
-                            onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, filtered) },
-                        ) { Text("Inverter visíveis") }
-                    }
-                }
-                if (review.candidates.size > 1) {
-                    val visibleCount = if (selectedOnly) "${visible.size} selecionados visíveis" else "${visible.size} visíveis"
-                    Text("$visibleCount · ${selected.size - filteredSelected} selecionados fora do filtro",
-                        style = MaterialTheme.typography.bodySmall)
-                    advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!selectedOnly) TextButton(enabled = filtered.isNotEmpty(), onClick = {
-                            selected = selected + filtered.map { it.url }
-                        }) { Text("Selecionar visíveis") }
-                        TextButton(onClick = {
-                            nameQuery = ""; filter = BrowserMediaPackagePolicy.Filter.ALL
-                            sizeFilter = BrowserMediaPackagePolicy.SizeFilter.ALL
-                            extensions = ""; domain = ""; includeSubdomains = false
-                            minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
-                            mime = ""; durationMin = ""; durationMax = ""
-                            hlsPeakMin = ""; hlsPeakMax = ""
-                            hlsFpsMin = ""; hlsFpsMax = ""; hlsCodec = ""
-                            captureSource = null
-                            sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
-                        }) { Text("Limpar filtros") }
-                    }
-                }
-                if (review.candidates.isEmpty()) {
-                    Text(if (pagingLabel != null) "Ainda não há links compatíveis na lista."
-                        else "Nenhum link compatível com o pacote.")
-                }
-                else if (visible.isEmpty()) Text(when {
-                    !selectedOnly -> "Nenhum arquivo corresponde aos filtros."
-                    selected.isEmpty() -> "Nenhum arquivo selecionado. Volte a todos os resultados para selecionar arquivos."
-                    else -> "Nenhum arquivo selecionado corresponde aos filtros. Limpe os filtros para ver a seleção."
-                })
-                val renderCandidate: @Composable (BrowserMediaPackagePolicy.Candidate) -> Unit = { candidate ->
-                    val checked = candidate.url in selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(
-                            value = checked, role = Role.Checkbox,
-                        ) {
-                            selected = if (checked) selected - candidate.url else selected + candidate.url
-                        },
-                        verticalAlignment = Alignment.CenterVertically,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(
+                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                    VexScreenHeader(title = "Download Inteligente", onBack = onDismiss)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     ) {
-                        Checkbox(checked, onCheckedChange = null)
-                        Column(Modifier.padding(start = 10.dp)) {
-                            Text(
-                                displayName(candidate) ?: "Arquivo detectado",
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                candidate.knownBytes?.let {
-                                    if (candidate.sizeEstimated) "~$it bytes (estimativa)" else "$it bytes"
-                                } ?: "Tamanho desconhecido",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (candidate.url in exactExistingLinks) {
-                                Text("Já registrado neste perfil (mesmo endereço)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary)
-                            }
-                            BrowserPackageAdvancedFilters.knownDuration(candidate)
-                                ?.takeIf { it <= 31_536_000.0 }?.let { duration ->
-                                    val display = if (duration < 1) "menos de 1 s"
-                                        else android.text.format.DateUtils.formatElapsedTime(duration.toLong())
-                                    Text("Duração indicada: $display", style = MaterialTheme.typography.bodySmall)
+                        item(key = "package-controls", contentType = "controls") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Arquivos detectados na página", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(
+                                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
+                                        RoundedCornerShape(14.dp)).padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        if (selected.size == 1) "1 arquivo selecionado" else "${selected.size} arquivos selecionados",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    val known = summary?.knownBytes?.takeIf { it.signum() > 0 }
+                                    val sizeText = if (known != null && known.bitLength() < 63)
+                                        "${Formatter.formatFileSize(context, known.toLong())} conhecidos"
+                                    else if (known != null) "${NumberFormat.getNumberInstance(Locale.getDefault()).format(known)} bytes conhecidos"
+                                    else if (selected.isEmpty()) "Selecione os arquivos que deseja baixar"
+                                    else "Nenhum tamanho confirmado"
+                                    Text(sizeText, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                            BrowserPackageAdvancedFilters.knownHlsPeak(candidate)?.let { bits ->
-                                val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
-                                    maximumFractionDigits = 3
+                                Text("${review.candidates.size} itens compatíveis", style = MaterialTheme.typography.bodySmall)
+                                if (exactExistingLinks.isNotEmpty() || existingLookupLimited) {
+                                    val explanation = if (existingLookupLimited)
+                                        "A consulta local é limitada aos primeiros ${BrowserPackageDuplicateAdvisory.MAX_LINKS} links."
+                                    else "A fila confirma novamente quando você adicionar o pacote."
+                                    Text(explanation, style = MaterialTheme.typography.bodySmall)
                                 }
-                                val kbps = number.format(java.math.BigDecimal.valueOf(bits, 3))
-                                Text("Pico declarado no HLS: $kbps kb/s", style = MaterialTheme.typography.bodySmall)
-                            }
-                            BrowserPackageVideoDeclarations.known(candidate)?.let { hints ->
-                                hints.maximumFrameRateMilliFps?.let { rate ->
-                                    val formatter = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
-                                        maximumFractionDigits = 3
+                                summary?.let {
+                                    val number = NumberFormat.getNumberInstance(Locale.getDefault())
+                                    if (it.estimatedSizes > 0) Text("Estimativa: ${number.format(it.estimatedBytes)} bytes em ${it.estimatedSizes} itens")
+                                    if (it.unknownSizes > 0) Text("${it.unknownSizes} sem tamanho informado")
+                                }
+                                if (pagingLabel != null) TextButton(onClick = onLoadMore, enabled = !pagingBusy) {
+                                    Text(if (pagingBusy) "Lendo links…" else pagingLabel)
+                                }
+                                if (onRereadLocalLinks != null) TextButton(
+                                    onClick = { onRereadLocalLinks() }, enabled = !pagingBusy,
+                                ) { Text("Limpar e reler links da página") }
+                                if (pagingStatus != null) Text(pagingStatus, style = MaterialTheme.typography.bodySmall)
+                                else if (review.candidatesMayBeTruncated && pagingLabel == null) {
+                                    Text("Nem todos os links desta página podem estar na lista.", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (review.skipped > 0) Text("${review.skipped} itens incompatíveis ou repetidos foram ignorados.")
+                                if (review.candidates.size > 1) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedTextField(
+                                            value = nameQuery,
+                                            onValueChange = { nameQuery = it.take(120) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                            label = { Text("Buscar arquivos") },
+                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                            shape = RoundedCornerShape(20.dp),
+                                        )
+                                        Box {
+                                            IconButton(onClick = { filterMenu = true }) {
+                                                Icon(Icons.Filled.FilterList, contentDescription = "Filtrar e ordenar")
+                                            }
+                                            DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                                                PackageMenuHeading("Tipo de arquivo")
+                                                BrowserMediaPackagePolicy.Filter.entries.forEach { type ->
+                                                    PackageMenuOption(type.label, filter == type) {
+                                                        filter = type
+                                                        filterMenu = false
+                                                    }
+                                                }
+                                                HorizontalDivider()
+                                                PackageMenuHeading("Tamanho")
+                                                BrowserMediaPackagePolicy.SizeFilter.entries.forEach { size ->
+                                                    PackageMenuOption(size.label, sizeFilter == size) {
+                                                        sizeFilter = size
+                                                        filterMenu = false
+                                                    }
+                                                }
+                                                HorizontalDivider()
+                                                PackageMenuHeading("Origem da captura")
+                                                PackageMenuOption("Todas as origens", captureSource == null) {
+                                                    captureSource = null
+                                                    filterMenu = false
+                                                }
+                                                Source.entries.forEach { source ->
+                                                    PackageMenuOption(source.portugueseLabel, captureSource == source) {
+                                                        captureSource = source
+                                                        filterMenu = false
+                                                    }
+                                                }
+                                                HorizontalDivider()
+                                                DropdownMenuItem(text = { Text("Filtros avançados") }, onClick = {
+                                                    filterMenu = false
+                                                    advancedOpen = true
+                                                })
+                                                PackageMenuOption("Agrupar por domínio", groupByDomain) {
+                                                    groupByDomain = !groupByDomain
+                                                    filterMenu = false
+                                                }
+                                                if (presetProfileId != null) DropdownMenuItem(text = { Text("Filtros salvos") }, onClick = {
+                                                    filterMenu = false
+                                                    if (presetScopeCurrent()) presetsOpen = true
+                                                })
+                                                PackageMenuHeading("Ordenar por")
+                                                BrowserPackageAdvancedFilters.Order.entries.forEach { order ->
+                                                    if (!hasHlsPeak && order != sortOrder &&
+                                                        (order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_HIGH ||
+                                                            order == BrowserPackageAdvancedFilters.Order.HLS_PEAK_LOW)) return@forEach
+                                                    PackageMenuOption(order.label, sortOrder == order) {
+                                                        sortOrder = order
+                                                        filterMenu = false
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    val fps = formatter.format(java.math.BigDecimal.valueOf(rate.toLong(), 3))
-                                    Text("Máximo declarado no HLS: $fps FPS", style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (hints.codecIds.isNotEmpty()) Text(
-                                    "Codecs declarados: ${hints.codecIds.joinToString(", ")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (selectedOnly) {
+                                        TextButton(onClick = { selectedOnly = false }) { Text("Voltar a todos os resultados") }
+                                    } else {
+                                        TextButton(onClick = { selected = review.candidates.mapTo(linkedSetOf()) { it.url } }) {
+                                            Text("Selecionar todos")
+                                        }
+                                        TextButton(onClick = { selected = emptySet() }) { Text("Desmarcar todos") }
+                                        TextButton(enabled = selected.isNotEmpty(), onClick = { selectedOnly = true }) {
+                                            Text("Somente selecionados")
+                                        }
+                                    }
+                                }
+                                if (review.candidates.size > 1) {
+                                    val visibleCount = if (selectedOnly) "${visible.size} selecionados visíveis" else "${visible.size} visíveis"
+                                    Text("$visibleCount · ${selected.size - filteredSelected} selecionados fora do filtro",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    advanced.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (!selectedOnly) TextButton(enabled = filtered.isNotEmpty(), onClick = {
+                                            selected = selected + filtered.map { it.url }
+                                        }) { Text("Selecionar visíveis") }
+                                        if (!selectedOnly) TextButton(
+                                            enabled = filtered.isNotEmpty(),
+                                            onClick = { selected = BrowserMediaPackagePolicy.invertVisible(selected, filtered) },
+                                        ) { Text("Inverter visíveis") }
+                                        TextButton(onClick = {
+                                            nameQuery = ""; filter = BrowserMediaPackagePolicy.Filter.ALL
+                                            sizeFilter = BrowserMediaPackagePolicy.SizeFilter.ALL
+                                            extensions = ""; domain = ""; includeSubdomains = false
+                                            minimum = ""; maximum = ""; unit = BrowserPackageAdvancedFilters.SizeUnit.MB
+                                            mime = ""; durationMin = ""; durationMax = ""
+                                            hlsPeakMin = ""; hlsPeakMax = ""
+                                            hlsFpsMin = ""; hlsFpsMax = ""; hlsCodec = ""
+                                            captureSource = null
+                                            sortOrder = BrowserPackageAdvancedFilters.Order.DETECTED
+                                        }) { Text("Limpar filtros") }
+                                    }
+                                }
+                                if (review.candidates.isEmpty()) {
+                                    Text(if (pagingLabel != null) "Ainda não há links compatíveis na lista."
+                                        else "Nenhum link compatível com o pacote.")
+                                }
+                                else if (visible.isEmpty()) Text(when {
+                                    !selectedOnly -> "Nenhum arquivo corresponde aos filtros."
+                                    selected.isEmpty() -> "Nenhum arquivo selecionado. Volte a todos os resultados para selecionar arquivos."
+                                    else -> "Nenhum arquivo selecionado corresponde aos filtros. Limpe os filtros para ver a seleção."
+                                })
                             }
-                            Text(
-                                BrowserPackageAdvancedFilters.captureSource(candidate).portugueseLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        }
+                        if (groupByDomain) {
+                            for (group in domainGroups) {
+                                item(key = group.headerKey, contentType = "domain-header") {
+                                    Text(
+                                        group.host ?: "Domínio não identificado",
+                                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)
+                                            .semantics { heading() },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                items(group.candidates, key = { it.url }, contentType = { "candidate" }) {
+                                    renderCandidate(it)
+                                }
+                            }
+                        } else {
+                            items(visible, key = { it.url }, contentType = { "candidate" }) { renderCandidate(it) }
                         }
                     }
-                }
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    if (groupByDomain) {
-                        for (group in domainGroups) {
-                            item(key = group.headerKey, contentType = "domain-header") {
-                                Text(
-                                    group.host ?: "Domínio não identificado",
-                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)
-                                        .semantics { heading() },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            items(group.candidates, key = { it.url }, contentType = { "candidate" }) {
-                                renderCandidate(it)
-                            }
-                        }
-                    } else {
-                        items(visible, key = { it.url }, contentType = { "candidate" }) { renderCandidate(it) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        OutlinedButton(
+                            onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE) } },
+                            enabled = !pagingBusy && selectedCandidates != null,
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Adicionar à fila") }
+                        Button(
+                            onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW) } },
+                            enabled = !pagingBusy && selectedCandidates != null,
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Baixar agora") }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(
-                    onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.ADD_TO_QUEUE) } },
-                    enabled = !pagingBusy && selectedCandidates != null,
-                ) { Text("Adicionar à fila (${selected.size})") }
-                TextButton(
-                    onClick = { selectedCandidates?.let { onConfirm(it, BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW) } },
-                    enabled = !pagingBusy && selectedCandidates != null,
-                ) { Text("Baixar agora") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
-    )
+        }
+    }
     if (presetsOpen && presetProfileId != null) BrowserPackageFilterPresetsDialog(
         profileId = presetProfileId,
         currentFilters = BrowserPackageFilterPresetPolicy.fromFilters(filter, sizeFilter, advanced),
