@@ -154,6 +154,30 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
 
+// Host libtorrent cannot be loaded by plain JVM tests and Robolectric's sandbox
+// in the same JVM. GitLab partitions only the two suites that use both.
+val nativeTestPartition = providers.gradleProperty("reivexNativeTestPartition").orNull
+val nativeRobolectricSuites = listOf(
+    "com.reivex.browser.torrent.TorrentMagnetSelectionQueueTest",
+    "com.reivex.browser.torrent.TorrentPreviewCacheQueueTest",
+)
+require(nativeTestPartition == null || nativeTestPartition in setOf("regular", "robolectric"))
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (name == "testDebugUnitTest") {
+        when (nativeTestPartition) {
+            "regular" -> filter { nativeRobolectricSuites.forEach { excludeTestsMatching(it) } }
+            "robolectric" -> {
+                filter { nativeRobolectricSuites.forEach { includeTestsMatching(it) } }
+                forkEvery = 1L
+                reports.junitXml.outputLocation.set(
+                    project.layout.buildDirectory.dir("test-results/reivexNativeRobolectric"),
+                )
+            }
+        }
+    }
+}
+
 // Keep the failing assertion and stack trace in CI, not just the test name.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     // Fetch instrumented test SDKs from Apache Maven's documented Central endpoint.

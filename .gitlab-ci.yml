@@ -55,6 +55,8 @@ android_debug:
     when: on_success
     expire_in: 14 days
     reports:
-      junit: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+      junit:
+        - ci-test-results/regular/TEST-*.xml
+        - android/app/build/test-results/reivexNativeRobolectric/TEST-*.xml
     paths:
       - ci-output/

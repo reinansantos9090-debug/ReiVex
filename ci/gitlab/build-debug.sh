@@ -68,7 +68,7 @@ fi
 # Não usar segredos de assinatura de produção no build de teste.
 unset REIVEX_ANDROID_KEYSTORE_PATH REIVEX_ANDROID_KEYSTORE_B64 REIVEX_ANDROID_KEYSTORE_PASSWORD REIVEX_ANDROID_KEY_ALIAS REIVEX_ANDROID_KEY_PASSWORD REIVEX_ALLOW_DEBUG_RELEASE_FOR_PR
 bash scripts/verify_reivex_identity.sh
-tasks=()
+gradle_options=(--no-daemon --console=plain --build-cache --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PreivexCompactDebug=true -PreivexCompactNativeApk=true)
 if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
     cached_archive 'https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz' \
         'node-v22.23.5-linux-x64.tar.xz' cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
@@ -91,18 +91,41 @@ if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
         exit 1
     fi
     export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
-    tasks+=(:app:testDebugUnitTest)
-fi
-# Limitar concorrência para o runner compartilhado e manter as otimizações do APK original.
-"$gradle" -p android --no-daemon --console=plain --build-cache --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PreivexCompactDebug=true -PreivexCompactNativeApk=true :app:assembleDebug "${tasks[@]}"
-if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
+    # Execute cada teste uma vez, sem compartilhar o .so entre classloaders.
+    regular_status=0
+    "$gradle" -p android "${gradle_options[@]}" -PreivexNativeTestPartition=regular :app:testDebugUnitTest :app:assembleDebug || regular_status=$?
+    # O Gradle pode limpar saídas anteriores ao reutilizar a tarefa com outro filtro.
+    mkdir -p ci-test-results/regular
+    if [[ -d android/app/build/test-results/testDebugUnitTest ]]; then
+        cp -a android/app/build/test-results/testDebugUnitTest/. ci-test-results/regular/
+    fi
+    if (( regular_status != 0 )); then exit "$regular_status"; fi
+    "$gradle" -p android "${gradle_options[@]}" -PreivexNativeTestPartition=robolectric :app:testDebugUnitTest
+
     python3 - <<'PYTEST'
 from pathlib import Path
 from xml.etree import ElementTree
 
-reports = Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")
+base = Path("android/app/build/test-results")
+regular = list(Path("ci-test-results/regular").glob("TEST-*.xml"))
+isolated = list((base / "reivexNativeRobolectric").glob("TEST-*.xml"))
+required = {
+    ("TorrentMagnetSelectionQueueTest", "retainsOnlyVerifiedMatchingV1PreviewMetadataBeforeScheduling"),
+    ("TorrentPreviewCacheQueueTest", "coldTrackerlessPreviewCannotStartOfflineButExactWarmPreviewNeedsNoDiscovery"),
+}
+if not regular or not isolated:
+    raise SystemExit("Relatório ausente: testes JVM regulares ou testes Robolectric nativos.")
+executed = set()
+for report in isolated:
+    for case in ElementTree.parse(report).iter("testcase"):
+        if case.find("skipped") is None:
+            executed.add((case.get("classname", "").rsplit(".", 1)[-1], case.get("name")))
+if not required.issubset(executed):
+    raise SystemExit("Os testes obrigatórios de torrent não foram executados no Robolectric.")
+if {r.name for r in regular}.intersection(r.name for r in isolated):
+    raise SystemExit("A suíte regular e a suíte isolada executaram as mesmas classes.")
 tests = skipped = failures = errors = 0
-for report in reports:
+for report in regular + isolated:
     suite = ElementTree.parse(report).getroot()
     tests += int(suite.get("tests", "0"))
     skipped += int(suite.get("skipped", "0"))
@@ -112,6 +135,8 @@ if tests <= skipped or failures or errors:
     raise SystemExit(f"Relatório JVM inválido: {tests=} {skipped=} {failures=} {errors=}")
 print(f"JVM: {tests - skipped} passaram; {skipped} ignorados.")
 PYTEST
+else
+    "$gradle" -p android "${gradle_options[@]}" :app:assembleDebug
 fi
 apk=android/app/build/outputs/apk/debug/app-debug.apk
 test -s "$apk"
