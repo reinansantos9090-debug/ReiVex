@@ -171,7 +171,6 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var profileAvailable by mutableStateOf(true)
     private var profileUnavailableReason by mutableStateOf("")
     private var profileCatalogRevision by mutableIntStateOf(0)
-    private var activeServiceWorkerController: ServiceWorkerControllerCompat? = null
     // A Service Worker can finish after its pane is closed. Its callback is
     // process-global and provides no tab identity, so skip media observation
     // for the remainder of this Activity once a second pane has opened.
@@ -1717,25 +1716,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                     acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
                 )?.also { it(disabledDetectionOrigins) }
-                // Service Worker fetches do not pass through WebViewClient on
-                // every Android WebView. Observe their original request headers
-                // too, while returning null so WebView performs the request.
-                if (browserDownloadsEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
-                    WebViewFeature.isFeatureSupported(
-                        WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
-                    activeServiceWorkerController = ServiceWorkerControllerCompat.getInstance().also { controller ->
-                        controller.setServiceWorkerClient(
-                        object:ServiceWorkerClientCompat() {
-                            override fun shouldInterceptRequest(
-                                request:WebResourceRequest,
-                            ):WebResourceResponse? {
-                                if (!splitUsedServiceWorkers.get()) rememberMediaRequest(request)
-                                return null
-                            }
-                        },
-                        )
-                    }
-                }
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
                 settings.setGeolocationEnabled(true)
                 settings.allowFileAccess=false; settings.allowContentAccess=false
@@ -2152,6 +2132,54 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
+            }
+        }
+        // AndroidX has one ServiceWorkerClient per process. Bind it only while
+        // this view owns the foreground and never clear a more recent binding.
+        DisposableEffect(browser, lifecycle, browserDownloadsEnabled) {
+            val token = Any()
+            val controller = if (browserDownloadsEnabled &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+            ) ServiceWorkerControllerCompat.getInstance() else null
+            val client = object : ServiceWorkerClientCompat() {
+                override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                    if (browserServiceWorkerOwner.get() === token && !splitUsedServiceWorkers.get()) {
+                        rememberMediaRequest(request)
+                    }
+                    return null
+                }
+            }
+            fun bind() {
+                if (controller == null || mainRenderer.gone || currentBrowserWebView !== browser) return
+                browserServiceWorkerOwner.set(token)
+                try {
+                    controller.setServiceWorkerClient(client)
+                } catch (failure: RuntimeException) {
+                    browserServiceWorkerOwner.compareAndSet(token, null)
+                    android.util.Log.w("ReiVexBrowser", "Observação de Service Workers indisponível.", failure)
+                }
+            }
+            fun unbind() {
+                if (controller != null && browserServiceWorkerOwner.compareAndSet(token, null)) {
+                    try {
+                        controller.setServiceWorkerClient(null)
+                    } catch (failure: RuntimeException) {
+                        android.util.Log.w("ReiVexBrowser", "Não foi possível remover a observação de Service Workers.", failure)
+                    }
+                }
+            }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> bind()
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> unbind()
+                    else -> Unit
+                }
+            }
+            if (controller != null) lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                unbind()
             }
         }
         var qrCaptureContext by remember(tab.id, activeProfileId) { mutableStateOf<BrowserQrCaptureContext?>(null) }
@@ -5477,14 +5505,11 @@ class DownloadBrowserActivity: ComponentActivity() {
     override fun onDestroy() {
         clearGuideCollection()
         offlineBatch?.cancel()
-        activeServiceWorkerController?.let { controller ->
-            runCatching { controller.setServiceWorkerClient(null) }
-        }
-        activeServiceWorkerController = null
         mediaRequests.clear()
         super.onDestroy()
     }
     companion object {
+        private val browserServiceWorkerOwner = java.util.concurrent.atomic.AtomicReference<Any?>(null)
         internal const val EXTRA_OPEN_PROFILE_SETTINGS = "profile.settings.open"
         internal const val EXTRA_OPEN_HTTPS_SETTINGS = "browser.https.settings.open"
         fun isVideoLink(url: String): Boolean {

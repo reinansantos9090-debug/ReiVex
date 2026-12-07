@@ -259,6 +259,7 @@ internal object TorrentNativeRunner {
         ) throw TorrentMagnetSelectionChanged()
         val session = pool.acquire(options, startSession)
         var added: TorrentHandle? = null
+        var ownedDescriptor: TorrentInfo? = null
         try {
             val pendingMagnet = if (magnet != null && !metadataCache.isFile) {
                 fetchMagnetMetadata(session, magnet, staging) { added = it }
@@ -266,7 +267,7 @@ internal object TorrentNativeRunner {
             val info = if (pendingMagnet != null) {
                 pendingMagnet.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             } else {
-                readTorrentInfo((if (magnet == null) source else metadataCache).readBytes())
+                readTorrentInfo((if (magnet == null) source else metadataCache).readBytes()).also { ownedDescriptor = it }
             }
             val allFiles = validatedFiles(info)
             val pieceLength = info.pieceLength().toLong()
@@ -420,7 +421,13 @@ internal object TorrentNativeRunner {
         } finally {
             pieceInspection?.finish()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                try { added?.let { session.remove(it) } } finally { pool.release(session) }
+                try {
+                    added?.let { session.remove(it) }
+                } finally {
+                    // Descriptor constructors own a bdecoded add_torrent_params.
+                    // A handle's torrentFile() is session metadata, not ours to delete.
+                    try { ownedDescriptor?.swigParams()?.delete() } finally { pool.release(session) }
+                }
             }
         }
     }

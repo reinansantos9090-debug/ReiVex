@@ -19,7 +19,8 @@ class ProgressiveMediaCoreTest {
     @Test fun completedPlaybackDoesNotRecreateSharedTransferEntries() {
         val app = RuntimeEnvironment.getApplication()
         val id = "00000000-0000-0000-0000-000000000007"
-        val complete = DownloadItem(JSONObject().put("id", id).put("state", "COMPLETE").put("name", "clip.mp4"))
+        val complete = DownloadItem(JSONObject().put("id", id).put("state", "COMPLETE").put("name", "clip.mp4")
+            .put("virtualUri", "content://com.reivex.browser.downloads/$id/clip.mp4"))
         val active = DownloadItem(JSONObject(complete.json.toString()).put("state", "DOWNLOADING"))
         val session = ProgressiveTransferRegistry.forDownload(app, active)
         try {

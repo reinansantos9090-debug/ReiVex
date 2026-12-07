@@ -381,7 +381,7 @@ class DownloadTransferJob : JobService() {
                 JOB_END_NOTIFICATION_POLICY_REMOVE)
         } catch (failure: RuntimeException) {
             stopCurrent()
-            android.util.Log.w("ReiVexDownloads", "Não foi possível iniciar a notificação da transferência.", failure)
+            android.util.Log.w("ReiVexDownloads", "Falha na notificação inicial: ${failure.javaClass.simpleName}")
             scheduleFallback()
             return false
         }
@@ -395,7 +395,7 @@ class DownloadTransferJob : JobService() {
                             try {
                                 setNotification(params, DownloadScheduling.NOTICE, notification, JOB_END_NOTIFICATION_POLICY_REMOVE)
                             } catch (failure: RuntimeException) {
-                                android.util.Log.w("ReiVexDownloads", "Não foi possível atualizar a notificação da transferência.", failure)
+                                android.util.Log.w("ReiVexDownloads", "Falha na atualização da notificação: ${failure.javaClass.simpleName}")
                             }
                         }
                     }
@@ -404,7 +404,7 @@ class DownloadTransferJob : JobService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                android.util.Log.w("ReiVexDownloads", "Transferência interrompida; a fila pode tentar novamente.", failure)
+                android.util.Log.w("ReiVexDownloads", "Transferência interrompida: ${failure.javaClass.simpleName}")
                 retry = true
             } finally {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -440,7 +440,7 @@ class DownloadTransferJob : JobService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                android.util.Log.w("ReiVexDownloads", "Não foi possível agendar a retomada da fila.", failure)
+                android.util.Log.w("ReiVexDownloads", "Falha ao agendar retomada: ${failure.javaClass.simpleName}")
             }
         }
     }

@@ -10,6 +10,20 @@ import org.json.JSONObject
 internal class ReiVexDownloadsDatabase(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "reivex_downloads.db", null, 2) {
 
+    companion object {
+        private var processInstance: ReiVexDownloadsDatabase? = null
+        private var application: Context? = null
+
+        @Synchronized
+        fun shared(context: Context): ReiVexDownloadsDatabase {
+            val app = context.applicationContext
+            return processInstance?.takeIf { application === app } ?: ReiVexDownloadsDatabase(app).also {
+                application = app
+                processInstance = it
+            }
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE native_downloads (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, signature TEXT)")
         db.execSQL("CREATE TABLE native_download_profiles (id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL)")
