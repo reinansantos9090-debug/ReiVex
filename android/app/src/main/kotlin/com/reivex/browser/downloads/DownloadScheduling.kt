@@ -1,6 +1,4 @@
 package com.reivex.browser.downloads
-import com.reivex.browser.diagnostics.DiagnosticEvent
-import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.app.*
 import android.app.job.*
@@ -376,7 +374,6 @@ class DownloadTransferJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (Build.VERSION.SDK_INT < 34) return false
-        ReiVexDiagnostics.note(DiagnosticEvent.HTTP_JOB_BEGIN)
         stopCurrent()
         val token = ownership.start()
         try {
@@ -407,7 +404,6 @@ class DownloadTransferJob : JobService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                ReiVexDiagnostics.caught(failure)
                 android.util.Log.w("ReiVexDownloads", "Transferência interrompida: ${failure.javaClass.simpleName}")
                 retry = true
             } finally {
@@ -458,7 +454,6 @@ class DownloadTransferJob : JobService() {
 @androidx.annotation.Keep
 class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWorker(context,parameters) {
     override suspend fun doWork(): Result {
-        ReiVexDiagnostics.note(DiagnosticEvent.HTTP_WORKER_BEGIN)
         // A merely pending JobScheduler entry does not mean an actual transfer
         // is running. Do not block the foreground fallback behind it.
         if(DownloadScheduling.hasUserJob(applicationContext) && DownloadEngine.isRunning()) return Result.retry()
@@ -472,10 +467,9 @@ class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWo
                     .notify(DownloadScheduling.WORKER_NOTICE,DownloadScheduling.notification(applicationContext,text)) }
                 DownloadScheduling.publish(applicationContext)
             }, if(Build.VERSION.SDK_INT>=34) 8*60_000L else Long.MAX_VALUE)
-            ReiVexDiagnostics.note(DiagnosticEvent.HTTP_WORKER_END, if (again) 1 else 0)
             if(again) Result.retry() else Result.success()
         } catch(cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { ReiVexDiagnostics.caught(failure); Result.retry() }
+        catch (failure: Exception) { android.util.Log.w("ReiVexDownloads", "Transferência interrompida", failure); Result.retry() }
         finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.WORKER_NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
     }
 }
