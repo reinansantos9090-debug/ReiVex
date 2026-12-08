@@ -469,7 +469,7 @@ class DownloadWorker(context: Context,parameters: WorkerParameters): CoroutineWo
             }, if(Build.VERSION.SDK_INT>=34) 8*60_000L else Long.MAX_VALUE)
             if(again) Result.retry() else Result.success()
         } catch(cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { android.util.Log.w("ReiVexDownloads", "Transferência interrompida", failure); Result.retry() }
+        catch (failure: Exception) { android.util.Log.w("ReiVexDownloads", "Transferência interrompida: ${failure.javaClass.simpleName}"); Result.retry() }
         finally { applicationContext.getSystemService(NotificationManager::class.java).cancel(DownloadScheduling.WORKER_NOTICE); withContext(NonCancellable+Dispatchers.IO) {DownloadSnapshots.refresh(applicationContext);DownloadScheduling.publish(applicationContext)} }
     }
 }
