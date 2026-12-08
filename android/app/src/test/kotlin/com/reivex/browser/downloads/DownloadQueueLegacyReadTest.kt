@@ -29,7 +29,7 @@ class DownloadQueueLegacyReadTest {
         val db = ReiVexDownloadsDatabase.shared(context)
         val fixtures = mapOf(
             "37f28ca0-b29c-44bc-b850-79afb9014100" to """{"name":"legacy.mp4","state":"WAITING","bytes":10}""",
-            "37f28ca0-b29c-44bc-b850-79afb9014101" to """{"id":"37f28ca0-b29c-44bc-b850-79afb9014100","name":"other.pdf","state":"PAUSED","bytes":18}""",
+            "37f28ca0-b29c-44bc-b850-79afb9014101" to """{"id":"37f28ca0-b29c-44bc-b850-79afb9014100","name":"other.pdf","state":"PAUSED","bytes":18,"virtualUri":"content://wrong.test/37f28ca0-b29c-44bc-b850-79afb9014100/other.pdf"}""",
             "37f28ca0-b29c-44bc-b850-79afb9014102" to "unreadable legacy row",
         )
         db.transaction { sql ->
@@ -47,6 +47,9 @@ class DownloadQueueLegacyReadTest {
         assertEquals(listOf(ids[1], ids[0]), snapshot.items.map { it.id })
         assertEquals(10L, store.get(ids[0])?.bytes)
         assertEquals(18L, store.get(ids[1])?.bytes)
+        assertEquals(listOf(ids[0], "legacy.mp4"), store.get(ids[0])?.virtualUri?.pathSegments)
+        assertEquals(listOf(ids[1], "other.pdf"), store.get(ids[1])?.virtualUri?.pathSegments)
+        assertEquals("${context.packageName}.downloads", store.get(ids[1])?.virtualUri?.authority)
         assertNull(store.latestCompletedRecordUndo(DEFAULT_BROWSER_PROFILE_ID))
         assertNull(store.get(ids[2]))
         // Listing does not rewrite or delete user data, even when it cannot be decoded.

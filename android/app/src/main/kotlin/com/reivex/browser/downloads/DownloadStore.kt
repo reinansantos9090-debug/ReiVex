@@ -157,16 +157,31 @@ internal class DownloadPackageDuplicateException : IllegalStateException()
 
 internal data class DownloadQueueRead(val items: List<DownloadItem>, val unreadableRows: Int)
 
-private fun readQueueRow(id: String, encoded: String): JSONObject? = try {
-    JSONObject(encoded).also { if (it.optString("id") != id) it.put("id", id) }
-} catch (_: org.json.JSONException) {
-    null
-}
+private val downloadFileIdPattern = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
     constructor(context: Context) : this(context, DownloadSecrets)
 
     private val context = context.applicationContext
+    private fun readQueueRow(id: String, encoded: String): JSONObject? = try {
+        JSONObject(encoded).also { row ->
+            if (row.optString("id") != id) row.put("id", id)
+            if (downloadFileIdPattern.matches(id)) {
+                val authority = "${context.packageName}.downloads"
+                val uri = Uri.parse(row.optString("virtualUri"))
+                if (uri.scheme != "content" || uri.authority != authority ||
+                    uri.pathSegments.size != 2 || uri.pathSegments.firstOrNull() != id) {
+                    // Reconstruct only our own synthetic route, never the published file URI.
+                    val label = row.optString("name").take(200).ifBlank { "arquivo" }
+                    row.put("virtualUri", Uri.Builder().scheme("content").authority(authority)
+                        .appendPath(id).appendPath(label).build().toString())
+                }
+            }
+        }
+    } catch (_: org.json.JSONException) {
+        null
+    }
+
     private val db = ReiVexDownloadsDatabase.shared(this.context)
     private val queueGroups = DownloadQueueGroups(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }

@@ -1676,10 +1676,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         else buildVideoDownloadIndex(
             snapshots,
             completedUri = { null },
-            partialUri = { item -> item.virtualUri.takeIf { uri ->
-                uri.authority == "${context.packageName}.downloads" &&
-                    LocalVideoCatalog.isLocalReadableUri(uri)
-            } },
+            partialUri = { item ->
+                item.json.optString("virtualUri").takeIf(String::isNotBlank)?.let(Uri::parse)?.takeIf { uri ->
+                    uri.scheme == "content" && uri.authority == "${context.packageName}.downloads" &&
+                        uri.pathSegments.size == 2 && uri.pathSegments.firstOrNull() == item.id &&
+                        LocalVideoCatalog.isLocalReadableUri(uri)
+                }
+            },
         )
     }
     val torrentVideos by produceState<List<ProgressiveTorrentRegistry.CatalogFile>>(
