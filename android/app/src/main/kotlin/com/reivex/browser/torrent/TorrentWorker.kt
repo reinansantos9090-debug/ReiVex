@@ -1,6 +1,4 @@
 package com.reivex.browser.torrent
-import com.reivex.browser.diagnostics.DiagnosticEvent
-import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,7 +16,6 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
         if (Build.VERSION.SDK_INT < 26) return Result.failure()
         val id=inputData.getString("id")?.takeIf { it.matches(Regex("[0-9a-f-]{36}")) } ?: return Result.failure()
         val seed = inputData.getBoolean("seed", false)
-        ReiVexDiagnostics.note(DiagnosticEvent.TORRENT_WORKER_BEGIN, if (seed) 1 else 0)
         val manager=applicationContext.getSystemService(NotificationManager::class.java)
         val notificationId=(if (seed) 100_000 else 30_000)+(id.hashCode() and 0xFFFF)
         val channel="reivex_torrent"
@@ -45,7 +42,6 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
             }
             if (more) Result.retry() else Result.success()
         } finally {
-            ReiVexDiagnostics.note(DiagnosticEvent.TORRENT_WORKER_END)
             manager?.cancel(notificationId)
         }
     }

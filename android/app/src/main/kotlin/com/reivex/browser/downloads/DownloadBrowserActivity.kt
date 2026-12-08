@@ -1,9 +1,4 @@
 package com.reivex.browser.downloads
-import com.reivex.browser.diagnostics.BrowserDiagnosticIsolation
-import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
-import com.reivex.browser.diagnostics.BrowserWebTrace
-import com.reivex.browser.diagnostics.DiagnosticEvent
-import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.activity.ActivityKind
 import com.reivex.browser.activity.LocalActivityLog
@@ -116,13 +111,8 @@ private class GeneratedBrowserSave(
     val tabId: String,
     val page: String,
     val epoch: Int,
-    val blobProof: GeneratedBlobNavigationGate.Commit? = null,
 )
 
-private data class GeneratedBlobBrowserReview(
-    val request: GeneratedBrowserSave,
-    val selection: GeneratedBlobWebViewController.Review,
-)
 
 private data class CaptureDismissalUi(
     val page: BrowserReaderRequest,
@@ -152,7 +142,6 @@ private fun mediaRequestKey(url:String):String = runCatching {
 
 /** Full-screen browser. Only explicit user actions enqueue a transfer. No JS bridge or SSL bypass. */
 class DownloadBrowserActivity: ComponentActivity() {
-    private var browserIsolation = BrowserDiagnosticSelection.STANDARD
     private val paneMotion = ReiVexPaneMotion(this, sealBrowserChrome = true)
     private val tabs=mutableStateListOf<BrowserTab>()
     private val tabGroups = mutableStateListOf<BrowserTabGroup>()
@@ -350,7 +339,6 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val mediaRequests=ConcurrentHashMap<String,Pair<Long,Map<String,String>>>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ReiVexDiagnostics.note(DiagnosticEvent.BROWSER_OPEN)
         paneMotion.onCreate(intent, savedInstanceState)
         sweepAbandonedPrivateProfiles()
         val fromSiteShortcut = intent.hasCategory(BrowserHomeScreenShortcut.ROUTE_CATEGORY)
@@ -358,8 +346,6 @@ class DownloadBrowserActivity: ComponentActivity() {
             (!fromSiteShortcut && routeSharedDownload(intent))) {
             finish(); return
         }
-        browserIsolation = ReiVexDiagnostics.browserIsolation()
-        ReiVexDiagnostics.markBrowserExitSummary(browserIsolation)
         activeProfileId = profileRepository.selectedId()
         if (fromSiteShortcut) {
             requested = siteShortcutAddress(intent).orEmpty()
@@ -1267,58 +1253,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             mutableStateOf<Pair<GeneratedBrowserSave, GeneratedDataDownloadPolicy.DecodedFile>?>(null)
         }
         var generatedWork by remember(tab.id, activeProfileId, privateOpen) { mutableStateOf(false) }
-        var blobReview by remember(tab.id, activeProfileId) { mutableStateOf<GeneratedBlobBrowserReview?>(null) }
-        var blobJob by remember(tab.id, activeProfileId) { mutableStateOf<Job?>(null) }
-        val generatedBlobNavigation = remember(tab.id, activeProfileId) {
-            lazy(LazyThreadSafetyMode.NONE) {
-                val bootstrap = runCatching {
-                    assets.open(GeneratedBlobJavaScript.ASSET).bufferedReader().use { it.readText() }
-                }.getOrDefault("")
-                GeneratedBlobBrowserNavigation(GeneratedBlobWebViewController(bootstrap)) {
-                    // Also catches same-document or provider events with no onPageStarted.
-                    blobJob?.cancel()
-                    blobJob = null
-                    blobReview = null
-                    if (generatedReview?.first?.blobProof != null) generatedReview = null
-                    if (generatedDestination?.first?.blobProof != null) generatedDestination = null
-                }
-            }
-        }
-        fun dismissBlobReview() {
-            if (generatedBlobNavigation.isInitialized()) {
-                blobReview?.let { generatedBlobNavigation.value.dismiss(it.selection) }
-            }
-            blobReview = null
-        }
-        fun stopBlobAccess(closeNavigation: Boolean = true) {
-            dismissBlobReview()
-            blobJob?.cancel()
-            blobJob = null
-            if (closeNavigation && generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.close()
-        }
-        fun blobPage(view: WebView, requireForeground: Boolean = true): GeneratedBlobWebViewController.Page? {
-            val page = view.url ?: return null
-            if (isFinishing || isDestroyed || privateOpen || !profileAvailable ||
-                activeProfileId != DEFAULT_BROWSER_PROFILE_ID || activeTabId != tab.id ||
-                profileRepository.selectedProfileOrNull()?.id != activeProfileId ||
-                currentBrowserWebView !== view || tab.home || tab.url != page || tab.headers.isNotEmpty() ||
-                tab.id !in committedNormalTabs || mainFrameFailed || pageLoading || manuallyStopped ||
-                error.isNotBlank() || !view.settings.javaScriptEnabled || splitRequest != null || fullscreen.active ||
-                (requireForeground && (!view.isShown ||
-                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)))) {
-                return null
-            }
-            return GeneratedBlobWebViewController.Page(view, tab.id, activeProfileId, mainFrameEpoch.toLong(), page, true)
-        }
         fun generatedSaveMatches(request: GeneratedBrowserSave): Boolean =
             !isFinishing && !isDestroyed && !privateOpen && profileAvailable &&
                 activeProfileId == DEFAULT_BROWSER_PROFILE_ID && activeTabId == request.tabId &&
                 request.tabId == tab.id && !tab.home && request.tabId in committedNormalTabs &&
                 !mainFrameFailed && !pageLoading && request.epoch == mainFrameEpoch &&
                 currentBrowserWebView === request.webView && request.webView.url == request.page &&
-                BrowserPrivacyPolicy.secureOrigin(request.page) != null &&
-                (request.blobProof == null || (generatedBlobNavigation.isInitialized() &&
-                    generatedBlobNavigation.value.proof(blobPage(request.webView, requireForeground = false)) === request.blobProof))
+                BrowserPrivacyPolicy.secureOrigin(request.page) != null
         val generatedPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val pending = generatedDestination
             generatedDestination = null
@@ -1412,11 +1353,6 @@ class DownloadBrowserActivity: ComponentActivity() {
             translationController.retryAvailability()
         }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
-            // A SAF result can arrive before ON_RESUME. Retain only an already approved native
-            // payload while that picker is pending; inbound Blob messages still require foreground.
-            val ownGeneratedPicker = generatedDestination?.first?.blobProof != null
-            stopBlobAccess(closeNavigation = !ownGeneratedPicker)
-            if (!ownGeneratedPicker && generatedReview?.first?.blobProof != null) generatedReview = null
             stopPageCapture()
             cancelVaultFill()
             stopAutoScroll(BrowserAutoScroll.StopReason.LIFECYCLE_PAUSED)
@@ -1430,7 +1366,6 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
         }
         fun navigate(approvedHttp: Boolean = false, action: () -> Unit) {
-            stopBlobAccess()
             stopPageCapture()
             cancelVaultFill()
             stopAutoScroll(BrowserAutoScroll.StopReason.DOCUMENT_NAVIGATION)
@@ -1481,8 +1416,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         fun reloadNormalPage(view: WebView) {
             val url = view.url.orEmpty()
             applySiteRestrictions(view, url)
-            if (BrowserDiagnosticIsolation.VAULT_BRIDGE !in browserIsolation &&
-                profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, url)
             else browserVaultFill.close()
             view.reload()
@@ -1518,22 +1452,9 @@ class DownloadBrowserActivity: ComponentActivity() {
             val target = BrowserHttpsFirstPolicy.forAppLoad(url, profileAvailable && httpsFirstEnabled, privateOpen)
             applySiteDisplayPreference(view, target)
             applySiteRestrictions(view, target)
-            if (BrowserDiagnosticIsolation.VAULT_BRIDGE !in browserIsolation &&
-                profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
+            if (profileAvailable && !privateOpen && view.settings.javaScriptEnabled)
                 browserVaultFill.prepareExplicitLoad(view, target)
             else browserVaultFill.close()
-            val anticipatedBlobUrl = GeneratedBlobDownloadPolicy.browserCommitUrl(target)
-            if (BrowserDiagnosticIsolation.BLOB_BRIDGE !in browserIsolation &&
-                !privateOpen && profileAvailable && activeProfileId == DEFAULT_BROWSER_PROFILE_ID &&
-                activeTabId == tab.id && currentBrowserWebView === view && tab.headers.isEmpty() &&
-                !tab.home && headers.isEmpty() && view.settings.javaScriptEnabled &&
-                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                anticipatedBlobUrl != null
-            ) {
-                generatedBlobNavigation.value.prepare(GeneratedBlobWebViewController.Page(
-                    view, tab.id, activeProfileId, mainFrameEpoch.toLong() + 1, anticipatedBlobUrl, true,
-                ))
-            }
             if (headers.isEmpty()) view.loadUrl(target) else view.loadUrl(target, headers)
         }
         var showMedia by remember { mutableStateOf(false) }
@@ -1593,14 +1514,10 @@ class DownloadBrowserActivity: ComponentActivity() {
         val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
-        val popupTraces = remember { mutableMapOf<WebView, BrowserWebTrace>() }
         val popupCallbacks = remember { mutableMapOf<WebView, Pair<WebView, Runnable>>() }
         fun releasePopup(popup: WebView, rendererGone: Boolean = false) {
             popupCallbacks.remove(popup)?.let { (owner, task) -> owner.removeCallbacks(task) }
-            val trace = popupTraces.remove(popup)
-            trace?.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 3)
             if (rendererGone) destroyExitedBrowserView(popup) else { popup.stopLoading(); popup.destroy() }
-            trace?.record(DiagnosticEvent.WEBVIEW_DESTROYED, 3)
         }
         val delayedMediaScans = remember { mutableListOf<Job>() }
         fun cancelDelayedMediaScans() {
@@ -1726,12 +1643,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         val mainRenderer = remember { BrowserRendererLifetime() }
         val cosmeticReplies = remember { BrowserCosmeticReplyLifetime(scope) }
         val browser=remember {
-            cosmeticReplies.trace.record(DiagnosticEvent.BROWSER_ISOLATION, browserIsolation.mask)
-            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_CREATE)
-            SelectionSearchWebView(this, customSelection = BrowserDiagnosticIsolation.SELECTION_CALLBACK !in browserIsolation).apply {
-                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_CREATED, 1)
-                if (android.os.Build.VERSION.SDK_INT >= 26 && BrowserDiagnosticIsolation.ANDROID_AUTOFILL in browserIsolation)
-                    importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            SelectionSearchWebView(this).apply {
                 BrowserPageDarkening.apply(this, pageDarkening)
                 darkeningApplied.set(pageDarkening)
                 if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
@@ -1743,7 +1655,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
                 web=this
                 webTabId=tab.id
-                try { BrowserAdBlock.install(applicationContext, this, cosmeticReplies, browserIsolation) }
+                try { BrowserAdBlock.install(applicationContext, this, cosmeticReplies) }
                 catch(e:Exception) { android.util.Log.w("ReiVexBrowser","Filtro visual indisponível",e) }
                 catch(e:LinkageError) { android.util.Log.w("ReiVexBrowser","Filtro visual não suportado",e) }
                 if (browserDownloadsEnabled) applyDetectionScriptRules = BrowserMediaCapture.install(
@@ -1773,12 +1685,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                             refreshCandidates()
                         }
                     },
-                    isolation = browserIsolation,
-                    trace = cosmeticReplies.trace,
                     captureSubtitles = DownloadAdvancedPreferences(applicationContext).enabled(AdvancedDownloadFlag.SUBTITLES),
                     acceptOrigin = { origin -> currentBrowserWebView === this && !tab.home && detectionAllowed(url) && detectionAllowed(origin) },
                 )?.also { it(disabledDetectionOrigins) }
-                ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_READY)
                 settings.javaScriptEnabled=true; settings.domStorageEnabled=true
                 settings.setGeolocationEnabled(true)
                 settings.allowFileAccess=false; settings.allowContentAccess=false
@@ -1808,8 +1717,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         val request = GeneratedBrowserSave(this, tab.id, page, mainFrameEpoch)
                         if (selected != null && selected.startsWith("data:", ignoreCase = true) &&
                             isShown && hasWindowFocus() && generatedSaveMatches(request)) {
-                            if (generatedWork || generatedReview != null || generatedDestination != null ||
-                                blobJob != null || blobReview != null)
+                            if (generatedWork || generatedReview != null || generatedDestination != null)
                                 return@setOnLongClickListener true
                             if (selected.length > GeneratedDataDownloadPolicy.MAX_URI_CHARS) {
                                 Toast.makeText(this@DownloadBrowserActivity,
@@ -1852,7 +1760,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 webViewClient=object: WebViewClient() {
                     override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                         if (!mainRenderer.onGone()) return true
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_RENDERER_GONE, if (detail.didCrash()) 1 else 0)
                         cosmeticReplies.close()
                         // Returning false (WebView's default) takes down the app as well.
                         android.util.Log.w("ReiVexBrowser", "WebView principal encerrado: crash=${detail.didCrash()}")
@@ -1867,30 +1774,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                         if (tab.home) tab.homeRendererRevision++ else tab.rendererRecoveryRequired = true
                         pageCaptureRun?.discardRenderer()
                         fullscreen.hide(notifyWebView = false)
-                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 1)
-                        if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.onViewDestroyed(view)
                         destroyExitedBrowserView(view)
-                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
-                        cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
                         return true
                     }
 
                     override fun shouldInterceptRequest(view: WebView,request: WebResourceRequest): WebResourceResponse? {
                         val load = activeBlockToken.get()
                         if (!request.isForMainFrame && BrowserAdBlock.blocked(
-                                request, adFilterMainPage.get(), profileId = adFilterProfileId, useNativeEngine = browserIsolation.nativeAdBlock,
+                                request, adFilterMainPage.get(), profileId = adFilterProfileId,
                             )) {
                             blockCounter.record(load, blocked = true)
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
-                        if (BrowserDiagnosticIsolation.MEDIA_NETWORK_OBSERVER !in browserIsolation) {
-                            rememberMediaRequest(request, browserUserAgentBoundary::acceptsObservedHeader)
-                        }
+                        rememberMediaRequest(request, browserUserAgentBoundary::acceptsObservedHeader)
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
                         if (request.url.scheme.equals("magnet", true)) {
-                            if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url, useNativeEngine = browserIsolation.nativeAdBlock)) {
+                            if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url)) {
                                 startActivity(Intent(this@DownloadBrowserActivity, TorrentActivity::class.java).apply {
                                     action = Intent.ACTION_VIEW
                                     data = request.url
@@ -1899,7 +1800,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             return true
                         }
                         if(request.url.scheme !in setOf("http","https")) { return true }
-                        if(BrowserAdBlock.blocked(request,tab.url,useNativeEngine=browserIsolation.nativeAdBlock))return true
+                        if(BrowserAdBlock.blocked(request,tab.url))return true
                         if (request.isForMainFrame && httpsFirstEnabled && profileAvailable && !privateOpen) {
                             if (currentBrowserWebView !== view || activeTabId != tab.id) return true
                             val scope = httpsScope(view)
@@ -1931,7 +1832,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return false
                     }
                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                        if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.visitedHistory(view, url, isReload)
                         if (isReload || pageQrRequest?.url != url) pageQrRequest = null
                         if (isReload || url != tab.url) stopPageCapture()
                         if (view === currentBrowserWebView &&
@@ -1947,7 +1847,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onPageStarted(view: WebView,url: String,favicon: Bitmap?) {
                         cosmeticReplies.onPageStarted()
                         cancelDelayedMediaScans()
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_START)
                         if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
                         historySheet = null
                         connectionSheet = null
@@ -1969,12 +1868,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         trackSmartRequests.set(detectionAllowed(url))
                         generatedReview = null
                         generatedDestination = null
-                        stopBlobAccess(closeNavigation = false)
                         clearCaptureDismissals()
                         mainFrameEpoch++
-                        if (generatedBlobNavigation.isInitialized()) {
-                            generatedBlobNavigation.value.pageStarted(view, url, mainFrameEpoch.toLong())
-                        }
                         stopPageCapture()
                         cancelVaultFill()
                         pendingHttp = null
@@ -2006,7 +1901,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         showMedia=false;candidates=emptyList()
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_COMMIT)
                         if (view.url == url) {
                             applySiteRestrictions(view, url)
                             if (!mainFrameFailed && !manuallyStopped) applySiteTextScale(view, url)
@@ -2025,7 +1919,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                     }
                     override fun onPageFinished(view: WebView,url: String) {
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_NAV_FINISH)
                         if (manuallyStopped || url != view.url) return
                         pageLoading=false
                         if(!tab.home)address=url
@@ -2040,25 +1933,21 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onReceivedError(view:WebView,request:WebResourceRequest,failure:WebResourceError) {
                         if (request.isForMainFrame) {
-                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_PAGE_ERROR, failure.errorCode)
                             historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
-                            if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.revokeForView(view)
                             if (!manuallyStopped) {pageLoading=false;progress=100;error="Não foi possível carregar a página: "+failure.description}
                         }
                     }
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (request.isForMainFrame) {
-                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_HTTP_ERROR, response.statusCode)
                             historySheet = null
                             connectionSheet = null
                             mainFrameFailed = true
                             committedNormalTabs.remove(tab.id)
                             if (view === currentBrowserWebView) invalidateGuideDocument(tab.id)
-                            if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.revokeForView(view)
                         }
                     }
 
@@ -2084,7 +1973,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                         return true
                     }
                     override fun onPermissionRequest(request: PermissionRequest) {
-                        if (!browserIsolation.mediaCallbacks) { request.deny(); return }
                         val origin = BrowserPrivacyPolicy.secureOrigin(request.origin.toString())
                         val top = BrowserPrivacyPolicy.secureOrigin(this@apply.url.orEmpty())
                         if (origin == null || origin != committedOrigin || origin != top || !this@apply.isShown ||
@@ -2118,7 +2006,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
                         if (mainRenderer.gone) return
-                        if (!browserIsolation.mediaCallbacks) { callback.onCustomViewHidden(); return }
                         if (currentBrowserWebView !== this@apply || !this@apply.isAttachedToWindow) {
                             callback.onCustomViewHidden()
                             return
@@ -2129,12 +2016,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun onProgressChanged(view: WebView,n: Int) { if (!manuallyStopped) progress=n }
                     // Open a requested new window within this browser instead of silently dropping download links.
                     override fun onCreateWindow(view: WebView,isDialog: Boolean,isUserGesture: Boolean,resultMsg: android.os.Message): Boolean {
-                        ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_POPUP_REQUEST, if (isUserGesture) 1 else 0)
-                        if (!isUserGesture || BrowserDiagnosticIsolation.POPUP_VIEW in browserIsolation) return false
+                        if (!isUserGesture) return false
                         val sourcePage = view.url.orEmpty()
                         val popup=WebView(this@DownloadBrowserActivity)
-                        val popupTrace = BrowserWebTrace().also { popupTraces[popup] = it }
-                        popupTrace.record(DiagnosticEvent.WEBVIEW_CREATED, 3)
                         if (activeProfileId != DEFAULT_BROWSER_PROFILE_ID) {
                             val profileName = profileRepository.profile(activeProfileId)?.webViewName
                             val attached = profileName != null && runCatching {
@@ -2187,7 +2071,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
 
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
-                                if(BrowserAdBlock.blocked(r,tab.url,useNativeEngine=browserIsolation.nativeAdBlock))
+                                if(BrowserAdBlock.blocked(r,tab.url))
                                     WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf())) else null
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
@@ -2195,7 +2079,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 val sourceOrigin = BrowserPrivacyPolicy.secureOrigin(sourcePage)
                                 val permitted = mayOpenBrowserPopup(
                                     sourcePage, view.url, target,
-                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage, useNativeEngine=browserIsolation.nativeAdBlock,
+                                    blocked = BrowserAdBlock.blocked(target, page=sourcePage,
                                         type=io.github.edsuns.adblockclient.ResourceType.POPUP),
                                     related = BrowserAdBlock.related(sourcePage,target),
                                     verified = BrowserVerificationPolicy.isVerificationResource(target,sourcePage),
@@ -2211,7 +2095,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
                         }
                         popup.setDownloadListener { url,ua,cd,mime,length ->
-                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,useNativeEngine=browserIsolation.nativeAdBlock,
+                            if(view.url==sourcePage && !BrowserAdBlock.blocked(url,page=sourcePage,
                                 type=io.github.edsuns.adblockclient.ResourceType.POPUP)) {
                                 offer(url,ua,cd,mime,title,sourcePage,browserLength=length.takeIf{it>0},responseObserved=true)
                             }
@@ -2233,7 +2117,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         // this view owns the foreground and never clear a more recent binding.
         DisposableEffect(browser, lifecycle, browserDownloadsEnabled) {
             val token = Any()
-            val controller = if (BrowserDiagnosticIsolation.SERVICE_WORKER_OBSERVER !in browserIsolation &&
+            val controller = if (
                 browserDownloadsEnabled &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
@@ -2241,8 +2125,6 @@ class DownloadBrowserActivity: ComponentActivity() {
             val client = object : ServiceWorkerClientCompat() {
                 override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                     if (browserServiceWorkerOwner.get() === token && !splitUsedServiceWorkers.get()) {
-                        if (ReiVexDiagnostics.allowSample(DiagnosticEvent.SERVICE_WORKER_REQUEST))
-                            ReiVexDiagnostics.critical(DiagnosticEvent.SERVICE_WORKER_REQUEST, view = cosmeticReplies.trace.view)
                         rememberMediaRequest(request, BrowserCustomUserAgent::acceptsServiceWorkerHeader)
                     }
                     return null
@@ -2253,7 +2135,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 browserServiceWorkerOwner.set(token)
                 try {
                     controller.setServiceWorkerClient(client)
-                    cosmeticReplies.trace.record(DiagnosticEvent.NORMAL_SW_BIND)
                 } catch (failure: RuntimeException) {
                     browserServiceWorkerOwner.compareAndSet(token, null)
                     android.util.Log.w("ReiVexBrowser", "Observação de Service Workers indisponível.", failure)
@@ -2263,7 +2144,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 if (controller != null && browserServiceWorkerOwner.compareAndSet(token, null)) {
                     try {
                         controller.setServiceWorkerClient(null)
-                        cosmeticReplies.trace.record(DiagnosticEvent.NORMAL_SW_UNBIND)
                     } catch (failure: RuntimeException) {
                         android.util.Log.w("ReiVexBrowser", "Não foi possível remover a observação de Service Workers.", failure)
                     }
@@ -2382,7 +2262,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             catch(e:Exception) {android.util.Log.w("ReiVexBrowser","Não foi possível ler o modo de proteção",e)}
             rememberedMode=BrowserAdBlock.mode
             try {
-                if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext, useNativeEngine = browserIsolation.nativeAdBlock)
+                if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext)
                 protectionError=""
             } catch(c:CancellationException) {throw c}
             catch(e:Exception) {
@@ -2394,7 +2274,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             }
             if (mainRenderer.gone || web !== browser) return@LaunchedEffect
             protectionReady=true
-            if (BrowserDiagnosticIsolation.WEBVIEW_RESTORE in browserIsolation || tab.saved.isEmpty || runCatching {
+            if (tab.saved.isEmpty || runCatching {
                     applySiteDisplayPreference(browser, tab.url)
                     applySiteRestrictions(browser, tab.url)
                     browser.restoreState(tab.saved)
@@ -2429,7 +2309,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             if(!showSettings && rememberedMode!=BrowserAdBlock.mode) {
                 rememberedMode=BrowserAdBlock.mode
                 try {
-                    if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext, useNativeEngine = browserIsolation.nativeAdBlock)
+                    if(BrowserAdBlock.mode!="off")BrowserAdBlock.prepare(applicationContext)
                     protectionError=""
                 } catch(c:CancellationException) {throw c}
                 catch(e:Exception) {
@@ -2447,19 +2327,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
-        LaunchedEffect(tab.home) {
-            if (tab.home) ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_HOME)
-        }
         DisposableEffect(browser) {onDispose {
-            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_WEBVIEW_RELEASE)
-            if (!mainRenderer.gone) cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 1)
             cosmeticReplies.close()
             candidateRefreshJob?.cancel()
             cancelDelayedMediaScans()
             hlsJobs.forEach { it.cancel() }
             hlsJobs.clear()
             discoveryGeneration++
-            stopBlobAccess()
             clearCaptureDismissals()
             val originalScroll = if (mainRenderer.gone) null else pageCaptureRun?.originalScrollForTab(tab.url)
             if (mainRenderer.gone) pageCaptureJob?.cancel() else stopPageCapture()
@@ -2489,10 +2363,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 tab.scrollY = originalScroll?.second ?: browser.scrollY
                 browser.onPause();browser.stopLoading()
                 (browser.parent as? android.view.ViewGroup)?.removeView(browser)
-                if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.onViewDestroyed(browser)
                 browser.destroy()
-                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
-                cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
             }
             popupViews.toList().forEach { releasePopup(it) }; popupViews.clear()
             if (web === browser) { web=null; webTabId="" }
@@ -2790,80 +2661,6 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
         fun linkContext() = BrowserTabOpenContext(activeTabId, activeProfileId, mainFrameEpoch, tabs.map { it.id })
-        fun blobNotice(message: String) = Toast.makeText(this@DownloadBrowserActivity, message, Toast.LENGTH_SHORT).show()
-        fun probeGeneratedBlob() {
-            if (blobJob != null || blobReview != null || generatedWork || generatedReview != null ||
-                generatedDestination != null || !generatedBlobNavigation.isInitialized()) return
-            val bridge = generatedBlobNavigation.value
-            val page = blobPage(browser) ?: return
-            val proof = bridge.proof(page) ?: return
-            if (!bridge.ready(page)) {
-                blobNotice("Arquivo gerado indisponível nesta página.")
-                return
-            }
-            val request = GeneratedBrowserSave(browser, tab.id, page.url, mainFrameEpoch, proof)
-            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                val marker = currentCoroutineContext()[Job]
-                try {
-                    val selection = bridge.probe { blobPage(browser) }
-                    if (generatedSaveMatches(request) && blobPage(browser) != null) {
-                        if (selection != null) blobReview = GeneratedBlobBrowserReview(request, selection)
-                        else blobNotice("Nenhum arquivo gerado visível e compatível está disponível.")
-                    } else if (selection != null) bridge.dismiss(selection)
-                } finally {
-                    if (blobJob === marker) blobJob = null
-                }
-            }
-            blobJob = job
-            job.start()
-        }
-        blobReview?.let { picker ->
-            if (generatedSaveMatches(picker.request)) VexAlertDialog(
-                onDismissRequest = ::dismissBlobReview,
-                title = { Text("Arquivos gerados nesta página") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Escolha um arquivo local de até 4 MiB para revisar antes de salvar.")
-                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                            items(picker.selection.links, key = { it.id }) { link ->
-                                val buttonLabel = link.label.ifBlank { "Arquivo ${link.id}" }
-                                TextButton(onClick = select@{
-                                    if (blobReview !== picker || blobJob != null || generatedWork ||
-                                        generatedReview != null || generatedDestination != null ||
-                                        !generatedSaveMatches(picker.request) || blobPage(browser) == null) return@select
-                                    blobReview = null
-                                    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                        val marker = currentCoroutineContext()[Job]
-                                        try {
-                                            val file = generatedBlobNavigation.value.receive(picker.selection, link.id) { blobPage(browser) }
-                                            if (generatedSaveMatches(picker.request) && blobPage(browser) != null) {
-                                                if (file != null) generatedReview = picker.request to file
-                                                else blobNotice("O arquivo mudou ou não pode ser lido com segurança.")
-                                            }
-                                        } finally {
-                                            if (blobJob === marker) blobJob = null
-                                        }
-                                    }
-                                    blobJob = job
-                                    job.start()
-                                }, colors = browserActionColors, modifier = Modifier.fillMaxWidth()) {
-                                    Text(buttonLabel, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = ::dismissBlobReview, colors = browserActionColors) { Text("Cancelar") } },
-            )
-        }
-        if (blobJob != null) VexAlertDialog(
-            onDismissRequest = { stopBlobAccess(closeNavigation = false) },
-            title = { Text("Lendo arquivo da página…") },
-            text = { Text("O arquivo não será salvo sem confirmar o destino.") },
-            confirmButton = {
-                TextButton(onClick = { stopBlobAccess(closeNavigation = false) }, colors = browserActionColors) { Text("Cancelar") }
-            },
-        )
         generatedReview?.let { review ->
             if (generatedSaveMatches(review.first)) VexAlertDialog(
                 onDismissRequest = { generatedReview = null },
@@ -3604,7 +3401,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                 startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java))
             } else if (pageLoading) {
                 manuallyStopped = true
-                stopBlobAccess()
                 committedNormalTabs.remove(tab.id)
                 browser.stopLoading()
                 pageLoading = false
@@ -3865,10 +3661,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     discoveryRequested=true
                     val generation=discoveryGeneration
                     cancelDelayedMediaScans()
-                    if (!browserIsolation.mediaCallbacks) {
-                        showMedia = true
-                        return@openSmartDownloads
-                    }
                     discoverHls()
                     browser.evaluateJavascript("""
                         (() => {
@@ -3936,7 +3728,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                     else Icon(Icons.Outlined.Download, BrowserDiscoveryBadge.description(tab.home, actionableCandidates.size)) } }
                     Box {
                         IconButton(onClick={
-                            ReiVexDiagnostics.note(DiagnosticEvent.NORMAL_MENU_OPEN)
                             menuSection = BrowserApprovedMenuSection.ROOT; menu = true
                         }) {
                             Icon(Icons.Outlined.MoreVert,"Menu do navegador")
@@ -4399,14 +4190,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     text = { Text("Abrir Downloads") },
                                     onClick = { menu = false; startReiVexPane(this@DownloadBrowserActivity, Intent(this@DownloadBrowserActivity, DownloadsActivity::class.java)) },
                                 )
-                                if (generatedBlobNavigation.isInitialized() && generatedBlobNavigation.value.ready(blobPage(browser))) {
-                                    DropdownMenuItem(
-                                        text = { Text("Salvar arquivo gerado") },
-                                        enabled = blobJob == null && blobReview == null && !generatedWork &&
-                                            generatedReview == null && generatedDestination == null,
-                                        onClick = { menu = false; probeGeneratedBlob() },
-                                    )
-                                }
                                 validatedBrowserPage(tab.url)?.let { url ->
                                     if (!pageFocus) DropdownMenuItem(
                                         text = { Text("Foco na página") },
@@ -4541,7 +4324,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                             {
                                 BrowserSplitPanel(
                                     request = split,
-                                    isolation = browserIsolation,
                                     preferences = BrowserSplitPreferences(blockThirdPartyCookies, defaultDesktop, mobileUA,
                                         desktopUA, pageTextScale, siteDisplayPreferences, siteImagePreferences,
                                         siteTextScalePreferences, pageDarkening, siteJavaScriptOrigins, siteThirdPartyCookieOrigins,
@@ -5641,11 +5423,6 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        if (!isFinishing && browserIsolation != ReiVexDiagnostics.browserIsolation()) {
-            recreate()
-            return
-        }
-        ReiVexDiagnostics.markBrowserExitSummary(browserIsolation)
         guideCollectionForeground = true
         loadPagePreferences()
         web?.onResume()

@@ -1,7 +1,4 @@
 package com.reivex.browser.downloads
-import com.reivex.browser.diagnostics.DiagnosticEvent
-import com.reivex.browser.diagnostics.BrowserWebTrace
-import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import com.reivex.browser.ui.theme.ReiVexPreservedBrowserNavigationChrome
 import android.annotation.SuppressLint
@@ -105,7 +102,6 @@ private class PrivateWebSession(
     val view: WebView,
     private val storage: WebStorage,
     private val cookies: CookieManager,
-    private val trace: BrowserWebTrace,
 ) {
     private var closed = false
     fun close(rendererGone: Boolean = false) {
@@ -113,10 +109,8 @@ private class PrivateWebSession(
         closed = true
         (view.parent as? ViewGroup)?.removeView(view)
         if (!rendererGone) runCatching { view.stopLoading() }
-        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
         try {
             view.destroy()
-            trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
         } finally { PrivateProfiles.release(name, storage, cookies) }
     }
 }
@@ -180,11 +174,8 @@ internal fun BrowserPrivateScreen(
             var storage: WebStorage? = null
             var cookies: CookieManager? = null
             var session: PrivateWebSession? = null
-            val trace = BrowserWebTrace()
             try {
-                ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_WEBVIEW_CREATE)
                 val browser = WebView(context).also { view = it }
-                trace.record(DiagnosticEvent.WEBVIEW_CREATED, 4)
                 WebViewCompat.setProfile(browser, name)
                 val profile = WebViewCompat.getProfile(browser)
                 check(profile.name == name)
@@ -195,7 +186,7 @@ internal fun BrowserPrivateScreen(
                 privateCookies.setAcceptThirdPartyCookies(browser, false)
                 check(privateCookies.acceptCookie() == mayUseTemporaryCookies)
                 check(!privateCookies.acceptThirdPartyCookies(browser))
-                val created = PrivateWebSession(name, browser, profileStorage, privateCookies, trace)
+                val created = PrivateWebSession(name, browser, profileStorage, privateCookies)
                 session = created
                 browser.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 browser.settings.apply {
@@ -264,8 +255,6 @@ internal fun BrowserPrivateScreen(
                         canForward = view.canGoForward()
                     }
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                        trace.newDocument()
-                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_START)
                         if (PrivateBrowserHttpPolicy.page(url) == null) {
                             view.stopLoading()
                             navigation = navigation.mainFrameFailed()
@@ -283,7 +272,6 @@ internal fun BrowserPrivateScreen(
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
-                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_COMMIT)
                         if (loading && view.url == url && PrivateBrowserHttpPolicy.page(url) != null) {
                             navigation = navigation.pageCommitted(url)
                             if (!home) address = url.take(4096)
@@ -330,7 +318,6 @@ internal fun BrowserPrivateScreen(
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_RENDERER_GONE, if (detail.didCrash()) 1 else 0)
                         fullscreen.hide(notifyWebView = false)
                         rendererGone = true
                         navigation = navigation.mainFrameFailed()
@@ -349,9 +336,7 @@ internal fun BrowserPrivateScreen(
                 if (initialized != null) runCatching { initialized.close() }
                 else try {
                     view?.let {
-                        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
                         it.destroy()
-                        trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
                     }
                 } finally { PrivateProfiles.release(name, storage, cookies) }
                 throw e

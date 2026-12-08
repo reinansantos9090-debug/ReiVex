@@ -1,8 +1,4 @@
 package com.reivex.browser.downloads
-import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
-import com.reivex.browser.diagnostics.BrowserWebTrace
-import com.reivex.browser.diagnostics.DiagnosticEvent
-import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.net.Uri
 import android.webkit.WebView
@@ -21,18 +17,14 @@ internal object BrowserMediaCapture {
         onDownload: (BrowserMediaOption,String)->Unit = { _,_ -> },
         captureSubtitles: Boolean = false,
         acceptOrigin: (String) -> Boolean = { true },
-        isolation: BrowserDiagnosticSelection = BrowserDiagnosticSelection.STANDARD,
-        trace: BrowserWebTrace? = null,
     ): ((Set<String>) -> Unit)? {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
-        if (isolation.mediaListener) WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,mainFrame,_ ->
+        WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,_,_ ->
             if(sourceOrigin.scheme !in setOf("http","https") || !acceptOrigin(sourceOrigin.toString()))return@addWebMessageListener
             if(message.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=message.data ?: return@addWebMessageListener
             if(raw.length>32768)return@addWebMessageListener
-            if (ReiVexDiagnostics.allowSample(DiagnosticEvent.MEDIA_SIGNAL)) trace?.stamp(mainFrame)?.record(DiagnosticEvent.MEDIA_SIGNAL)
-            if (!isolation.mediaCallbacks) return@addWebMessageListener
             runCatching {
                 val obj=JSONObject(raw)
                 val frame=obj.optString("frame")
@@ -51,8 +43,6 @@ internal object BrowserMediaCapture {
                 onMedia(frame,item)
             }
         }
-        if (isolation.mediaListener) trace?.record(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 1)
-        if (!isolation.mediaScript) return null
         val subtitles = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
         var registration: ScriptHandler? = null
         return { disabled ->
@@ -60,7 +50,6 @@ internal object BrowserMediaCapture {
             val origins = JSONArray(BrowserDetectionRules.clean(disabled)).toString()
             val script = "(() => { if ($origins.includes(location.origin)) return; " + subtitles + SCRIPT + " })();"
             registration = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
-            trace?.record(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 2)
         }
     }
     val SCRIPT="""
