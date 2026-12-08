@@ -4,8 +4,14 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
 
 internal class RestrictedDownloadRedirect : IOException("O servidor WebDAV pediu redirecionamento. Nenhum dado da sessão foi encaminhado.")
+
+internal class DownloadDnsLookupFailure(val afterRedirect: Boolean, cause: UnknownHostException) :
+    UnknownHostException("Não foi possível localizar o destino da conexão.") {
+    init { initCause(cause) }
+}
 
 /** HTTP policy separated from Android so range/redirect behavior is independently reviewable. */
 object DownloadHttp {
@@ -104,7 +110,11 @@ object DownloadHttp {
                 if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
                     conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
                     connection.setRequestProperty("If-None-Match",conditionalEtag)
-                val code = connection.responseCode
+                val code = try {
+                    connection.responseCode
+                } catch (error: UnknownHostException) {
+                    throw DownloadDnsLookupFailure(redirects > 0, error)
+                }
                 if(code in setOf(301,302,303,307,308)) {
                     if (!followRedirects) throw RestrictedDownloadRedirect()
                     val location=connection.getHeaderField("Location")

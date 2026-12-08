@@ -369,6 +369,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             store.mutate(id) {
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
+                it.remove(DOWNLOAD_LAST_DNS_STAGE)
             }
             if(webDavTransfer && code in setOf(401, 403, 404, 410))
                 throw PermanentFailure("O servidor recusou o arquivo WebDAV (HTTP $code). Revise o arquivo novamente em Ferramentas → WebDAV.", code)
@@ -819,8 +820,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 .put("attempts", attempts).put("speed", 0).put("nextAttempt", next)
                                 .put(DOWNLOAD_SERVER_RETRY_UNTIL, serverDeadline)
                                 .put("lastHttpStatus", confirmedStatus)
-                                .put("lastFailureKind", error.javaClass.simpleName.take(64))
+                                .put("lastFailureKind", downloadFailureKind(error))
                                 .put("lastFailurePhase", phase.name)
+                                .put(DOWNLOAD_LAST_DNS_STAGE, downloadDnsStage(error))
                                 .put("message", if (preservePrefix) "A parte salva será conferida antes de tentar o próximo espelho."
                                     else "A próxima fonte confirmada será tentada desde o início.")
                             listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost",
@@ -861,8 +863,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                     .put("lastHttpStatus",confirmedStatus)
-                    .put("lastFailureKind",error.javaClass.simpleName.take(64))
+                    .put("lastFailureKind",downloadFailureKind(error))
                     .put("lastFailurePhase",phase.name)
+                    .put(DOWNLOAD_LAST_DNS_STAGE, downloadDnsStage(error))
                     .put("message",if(storageFailure && exhausted) DownloadFailureMessage.storageExhausted() else when(error) {
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message

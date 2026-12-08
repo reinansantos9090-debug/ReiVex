@@ -155,6 +155,14 @@ internal fun DownloadItem.pendingTerminalNotice(): DownloadTerminalReplayPolicy.
 /** Queue records live in ReiVex's private download database. */
 internal class DownloadPackageDuplicateException : IllegalStateException()
 
+internal data class DownloadQueueRead(val items: List<DownloadItem>, val unreadableRows: Int)
+
+private fun readQueueRow(id: String, encoded: String): JSONObject? = try {
+    JSONObject(encoded).also { if (it.optString("id") != id) it.put("id", id) }
+} catch (_: org.json.JSONException) {
+    null
+}
+
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
     constructor(context: Context) : this(context, DownloadSecrets)
 
@@ -169,16 +177,24 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     suspend fun ready() = withContext(Dispatchers.IO) {
         db.read { Unit }
     }
-    fun all(): List<DownloadItem> {
+    fun all(): List<DownloadItem> = queueRead().items
+
+    internal fun queueRead(): DownloadQueueRead {
         val now = System.currentTimeMillis()
         val expiredIds = mutableListOf<String>()
+        var unreadableRows = 0
         val visible = db.read { connection ->
             connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val data = JSONObject(cursor.getString(1))
+                        val id = cursor.getString(0)
+                        val data = readQueueRow(id, cursor.getString(1))
+                        if (data == null) {
+                            unreadableRows++
+                            continue
+                        }
                         if (data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) {
-                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += cursor.getString(0)
+                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += id
                         } else add(DownloadItem(data))
                     }
                 }
@@ -189,20 +205,20 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 val stillExpired = connection.rawQuery(
                     "SELECT data FROM native_downloads WHERE id=?", arrayOf(id),
                 ).use { cursor ->
-                    cursor.moveToFirst() && JSONObject(cursor.getString(0)).let { data ->
+                    cursor.moveToFirst() && (readQueueRow(id, cursor.getString(0))?.let { data ->
                         data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
                             data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now
-                    }
+                    } == true)
                 }
                 if (stillExpired) connection.delete("native_downloads", "id=?", arrayOf(id))
             }
         }
-        return visible
+        return DownloadQueueRead(visible, unreadableRows)
     }
     fun get(id: String): DownloadItem? = db.read { connection ->
         connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-            if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0)))
-                .takeUnless { item -> item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
+            if (it.moveToFirst()) readQueueRow(id, it.getString(0))?.let(::DownloadItem)
+                ?.takeUnless { item -> item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
             else null
         }
     }
@@ -212,9 +228,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     ): CompletedDownloadRecordUndo? {
         if (scopeProfileId != DEFAULT_BROWSER_PROFILE_ID && !isProfileId(scopeProfileId)) return null
         return db.read { connection ->
-            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+            connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val data = JSONObject(cursor.getString(0))
+                    val data = readQueueRow(cursor.getString(0), cursor.getString(1)) ?: continue
                     if (!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) ||
                         data.optString(CompletedDownloadRecordUndoPolicy.SCOPE_KEY) != scopeProfileId ||
                         data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= nowMillis ||
@@ -249,7 +265,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         var oldState = ""
         val item = db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-                check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+                check(it.moveToFirst()) { "Download não encontrado" }
+                checkNotNull(readQueueRow(id, it.getString(0))) { "O registro está ilegível e foi preservado." }
             }
             check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
@@ -606,7 +623,10 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     fun browserProfileBound(item: DownloadItem): Boolean = sessionBinding(item).browserProfileBound
     fun complete(id: String, output: Uri, finalBytes: Long = -1L) {
         db.transaction { connection ->
-            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
+                check(it.moveToFirst()) { "Download não encontrado" }
+                checkNotNull(readQueueRow(id, it.getString(0))) { "O registro está ilegível e foi preservado." }
+            }
             check(data.optString("state")=="SAVING") { "O download não está na etapa de publicação" }
             val previousNotice = terminalNoticeSlot(data.opt(TERMINAL_NOTICE))
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
@@ -627,7 +647,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         expected: DownloadTerminalReplayPolicy.Event, postingAllowed: Boolean,
     ): ClaimedTerminalNotice? = db.transaction { connection ->
         val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(expected.taskId)).use {
-            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+            if (it.moveToFirst()) readQueueRow(expected.taskId, it.getString(0)) else null
         } ?: return@transaction null
         if (row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) return@transaction null
         val item = DownloadItem(row)
@@ -956,6 +976,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             if(sourceChanged) {
                 it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                 it.remove(DOWNLOAD_EXTERNAL_INITIAL_GET)
+                it.remove(DOWNLOAD_LAST_DNS_STAGE)
+                it.remove("effectiveHost")
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as

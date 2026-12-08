@@ -144,9 +144,12 @@ private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbi
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
+    internal val unreadableRows = MutableStateFlow(0)
     fun refresh(context: Context) { tryRefresh(context) }
     internal fun tryRefresh(context: Context): Boolean = runCatching {
-        items.value = DownloadStore(context).all()
+        val snapshot = DownloadStore(context).queueRead()
+        items.value = snapshot.items
+        unreadableRows.value = snapshot.unreadableRows
     }.isSuccess
 }
 
@@ -338,6 +341,8 @@ initialExternalView: Boolean = false) {
     val store=remember(context) { DownloadStore(context) }
     val scope=rememberCoroutineScope()
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    val unreadableRows by DownloadSnapshots.unreadableRows.collectAsStateWithLifecycle()
+    var snapshotReadFailed by remember { mutableStateOf(false) }
     var queueMenu by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showScheduleCenter by rememberSaveable { mutableStateOf(false) }
@@ -434,16 +439,22 @@ initialExternalView: Boolean = false) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 preferenceRevision++
                 scope.launch {
-                    val currentScope = withContext(Dispatchers.IO) {
-                        BrowserProfileRepository(context.applicationContext).selectedId()
-                    }
-                    val currentUndo = recordUndo
-                    if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
-                        recordUndo = null
-                    } else if (currentUndo == null) {
-                        recordUndo = withContext(Dispatchers.IO) {
-                            store.latestCompletedRecordUndo(currentScope)
+                    try {
+                        val currentScope = withContext(Dispatchers.IO) {
+                            BrowserProfileRepository(context.applicationContext).selectedId()
                         }
+                        val currentUndo = recordUndo
+                        if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
+                            recordUndo = null
+                        } else if (currentUndo == null) {
+                            recordUndo = withContext(Dispatchers.IO) {
+                                store.latestCompletedRecordUndo(currentScope)
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = "Não foi possível verificar o histórico removido. Os arquivos foram preservados."
                     }
                 }
             }
@@ -470,7 +481,7 @@ initialExternalView: Boolean = false) {
                 withContext(Dispatchers.IO) { store.ready() }
                 initialized=true
                 while (currentCoroutineContext().isActive) {
-                    withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }
+                    snapshotReadFailed = !withContext(Dispatchers.IO) { DownloadSnapshots.tryRefresh(context) }
                     delay(1000)
                 }
             } catch(cancelled: CancellationException) { throw cancelled }
@@ -980,6 +991,10 @@ initialExternalView: Boolean = false) {
                 }
             },
         )
+        if (snapshotReadFailed) Text("Não foi possível atualizar a lista. Mostrando a última leitura disponível.",
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        if (unreadableRows > 0) Text("Alguns registros não puderam ser lidos e foram preservados.",
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         recordUndo?.let { undo ->
             Row(
@@ -1137,6 +1152,7 @@ initialExternalView: Boolean = false) {
                                                 "Servidor final: "+item.json.optString("effectiveHost","não confirmado"),
                                                 "Etapa: "+item.json.optString("lastFailurePhase","unknown"),
                                                 "Falha: "+item.json.optString("lastFailureKind","unknown"),
+                                                "DNS: "+downloadDnsStageLabel(item.json.optString(DOWNLOAD_LAST_DNS_STAGE)),
                                                 "HTTP: "+item.json.optInt("lastHttpStatus",-1),
                                                 "Cabeçalhos enviados: "+item.json.optString("requestHeaderNames","não registrados"),
                                                 "Tentativas: "+item.json.optInt("attempts"),
