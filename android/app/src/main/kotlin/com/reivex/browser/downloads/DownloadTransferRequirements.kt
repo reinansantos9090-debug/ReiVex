@@ -11,12 +11,17 @@ internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
 internal const val DOWNLOAD_PAUSE_LOW_BATTERY = "downloads.pause_low_battery"
 internal const val DOWNLOAD_REQUIRE_VPN = "downloads.require_vpn"
 internal const val DOWNLOAD_LOW_BATTERY_PERCENT = 20
+internal const val DOWNLOAD_BATTERY_THRESHOLD = "downloads.low_battery_threshold_percent"
+internal val downloadBatteryThresholds = listOf(10, 15, 20, 25, 30, 40, 50)
+
+internal fun readDownloadBatteryThreshold(raw: String?): Int =
+    raw?.toIntOrNull()?.takeIf { it in downloadBatteryThresholds } ?: DOWNLOAD_LOW_BATTERY_PERCENT
 
 internal enum class DownloadRequirement(val message: String) {
     WIFI("Aguardando conexão Wi-Fi"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
-    LOW_BATTERY("Aguardando bateria acima de 20%"),
+    LOW_BATTERY("Aguardando o nível mínimo de bateria"),
     VPN("Aguardando uma VPN ativa"),
 }
 
@@ -33,13 +38,14 @@ internal fun blockedDownloadRequirement(
     batteryPercent: Int? = null,
     requireVpn: Boolean = false,
     vpnActive: Boolean = false,
+    lowBatteryThreshold: Int = DOWNLOAD_LOW_BATTERY_PERCENT,
 ): DownloadRequirement? = when {
     wifiOnly && !wifi -> DownloadRequirement.WIFI
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
     // Unknown battery state fails closed when explicitly requested. Charging
     // is an exception so an unavailable percentage cannot strand a plugged-in device.
-    pauseOnLowBattery && !charging && (batteryPercent == null || batteryPercent < DOWNLOAD_LOW_BATTERY_PERCENT) ->
+    pauseOnLowBattery && !charging && (batteryPercent == null || batteryPercent < lowBatteryThreshold) ->
         DownloadRequirement.LOW_BATTERY
     // This verifies Android's active network transport only; it cannot establish
     // that a split-tunnel VPN routes this particular app through its tunnel.

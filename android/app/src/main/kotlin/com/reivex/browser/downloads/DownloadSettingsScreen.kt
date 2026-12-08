@@ -36,7 +36,7 @@ import org.json.JSONObject
 
 internal enum class DownloadSettingsPage(val title: String, val summary: String) {
     TRANSFERS("Fila e transferências", "Arquivos simultâneos, conexões por arquivo e novas tentativas."),
-    NETWORK("Rede e limites", "Rede sem medição, carregamento e velocidade total."),
+    NETWORK("Rede e limites", "Restrições de rede e limites de velocidade total ou por conexão."),
     DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
     LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
     BROWSER_APPEARANCE("Visualização de sites", "Modo para computador e tamanho de texto."),
@@ -104,7 +104,7 @@ private data class DownloadChoice(
 
 private val parallelOption = DownloadChoice(
     "Downloads simultâneos", "Limita quantos arquivos podem baixar ao mesmo tempo. Não muda as conexões usadas por cada arquivo.",
-    Icons.Filled.Queue, "downloads.parallel", "2", (1..4).map { it.toString() to if (it == 1) "1 arquivo" else "$it arquivos" },
+    Icons.Filled.Queue, "downloads.parallel", "2", (1..MAX_QUEUE_SIMULTANEOUS).map { it.toString() to if (it == 1) "1 arquivo" else "$it arquivos" },
 )
 private val retriesOption = DownloadChoice(
     "Novas tentativas automáticas", "Vale só para falhas temporárias. Retomar manualmente reinicia a contagem.",
@@ -169,7 +169,24 @@ private val hostConnectionOption = DownloadChoice(
     Icons.Filled.Speed, DOWNLOAD_MAX_CONNECTIONS_PER_HOST, "0",
     downloadHostConnectionChoices.map { it.toString() to if (it == 0) "Sem limite adicional" else "$it" },
 )
-private val networkChoices = listOf(speedOption, backgroundSpeedOption, hostConnectionOption)
+private val networkSpeedChoices = downloadableItemRates.map {
+    it.toString() to if (it == 0) "Sem limite adicional" else "$it KiB/s"
+}
+private val wifiSpeedOption = DownloadChoice(
+    "Limite de velocidade no Wi-Fi", "Limite compartilhado dos downloads HTTP quando o Android informa Wi-Fi ativo.",
+    Icons.Filled.Speed, DOWNLOAD_WIFI_RATE, "0", networkSpeedChoices,
+)
+private val cellularSpeedOption = DownloadChoice(
+    "Limite de velocidade nos dados móveis", "Limite compartilhado dos downloads HTTP quando o Android informa rede móvel ativa.",
+    Icons.Filled.Speed, DOWNLOAD_CELLULAR_RATE, "0", networkSpeedChoices,
+)
+private val batteryThresholdOption = DownloadChoice(
+    "Nível mínimo de bateria", "Ao atingir esse nível ou ligar o carregador, a fila pode retomar os downloads.",
+    Icons.Filled.BatteryAlert, DOWNLOAD_BATTERY_THRESHOLD, DOWNLOAD_LOW_BATTERY_PERCENT.toString(),
+    downloadBatteryThresholds.map { it.toString() to "$it%" },
+)
+private val networkChoices = listOf(speedOption, wifiSpeedOption, cellularSpeedOption, backgroundSpeedOption,
+    hostConnectionOption, batteryThresholdOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -241,9 +258,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             try {
                 val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
                     prefs.setPreference(key, value)
-                    if (changesConditions) {
+                    if (changesConditions || key == DOWNLOAD_BATTERY_THRESHOLD && pauseOnLowBattery) {
                         try {
-                            DownloadScheduling.reconfigure(app)
+                            if (changesConditions) DownloadScheduling.reconfigure(app)
+                            else DownloadScheduling.schedule(app, userInitiated = false)
                             true
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -323,11 +341,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 ) { save(DOWNLOAD_CHARGING_ONLY, it.toString()) }
                 DownloadConditionSwitch(
                     title = "Pausar com bateria baixa",
-                    explanation = "Pausa abaixo de 20%. Retoma ao atingir 20%; enquanto carrega, não bloqueia por bateria baixa.",
+                    explanation = "Pausa abaixo do nível escolhido. Enquanto carrega, não bloqueia por bateria baixa.",
                     icon = Icons.Filled.BatteryAlert,
                     checked = pauseOnLowBattery,
                     enabled = enabled,
                 ) { save(DOWNLOAD_PAUSE_LOW_BATTERY, it.toString()) }
+                DownloadSettingRow(batteryThresholdOption, values[batteryThresholdOption.key], enabled && pauseOnLowBattery) {
+                    selected = batteryThresholdOption
+                }
                 DownloadConditionSwitch(
                     title = "Exigir VPN ativa",
                     explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
@@ -337,6 +358,11 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                 SettingsSectionLabel("Velocidade compartilhada")
                 DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
+                SettingsSectionLabel("Velocidade por tipo de rede")
+                DownloadSettingRow(wifiSpeedOption, values[wifiSpeedOption.key], enabled) { selected = wifiSpeedOption }
+                DownloadSettingRow(cellularSpeedOption, values[cellularSpeedOption.key], enabled) { selected = cellularSpeedOption }
+                Text("Vale o menor limite ativo. Quando o Android não consegue identificar o tipo de rede, como em algumas VPNs, vale o menor limite configurado para Wi-Fi ou dados móveis.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SettingsSectionLabel("Quando o ReiVex está em segundo plano")
                 DownloadConditionSwitch(
                     title = "Limitar velocidade quando o ReiVex está em segundo plano",

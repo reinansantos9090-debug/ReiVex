@@ -47,6 +47,7 @@ internal data class BrowserSplitPreferences(
     val darkening: BrowserPageDarkening.Mode,
     val siteJavaScriptBlocked: Set<String> = emptySet(),
     val siteThirdPartyBlocked: Set<String> = emptySet(),
+    val customUserAgent: String? = null,
 )
 
 /** Owns only the secondary renderer. Site/profile integrations enter through its scoped preferences. */
@@ -59,6 +60,7 @@ internal class BrowserSplitWebView(
 ) {
     private var preferences = preferences
     private val siteControls = BrowserSiteControlPolicy()
+    private val userAgentBoundary = BrowserUserAgentBoundary()
     private var view: WebView? = null
     private var cookieManager: CookieManager? = null
     private val requestsAllowed = AtomicBoolean(false)
@@ -369,7 +371,8 @@ internal class BrowserSplitWebView(
                 val desktop = p.desktopUserAgent != null && BrowserSitePreferences.resolve(
                     BrowserSitePreferences.forOrigin(p.siteDisplay, url), p.defaultDesktop,
                 )
-                val agent = if (desktop) p.desktopUserAgent ?: p.mobileUserAgent else p.mobileUserAgent
+                val builtIn = if (desktop) p.desktopUserAgent ?: p.mobileUserAgent else p.mobileUserAgent
+                val agent = userAgentBoundary.forNavigation(builtIn, p.customUserAgent)
                 if (userAgentString != agent) userAgentString = agent
                 loadWithOverviewMode = desktop
             }

@@ -158,12 +158,11 @@ class DownloadBrowserActivity: ComponentActivity() {
     private val guideDocuments = mutableMapOf<String, BrowserGuideCollectionPolicy.Scope>()
     private var guideCollectionForeground by mutableStateOf(false)
     private var canReopenTab by mutableStateOf(false)
-    private val searchPreferences by lazy { getSharedPreferences(BROWSER_NAVIGATION_PREFS, MODE_PRIVATE) }
     private val profileRepository by lazy { BrowserProfileRepository(applicationContext) }
     private val profileSessionPreferences by lazy {
-        if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) searchPreferences
-        else getSharedPreferences("reivex.browser_profile_session.$activeProfileId", MODE_PRIVATE)
+        checkNotNull(BrowserCustomUserAgent.sessionPreferences(this, activeProfileId))
     }
+    private var customBrowserUserAgent by mutableStateOf<String?>(null)
     private var activeProfileId by mutableStateOf(DEFAULT_BROWSER_PROFILE_ID)
     private var profileAvailable by mutableStateOf(true)
     private var profileUnavailableReason by mutableStateOf("")
@@ -190,6 +189,8 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var httpsSettingsRequested by mutableStateOf(false)
 
     private fun loadPagePreferences() {
+        customBrowserUserAgent = if (profileAvailable && profileRepository.selectedProfileOrNull()?.id == activeProfileId)
+            BrowserCustomUserAgent.read(profileSessionPreferences) else null
         defaultDesktop = runCatching { profileSessionPreferences.getBoolean(BROWSER_DESKTOP_DEFAULT, false) }.getOrDefault(false)
         pageDarkening = BrowserPageDarkening.modeFrom(runCatching {
             profileSessionPreferences.getString(BrowserPageDarkening.PREF, null)
@@ -1405,12 +1406,20 @@ class DownloadBrowserActivity: ComponentActivity() {
             action()
         }
         fun httpsScope(view: WebView) = BrowserHttpsFirstConfirmation.Scope(view, tab.id, activeProfileId, mainFrameEpoch)
+        val browserUserAgentBoundary = remember(tab.id, activeProfileId) { BrowserUserAgentBoundary() }
+        fun builtInUserAgent(desktop: Boolean): String = if (desktop) desktopUA ?: mobileUA else mobileUA
+        fun selectedBrowserAgent(desktop: Boolean): String = browserUserAgentBoundary.forNavigation(
+            builtInUserAgent(desktop),
+            customBrowserUserAgent.takeIf { profileAvailable && !privateOpen && tab.headers.isEmpty() },
+        )
+        fun transferAgent(reported: String?): String? =
+            browserUserAgentBoundary.forTransfer(reported, builtInUserAgent(tab.desktopMode))
         fun applySiteDisplayPreference(view: WebView, url: String) {
             if (privateOpen) return
             val mode = BrowserSitePreferences.forOrigin(siteDisplayPreferences, url)
             val desktop = BrowserSitePreferences.resolve(mode, defaultDesktop, tab.desktopModeOverride)
             tab.desktopMode = desktop
-            val agent = if (desktop) desktopUA ?: mobileUA else mobileUA
+            val agent = selectedBrowserAgent(desktop)
             // Change the agent only as part of an explicit app navigation. Mutating it
             // in a commit/redirect callback can make WebView restart an in-flight load.
             if (view.settings.userAgentString != agent) {
@@ -1557,7 +1566,7 @@ class DownloadBrowserActivity: ComponentActivity() {
         var discoveryRequested by remember {mutableStateOf(false)}
         var discoveryGeneration by remember {mutableIntStateOf(0)}
         var discoveringHls by remember {mutableIntStateOf(0)}
-        fun rememberMediaRequest(request:WebResourceRequest) {
+        fun rememberMediaRequest(request:WebResourceRequest, allowHeader: (String) -> Boolean) {
             if(!browserDownloadsEnabled || !trackSmartRequests.get() || request.method!="GET" || request.url.scheme !in setOf("http","https"))return
             val forbidden=setOf("host","content-length","transfer-encoding","accept-encoding",
                 "range","if-range","connection","keep-alive","upgrade","proxy-authorization",
@@ -1571,7 +1580,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             }.map {it.key to it.value}) {
                 val lower=key.lowercase(java.util.Locale.ROOT)
                 if(key.length !in 1..64 || !key.all {it.isLetterOrDigit()||it=='-'} ||
-                    lower in forbidden || value.length>4096 || value.any {it=='\r'||it=='\n'})continue
+                    lower in forbidden || !allowHeader(key) ||
+                    value.length>4096 || value.any {it=='\r'||it=='\n'})continue
                 val addition=key.length+value.length
                 if(headers.size>=48 || size+addition>16384)continue
                 headers[key]=value;size+=addition
@@ -1620,7 +1630,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     try {
                         val provided=mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
                         if(provided.keys.none {it.equals("Referer",true)})provided["Referer"]=source.page
-                        web?.settings?.userAgentString?.let {provided["User-Agent"]=it}
+                        transferAgent(web?.settings?.userAgentString)?.let { provided["User-Agent"] = it }
                         val cookieProvider=DownloadSessionHeaders.cookieProvider(
                             applicationContext,activeProfileId,browserProfileBound=true,
                         )
@@ -1716,7 +1726,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                             override fun shouldInterceptRequest(
                                 request:WebResourceRequest,
                             ):WebResourceResponse? {
-                                if (!splitUsedServiceWorkers.get()) rememberMediaRequest(request)
+                                if (!splitUsedServiceWorkers.get())
+                                    rememberMediaRequest(request, BrowserCustomUserAgent::acceptsServiceWorkerHeader)
                                 return null
                             }
                         },
@@ -1741,7 +1752,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 // Some sites serve a broken embedded-WebView experience when they
                 // see Android's `; wv` / `Version/4.0` markers. Keep WebView's
                 // current Chromium version, but present it as the ReiVex browser.
-                settings.userAgentString=if (tab.desktopMode) desktopUA ?: mobileUA else mobileUA
+                settings.userAgentString = selectedBrowserAgent(tab.desktopMode)
                 setOnLongClickListener {
                     // Leave stock selection untouched for text, images, and unknown hit types.
                     // SRC_IMAGE_ANCHOR_TYPE may expose the image URL instead of the anchor, so it is not consumed.
@@ -1802,7 +1813,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             blockCounter.record(load, blocked = true)
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
-                        rememberMediaRequest(request)
+                        rememberMediaRequest(request, browserUserAgentBoundary::acceptsObservedHeader)
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
@@ -2110,7 +2121,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         mainFrameFailed = true
                         committedNormalTabs.remove(tab.id)
                     }
-                    offer(url,ua,cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
+                    offer(url,transferAgent(ua),cd,mime,title,this.url.orEmpty(),browserLength=length.takeIf{it>0},responseObserved=true)
                 }
             }
         }
@@ -2354,7 +2365,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     val selected = captured ?: run {
                         val provided = mediaRequests[mediaRequestKey(source.url)]?.second.orEmpty().toMutableMap()
                         if (provided.keys.none { it.equals("Referer", true) }) provided["Referer"] = source.page
-                        provided["User-Agent"] = browser.settings.userAgentString
+                        transferAgent(browser.settings.userAgentString)?.let { provided["User-Agent"] = it }
                         val cookieProvider=DownloadSessionHeaders.cookieProvider(
                             applicationContext,activeProfileId,browserProfileBound=true,
                         )
@@ -2365,7 +2376,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             .orEmpty().firstOrNull { it.quality == source.quality }
                     }
                     if (!current() || pendingOffer != null) return@launch
-                    if (selected != null) offer(selected.url, browser.settings.userAgentString, null,
+                    if (selected != null) offer(selected.url, transferAgent(browser.settings.userAgentString), null,
                         "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page)
                     else {
                         error = "Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
@@ -2521,7 +2532,10 @@ class DownloadBrowserActivity: ComponentActivity() {
         if (showAppearance) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 BrowserAppearanceSettings(onBack = { showAppearance = false }, preferencesOverride = profileSessionPreferences,
-                    onDarkeningChanged = { pageDarkening = it }) { desktop, scale ->
+                    onDarkeningChanged = { pageDarkening = it },
+                    userAgentProfileId = activeProfileId,
+                    onUserAgentChanged = { customBrowserUserAgent = it },
+                ) { desktop, scale ->
                     defaultDesktop = desktop
                     pageTextScale = scale
                 }
@@ -2758,7 +2772,7 @@ class DownloadBrowserActivity: ComponentActivity() {
 
                     if (browserDownloadsEnabled) TextButton(onClick = {
                         linkActions = null
-                        offer(activeLink,browser.settings.userAgentString,null,null,title,browser.url.orEmpty())
+                        offer(activeLink,transferAgent(browser.settings.userAgentString),null,null,title,browser.url.orEmpty())
                     }, colors = browserActionColors) { Text("Revisar download do link") }
                     TextButton(onClick = { linkActions = null; copyWebAddress(activeLink) }, colors = browserActionColors) { Text("Copiar link") }
                     TextButton(onClick = { linkActions = null; shareWebAddress(activeLink) }, colors = browserActionColors) { Text("Compartilhar link") }
@@ -3178,7 +3192,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             while (imageReviewQueue.isNotEmpty() && pendingOffer == null) {
                 val item = imageReviewQueue.first()
                 imageReviewQueue = imageReviewQueue.drop(1)
-                offer(item.url, browser.settings.userAgentString, null, item.mimeType,
+                offer(item.url, transferAgent(browser.settings.userAgentString), null, item.mimeType,
                     item.label, page)
                 if (pendingOffer?.url == item.url) imageReviewOffer = item.url
             }
@@ -4321,7 +4335,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     request = split,
                                     preferences = BrowserSplitPreferences(blockThirdPartyCookies, defaultDesktop, mobileUA,
                                         desktopUA, pageTextScale, siteDisplayPreferences, siteImagePreferences,
-                                        siteTextScalePreferences, pageDarkening, siteJavaScriptOrigins, siteThirdPartyCookieOrigins),
+                                        siteTextScalePreferences, pageDarkening, siteJavaScriptOrigins, siteThirdPartyCookieOrigins,
+                                        customUserAgent = customBrowserUserAgent.takeIf { tab.headers.isEmpty() }),
                                     sessionCurrent = { splitSessionCurrent(split.session) },
                                     bindProfile = bind@{ secondary ->
                                         if (!splitSessionCurrent(split.session)) return@bind null
@@ -4612,7 +4627,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             onClick=pickDetected@{
                                                 if (isCaptureHidden(tab.url, item.url)) return@pickDetected
                                                 showMedia=false
-                                                offer(item.url,browser.settings.userAgentString,item.disposition.takeIf {it.isNotBlank()},
+                                                offer(item.url,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
                                                     when(item.format) {
                                                         "hls" -> "application/vnd.apple.mpegurl"
                                                         "dash" -> "application/dash+xml"
@@ -4918,7 +4933,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         ?: return@confirm
                     // Snapshot only lightweight references on Main. Names and player
                     // evidence are prepared in bounded chunks on a worker dispatcher.
-                    val headers = request.webView.settings.userAgentString.orEmpty()
+                    val headers = transferAgent(request.webView.settings.userAgentString).orEmpty()
                         .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
                         ?.let { mapOf("User-Agent" to it) }.orEmpty()
                     submitting = true
