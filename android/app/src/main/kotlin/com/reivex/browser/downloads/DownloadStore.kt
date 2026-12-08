@@ -436,7 +436,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
-            if (preserveExisting) return@withContext earlier
+            // A duplicate cannot safely turn an ordinary row into a Metalink task:
+            // its verified digest, mirror list and piece map belong to one request.
+            if (preserveExisting || confirmedSources.isNotEmpty()) return@withContext earlier
             withTransferMaintenanceLock(existingId) {
                 if (get(existingId) == null) return@withTransferMaintenanceLock
                 mutate(existingId) {
@@ -447,6 +449,22 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.optString("state") in setOf("COMPLETE", "CANCELLED", "CORRUPT", "ERROR")) {
                         return@mutate
                     }
+                    val existingState = it.optString("state")
+                    if (existingState in setOf("WAITING", "PAUSED") ||
+                        (externalInitialGet && existingState == "QUEUED" && it.optLong("bytes") == 0L)
+                    ) {
+                        // An ordinary share of the primary URL can find the same row. It
+                        // must not replace the manifest payload, resume policy or mirrors.
+                        if (it.has("metalinkMirrorIndex") || it.has("metalinkFallbackAttempts")) return@mutate
+                        val original = try {
+                            secret(DownloadItem(it))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            return@mutate
+                        }
+                        if (original.has("metalinkSources") || original.has(METALINK_PIECES)) return@mutate
+                    }
                     // The sender's metadata may improve display size, not transfer totals.
                     val existing=it.optLong("detectedSize")
                     val isExact=it.optBoolean("detectedSizeExact")
@@ -455,7 +473,6 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.put("detectedSize",detectedSize)
                             .put("detectedSizeExact",detectedExact)
                     }
-                    val existingState = it.optString("state")
                     if (externalInitialGet && it.optLong("bytes") == 0L &&
                         existingState in setOf("QUEUED", "WAITING", "PAUSED")) {
                         // A new handoff upgrades previously queued, unstarted work without

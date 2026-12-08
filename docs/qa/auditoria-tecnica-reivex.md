@@ -83,3 +83,8 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 
 - Uma preferência local com tipo incompatível podia lançar `ClassCastException` ao entrar em Downloads, em Exibição e em Opções avançadas. A opção de manter a tela ligada também é consultada ao voltar para uma atividade. A leitura agora aplica o padrão correspondente apenas à entrada incompatível, sem reescrever os valores gravados ou ativar extração ZIP automática por engano. O importador de preferências atual não escreve nesses arquivos.
 - Compilação Android local e 12 testes direcionados aprovados, incluindo duas regressões de tipos incompatíveis, preservação de valores válidos, fila antiga e mensagens de falha. A origem do fechamento relatado no Galaxy A15 ainda não foi confirmada pela pilha real.
+
+## Downloads com espelhos Metalink
+
+- O reenvio da URL principal como link comum podia substituir a lista de espelhos e o mapa de verificações, mantendo apenas metadados públicos incompatíveis com o novo conteúdo da tarefa. Agora o duplicado não muda a solicitação de um manifesto já enfileirado, seu prefixo verificado, a tentativa pendente ou o espelho em uso. A importação repetida de manifesto também não redefine uma tarefa comum. O fluxo de credenciais dos links HTTP comuns não foi alterado.
+- Compilação local concluída e 11 testes direcionados aprovados. As três regressões cobrem manifesto com progresso e espera, manifesto já na fila mas sem bytes e link comum reenviado como manifesto. O resultado não identifica a causa do DNS no Nuvio.
