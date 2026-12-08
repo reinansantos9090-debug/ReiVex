@@ -29,8 +29,10 @@ internal data class FtpsEndpoint private constructor(val host: String, val port:
             val port = portText.trim().takeIf { it.matches(Regex("[0-9]{1,5}")) }?.toIntOrNull()
                 ?.takeIf { it in 1..65_535 } ?: return null
             if (directory.toByteArray(Charsets.UTF_8).size !in 1..4096 || !directory.startsWith('/')) return null
-            if (directory != "/" && directory.drop(1).split('/').let { it.size > 32 || !it.all(::ftpsLiteralName) }) return null
-            return FtpsEndpoint(host, port, directory)
+            if (directory.endsWith("//")) return null
+            val path = if (directory == "/") directory else directory.removeSuffix("/")
+            if (path != "/" && path.drop(1).split('/').let { it.size > 32 || !it.all(::ftpsLiteralName) }) return null
+            return FtpsEndpoint(host, port, path)
         }
     }
 }

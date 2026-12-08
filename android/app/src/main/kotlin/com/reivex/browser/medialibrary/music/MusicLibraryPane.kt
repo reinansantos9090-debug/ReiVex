@@ -60,6 +60,11 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
     var removeList by remember { mutableStateOf<LocalPlaylist?>(null) }
     val equalizer by MusicPlaybackService.equalizerStates.collectAsStateWithLifecycle()
 
+    DisposableEffect(store) {
+        val unsubscribe = store.observe { library = store.read() }
+        library = store.read()
+        onDispose(unsubscribe)
+    }
     LaunchedEffect(context, files) { tracks = loadMusicTracks(context, files) }
     DisposableEffect(context) {
         val future = MediaController.Builder(context,
@@ -78,6 +83,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
     }
     val player = connection
     DisposableEffect(player) {
+        playbackError = player?.playerError != null
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 eventVersion++
@@ -101,9 +107,16 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
         base.filter { it.matches(query) }
     }
 
-    fun save(newState: MusicLibraryPreferences) {
-        library = newState
-        store.write(newState)
+    fun save(change: (MusicLibraryPreferences) -> MusicLibraryPreferences) {
+        library = store.update(change)
+    }
+    fun actOnQueueItem(mediaId: String, shownIndex: Int, command: Int, action: MediaController.(Int) -> Unit) {
+        val current = player ?: return
+        if (!current.isCommandAvailable(Player.COMMAND_GET_TIMELINE) || !current.isCommandAvailable(command)) return
+        val index = currentMusicQueueIndex(mediaId, shownIndex, current.mediaItemCount) {
+            current.getMediaItemAt(it).mediaId
+        } ?: return
+        current.action(index)
     }
     fun start(track: MusicTrack, queue: List<MusicTrack>) {
         val actual = if (track in queue) queue else listOf(track)
@@ -130,9 +143,10 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
     val playing = remember(player, eventVersion) { player?.isPlaying == true }
     val shuffle = remember(player, eventVersion) { player?.shuffleModeEnabled == true }
     val repeatMode = remember(player, eventVersion) { player?.repeatMode ?: Player.REPEAT_MODE_OFF }
-    val cover by produceState<android.graphics.Bitmap?>(null, now?.uri) {
-        value = null
-        now?.let { value = embeddedMusicCover(context, it.uri) }
+    val cover by key(now?.uri) {
+        produceState<android.graphics.Bitmap?>(null) {
+            now?.let { value = embeddedMusicCover(context, it.uri) }
+        }
     }
     var position by remember { mutableLongStateOf(0) }
     var duration by remember { mutableLongStateOf(0) }
@@ -240,10 +254,17 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
                         headlineContent = { Text(entry.mediaMetadata.title?.toString().orEmpty().ifBlank { "Faixa" }) },
                         supportingContent = { Text(entry.mediaMetadata.artist?.toString().orEmpty()) },
                         leadingContent = { Icon(Icons.Filled.QueueMusic, null) },
-                        trailingContent = { IconButton(onClick = { player?.removeMediaItem(index) }) {
+                        trailingContent = { IconButton(onClick = {
+                            actOnQueueItem(entry.mediaId, index, Player.COMMAND_CHANGE_MEDIA_ITEMS) { removeMediaItem(it) }
+                        }) {
                             Icon(Icons.Filled.Close, "Remover faixa da fila")
                         } },
-                        modifier = Modifier.clickable { player?.seekToDefaultPosition(index); player?.play() },
+                        modifier = Modifier.clickable {
+                            actOnQueueItem(entry.mediaId, index, Player.COMMAND_SEEK_TO_MEDIA_ITEM) {
+                                seekToDefaultPosition(it)
+                                if (isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) play()
+                            }
+                        },
                     )
                 }
                 if (queue.isEmpty()) item { VexEmptyState("Fila vazia", "Escolha uma faixa para começar.") }
@@ -281,12 +302,12 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
                         leadingContent = { Icon(Icons.Filled.MusicNote, null) },
                         trailingContent = {
                             Row {
-                                IconButton(onClick = { save(library.toggle(track.id)) }) {
+                                IconButton(onClick = { save { it.setFavorite(track.id, !favorite) } }) {
                                     Icon(if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                                         if (favorite) "Remover dos favoritos" else "Salvar nos favoritos")
                                 }
                                 IconButton(onClick = {
-                                    if (view == MusicView.PLAYLISTS && selectedList != null) save(library.remove(selectedList.id, track.id))
+                                    if (view == MusicView.PLAYLISTS && selectedList != null) save { it.remove(selectedList.id, track.id) }
                                     else addTrack = track
                                 }) {
                                     val remove = view == MusicView.PLAYLISTS && selectedList != null
@@ -305,7 +326,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
     if (createPlaylist) VexAlertDialog(
         onDismissRequest = { createPlaylist = false }, title = { Text("Nova playlist") },
         text = { OutlinedTextField(playlistName, { playlistName = it.take(80) }, label = { Text("Nome") }, singleLine = true) },
-        confirmButton = { TextButton(onClick = { save(library.create(playlistName)); createPlaylist = false },
+        confirmButton = { TextButton(onClick = { save { it.create(playlistName) }; createPlaylist = false },
             enabled = playlistName.isNotBlank()) { Text("Criar") } },
         dismissButton = { TextButton(onClick = { createPlaylist = false }) { Text("Cancelar") } },
     )
@@ -314,7 +335,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
             text = {
                 LazyColumn(Modifier.heightIn(max = 220.dp)) {
                     items(library.playlists, key = LocalPlaylist::id) { list ->
-                        TextButton(onClick = { save(library.add(list.id, track.id)); addTrack = null }) { Text(list.name) }
+                        TextButton(onClick = { save { it.add(list.id, track.id) }; addTrack = null }) { Text(list.name) }
                     }
                     if (library.playlists.isEmpty()) item { Text("Crie uma playlist primeiro.") }
                 }
@@ -326,7 +347,7 @@ internal fun MusicLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
         VexAlertDialog(onDismissRequest = { removeList = null }, title = { Text("Excluir playlist?") },
             text = { Text("A playlist “${target.name}” será excluída. As músicas serão mantidas.") },
             confirmButton = { TextButton(onClick = {
-                save(library.copy(playlists = library.playlists.filterNot { it.id == target.id }))
+                save { state -> state.copy(playlists = state.playlists.filterNot { it.id == target.id }) }
                 removeList = null
             }) { Text("Excluir playlist") } },
             dismissButton = { TextButton(onClick = { removeList = null }) { Text("Cancelar") } })

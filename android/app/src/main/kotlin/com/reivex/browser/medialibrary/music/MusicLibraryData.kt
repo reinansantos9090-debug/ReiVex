@@ -1,6 +1,7 @@
 package com.reivex.browser.medialibrary.music
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -70,7 +71,7 @@ internal data class MusicLibraryPreferences(
     val favorites: Set<String> = emptySet(),
     val playlists: List<LocalPlaylist> = emptyList(),
 ) {
-    fun toggle(id: String) = copy(favorites = if (id in favorites) favorites - id else favorites + id)
+    fun setFavorite(id: String, favorite: Boolean) = copy(favorites = if (favorite) favorites + id else favorites - id)
     fun create(name: String): MusicLibraryPreferences =
         if (name.isBlank()) this else copy(playlists = playlists + LocalPlaylist(UUID.randomUUID().toString(), name.trim().take(80), emptyList()))
     fun add(playlistId: String, trackId: String) = copy(playlists = playlists.map {
@@ -82,9 +83,27 @@ internal data class MusicLibraryPreferences(
 }
 
 internal class MusicLibraryStore(context: Context) {
-    private val prefs = context.getSharedPreferences("reivex.music.library.v1", Context.MODE_PRIVATE)
-    fun read(): MusicLibraryPreferences = runCatching {
-        val root = JSONObject(prefs.getString("state", "{}") ?: "{}")
+    private val prefs = context.applicationContext.getSharedPreferences("reivex.music.library.v1", Context.MODE_PRIVATE)
+
+    fun read(): MusicLibraryPreferences = synchronized(lock) { readLocked() }
+
+    fun update(change: (MusicLibraryPreferences) -> MusicLibraryPreferences): MusicLibraryPreferences = synchronized(lock) {
+        val before = readLocked()
+        val after = change(before)
+        if (after != before) writeLocked(after)
+        after
+    }
+
+    fun observe(onChanged: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == STATE || key == null) onChanged()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    private fun readLocked(): MusicLibraryPreferences = runCatching {
+        val root = JSONObject(prefs.getString(STATE, "{}") ?: "{}")
         val favorites = root.optJSONArray("favorites") ?: JSONArray()
         val lists = root.optJSONArray("playlists") ?: JSONArray()
         MusicLibraryPreferences(
@@ -99,12 +118,21 @@ internal class MusicLibraryStore(context: Context) {
         )
     }.getOrDefault(MusicLibraryPreferences())
 
-    fun write(state: MusicLibraryPreferences) {
+    private fun writeLocked(state: MusicLibraryPreferences) {
         val playlists = JSONArray()
         state.playlists.forEach { row ->
             playlists.put(JSONObject().put("id", row.id).put("name", row.name).put("tracks", JSONArray(row.tracks)))
         }
-        prefs.edit().putString("state", JSONObject().put("favorites", JSONArray(state.favorites))
+        prefs.edit().putString(STATE, JSONObject().put("favorites", JSONArray(state.favorites))
             .put("playlists", playlists).toString()).apply()
     }
+    companion object {
+        private const val STATE = "state"
+        private val lock = Any()
+    }
 }
+
+/** UI rows may have been drawn before a different controller changed the shared queue. */
+internal fun currentMusicQueueIndex(mediaId: String, shownIndex: Int, size: Int, idAt: (Int) -> String): Int? =
+    if (shownIndex in 0 until size && idAt(shownIndex) == mediaId) shownIndex
+    else (0 until size).firstOrNull { idAt(it) == mediaId }

@@ -47,3 +47,11 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 
 - O histórico de guias fechadas e sessões salvas agora consideram também o sinal de credenciais observado antes de a guia ficar inativa. Reutiliza a regra da biblioteca offline, sem persistir cabeçalhos ou ampliar a exposição de dados. A restauração automática de guias não foi modificada por esta correção.
 - Ao abrir em outro app, APK e ZIP com MIME genérico ou ausente recebem o MIME correspondente à extensão. Um MIME específico do provedor continua tendo precedência, e a concessão permanece somente de leitura para a URI validada. Teste de regressão incluído.
+
+## Rodada complementar: FTPS, música e validação de armazenamento
+
+- **FTPS:** aceita uma única barra ao final de uma pasta absoluta, como o seletor SFTP, sem aceitar barras redundantes, componentes ambíguos ou caminhos de volta. O cenário foi reproduzido antes e depois da correção; autenticação TLS, permissões e escopo permanecem inalterados.
+- **Música:** a edição de favoritos e playlists aplica a mudança ao estado mais recente, com exclusão estável por identificador e observação entre telas. A ação na fila confirma o identificador da faixa na fila atual antes de atuar. A capa pertence ao estado da faixa correspondente e uma sessão que já chegou com erro é sinalizada sem esperar outro evento.
+- **Armazenamento:** a suíte JVM encontrou uma falha no próprio ambiente de teste (a chamada Android `Os.lstat` não existe no JVM puro). O teste usa a detecção de links do host, cobrindo inclusive link quebrado e link para fora da pasta. O Android continua usando a verificação nativa sem seguir links; a aplicação não ganhou novas permissões.
+- **Evidências anteriores:** a validação direcionada de `0c4a260` concluiu 30 testes sem falhas nem ignorados. Na suíte regular de `89890c6`, 1.720 testes foram registrados, com a falha de armazenamento e 22 ignorados. A retestagem da candidata segue separada dos testes de uso real no Galaxy A15.
+- **Saf/WebDAV:** o seletor pode criar um destino antes de confirmar a rede. Ainda não foi aplicada remoção automática em caso de falha, pois é preciso validar as garantias do provedor antes de apagar por URI; não foi reproduzido em um seletor real nesta rodada.

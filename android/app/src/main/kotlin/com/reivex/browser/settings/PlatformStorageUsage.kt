@@ -47,7 +47,11 @@ internal fun readOwnStorageUsage(context: Context): PlatformStorageUsage? {
 }
 
 /** Counts only the app's own mounted directories; never traverses SAF or shared user folders. */
-internal fun measureExternalAppFiles(folders: List<File>, maxEntries: Int = 20_000): Long? {
+internal fun measureExternalAppFiles(
+    folders: List<File>,
+    maxEntries: Int = 20_000,
+    isSymbolicLink: (File) -> Boolean = { OsConstants.S_ISLNK(Os.lstat(it.path).st_mode) },
+): Long? {
     if (folders.isEmpty() || maxEntries <= 0) return null
     return runCatching {
         var remaining = maxEntries
@@ -56,7 +60,7 @@ internal fun measureExternalAppFiles(folders: List<File>, maxEntries: Int = 20_0
         while (pending.isNotEmpty()) {
             if (--remaining < 0) return null
             val file = pending.removeLast()
-            if (OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)) continue
+            if (isSymbolicLink(file)) continue
             if (file.isDirectory) {
                 val children = file.listFiles() ?: return null
                 if (children.size > remaining - pending.size) return null
