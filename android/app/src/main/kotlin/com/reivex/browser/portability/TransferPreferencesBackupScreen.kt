@@ -130,7 +130,8 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
                     try { checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) } }
                     finally { bytes.fill(0) }
                 }
-                "Backup protegido salvo: ${snapshot.tasks.size} tarefas; ${snapshot.excluded} registros com sessão ou sem suporte ficaram de fora."
+                "Backup protegido salvo: ${snapshot.tasks.size} tarefas; ${snapshot.excluded} registros com sessão ou sem suporte ficaram de fora." +
+                    if (snapshot.unreadable > 0) " Registros ilegíveis não incluídos: ${snapshot.unreadable}. Eles continuam na fila original." else ""
             } finally { secret.fill('\u0000') }
         }?.invokeOnCompletion { secret.fill('\u0000') }
     }

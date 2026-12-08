@@ -497,18 +497,23 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     }
     /** Export a non-mutating projection, never the raw database or encrypted session payload. */
     internal suspend fun portableQueueSnapshot(): PortableDownloadSnapshot = withContext(Dispatchers.IO) {
+        var unreadable = 0
+        val queueContext = currentCoroutineContext()
         val items = db.read { connection ->
-            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+            connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val row = JSONObject(cursor.getString(0))
-                        if (!row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) add(DownloadItem(row))
-                        require(size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
+                        queueContext.ensureActive()
+                        val row = readQueueRow(cursor.getString(0), cursor.getString(1))
+                        if (row == null) unreadable++
+                        else if (!row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) add(DownloadItem(row))
+                        require(size + unreadable <= DownloadQueuePortable.MAX_TASKS) {
+                            "A fila excede o limite de 1.000 registros deste backup."
+                        }
                     }
                 }
             }
         }
-        require(items.size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
         var excluded = 0
         val tasks = items.mapNotNull { item ->
             currentCoroutineContext().ensureActive()
@@ -516,7 +521,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             if (task == null) excluded++
             task
         }
-        PortableDownloadSnapshot(tasks, excluded)
+        PortableDownloadSnapshot(tasks, excluded, unreadable)
     }
 
     /** All rows are validated/prepared before one transaction. Nothing starts or touches partial/output files. */

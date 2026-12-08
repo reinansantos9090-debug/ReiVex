@@ -88,3 +88,8 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 
 - O reenvio da URL principal como link comum podia substituir a lista de espelhos e o mapa de verificações, mantendo apenas metadados públicos incompatíveis com o novo conteúdo da tarefa. Agora o duplicado não muda a solicitação de um manifesto já enfileirado, seu prefixo verificado, a tentativa pendente ou o espelho em uso. A importação repetida de manifesto também não redefine uma tarefa comum. O fluxo de credenciais dos links HTTP comuns não foi alterado.
 - Compilação local concluída e 11 testes direcionados aprovados. As três regressões cobrem manifesto com progresso e espera, manifesto já na fila mas sem bytes e link comum reenviado como manifesto. O resultado não identifica a causa do DNS no Nuvio.
+
+## Backup da fila com linhas legadas
+
+- Uma linha local ilegível abortava a exportação de todas as tarefas. Agora ela é ignorada somente no arquivo exportado e contabilizada separadamente na interface. A fila original permanece intacta. Não foram alterados os critérios de privacidade, a criptografia ou o limite de mil registros candidatos; linhas ilegíveis também consomem esse limite.
+- Compilação local e 13 testes aprovados. Os novos testes verificam exportação e reabertura de um backup protegido, exclusão de tarefas autenticadas e linhas ilegíveis, preservação byte a byte da linha local e aplicação do limite mesmo quando os registros não podem ser exportados. O seletor físico do Android não foi validado nesta rodada.
