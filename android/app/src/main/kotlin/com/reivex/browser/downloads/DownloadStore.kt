@@ -288,6 +288,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         metalinkSources: MetalinkSourceSelection? = null,
         pausedCopy: DownloadCopySettings? = null,
         webDavScope: String? = null,
+        externalInitialGet: Boolean = false,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -352,6 +353,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(effectiveName)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
         if (webDavScope != null) data.put(DOWNLOAD_WEBDAV_SOURCE, true)
+        if (externalInitialGet) data.put(DOWNLOAD_EXTERNAL_INITIAL_GET, true)
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
         val advancedPreferences = DownloadAdvancedPreferences(context)
@@ -946,6 +948,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
             if(sourceChanged) {
                 it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
+                it.remove(DOWNLOAD_EXTERNAL_INITIAL_GET)
                 it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as

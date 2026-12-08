@@ -110,3 +110,9 @@ internal fun serverConfirmsParallelRanges(
 /** Skip speculative ranges in any single-stream or fallback mode. The resume path owns Range at positive offsets. */
 internal fun preferNewDownloadRange(offset: Long, connectionCount: Int, parallelDisabled: Boolean = false): Boolean =
     offset == 0L && connectionCount > 1 && !parallelDisabled
+
+internal const val DOWNLOAD_EXTERNAL_INITIAL_GET = "externalInitialGet"
+
+/** Keep the first external handoff response rather than spending it on a discarded range. */
+internal fun keepInitialExternalResponse(offset: Long, externalInitialGet: Boolean): Boolean =
+    offset == 0L && externalInitialGet

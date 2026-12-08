@@ -349,9 +349,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
             val mirrorRangeEnd = pieces?.size?.minus(1)?.takeIf { recheckMirror && resume > 0 }
+            val keepInitialResponse = keepInitialExternalResponse(resume, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 end=mirrorRangeEnd,
-                preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
+                preferInitialRange=!keepInitialResponse && preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
                 allowMediaHttpDowngrade=!ordinaryOnly,
@@ -523,7 +524,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val useExistingParallelRanges = connections>1 && rangeSafe &&
+            val useExistingParallelRanges = !keepInitialResponse && connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")
             // Keep ordinary downloads on their established contiguous path. Progressive range

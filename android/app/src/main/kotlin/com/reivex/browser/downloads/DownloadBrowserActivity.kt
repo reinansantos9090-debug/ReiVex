@@ -494,16 +494,22 @@ class DownloadBrowserActivity: ComponentActivity() {
         // Nuvio's external-player ACTION_VIEW can also land in the browser,
         // which has a separate Android VIEW intent filter. Preserve the same
         // String[] headers here as in DownloadsActivity.
-        sourceHeaders=DownloadIncomingHeaders.parse(intent)
+        val viewData = intent.dataString.takeIf { intent.action == Intent.ACTION_VIEW }
         val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
-        val candidates=DownloadSourceSelection.choose(
+        val candidates=DownloadSourceSelection.incoming(
             texts=listOf(raw,intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()),
             explicitUrls=listOfNotNull(intent.dataString,
                 intent.getStringExtra("url"),
                 intent.getStringExtra("downloadUrl"),
-                intent.getStringExtra("mediaUrl"))
+                intent.getStringExtra("mediaUrl")), viewData=viewData
         )
         requested=candidates.firstOrNull()?.url.orEmpty()
+        val headerSource = intent.dataString?.takeIf { rawUrl ->
+            runCatching { DownloadHttp.validateUrl(rawUrl) }.isSuccess
+        } ?: candidates.singleOrNull()?.url
+        sourceHeaders = DownloadSourceSelection.scopedIncomingHeaders(
+            DownloadIncomingHeaders.parse(intent), headerSource, requested,
+        )
         incomingGeneration++
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT)
     }

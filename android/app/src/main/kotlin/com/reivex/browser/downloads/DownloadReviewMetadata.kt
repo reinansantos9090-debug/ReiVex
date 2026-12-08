@@ -8,9 +8,15 @@ internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boo
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
 
-internal fun planDownloadReviewMetadata(raw: String, fromBrowser: Boolean, hlsHint: Boolean): DownloadReviewMetadata? {
+internal fun planDownloadReviewMetadata(
+    raw: String, fromBrowser: Boolean, hlsHint: Boolean,
+    externalOffer: Boolean = false, explicitRefresh: Boolean = false,
+): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
+    // A handoff may be valid for one request even when its URL has no obvious token.
+    // Only an explicit metadata refresh may send HEAD, and never fetch the media body.
+    if (externalOffer) return if (explicitRefresh) DownloadReviewMetadata(url, headersOnly = true) else null
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)

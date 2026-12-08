@@ -206,12 +206,13 @@ internal object DownloadSizeProbe {
      * authoritative response headers and immediately disconnects.
      */
     suspend fun inspectDirectHeaders(url: String, headers: Map<String,String>,
-        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Result =
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false,
+        allowBoundedS3Range: Boolean = true): Result =
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
             try {
                 trustedUrlLength(url)?.let { return@withContext Result(it,true,"googlevideo-clen") }
-                val boundedS3Range=DownloadSignedLinkPolicy.allowsBoundedS3RangeProbe(url)
+                val boundedS3Range=allowBoundedS3Range && DownloadSignedLinkPolicy.allowsBoundedS3RangeProbe(url)
                 connection=DownloadHttp.connect(url,headers,0,null,
                     method=if(boundedS3Range)"GET" else "HEAD",
                     probeRange=if(boundedS3Range)"bytes=0-0" else null,
