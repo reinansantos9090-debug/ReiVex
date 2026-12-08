@@ -623,12 +623,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
-            offlineBatchCredentialTabs.remove(tab.id)
+            val hadObservedCredentials = offlineBatchCredentialTabs.remove(tab.id)
             offlineBatchReadyTabs.remove(tab.id)
             invalidateGuideDocument(tab.id)
             if (!tab.home && committed) {
                 recentlyClosed.record(
-                    tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
+                    tab.url, browserHomeUrl,
+                    tab.headers.isNotEmpty() || hadObservedCredentials || hasObservedExportCredential(tab.url),
+                    tab.desktopMode, tab.desktopModeOverride,
                 )
                 canReopenTab = recentlyClosed.hasEntries
             }
@@ -781,7 +783,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             val pages = tabs.map { tab ->
                 BrowserSavedSessionPage(
                     url = tab.url.takeIf { !tab.home && tab.id in committedNormalTabs }.orEmpty(),
-                    hasExternalHeaders = tab.headers.isNotEmpty() || hasObservedExportCredential(tab.url),
+                    hasExternalHeaders = tab.headers.isNotEmpty() || tab.id in offlineBatchCredentialTabs ||
+                        hasObservedExportCredential(tab.url),
                 )
             }
             BrowserSavedSessionsDialog(sessions, pages, tabs.size,

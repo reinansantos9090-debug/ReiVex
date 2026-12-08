@@ -42,3 +42,8 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 - **Backup:** a senha de um seletor abandonado é descartada, exceto durante mudança de configuração. A senha entregue a um trabalho é também apagada se a corrotina for cancelada antes de executar.
 - **Revisão:** o rollback offline e a retenção de nome/remetente foram reavaliados sem nova falha confirmada nessa leitura. O módulo antigo de acompanhamento de releases não possui entrada ativa no aplicativo e não foi reativado como parte da auditoria.
 - **Ainda precisa de validação:** recriação da Activity com o seletor aberto, confirmação do Android para APK, WebDAV com provedores SAF distintos (incluindo destino vazio após erro), e teste de servidores FTP/FTPS/SFTP reais.
+
+## Revisão complementar: guias e abertura externa
+
+- O histórico de guias fechadas e sessões salvas agora consideram também o sinal de credenciais observado antes de a guia ficar inativa. Reutiliza a regra da biblioteca offline, sem persistir cabeçalhos ou ampliar a exposição de dados. A restauração automática de guias não foi modificada por esta correção.
+- Ao abrir em outro app, APK e ZIP com MIME genérico ou ausente recebem o MIME correspondente à extensão. Um MIME específico do provedor continua tendo precedência, e a concessão permanece somente de leitura para a URI validada. Teste de regressão incluído.
