@@ -22,6 +22,7 @@ internal data class MusicEqualizerState(val presets: List<String> = emptyList(),
 class MusicPlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var equalizer: Equalizer? = null
+    private val equalizerPrefs by lazy { getSharedPreferences("reivex.music.equalizer", MODE_PRIVATE) }
     private var equalizerAudioSession = C.AUDIO_SESSION_ID_UNSET
 
     override fun onCreate() {
@@ -55,14 +56,18 @@ class MusicPlaybackService : MediaSessionService() {
         onPresetRequested = { requested ->
             val effect = equalizer
             if (effect != null) runCatching {
-                if (requested == null) effect.enabled = false
-                else if (requested in equalizerState.value.presets.indices) {
+                val presets = equalizerState.value.presets
+                if (requested == null) {
+                    effect.enabled = false
+                    if (!effect.enabled) equalizerPrefs.edit().remove(KEY_EQUALIZER_PRESET).apply()
+                } else if (requested in presets.indices) {
                     effect.usePreset(requested.toShort())
                     effect.enabled = true
+                    if (effect.enabled && effect.currentPreset.toInt() == requested) {
+                        equalizerPrefs.edit().putString(KEY_EQUALIZER_PRESET, presets[requested]).apply()
+                    }
                 }
-                equalizerState.value = equalizerState.value.copy(
-                    active = effect.currentPreset.toInt().takeIf { effect.enabled && it in equalizerState.value.presets.indices },
-                )
+                equalizerState.value = MusicEqualizerState(presets, activePreset(effect, presets))
             }
         }
         bindEqualizer(player.audioSessionId)
@@ -84,8 +89,18 @@ class MusicPlaybackService : MediaSessionService() {
             return
         }
         equalizer = effect
-        equalizerState.value = MusicEqualizerState(names)
+        val preferred = equalizerPrefs.getString(KEY_EQUALIZER_PRESET, null)
+        val index = preferred?.let(names::indexOf) ?: -1
+        if (index >= 0) runCatching {
+            effect.usePreset(index.toShort())
+            effect.enabled = true
+        }
+        equalizerState.value = MusicEqualizerState(names, activePreset(effect, names))
     }
+
+    private fun activePreset(effect: Equalizer, names: List<String>): Int? = runCatching {
+        effect.currentPreset.toInt().takeIf { effect.enabled && it in names.indices }
+    }.getOrNull()
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
@@ -100,6 +115,7 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val KEY_EQUALIZER_PRESET = "active_preset_name"
         private val equalizerState = MutableStateFlow(MusicEqualizerState())
         internal val equalizerStates = equalizerState.asStateFlow()
         private var onPresetRequested: ((Int?) -> Unit)? = null

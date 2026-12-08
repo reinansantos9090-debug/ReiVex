@@ -2,6 +2,9 @@ package com.reivex.browser.portability
 
 import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.ui.components.VexSectionLabel
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,18 +42,44 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Keep only the in-flight picker password across configuration changes, never in saved state. */
+internal class TransferBackupPickerSecret : ViewModel() {
+    private var pending: CharArray? = null
+
+    fun put(value: CharArray) {
+        clear()
+        pending = value
+    }
+
+    fun take(): CharArray? = pending.also { pending = null }
+
+    fun clear() { take()?.fill('\u0000') }
+
+    override fun onCleared() { clear() }
+}
+
+private fun Context.backupPickerActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.takeIf { it !== this }?.backupPickerActivity()
+    else -> null
+}
+
 @Composable
 internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
-    val app = LocalContext.current.applicationContext
+    val currentContext = LocalContext.current
+    val app = currentContext.applicationContext
     val prefs = remember(app) { ReiVexPreferences(app) }
     val scope = rememberCoroutineScope()
     val downloads = remember(app) { DownloadStore(app) }
     var queuePreview by remember { mutableStateOf<List<PortableDownloadTask>?>(null) }
     var passwordAction by remember { mutableStateOf<String?>(null) }
     var password by remember { mutableStateOf("") }
-    var pendingSecret by remember { mutableStateOf<CharArray?>(null) }
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { pendingSecret?.fill('\u0000'); pendingSecret = null }
+    val activity = remember(currentContext) { currentContext.backupPickerActivity() }
+    val pickerSecret = remember(activity) {
+        activity?.let { ViewModelProvider(it)[TransferBackupPickerSecret::class.java] } ?: TransferBackupPickerSecret()
+    }
+    androidx.compose.runtime.DisposableEffect(pickerSecret, activity) {
+        onDispose { if (activity == null) pickerSecret.clear() }
     }
     var preview by remember { mutableStateOf<Map<String, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -88,9 +119,9 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         }
     }
     val exportQueue = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val secret = pendingSecret
-        pendingSecret = null
-        if (uri == null || secret == null || busy) secret?.fill('\u0000')
+        val secret = pickerSecret.take()
+        if (uri == null || busy) secret?.fill('\u0000')
+        else if (secret == null) status = "A sessão do seletor expirou. Informe a senha novamente."
         else runWork {
             try {
                 val snapshot = downloads.portableQueueSnapshot()
@@ -104,9 +135,9 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         }
     }
     val importQueue = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val secret = pendingSecret
-        pendingSecret = null
-        if (uri == null || secret == null || busy) secret?.fill('\u0000')
+        val secret = pickerSecret.take()
+        if (uri == null || busy) secret?.fill('\u0000')
+        else if (secret == null) status = "A sessão do seletor expirou. Informe a senha novamente."
         else runWork {
             try {
                 queuePreview = withContext(Dispatchers.IO) {
@@ -162,15 +193,14 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
             } },
             confirmButton = { TextButton(enabled = password.length in 12..256, onClick = {
-                pendingSecret?.fill('\u0000')
-                pendingSecret = password.toCharArray()
+                pickerSecret.put(password.toCharArray())
                 password = ""
                 passwordAction = null
                 try {
                     if (action == "export") exportQueue.launch("reivex-tarefas.rvqueue")
                     else importQueue.launch(arrayOf("application/octet-stream", "*/*"))
                 } catch (_: Exception) {
-                    pendingSecret?.fill('\u0000'); pendingSecret = null
+                    pickerSecret.clear()
                     status = "O seletor de arquivos não está disponível."
                 }
             }) { Text("Escolher arquivo") } },

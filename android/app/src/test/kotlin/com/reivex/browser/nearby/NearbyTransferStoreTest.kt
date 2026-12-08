@@ -159,4 +159,26 @@ class NearbyTransferStoreTest {
         assertFalse(blob.exists())
         assertTrue(NearbyTransferStore(context).receivedFiles().isEmpty())
     }
+
+    @Test fun historyRolloverDoesNotDiscardMetadataOfAFileStillOnDisk() {
+        val store = NearbyTransferStore(context)
+        val reservation = requireNotNull(store.reserveUpload("report.pdf", 3, "Phone"))
+        reservation.temporaryFile.writeBytes(byteArrayOf(1, 2, 3))
+        val saved = requireNotNull(store.commitUpload(reservation))
+        val snapshot = File(nearbyDirectory, "history.json")
+        val savedRow = org.json.JSONArray(snapshot.readText()).getJSONObject(0)
+        val seeded = org.json.JSONArray()
+        repeat(499) {
+            seeded.put(org.json.JSONObject().put("id", java.util.UUID.randomUUID().toString())
+                .put("direction", "outgoing").put("kind", "file").put("name", "old.bin"))
+        }
+        snapshot.writeText(seeded.put(savedRow).toString())
+        store.recordOutgoing("latest.bin", 3, "Phone")
+
+        val restarted = NearbyTransferStore(context)
+        assertEquals(500, restarted.history().size)
+        assertEquals(saved.id, restarted.receivedFiles().single().id)
+        assertEquals("report.pdf", restarted.receivedFiles().single().name)
+        assertEquals("Phone", restarted.history().single { it.id == saved.id }.device)
+    }
 }

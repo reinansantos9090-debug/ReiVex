@@ -630,7 +630,7 @@ private fun StorageSettings(onBack: () -> Unit, cleanupOnly: Boolean = false) {
                 DownloadSnapshots.refresh(context)
                 val icons = faviconDir.listFiles().orEmpty().filter { it.isFile && it.extension == "png" }.sumOf { it.length() }
                 val db = context.databaseList().sumOf { context.getDatabasePath(it).length() }
-                StorageDetails(icons, db, readOwnStorageUsage(context), if (Build.VERSION.SDK_INT >= 26) measureExternalAppFiles(context.getExternalFilesDirs(null).filterNotNull()) else null)
+                StorageDetails(icons, db, readOwnStorageUsage(context), measureExternalAppFiles(context.getExternalFilesDirs(null).filterNotNull()))
             }
         } catch (e: CancellationException) {
             throw e

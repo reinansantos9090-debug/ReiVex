@@ -6,7 +6,8 @@ import android.os.Build
 import android.os.Process
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
+import android.system.Os
+import android.system.OsConstants
 
 internal data class PlatformStorageUsage(
     val total: Long,
@@ -55,7 +56,7 @@ internal fun measureExternalAppFiles(folders: List<File>, maxEntries: Int = 20_0
         while (pending.isNotEmpty()) {
             if (--remaining < 0) return null
             val file = pending.removeLast()
-            if (Files.isSymbolicLink(file.toPath())) continue
+            if (OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)) continue
             if (file.isDirectory) {
                 val children = file.listFiles() ?: return null
                 if (children.size > remaining - pending.size) return null

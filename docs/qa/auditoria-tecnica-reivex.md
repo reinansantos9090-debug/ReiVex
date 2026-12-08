@@ -1,0 +1,27 @@
+# Auditoria técnica e funcional do ReiVex
+
+Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o visual aprovado da MR !7. Devem ser registrados separadamente: rota inventariada, código rastreado, regressão automatizada e teste real no Android. A existência de um menu ou de um teste antigo não prova que a função opera de ponta a ponta.
+
+## Defeitos corrigidos na primeira rodada
+
+| Área | Evidência e correção | Validação necessária no Android |
+| --- | --- | --- |
+| Navegador normal | A configuração de cookies do pop-up era aplicada com a regra do site, mas verificada contra a regra do perfil sem essa condição; pop-ups compatíveis podiam ser descartados. A decisão é agora única e preserva as restrições também no perfil padrão. As requisições do pop-up usam o perfil correto de filtragem. | Abrir pop-up legítimo nos perfis padrão e nomeado, com e sem bloqueio de terceiros e exceção de filtro. |
+| Histórico do navegador | Voltar pelo Android e escolher um item do histórico aplicavam o modo desktop antes da navegação, mas deixavam as outras restrições para os callbacks. Agora antecipam a mesma política já usada pelos botões da barra. | Testar os três caminhos de navegação em origens com regras diferentes. |
+| Vídeo no navegador | O código salvava visibilidade das barras como um único booleano; em modo misto uma barra visível podia continuar escondida ao voltar. Restauração por tipo de barra. | Retrato, paisagem, gestos, navegação por botões e tela cheia. |
+| HTTP e torrents | A publicação de hash divergente podia sobrescrever pausa, cancelamento ou outra tentativa. Ela exige estado, geração e origem correspondentes. A fila de torrents serializa os comandos de cada tarefa durante cancelamento/reagendamento e não descarta todos os itens por uma linha incompleta. | Pausar e retomar com rede instável; encerrar e reabrir o app; confirmar os bytes e o arquivo final. |
+| PDF, TXT/EPUB e imagens | O conteúdo de uma página de PDF ou foto anterior podia aparecer após troca de chave; a nova leitura tem estado próprio. A busca de texto considera também ocorrências partidas entre blocos de exibição. | PDF grande, navegação rápida, fotos consecutivas, busca entre blocos. |
+| Player musical | A troca da sessão descartava o preset do equalizador. Guarda-se em memória persistente somente o nome selecionado, reaplicando quando a nova sessão oferece esse preset. | Mudar saída de áudio e reiniciar serviço, incluindo aparelho sem equalizador. |
+| Editor | A validação do tamanho em bytes acontecia depois do seletor criar a cópia. A codificação passa a ser feita fora da interface antes de escolher o destino; o original não muda. | Limite UTF-8 com BOM/CRLF, cancelamento do seletor e rotação. |
+| Armazenamento e atalhos | A medição das pastas próprias usava APIs do Android 8 e ficava desligada no Android 7. Agora usa API nativa compatível e continua sem seguir links simbólicos. Os atalhos rápidos exibem falha quando o Android não adiciona o item. | Android API 24/25 para armazenamento; API 33+ para confirmação e falha no painel rápido. |
+| RSS/Atom | O corpo XML era convertido forçosamente para UTF-8 antes de chegar ao parser; mantêm-se agora os bytes e sua declaração de codificação. Um registro inválido de fonte também não esvazia as outras fontes válidas. | Importar feeds legítimos UTF-16 e ISO-8859-1; reiniciar com uma linha de dados incompleta. |
+| Biblioteca offline | Cancelar durante a cópia final não interrompia o trabalho já decodificado. A cópia e a criação dos índices respeitam cancelamento e fazem rollback das novas entradas. | Cancelar importação grande e verificar que biblioteca e arquivos antigos permanecem. |
+| Transferência local | Ao rodar o limite do histórico, um arquivo existente podia perder nome e remetente. Reserva-se parte do limite para as linhas dos arquivos ainda presentes. | Receber arquivo, rodar o histórico, reiniciar e reencontrar arquivo e metadados. |
+| Backup protegido | A senha de um seletor pendente era descartada durante recriação da tela; o URI retornado era ignorado sem aviso. O estado pendente fica somente em memória, é consumido uma vez e apagado; após morte do processo informa que a senha precisa ser digitada novamente. | Rotação durante exportação/importação e retomada após encerramento pelo Android. |
+
+## Cobertura e pendências
+
+- Frentes iniciadas: WebView normal/privado e guias; downloads HTTP e torrents; abertura de arquivos, visualizadores e música; configurações, editor e ferramentas; armazenamento, biblioteca offline, transferência local, RSS e backup. Revisão independente verificou as alterações de concorrência e compatibilidade do agendador de torrents.
+- Checagem estática transversal: árvore de fontes, Manifesto/permissões, inicialização, entry points, widgets e busca de ações vazias. Um interceptador de toque vazio no painel do player é intencional; não é botão funcional.
+- Falta validação ponta a ponta: permission denials, perda de Wi-Fi, pressão de memória/ANR, multitarefa, bateria/temperatura, reprodução parcial com SAF, HLS/DASH, P2P, WebView/serviços nativos, migração e testes reais em Android 7, 13 e 16. A assinatura antiga do WebView do Galaxy A15 não foi reproduzida nesta rodada, e não foi usada para atribuir novos crashes.
+- A cobertura ainda não engloba cada tela, opção, combinação de preferências, módulo proprietário/nativo e caminho de erro. A auditoria não está encerrada.

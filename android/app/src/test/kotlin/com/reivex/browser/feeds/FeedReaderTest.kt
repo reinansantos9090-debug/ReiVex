@@ -43,4 +43,13 @@ class FeedReaderTest {
         assertFalse(includeWinsOnlyWhenItMatchesAndExclusionAlwaysBlocks.accepts(FeedEntry("2", "s", "feed", "Release beta", "candidate", null, null, null, null)))
         assertFalse(includeWinsOnlyWhenItMatchesAndExclusionAlwaysBlocks.accepts(FeedEntry("3", "s", "feed", "Other", "text", null, null, null, null)))
     }
+
+    @Test fun preservesEncodingDeclaredByTheTransportedXml() {
+        for (charset in listOf(Charsets.UTF_16, Charsets.ISO_8859_1)) {
+            val xml = """<?xml version="1.0" encoding="${charset.name()}"?><rss><channel><title>Ciência</title><item><title>Áudio</title></item></channel></rss>"""
+            val parsed = FeedParser.parse(xml.toByteArray(charset))
+            assertEquals("Ciência", parsed.title)
+            assertEquals("Áudio", parsed.entries.single().title)
+        }
+    }
 }
