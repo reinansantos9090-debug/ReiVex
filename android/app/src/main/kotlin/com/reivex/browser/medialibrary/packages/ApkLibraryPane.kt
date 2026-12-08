@@ -38,8 +38,8 @@ private data class LocalApk(
 private suspend fun loadLocalApk(context: Context, uri: Uri): LocalApk = withContext(Dispatchers.IO) {
     require(uri.scheme == "content")
     val name = libraryFileName(context, uri)
-    val validMime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ==
-        "application/vnd.android.package-archive"
+    val validMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?.substringBefore(';')?.trim()?.equals("application/vnd.android.package-archive", ignoreCase = true) == true
     require(name.endsWith(".apk", true) || validMime && '.' !in name) {
         "Este arquivo não é um APK único. Pacotes divididos não são instalados pelo ReiVex."
     }

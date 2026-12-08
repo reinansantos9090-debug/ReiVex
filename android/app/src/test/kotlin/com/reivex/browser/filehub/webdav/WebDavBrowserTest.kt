@@ -135,4 +135,18 @@ class WebDavBrowserTest {
         assertFalse(handoff.claim(owner))
         assertFalse(handoff.toString().contains("Authorization"))
     }
+
+    @Test fun missingPropertiesUseUrlNameAndMissingHrefIsIgnored() {
+        val root = "https://dav.example/dav/team/".toHttpUrl()
+        val xml = """<d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/team/report.pdf</d:href><d:propstat><d:prop>
+                <d:getcontentlength>42</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat></d:response>
+            <d:response><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>""".toByteArray()
+        val entry = (WebDavXml.parse(xml, root, root, Any()) as WebDavListing.Success).entries.single()
+        assertEquals("report.pdf", entry.displayName)
+        assertEquals(42L, entry.sizeBytes)
+        org.junit.Assert.assertNull(entry.lastModified)
+    }
 }

@@ -79,16 +79,16 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
         activity?.let { ViewModelProvider(it)[TransferBackupPickerSecret::class.java] } ?: TransferBackupPickerSecret()
     }
     androidx.compose.runtime.DisposableEffect(pickerSecret, activity) {
-        onDispose { if (activity == null) pickerSecret.clear() }
+        onDispose { if (activity?.isChangingConfigurations != true) pickerSecret.clear() }
     }
     var preview by remember { mutableStateOf<Map<String, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
-    fun runWork(operation: suspend () -> String?) {
-        if (busy) return
+    fun runWork(operation: suspend () -> String?): kotlinx.coroutines.Job? {
+        if (busy) return null
         busy = true
         status = null
-        scope.launch {
+        return scope.launch {
             try {
                 status = operation()
             } catch (cancelled: CancellationException) {
@@ -132,7 +132,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
                 }
                 "Backup protegido salvo: ${snapshot.tasks.size} tarefas; ${snapshot.excluded} registros com sessão ou sem suporte ficaram de fora."
             } finally { secret.fill('\u0000') }
-        }
+        }?.invokeOnCompletion { secret.fill('\u0000') }
     }
     val importQueue = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val secret = pickerSecret.take()
@@ -145,7 +145,7 @@ internal fun TransferPreferencesBackupScreen(onBack: () -> Unit) {
                 }
                 null
             } finally { secret.fill('\u0000') }
-        }
+        }?.invokeOnCompletion { secret.fill('\u0000') }
     }
     BackHandler(enabled = busy || preview != null || queuePreview != null || passwordAction != null) {
         if (!busy) { preview = null; queuePreview = null; passwordAction = null; password = "" }

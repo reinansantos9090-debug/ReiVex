@@ -71,8 +71,9 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(session) {
-        onDispose { session?.close() }
+    val effectSession = session
+    DisposableEffect(effectSession) {
+        onDispose { effectSession?.close() }
     }
 
     val saveDocument = rememberLauncherForActivityResult(

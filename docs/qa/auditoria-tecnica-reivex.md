@@ -33,3 +33,12 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 - **WebView:** busca na página e ajuste de texto verificam se o renderer ainda é utilizável. Depois do atraso de busca, verifica-se novamente a propriedade do WebView e o texto da busca; callbacks de uma aba antiga são descartados. Isso não comprova que todos os crashes do aparelho usem esse caminho.
 - **SAF:** refazer a seleção da mesma pasta recria a tela e o repositório conforme inspeção de código; não se adicionou uma correção especulativa. Validação em dispositivo de revogação e reabertura continua pendente.
 - **Validação local:** 12 testes JVM de política HTTP e ciclo de vida foram executados com sucesso nesta rodada. A execução Gradle Android foi retomada com o JDK 17 e a plataforma base correta. Não se declara APK gerado nem validação em aparelho.
+
+## Terceira rodada: ferramentas e ciclo de vida
+
+- **WebDAV:** o efeito de ciclo de vida agora fecha a sessão capturada, não a sessão nova. O parser não transforma metadados ausentes em texto literal e ignora entradas sem endereço. A listagem foi coberta por teste; autenticação, desconexão e reconexão em aparelho ainda exigem um servidor WebDAV legítimo.
+- **ZIP/TAR/GZIP:** a escolha de origem e entradas continua em memória durante uma mudança de configuração e é descartada ao sair da tela. O retorno do seletor não depende de um índice visual que ainda pode estar carregando; as operações revalidam o arquivo. Se a seleção não puder ser recuperada, a tela diz para escolher novamente. Um ZIP sem extensão pode usar o MIME específico, sem tratar EPUB/APK como ZIP genérico.
+- **APK:** inspeção aceita MIME válido com capitalização e parâmetros diferentes, sem mudar permissões de instalação nem remover a validação do pacote.
+- **Backup:** a senha de um seletor abandonado é descartada, exceto durante mudança de configuração. A senha entregue a um trabalho é também apagada se a corrotina for cancelada antes de executar.
+- **Revisão:** o rollback offline e a retenção de nome/remetente foram reavaliados sem nova falha confirmada nessa leitura. O módulo antigo de acompanhamento de releases não possui entrada ativa no aplicativo e não foi reativado como parte da auditoria.
+- **Ainda precisa de validação:** recriação da Activity com o seletor aberto, confirmação do Android para APK, WebDAV com provedores SAF distintos (incluindo destino vazio após erro), e teste de servidores FTP/FTPS/SFTP reais.
