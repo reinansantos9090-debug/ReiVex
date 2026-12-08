@@ -1312,7 +1312,7 @@ initialExternalView: Boolean = false) {
     )
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
-    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id) {
+    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id, workspaceRequest.takeIf { usingIncoming }) {
         val exactExternalOffer = usingIncoming && edit == null && initialExternalView && selectedSource == initialUrl
         val chosenHeaders = if (!usingIncoming || edit != null) emptyMap() else
             DownloadSourceSelection.scopedIncomingHeaders(suppliedHeaders, initialUrl, selectedSource)
@@ -2254,6 +2254,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         suggestedByRule = suggestedFolder != null)
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    var explicitRefreshRevision by remember { mutableStateOf<Int?>(null) }
     val probeInputRevision = directReviewInputRevision
     // Discard HLS preview evidence on any source/session edit or new attempt.
     // The evidence itself does not retain headers, URLs or credentials.
@@ -2304,7 +2305,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
             val externalTarget = externalOffer && url.trim() == initialUrl.trim()
             val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls, externalTarget,
-                explicitRefresh = sizeRetry > 0) ?: return@LaunchedEffect
+                explicitRefresh = explicitRefreshRevision == probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
             val probeHeaders=if(browserProfileBound) {
@@ -2592,7 +2593,11 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
                         } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
-                            IconButton(onClick={ invalidateReviewMetadata(); sizeRetry++ },modifier=Modifier.size(48.dp)) {
+                            IconButton(onClick={
+                                invalidateReviewMetadata()
+                                explicitRefreshRevision = directReviewInputRevision
+                                sizeRetry++
+                            },modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
                             }

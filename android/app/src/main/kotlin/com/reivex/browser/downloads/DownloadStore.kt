@@ -423,7 +423,14 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.put("detectedSize",detectedSize)
                             .put("detectedSizeExact",detectedExact)
                     }
-                    if (it.optString("state") in setOf("WAITING","PAUSED")) {
+                    val existingState = it.optString("state")
+                    if (externalInitialGet && it.optLong("bytes") == 0L &&
+                        existingState in setOf("QUEUED", "WAITING", "PAUSED")) {
+                        // A new handoff upgrades previously queued, unstarted work without
+                        // touching active writers, completed files, or partial data.
+                        it.put(DOWNLOAD_EXTERNAL_INITIAL_GET, true)
+                    }
+                    if (existingState in setOf("WAITING","PAUSED")) {
                         val deadline = serverRetryDeadline(it)
                         it.put("secret",secretCodec.encrypt(payload.toString()))
                         if (deadline <= System.currentTimeMillis()) {
