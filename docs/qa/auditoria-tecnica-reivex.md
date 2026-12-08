@@ -78,3 +78,8 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 - A biblioteca só oferece reprodução progressiva através de URIs virtuais próprias, coerentes com o ID da linha da fila. Para registros UUID antigos sem URI utilizável, a leitura volta a construir esse identificador sintético; os dados salvos e o destino real não são removidos nem alterados pela leitura. O teste valida a recuperação e rejeição de outra autoridade.
 - O conversor mantém recorte, predefinição e bitrate ao recriar a tela durante a escolha do destino, e cancelar a troca da origem não descarta a seleção anterior. Isso não transforma uma conversão em andamento em tarefa persistente.
 - Validação local desta candidata: compilação e 27 testes (fila legada, notificações terminais, reprodução progressiva, índice de vídeos e regras de conversão), sem falhas ou ignorados. A rotação com o seletor aberto e a exportação real precisam de teste no aparelho. Esta rodada não confirma a causa DNS ou do fechamento no Galaxy A15.
+
+## Preferências legadas de Downloads
+
+- Uma preferência local com tipo incompatível podia lançar `ClassCastException` ao entrar em Downloads, em Exibição e em Opções avançadas. A opção de manter a tela ligada também é consultada ao voltar para uma atividade. A leitura agora aplica o padrão correspondente apenas à entrada incompatível, sem reescrever os valores gravados ou ativar extração ZIP automática por engano. O importador de preferências atual não escreve nesses arquivos.
+- Compilação Android local e 12 testes direcionados aprovados, incluindo duas regressões de tipos incompatíveis, preservação de valores válidos, fila antiga e mensagens de falha. A origem do fechamento relatado no Galaxy A15 ainda não foi confirmada pela pilha real.
