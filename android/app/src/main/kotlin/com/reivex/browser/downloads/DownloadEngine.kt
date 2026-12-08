@@ -375,7 +375,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
             if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
             if(code==416) { restart(id,target,progressiveSession); throw IOException("Faixa anterior indisponível; reiniciando") }
-            throwIfRetryableDownloadHttpStatus(code) { connection.getHeaderField("Retry-After") }
+            val retryResponse = connection
+            throwIfRetryableDownloadHttpStatus(code) { retryResponse.getHeaderField("Retry-After") }
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
