@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -83,6 +84,10 @@ internal fun VexScreenHeader(
     }
 }
 
+@Composable
+internal fun vexSectionTitleStyle(): TextStyle =
+    MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium)
+
 /** Groups adjacent rows without a separate card or a decorative border. */
 @Composable
 internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
@@ -90,7 +95,7 @@ internal fun VexSectionLabel(title: String, subtitle: String? = null, modifier: 
     val legacy = LocalReiVexOriginalPlayerChrome.current || LocalReiVexLegacyBrowserChrome.current ||
         LocalReiVexSealBrowserChrome.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = if (legacy) labelStyle.copy(fontWeight = FontWeight.SemiBold) else labelStyle,
+        Text(title, style = if (legacy) labelStyle.copy(fontWeight = FontWeight.SemiBold) else vexSectionTitleStyle(),
             color = if (LocalVexMonochromeSettings.current) MaterialTheme.colorScheme.onSurfaceVariant else vexSectionAccent(),
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,

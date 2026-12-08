@@ -92,6 +92,7 @@ import com.reivex.browser.downloads.DownloadLinkCheckScreen
 import com.reivex.browser.portability.BrowserFavoritesBackupScreen
 import com.reivex.browser.downloads.TransferCenterScreen
 import com.reivex.browser.ui.theme.ReiVexApplyLightSystemBars
+import com.reivex.browser.ui.theme.LocalReiVexMainNavigationColors
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.theme.ReiVexTokens
 import com.reivex.browser.ui.motion.startReiVexPane
@@ -437,29 +438,30 @@ private fun ReiVexShell(
                     }
                 }
             }
+            val navigationColors = LocalReiVexMainNavigationColors.current ?: MaterialTheme.colorScheme
             val colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedIconColor = navigationColors.onSecondaryContainer,
+                selectedTextColor = navigationColors.onSurface,
+                indicatorColor = navigationColors.secondaryContainer,
+                unselectedIconColor = navigationColors.onSurfaceVariant,
+                unselectedTextColor = navigationColors.onSurfaceVariant,
             )
             // Keep the player composition alive when the host resizes into a PiP window.
             val latestBody by rememberUpdatedState(body)
             val movableBody = remember { movableContentOf<Modifier> { modifier -> latestBody(modifier) } }
             if (rail && !videoPresentation) {
                 Row(Modifier.fillMaxSize()) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                    NavigationRail(containerColor = navigationColors.surfaceContainer) {
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
                                 icon = { Icon(entry.icon, contentDescription = entry.label) },
                                 label = { PrimaryRouteLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    indicatorColor = navigationColors.secondaryContainer,
+                                    selectedIconColor = navigationColors.onSecondaryContainer,
+                                    selectedTextColor = navigationColors.onSurface,
+                                    unselectedIconColor = navigationColors.onSurfaceVariant,
                                 ),
                             )
                         }
@@ -473,7 +475,7 @@ private fun ReiVexShell(
                     if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
                         NavigationBar(
                             modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            containerColor = navigationColors.surfaceContainer,
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {

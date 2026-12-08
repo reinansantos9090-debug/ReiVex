@@ -54,16 +54,48 @@ private val DarkTones = darkColorScheme(
     inversePrimary = Color(0xFF38682C),
 )
 
-internal fun reivexTonalColorScheme(context: Context, dark: Boolean, dynamic: Boolean = false): ColorScheme {
+internal data class ReiVexTonalSchemes(val content: ColorScheme, val navigation: ColorScheme)
+
+internal fun reivexTonalColorScheme(context: Context, dark: Boolean, dynamic: Boolean = false): ColorScheme =
+    reivexTonalSchemes(context, dark, dynamic).content
+
+internal fun reivexTonalSchemes(context: Context, dark: Boolean, dynamic: Boolean): ReiVexTonalSchemes {
     if (dynamic && Build.VERSION.SDK_INT >= 31) {
         val system = runCatching {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }.getOrNull()
-        if (system != null && system.background != Color.Black) return tonalCanvasRoles(system, dark)
+        if (system != null && system.background != Color.Black) {
+            val canvas = tonalCanvasRoles(system, dark)
+            return ReiVexTonalSchemes(canvas, canvas)
+        }
     }
-    return tonalCanvasRoles(if (dark) DarkTones else LightTones, dark, fixedPalette = true)
+    val original = tonalCanvasRoles(if (dark) DarkTones else LightTones, dark, fixedPalette = true)
+    return ReiVexTonalSchemes(reivexFixedAccentScheme(original, dark), original)
 }
 
+// Blue accent pairs from the YTDLnis visual reference; ReiVex keeps its own neutral surfaces,
+// typography, error colors and both existing navigation treatments.
+internal fun reivexFixedAccentScheme(base: ColorScheme, dark: Boolean): ColorScheme = if (dark) {
+    base.copy(
+        primary = Color(0xFFB0C6FF), onPrimary = Color(0xFF002D6F),
+        primaryContainer = Color(0xFF00429B), onPrimaryContainer = Color(0xFFD9E2FF),
+        secondary = Color(0xFFC0C6DC), onSecondary = Color(0xFF293042),
+        secondaryContainer = Color(0xFF404659), onSecondaryContainer = Color(0xFFDCE2F9),
+        tertiary = Color(0xFFE0BBDD), onTertiary = Color(0xFF412742),
+        tertiaryContainer = Color(0xFF593D5A), onTertiaryContainer = Color(0xFFFDD7FA),
+        inversePrimary = Color(0xFF0058CB), surfaceTint = Color(0xFFB0C6FF),
+    )
+} else {
+    base.copy(
+        primary = Color(0xFF0058CB), onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFD9E2FF), onPrimaryContainer = Color(0xFF001945),
+        secondary = Color(0xFF575E71), onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFDCE2F9), onSecondaryContainer = Color(0xFF141B2C),
+        tertiary = Color(0xFF725572), onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = Color(0xFFFDD7FA), onTertiaryContainer = Color(0xFF2A132C),
+        inversePrimary = Color(0xFFB0C6FF), surfaceTint = Color(0xFF0058CB),
+    )
+}
 
 // Keep every raised surface on the same neutral ramp, with the reference's
 // lightness stops. Platform accents and contrast roles remain wallpaper-derived.
