@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.view.Window
 import androidx.annotation.Keep
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
@@ -116,6 +117,7 @@ private val LocalReiVexDarkTheme = staticCompositionLocalOf { true }
 internal val LocalReiVexOriginalPlayerChrome = staticCompositionLocalOf { false }
 internal val LocalReiVexLegacyBrowserChrome = staticCompositionLocalOf { false }
 internal val LocalReiVexSealBrowserChrome = staticCompositionLocalOf { false }
+internal val LocalReiVexMainNavigationColors = staticCompositionLocalOf<ColorScheme?> { null }
 
 @OptIn(ExperimentalTextApi::class)
 private val ReiVexAppTypography = Typography().let { base ->
@@ -162,9 +164,13 @@ private fun ReiVexTonalHost(
     }
     val darkTheme = resolveReiVexDarkTheme(themeMode ?: storedMode, isSystemInDarkTheme())
     val configuration = LocalConfiguration.current
-    val appColors = remember(context, configuration, darkTheme, dynamicColors, sealBrowser) {
-        if (sealBrowser) reivexBrowserSealColors(context, darkTheme)
-        else reivexTonalColorScheme(context, darkTheme, dynamicColors)
+    val schemes = remember(context, configuration, darkTheme, dynamicColors, sealBrowser) {
+        if (sealBrowser) {
+            val browser = reivexBrowserSealColors(context, darkTheme)
+            ReiVexTonalSchemes(browser, browser)
+        } else {
+            reivexTonalSchemes(context, darkTheme, dynamicColors)
+        }
     }
     val view = LocalView.current
     if (!transparentWindow) {
@@ -181,9 +187,10 @@ private fun ReiVexTonalHost(
     CompositionLocalProvider(
         LocalReiVexDarkTheme provides darkTheme,
         LocalReiVexSealBrowserChrome provides sealBrowser,
+        LocalReiVexMainNavigationColors provides schemes.navigation,
     ) {
         MaterialTheme(
-            colorScheme = appColors,
+            colorScheme = schemes.content,
             typography = ReiVexAppTypography,
             shapes = ReiVexAppShapes,
             content = {

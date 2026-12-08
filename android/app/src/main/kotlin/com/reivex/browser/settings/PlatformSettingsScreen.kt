@@ -93,12 +93,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.heading
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Build as RoundedBuild
-import androidx.compose.material.icons.rounded.FileDownload as RoundedFileDownload
-import androidx.compose.material.icons.rounded.Folder as RoundedFolder
-import androidx.compose.material.icons.rounded.Info as RoundedInfo
-import androidx.compose.material.icons.rounded.Language as RoundedLanguage
-import androidx.compose.material.icons.rounded.SettingsApplications as RoundedSettingsApplications
+import androidx.compose.material.icons.outlined.Build as OutlinedBuild
+import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
+import androidx.compose.material.icons.outlined.Folder as OutlinedFolder
+import androidx.compose.material.icons.outlined.Info as OutlinedInfo
+import androidx.compose.material.icons.outlined.Language as OutlinedLanguage
+import androidx.compose.material.icons.outlined.SettingsApplications as OutlinedSettingsApplications
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -139,12 +139,12 @@ private fun SettingsTarget.downloadPage(): DownloadSettingsPage? = when (this) {
 }
 
 private fun SettingsGroup.icon(): ImageVector = when (this) {
-    SettingsGroup.GENERAL -> Icons.Rounded.RoundedSettingsApplications
-    SettingsGroup.DOWNLOADS -> Icons.Rounded.RoundedFileDownload
-    SettingsGroup.BROWSER -> Icons.Rounded.RoundedLanguage
-    SettingsGroup.TOOLS -> Icons.Rounded.RoundedBuild
-    SettingsGroup.STORAGE -> Icons.Rounded.RoundedFolder
-    SettingsGroup.ABOUT -> Icons.Rounded.RoundedInfo
+    SettingsGroup.GENERAL -> Icons.Outlined.OutlinedSettingsApplications
+    SettingsGroup.DOWNLOADS -> Icons.Outlined.OutlinedFileDownload
+    SettingsGroup.BROWSER -> Icons.Outlined.OutlinedLanguage
+    SettingsGroup.TOOLS -> Icons.Outlined.OutlinedBuild
+    SettingsGroup.STORAGE -> Icons.Outlined.OutlinedFolder
+    SettingsGroup.ABOUT -> Icons.Outlined.OutlinedInfo
 }
 
 /** The same action has the same icon in the menu, search and submenu. */

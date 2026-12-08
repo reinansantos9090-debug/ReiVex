@@ -29,7 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reivex.browser.ui.components.LocalVexMonochromeSettings
+import com.reivex.browser.ui.components.vexSectionTitleStyle
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
+import com.reivex.browser.ui.theme.LocalReiVexOriginalPlayerChrome
 import com.reivex.browser.ui.theme.ReiVexTokens
 
 /** Use the installed theme, including its contrast-aware Material roles. */
@@ -77,6 +79,7 @@ internal fun SettingsIconToggleRow(
     icon: ImageVector?,
     onChange: (Boolean) -> Unit,
 ) {
+    val iconColor = settingsLeadingIconColor(enabled)
     val color = MaterialTheme.colorScheme.onBackground.let {
         if (enabled) it else it.copy(alpha = 0.62f)
     }
@@ -88,7 +91,7 @@ internal fun SettingsIconToggleRow(
     ) {
         if (icon != null) {
             Box(Modifier.padding(start = 8.dp, end = 16.dp)) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = color)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = iconColor)
             }
         } else {
             Spacer(Modifier.width(12.dp))
@@ -158,8 +161,9 @@ internal fun SettingsHeader(
 
 @Composable
 internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
+    val legacy = LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge,
+        Text(title, style = if (legacy) MaterialTheme.typography.labelLarge else vexSectionTitleStyle(),
             color = if (LocalReiVexLegacyBrowserChrome.current) settingsSectionAccent() else MaterialTheme.colorScheme.primary,
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
@@ -199,6 +203,7 @@ private fun SettingsListRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = if (enabled) colors.onBackground else colors.onBackground.copy(alpha = 0.62f)
+    val iconColor = if (category && enabled) colors.primary else settingsLeadingIconColor(enabled)
     val interaction = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(interaction)
@@ -208,7 +213,7 @@ private fun SettingsListRow(
         if (icon != null) {
             Box(Modifier.padding(start = if (category) 0.dp else 8.dp, end = 16.dp)) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                    tint = if (category) colors.primary else contentColor)
+                    tint = iconColor)
             }
         } else {
             Spacer(Modifier.width(if (category) 0.dp else 8.dp))
@@ -221,6 +226,15 @@ private fun SettingsListRow(
                 maxLines = if (category) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+@Composable
+private fun settingsLeadingIconColor(enabled: Boolean): Color {
+    val colors = MaterialTheme.colorScheme
+    if (!enabled) return colors.onBackground.copy(alpha = 0.62f)
+    return if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current ||
+        LocalVexMonochromeSettings.current
+    ) colors.onBackground else colors.primary
 }
 
 // Browser-only copies of the pre-Seal settings treatment; no shared defaults leak into it.
