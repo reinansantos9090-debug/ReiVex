@@ -116,7 +116,7 @@ nada é movido e a seleção precisa ser atualizada.
 ## Limite e prioridade por fila
 
 Na fila selecionada, **Limite e prioridade da fila** permite herdar o
-limite global ou usar um teto local de 1 a 4 transferências. A prioridade
+limite global ou usar um teto local de 1 a 5 transferências. O limite global mantém 2 por padrão. A prioridade
 alta afeta somente a ordem dos novos inícios; dentro da mesma prioridade
 da fila continuam valendo a prioridade individual e a antiguidade.
 Nenhuma alteração cancela um download. A fila suspensa, a espera do

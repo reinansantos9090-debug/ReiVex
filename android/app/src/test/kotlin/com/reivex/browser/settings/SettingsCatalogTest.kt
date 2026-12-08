@@ -22,6 +22,7 @@ class SettingsCatalogTest {
         assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
         assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
         assertEquals(listOf(SettingsTarget.PASSWORD_GENERATOR), findBrowserSettingsTargets("senha aleatória"))
+        assertEquals(listOf(SettingsTarget.SITE_DISPLAY), findBrowserSettingsTargets("user agent personalizado"))
         assertTrue(findBrowserSettingsTargets("criptografia portas").isEmpty())
         assertTrue(findBrowserSettingsTargets("backup de favoritos").isEmpty())
     }

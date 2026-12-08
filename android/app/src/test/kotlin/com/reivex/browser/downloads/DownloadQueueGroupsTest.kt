@@ -112,6 +112,34 @@ class DownloadQueueGroupsTest {
         assertEquals("QUEUED", refreshed.get(high2)?.state)
     }
 
+    @Test fun admitsAndClaimsFiveButLeavesSixthQueued() {
+        val store = DownloadStore(app)
+        val group = store.createDownloadQueue("Transferências")
+        val ids = List(6) { seed() }
+        ids.forEach { store.assignDownloadQueue(it, group.id) }
+        store.setDownloadQueueScheduling(group.id, 5, highPriority = false)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.setDownloadQueueScheduling(group.id, 6, highPriority = false)
+        }
+
+        val reopened = DownloadStore(app)
+        val groups = reopened.downloadQueues()
+        val all = reopened.all()
+        assertEquals(5, groups.single { it.id == group.id }.parallelLimit)
+        assertEquals(2, chooseDownloadQueueAdmissions(all, groups, emptyMap(), 2, 10L).size)
+        val planned = chooseDownloadQueueAdmissions(all, groups, emptyMap(), MAX_QUEUE_SIMULTANEOUS, 10L)
+        assertEquals(listOf(0, 1, 2, 3, 4), planned.map { it.activeBefore })
+        for (admission in planned) {
+            assertEquals("DOWNLOADING", reopened.claimPending(admission.id, 10L, admission)?.state)
+        }
+
+        val active = planned.associate { it.id to it.groupId }
+        val remaining = ids.single { it !in active }
+        assertTrue(chooseDownloadQueueAdmissions(reopened.all(), groups, active, MAX_QUEUE_SIMULTANEOUS, 10L).isEmpty())
+        assertNull(reopened.claimPending(remaining, 10L, DownloadQueueAdmission(remaining, group.id, activeBefore = 5)))
+        assertEquals("QUEUED", reopened.get(remaining)?.state)
+    }
+
     @Test fun weeklyWindowPersistsAndBlocksOnlyNewClaims() {
         fun monday(hour: Int): Long = java.util.Calendar.getInstance().apply {
             clear()

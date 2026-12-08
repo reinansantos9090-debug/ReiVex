@@ -66,19 +66,34 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val configuredLimit = readDownloadLimit(preferences.getPreference(DOWNLOAD_GLOBAL_RATE,"0"))
                     val backgroundCap = readBackgroundDownloadLimit(preferences.getPreference(DOWNLOAD_BACKGROUND_RATE,"1024"))
                     val backgroundCapEnabled = preferences.getPreference(DOWNLOAD_BACKGROUND_RATE_ENABLED,"false") == "true"
-                    limiter.setLimit(effectiveDownloadLimit(
-                        configuredLimit, backgroundCap, backgroundCapEnabled, DownloadForegroundTracker.isForeground,
-                    ))
+                    val wifiRate = readDownloadNetworkRate(preferences.getPreference(DOWNLOAD_WIFI_RATE, "0"))
+                    val cellularRate = readDownloadNetworkRate(preferences.getPreference(DOWNLOAD_CELLULAR_RATE, "0"))
+                    val hasNetworkRate = wifiRate > 0L || cellularRate > 0L
                     val unmeteredOnly=preferences.getPreference("downloads.wifi_only","false")=="true"
                     val chargingOnly=preferences.getPreference(DOWNLOAD_CHARGING_ONLY,"false")=="true"
                     val wifiOnly=preferences.getPreference(DOWNLOAD_WIFI_TRANSPORT_ONLY,"false")=="true"
                     val pauseOnLowBattery=preferences.getPreference(DOWNLOAD_PAUSE_LOW_BATTERY,"false")=="true"
                     val requireVpn=preferences.getPreference(DOWNLOAD_REQUIRE_VPN,"false")=="true"
-                    val network = if (unmeteredOnly || wifiOnly || requireVpn) context.getSystemService(android.net.ConnectivityManager::class.java)
-                        ?.let { it.getNetworkCapabilities(it.activeNetwork) } else null
+                    val batteryThreshold = if (pauseOnLowBattery)
+                        readDownloadBatteryThreshold(preferences.getPreference(DOWNLOAD_BATTERY_THRESHOLD, ""))
+                        else DOWNLOAD_LOW_BATTERY_PERCENT
+                    val network = if (unmeteredOnly || wifiOnly || requireVpn || hasNetworkRate)
+                        context.getSystemService(android.net.ConnectivityManager::class.java)
+                            ?.let { it.getNetworkCapabilities(it.activeNetwork) } else null
                     val unmetered=network?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true
                     val wifi=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true
                     val vpnActive=network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true
+                    val cellular=hasNetworkRate && network?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)==true
+                    limiter.setLimit(effectiveDownloadNetworkLimit(
+                        existingLimit = effectiveDownloadLimit(
+                            configuredLimit, backgroundCap, backgroundCapEnabled, DownloadForegroundTracker.isForeground,
+                        ),
+                        wifiLimit = wifiRate,
+                        cellularLimit = cellularRate,
+                        wifi = wifi,
+                        cellular = cellular,
+                        transportUnknown = hasNetworkRate && (network == null || vpnActive && !wifi && !cellular),
+                    ))
                     val batteryManager = if (chargingOnly || pauseOnLowBattery)
                         context.getSystemService(android.os.BatteryManager::class.java) else null
                     val charging=batteryManager?.isCharging==true
@@ -91,7 +106,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         chargingOnly=chargingOnly, charging=charging,
                         wifiOnly=wifiOnly, wifi=wifi,
                         pauseOnLowBattery=pauseOnLowBattery, batteryPercent=batteryPercent,
-                        requireVpn=requireVpn, vpnActive=vpnActive,
+                        requireVpn=requireVpn, vpnActive=vpnActive, lowBatteryThreshold=batteryThreshold,
                     )
                     if(blocked!=null) {
                         val hadActive=active.isNotEmpty()
@@ -106,7 +121,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             downloadQueueEligible(it.json, now) })break
                         // Release the worker rather than polling while any opt-in transfer
                         // requirement is unmet. Durable scheduling retries when conditions change.
-                        onProgress(blocked.message)
+                        onProgress(if (blocked == DownloadRequirement.LOW_BATTERY)
+                            "Aguardando bateria chegar a $batteryThreshold%" else blocked.message)
                         waitingForRequirement=true
                         break
                     }

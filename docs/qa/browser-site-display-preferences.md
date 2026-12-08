@@ -67,3 +67,23 @@ essa ação.
 No Galaxy A15, conferir leitura por TalkBack, URLs com porta não padrão,
 retorno ao menu e atualização após reload; não inferir segurança do conteúdo
 apenas por haver HTTPS.
+
+### Identificação do navegador por perfil
+
+Em **Visualização de sites → User-Agent do navegador**, salve uma identificação
+ASCII de até 512 caracteres ou restaure o padrão. O valor é salvo para o perfil
+normal indicado na tela, não como regra por site: ele pode ser enviado tanto ao
+endereço aberto quanto a redirecionamentos e recursos incorporados. Não configure
+senhas, cookies ou tokens. O modo desktop/móvel continua controlando a apresentação;
+o valor personalizado substitui somente a identificação. Aplique com uma nova guia
+ou com o botão de recarregar, sem interromper uma página que ainda está carregando.
+
+Repetir com dois perfis e a sessão privada; a troca ou a restauração não deve
+alterar o outro perfil. Conferir a identificação enviada nas duas áreas da tela
+dividida. O gerenciador não repassa o User-Agent personalizado, mesmo após
+trocar ou remover a preferência. Depois que um WebView usa uma identificação
+personalizada, o processo pode ignorar o User-Agent observado em capturas de
+Service Workers, pois o Android não informa de qual guia partiu a requisição;
+nesse caso vale a identificação normal do gerenciador. Conferir que os links
+externos que já trazem cabeçalhos preservam
+a identificação original e que um reload de formulário permanece sob controle do WebView.
