@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.text.format.DateFormat
 import android.text.format.Formatter
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -23,9 +25,15 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -57,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexTransferCard
+import com.reivex.browser.ui.components.VexTransferProgress
 import com.reivex.browser.ui.components.VexSectionLabel
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -104,7 +115,8 @@ private fun BatchQueueMoveDialog(
     val target = groups.firstOrNull { it.id == targetId }
     val invalidated = valid.size != chosen.size
     val wouldMove = target != null && items.any { it.id in valid && it.queueGroupId != target.id }
-    AlertDialog(
+    VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Mover vários downloads") },
         text = {
@@ -172,7 +184,8 @@ private fun PauseTransferHostDialog(
     val visible = remember(choices, query) {
         choices.orEmpty().filter { it.host.contains(query.trim(), ignoreCase = true) }
     }
-    AlertDialog(
+    VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Pausar por servidor") },
         text = {
@@ -231,7 +244,8 @@ private fun QueueWindowDialog(
         android.app.TimePickerDialog(context, { _, h, m -> change(h * 60 + m) },
             value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
     }
-    AlertDialog(
+    VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss, title = { Text("Janela semanal de início") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -269,7 +283,8 @@ private fun UnavailableLinkReviewDialog(
     rows: List<Pair<UnavailableLinkReviewSummary, String>>,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Links indisponíveis") },
         text = {
@@ -341,6 +356,7 @@ internal fun TransferCenterScreen(
     scheduledOnly: Boolean = false,
     workspaceSelector: (@Composable (enabled: Boolean) -> Unit)? = null,
     isActive: Boolean = true,
+    onAddDownload: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = context.applicationContext
@@ -382,6 +398,7 @@ internal fun TransferCenterScreen(
     var pending by remember { mutableStateOf<TransferQueueSelection?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showQueues by remember { mutableStateOf(false) }
+    var queueActionsExpanded by rememberSaveable { mutableStateOf(false) }
     var editQueueName by remember { mutableStateOf<QueueNameEdit?>(null) }
     var editQueueScheduling by remember { mutableStateOf<DownloadQueueGroup?>(null) }
     var editQueueWindow by remember { mutableStateOf<DownloadQueueGroup?>(null) }
@@ -573,6 +590,8 @@ internal fun TransferCenterScreen(
             else -> "Central da fila"
         }, subtitle = if (workspaceSelector != null) "Acompanhe a fila e encontre seus arquivos." else null,
             onBack = if (busy) null else onBack) {
+            if (!scheduledOnly && onAddDownload != null) IconButton(onClick = onAddDownload,
+                enabled = !busy) { Icon(Icons.Default.Add, "Novo download") }
             IconButton(onClick = { loadVersion++ }, enabled = !busy && !loading) {
                 Icon(Icons.Default.Refresh, "Atualizar fila")
             }
@@ -584,16 +603,21 @@ internal fun TransferCenterScreen(
                     TransferQueueAction.entries.forEach { action ->
                         val targets = view.availableActions.getValue(action)
                         DropdownMenuItem(text = { Text("${action.bulkLabel} (${targets.size})") },
+                            leadingIcon = { Icon(when (action) {
+                                TransferQueueAction.PAUSE -> Icons.Rounded.Pause
+                                TransferQueueAction.RESUME -> Icons.Rounded.PlayArrow
+                                TransferQueueAction.RETRY -> Icons.Rounded.Refresh
+                            }, contentDescription = null) },
                             enabled = targets.isNotEmpty(), onClick = {
                                 showMenu = false
                                 pending = TransferQueueSelection(action, targets)
                             })
                     }
-                    DropdownMenuItem(text = { Text("Revisar links indisponíveis") }, onClick = {
+                    DropdownMenuItem(text = { Text("Revisar links indisponíveis") }, leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null) }, onClick = {
                         showMenu = false
                         if (isActive && queueControlsEnabled) unavailableReviewOpen = true
                     })
-                    DropdownMenuItem(text = { Text("Pausar por servidor") }, onClick = {
+                    DropdownMenuItem(text = { Text("Pausar por servidor") }, leadingIcon = { Icon(Icons.Rounded.Dns, contentDescription = null) }, onClick = {
                         showMenu = false
                         val group = selectedQueue
                         if (group == null) notice = "Escolha uma fila específica antes de pausar por servidor."
@@ -627,14 +651,13 @@ internal fun TransferCenterScreen(
             if (loaded) {
                 if (!scheduledOnly) item("queue-groups") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        VexSectionLabel("Filas de downloads",
-                            "Uma fila com inícios suspensos deixa os downloads em andamento terminarem.")
+                        VexSectionLabel("Filas de downloads")
                         Box {
                             TextButton(onClick = { showQueues = true }, enabled = queueControlsEnabled) {
                                 Text(selectedQueue?.name ?: "Todas as filas")
                             }
                             DropdownMenu(expanded = showQueues, onDismissRequest = { showQueues = false }) {
-                                DropdownMenuItem(text = { Text("Todas as filas") }, onClick = {
+                                DropdownMenuItem(text = { Text("Todas as filas") }, leadingIcon = { Icon(Icons.Rounded.FormatListNumbered, contentDescription = null) }, onClick = {
                                     selectedQueueId = null
                                     filter = null
                                     showQueues = false
@@ -651,6 +674,11 @@ internal fun TransferCenterScreen(
                                 }
                             }
                         }
+                        TextButton(onClick = { queueActionsExpanded = !queueActionsExpanded },
+                            enabled = queueControlsEnabled) {
+                            Text(if (queueActionsExpanded) "Ocultar opções da fila" else "Gerenciar filas")
+                        }
+                        if (queueActionsExpanded) {
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
@@ -681,6 +709,7 @@ internal fun TransferCenterScreen(
                                     Text("Excluir fila")
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -722,7 +751,8 @@ internal fun TransferCenterScreen(
     }
     editQueueName?.let { edit ->
         var name by remember(edit) { mutableStateOf(edit.group?.name.orEmpty()) }
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { editQueueName = null },
             title = { Text(if (edit.group == null) "Criar fila" else "Renomear fila") },
             text = {
@@ -746,7 +776,7 @@ internal fun TransferCenterScreen(
         var limit by remember(group.id) { mutableIntStateOf(group.parallelLimit) }
         var high by remember(group.id) { mutableStateOf(group.highPriority) }
         var rate by remember(group.id) { mutableIntStateOf(group.rateKiB) }
-        AlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
+        VexAlertDialog(onDismissRequest = { editQueueScheduling = null }, title = { Text(group.name) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Downloads simultâneos nesta fila")
@@ -786,7 +816,8 @@ internal fun TransferCenterScreen(
             })
     }
     queueToDelete?.let { group ->
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { queueToDelete = null },
             title = { Text("Excluir ${group.name}?") },
             text = { Text("Os downloads, arquivos e pausas individuais serão preservados. " +
@@ -801,7 +832,8 @@ internal fun TransferCenterScreen(
         )
     }
     downloadToMove?.let { download ->
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { downloadToMove = null },
             title = { Text("Mover para outra fila") },
             text = {
@@ -843,7 +875,7 @@ internal fun TransferCenterScreen(
             TransferQueueAction.RESUME -> "Recoloca os pausados elegíveis na fila, mantendo agendamentos, esperas pendentes e regras de rede."
             TransferQueueAction.RETRY -> "Recoloca falhas na fila. Itens aguardando tentativa automática seguem o horário previsto. Falhas de integridade não serão reiniciadas."
         }
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
+        VexAlertDialog(onDismissRequest = { pending = null }, title = { Text(confirmation.action.bulkLabel) },
             text = {
                 val scopeLabel = selectedQueue?.let { "na fila ${it.name}" } ?: "em todas as filas"
                 Text("${confirmation.ids.size} itens $scopeLabel, não apenas no filtro de estado atual. $explanation")
@@ -863,9 +895,24 @@ private fun TransferQueueSummary(
     change: (TransferBucket?) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        VexSectionLabel("Velocidade total")
-        Text(if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "Sem velocidade medida",
-            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
+                listOf(
+                    running.toString() to "Ativos",
+                    (view.counts.getOrDefault(TransferBucket.WAITING, 0) +
+                        view.counts.getOrDefault(TransferBucket.RETRYING, 0)).toString() to "Aguardando",
+                    (if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "—") to "Velocidade",
+                ).forEach { (value, caption) ->
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(caption, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                }
+            }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = filter == null, onClick = { change(null) },
                 label = { Text("Todos (${view.entries.size})") })
@@ -912,8 +959,8 @@ private fun TransferQueueCard(
         TransferBucket.ATTENTION -> item.retryGuardUntil()
         TransferBucket.RUNNING -> 0L
     }.takeIf { it > now }
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleMedium,
+    VexTransferCard {
+        Text(item.name.ifBlank { "Download sem nome" }, style = MaterialTheme.typography.titleSmall,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (queueLabel != null) {
             Text("Fila: $queueLabel", style = MaterialTheme.typography.bodySmall,
@@ -928,9 +975,7 @@ private fun TransferQueueCard(
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (entry.bucket == TransferBucket.RUNNING) {
             val percent = downloadPercent(item)
-            if (percent != null) {
-                LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            VexTransferProgress(percent?.let { it / 100f })
         }
         if (nextAllowed != null) {
             val date = remember(context, nextAllowed) {

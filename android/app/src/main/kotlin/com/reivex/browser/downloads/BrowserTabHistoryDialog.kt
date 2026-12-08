@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,7 +20,7 @@ internal fun BrowserTabHistoryDialog(
     onChoose: (BrowserTabHistoryEntry) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (direction == BrowserTabHistoryDirection.BACK) "Voltar para" else "Avançar para") },
         text = {

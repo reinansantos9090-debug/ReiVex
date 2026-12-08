@@ -13,7 +13,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/download_widget_title"
-        android:textColor="#F7F8FF"
+        android:textColor="#FFFFFF"
         android:textSize="15sp"
         android:fontFamily="sans-serif-medium" />
 
@@ -22,14 +22,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/download_widget_loading"
-        android:textColor="#ECEDFF"
+        android:textColor="#E1E8DA"
         android:textSize="13sp" />
 
     <TextView
         android:id="@+id/widget_download_details"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#D5DBFF"
+        android:textColor="#C1CABB"
         android:textSize="12sp"
         android:visibility="gone" />
 
@@ -40,8 +40,8 @@
         android:layout_height="4dp"
         android:layout_marginTop="4dp"
         android:importantForAccessibility="no"
-        android:progressTint="#ABB8FF"
-        android:progressBackgroundTint="#484E71"
+        android:progressTint="#9FD48D"
+        android:progressBackgroundTint="#414A3E"
         android:visibility="gone" />
 
     <Button
@@ -55,6 +55,6 @@
         android:visibility="gone"
         android:text="@string/download_widget_open"
         android:textAllCaps="false"
-        android:textColor="#ABB8FF"
+        android:textColor="#F5F5F5"
         android:textSize="13sp" />
 </LinearLayout>

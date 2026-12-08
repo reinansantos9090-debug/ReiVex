@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.profiles.BrowserProfileRepository
 import android.Manifest
 import android.content.*
@@ -22,10 +23,37 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack as RoundedArrowBack
+import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.EventBusy
+import androidx.compose.material.icons.rounded.FilePresent
+import androidx.compose.material.icons.rounded.HistoryToggleOff
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Segment
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TableView
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
@@ -81,6 +109,8 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexHistoryEmpty
+import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -281,7 +311,7 @@ class DownloadsActivity: ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
@@ -491,7 +521,7 @@ onBack: (() -> Unit)? = null) {
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
-    if (removeRecord != null) AlertDialog(
+    if (removeRecord != null) VexAlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
         text = { Text("O arquivo concluído será mantido. O registro poderá ser restaurado por 30 segundos neste mesmo perfil.") },
@@ -502,7 +532,7 @@ onBack: (() -> Unit)? = null) {
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
     duplicateRecord?.let { item ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!duplicating) duplicateRecord = null },
             title = { Text("Duplicar download?") },
             text = { Text("A cópia de ${item.name} será criada pausada, com outro nome. Senhas, cookies, arquivos parciais e agendamentos não serão copiados.") },
@@ -532,7 +562,7 @@ onBack: (() -> Unit)? = null) {
     }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { rateTarget = null },
             title = { Text("Limite deste download") },
             text = {
@@ -569,7 +599,7 @@ onBack: (() -> Unit)? = null) {
     }
     connectionTarget?.let { item ->
         var choice by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { connectionTarget = null },
             title = { Text("Conexões deste download") },
             text = {
@@ -660,7 +690,7 @@ onBack: (() -> Unit)? = null) {
     }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { speedChartTarget = null },
             title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
             text = {
@@ -742,7 +772,11 @@ onBack: (() -> Unit)? = null) {
         }
         workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
             TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
-                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive)
+                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive,
+                onAddDownload = if (showScheduleCenter) null else ({
+                    showQueueCenter = false
+                    newDownload()
+                }))
         }
         return
     }
@@ -773,19 +807,17 @@ onBack: (() -> Unit)? = null) {
             onDismiss = { exportSelection = null },
         )
     }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val useExpandedHeader = maxHeight >= 480.dp
+    Column(Modifier.widthIn(max = 520.dp).fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)) {
+        val title: @Composable () -> Unit = { Text("Downloads", modifier = Modifier.semantics { heading() }) }
+        val back: @Composable () -> Unit = {
             if (onBack != null) IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+                Icon(Icons.AutoMirrored.Rounded.RoundedArrowBack, "Voltar")
             }
-            Text("Downloads",
-                modifier = Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                    .semantics { heading() },
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-            )
+        }
+        val actions: @Composable RowScope.() -> Unit = {
             IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
@@ -795,13 +827,13 @@ onBack: (() -> Unit)? = null) {
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
                     onImportLinks?.let { open ->
-                        DropdownMenuItem(text = { Text("Importar links") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Importar links") }, leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     onOpenSettings?.let { open ->
-                        DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     DropdownMenuItem(
-                        text = { Text("Exportar downloads em CSV") },
+                        text = { Text("Exportar downloads em CSV") }, leadingIcon = { Icon(Icons.Rounded.TableView, contentDescription = null) },
                         enabled = visible.isNotEmpty() && !exportingHistory,
                         onClick = {
                             queueMenu = false
@@ -816,11 +848,11 @@ onBack: (() -> Unit)? = null) {
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Torrents") },
+                        text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
                     )
                     if (AdvancedDownloadFilter.SCHEDULED in availableFilters) DropdownMenuItem(
-                        text = { Text("Agendador") },
+                        text = { Text("Agendador") }, leadingIcon = { Icon(Icons.Rounded.EventAvailable, contentDescription = null) },
                         onClick = { queueMenu = false; showScheduleCenter = true },
                     )
                     DropdownMenuItem(
@@ -850,7 +882,7 @@ onBack: (() -> Unit)? = null) {
                     }
                 }
                 DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todas as categorias") },
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
                         trailingIcon = { if (category == null) Icon(Icons.Filled.Check, "Selecionada") },
                         onClick = { categoryName = ""; showCategoryMenu = false })
                     DownloadCategory.entries.forEach { entry ->
@@ -861,7 +893,15 @@ onBack: (() -> Unit)? = null) {
                 }
             }
         }
+        if (useExpandedHeader) {
+            LargeTopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0), scrollBehavior = scrollBehavior)
+        } else {
+            TopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0))
+        }
         DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
+        if (initialized) DownloadsSummaryStrip(summary, speedInBits)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -875,7 +915,7 @@ onBack: (() -> Unit)? = null) {
                 Box {
                     FilledTonalButton(
                         onClick = { showStatusMenu = true },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -912,11 +952,6 @@ onBack: (() -> Unit)? = null) {
                 Icon(Icons.Filled.SwapVert, if (newestFirst) "Ordenar: mais antigos primeiro" else "Ordenar: mais recentes primeiro")
             }
         }
-        if (initialized && summary.bytesPerSecond > 0) Text(
-            if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-        )
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
         if (includeCancelled) Text(
             "Cancelados aparecem em Todos.",
@@ -980,19 +1015,12 @@ onBack: (() -> Unit)? = null) {
                     val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
                         (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
                         selectedFilter != AdvancedDownloadFilter.ALL
-                    Column(
-                        Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(if (filtered) "Nada encontrado" else "Nenhum download",
-                            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                        Text(if (filtered) "Ajuste os filtros ou a busca." else "Seus downloads aparecerão aqui.",
-                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    VexHistoryEmpty(
+                        text = if (filtered) "Nada encontrado. Ajuste os filtros ou a busca."
+                            else "Nenhum download. Seus downloads aparecerão aqui.",
+                        icon = Icons.Outlined.OutlinedFileDownload,
+                        modifier = Modifier.fillParentMaxHeight().fillMaxWidth(),
+                    )
                 }
                 items(visible, key = { it.id }) { item ->
                     var menu by remember(item.id) { mutableStateOf(false) }
@@ -1043,20 +1071,20 @@ onBack: (() -> Unit)? = null) {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                                     if (downloadCopyEligibleState(item.json)) DropdownMenuItem(
-                                        text = { Text("Duplicar tarefa") },
+                                        text = { Text("Duplicar tarefa") }, leadingIcon = { Icon(Icons.Rounded.LibraryAdd, contentDescription = null) },
                                         onClick = { menu = false; duplicateRecord = item },
                                     )
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
-                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") },
+                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") }, leadingIcon = { Icon(Icons.Rounded.ShowChart, contentDescription = null) },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                        DropdownMenuItem(text = { Text("Partes e conexões") }, leadingIcon = { Icon(Icons.Rounded.Segment, contentDescription = null) },
                                             onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
-                                        DropdownMenuItem(text = { Text("Agendar início") },
+                                        DropdownMenuItem(text = { Text("Agendar início") }, leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
                                             onClick = { menu = false; pickEarliest(item) })
                                         if (item.json.optLong("earliestStart") > System.currentTimeMillis())
-                                            DropdownMenuItem(text = { Text("Remover agendamento") },
+                                            DropdownMenuItem(text = { Text("Remover agendamento") }, leadingIcon = { Icon(Icons.Rounded.EventBusy, contentDescription = null) },
                                                 onClick = { menu = false; updateEarliest(item, 0L) })
                                         val high = item.json.optInt("priority") > 0
                                         DropdownMenuItem(
@@ -1066,25 +1094,25 @@ onBack: (() -> Unit)? = null) {
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
                                         !item.json.optBoolean("hls")) {
-                                        DropdownMenuItem(text = { Text("Conexões deste download") },
+                                        DropdownMenuItem(text = { Text("Conexões deste download") }, leadingIcon = { Icon(Icons.Rounded.Cable, contentDescription = null) },
                                             onClick = { menu = false; connectionTarget = item })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
-                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
+                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") }, leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                             onClick = { menu = false; rateTarget = item })
                                     }
                                     if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
                                     if (item.state == "COMPLETE") {
-                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) }, onClick = { menu = false; useCompletedFile(item, true) })
                                         if (canPreviewArchive(item)) DropdownMenuItem(
-                                            text = { Text("Ver conteúdo do arquivo") },
+                                            text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                             onClick = { menu = false; archiveTarget = item },
                                         )
                                         if (fileCategory == DownloadCategory.VIDEO) DropdownMenuItem(
-                                            text = { Text("Adicionar legenda por link") },
+                                            text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                             onClick = { menu = false; subtitleTarget = item },
                                         )
-                                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
+                                        DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = { menu = false; removeRecord = item })
                                     }
                                     if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
                                         text={Text("Copiar diagnóstico")},
@@ -1110,7 +1138,7 @@ onBack: (() -> Unit)? = null) {
                                         }
                                     )
                                     if (item.state in setOf("ERROR", "WAITING", "CORRUPT")) DropdownMenuItem(
-                                        text = { Text("Salvar diagnóstico sem dados sensíveis") },
+                                        text = { Text("Salvar diagnóstico sem dados sensíveis") }, leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
                                         enabled = !exportingDiagnostic,
                                         onClick = {
                                             menu = false
@@ -1124,7 +1152,7 @@ onBack: (() -> Unit)? = null) {
                                                 }
                                         },
                                     )
-                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")}, leadingIcon = { Icon(Icons.Rounded.Autorenew, contentDescription = null) },onClick={menu=false;edit=item;add=true})
                                 }
                             }
                         }),
@@ -1214,11 +1242,11 @@ onBack: (() -> Unit)? = null) {
                 FloatingActionButton(
                     onClick = ::newDownload,
                     modifier = Modifier.size(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = MaterialTheme.shapes.large,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    Icon(Icons.Filled.Add, "Adicionar download")
+                    Icon(Icons.Outlined.OutlinedFileDownload, "Adicionar download")
                 }
             }
             @Composable
@@ -1245,7 +1273,8 @@ onBack: (() -> Unit)? = null) {
             }
         }
     }
-    if(add && sourcePicker && edit==null) AlertDialog(
+    }
+    if(add && sourcePicker && edit==null) VexAlertDialog(
         onDismissRequest={sourcePicker=false},
         title={Text("Escolher endereço do vídeo")},
         text={
@@ -1364,30 +1393,47 @@ private val FileLibraryCategory.icon: ImageVector
     }
 
 @Composable
-private fun FileLibraryCategoryList(
+private fun FileLibraryCategoryGrid(
+    counts: Map<FileLibraryCategory, Int>,
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FileLibraryCategory.entries.forEach { category ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .heightIn(min = 68.dp)
-                    .clickable(role = Role.Button, onClick = { onSelect(category) })
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(category.icon, contentDescription = null, modifier = Modifier.size(28.dp),
-                    tint = colors.onSurface)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(category.label, style = MaterialTheme.typography.titleMedium)
-                    Text(category.description, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FileLibraryCategory.entries.chunked(2).forEach { categories ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { category ->
+                    val count = counts[category] ?: 0
+                    Surface(
+                        onClick = { onSelect(category) },
+                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.surfaceContainerLow,
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                                tint = colors.primary)
+                            Text(category.label, style = MaterialTheme.typography.titleSmall)
+                            Text(if (count == 1) "1 arquivo" else "$count arquivos",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                    }
                 }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
-                    modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
+        }
+    }
+}
+
+@Composable
+private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
+    val context = LocalContext.current
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer)
+            val used = Formatter.formatFileSize(context, storage.usedBytes)
+            val total = Formatter.formatFileSize(context, storage.totalBytes)
+            Text("$used / $total", style = MaterialTheme.typography.titleLarge)
+            LinearProgressIndicator(progress = { storage.usedFraction }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1419,26 +1465,52 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 }
 
 @Composable
+private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(
+                summary.active.toString() to "Ativos",
+                summary.queued.toString() to "Aguardando",
+                (summary.bytesPerSecond.takeIf { it > 0 }?.let {
+                    if (speedInBits) formatBitsPerSecond(it) else "${Formatter.formatFileSize(context, it)}/s"
+                } ?: "—") to "Velocidade",
+            ).forEach { (value, caption) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(caption, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queueCount: Int?, onSelect: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        listOf(false to "Downloads", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
+        listOf(false to "Transferências", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
             val selected = inQueue == queue
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) colors.primary else colors.surfaceContainerHigh,
-                contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                shape = MaterialTheme.shapes.extraLarge,
+                color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
             ) {
                 Box(
                     Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(queue) })
                         .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -1458,6 +1530,8 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
     var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
+    var filesMenuOpen by remember { mutableStateOf(false) }
+    var internalStorage by remember { mutableStateOf<FileLibraryStorageSummary?>(null) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1552,6 +1626,19 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
     val showGrid = category == null && !searchAll
+    LaunchedEffect(showGrid, isActive, refresh) {
+        if (showGrid && isActive) internalStorage = withContext(Dispatchers.IO) {
+            // StatFs reads the filesystem counters; it never scans user folders.
+            runCatching {
+                val stats = StatFs(Environment.getDataDirectory().absolutePath)
+                fileLibraryStorageSummary(stats.totalBytes, stats.availableBytes)
+            }.getOrNull()
+        }
+    }
+    val categoryCounts = remember(entries, showGrid) {
+        if (!showGrid) emptyMap()
+        else entries.groupingBy { FileLibraryCategory.classify(it.item.mime, it.name) }.eachCount()
+    }
     val categoryEntries = remember(entries, category) {
         if (category == null) entries
         else entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == category }
@@ -1732,27 +1819,21 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (showGrid) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) IconButton(onClick = ::goBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
-                }
-                Text("Arquivos",
-                    modifier = Modifier.weight(1f)
-                        .padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                        .semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-                )
-                IconButton(onClick = { storageReviewOpen = true }) {
-                    Icon(Icons.Filled.Storage, contentDescription = "Downloads grandes e antigos")
-                }
-                IconButton(onClick = { fileManagerOpen = true }) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
-                }
+            VexScreenHeader("Arquivos", onBack = onBack?.let { { goBack() } }) {
                 IconButton(onClick = { searchAll = true }) {
                     Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
+                }
+                Box {
+                    IconButton(onClick = { filesMenuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos")
+                    }
+                    DropdownMenu(expanded = filesMenuOpen, onDismissRequest = { filesMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Downloads grandes e antigos") },
+                            leadingIcon = { Icon(Icons.Filled.Storage, contentDescription = null) },
+                            onClick = { filesMenuOpen = false; storageReviewOpen = true },
+                        )
+                    }
                 }
             }
         } else {
@@ -1770,7 +1851,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             )
         }
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1792,7 +1873,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Text(if (extension.isBlank()) "Formato" else extension.uppercase(Locale.ROOT))
                             }
                             DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
-                                DropdownMenuItem(text = { Text("Todos os formatos") }, onClick = { extension = ""; extensionMenu = false })
+                                DropdownMenuItem(text = { Text("Todos os formatos") }, leadingIcon = { Icon(Icons.Rounded.FilePresent, contentDescription = null) }, onClick = { extension = ""; extensionMenu = false })
                                 extensions.forEach { option ->
                                     DropdownMenuItem(text = { Text(option.uppercase(Locale.ROOT)) },
                                         leadingIcon = { if (option == extension) Icon(Icons.Filled.Check, "Selecionado") },
@@ -1866,8 +1947,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     modifier = Modifier.padding(top = 16.dp),
                     action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
                 )
-            } else if (initialized && showGrid) item(key = "categories") {
-                FileLibraryCategoryList { categoryName = it.name; nameQuery = "" }
+            } else if (initialized && showGrid) {
+                internalStorage?.let { storage ->
+                    item(key = "internal-storage") { FileLibraryStorageCard(storage) }
+                }
+                item(key = "categories") {
+                    FileLibraryCategoryGrid(categoryCounts) { categoryName = it.name; nameQuery = "" }
+                }
             } else if (initialized && visible.isEmpty() && visibleActiveVideos.isEmpty()) item(key = "empty") {
                 val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
@@ -1876,6 +1962,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         else "Os downloads desse tipo aparecem aqui após serem salvos.",
                     modifier = Modifier.padding(top = 16.dp),
                 )
+            }
+            if (showGrid) item(key = "file-manager") {
+                VexNavigationRow(Icons.Filled.FolderOpen, "Gerenciador de arquivos") { fileManagerOpen = true }
             }
             if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
                 val progress = row.progress
@@ -1938,7 +2027,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
                             }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Abrir em outro app") }, onClick = {
+                                DropdownMenuItem(text = { Text("Abrir em outro app") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = {
                                     menu = false
                                     perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, false) }
                                 })
@@ -1949,14 +2038,14 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                         perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
                                     })
                                 if (canPreviewArchive(file.item)) DropdownMenuItem(
-                                    text = { Text("Ver conteúdo do arquivo") },
+                                    text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                     onClick = { menu = false; archiveTarget = file.item },
                                 )
                                 if (file.category == DownloadCategory.VIDEO) DropdownMenuItem(
-                                    text = { Text("Adicionar legenda por link") },
+                                    text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                     onClick = { menu = false; subtitleTarget = file.item },
                                 )
-                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = {
                                     menu = false
                                     confirmRemovalId = file.item.id
                                 })
@@ -1978,7 +2067,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
     entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { confirmRemovalId = null },
             title = { Text("Remover do histórico?") },
             text = { Text("O arquivo continuará na pasta onde foi salvo. Você poderá restaurar o registro por 30 segundos, desde que permaneça no mesmo perfil e não surja outro registro para o mesmo arquivo.") },
@@ -2375,27 +2464,27 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         Surface(
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
-                        modifier=Modifier.weight(1f))
+                        modifier=Modifier.weight(1f).semantics { heading() })
                     Box {
                         IconButton(onClick={menuExpanded=true},enabled=!sourceSessionFailed) {
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
                             if (editing == null) DropdownMenuItem(
-                                text = { Text("Ajustar nome com uma regra") },
+                                text = { Text("Ajustar nome com uma regra") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
                                 enabled = canEdit && name.isNotBlank(),
                                 onClick = { menuExpanded = false; renameRuleOriginal = name },
                             )
-                            DropdownMenuItem(text={Text("Sessão e autenticação")},
+                            DropdownMenuItem(text={Text("Sessão e autenticação")}, leadingIcon = { Icon(Icons.Rounded.VpnKey, contentDescription = null) },
                                 onClick={menuExpanded=false;showSession=!showSession})
-                            DropdownMenuItem(text={Text("Copiar link")},
+                            DropdownMenuItem(text={Text("Copiar link")}, leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                                 onClick={
                                     menuExpanded=false
                                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
@@ -2406,7 +2495,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 }
                 Spacer(Modifier.height(6.dp))
                 Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
                         Text("Usar link em um download existente")
                     }
@@ -2722,7 +2811,7 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
             FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
         }
     }
-    if (showFavoriteFolders) AlertDialog(
+    if (showFavoriteFolders) VexAlertDialog(
         onDismissRequest = { showFavoriteFolders = false },
         title = { Text("Pastas favoritas") },
         text = {

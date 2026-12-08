@@ -132,6 +132,7 @@ internal object DownloadMediaTranscoder {
                     suspendCancellableCoroutine<Boolean> { continuation ->
                         val mediaSources = if (mime == MimeTypes.APPLICATION_M3U8) HlsMediaSource.Factory(dataSources)
                             else DashMediaSource.Factory(dataSources)
+                                .setManifestParser { uri, input -> BoundedDashManifestParser().parse(uri, input) }
                         val loader = ExoPlayerAssetLoader.Factory(context, DefaultDecoderFactory.Builder(context).build(),
                             Clock.DEFAULT, mediaSources)
                         val transformer=Transformer.Builder(context)

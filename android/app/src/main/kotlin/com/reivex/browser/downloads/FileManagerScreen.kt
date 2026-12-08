@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.net.Uri
 import android.content.ComponentName
 import android.content.Intent
@@ -13,15 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.medialibrary.video.ExternalVideoActivity
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -182,7 +187,7 @@ fun FileManagerScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text("Gerenciador de arquivos", style = MaterialTheme.typography.titleLarge)
-                Text("Arquivos da pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                Text(if (navigation.size <= 1) "Pasta escolhida" else "Subpasta · nível ${navigation.size - 1}", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(enabled = !batchRunning && !singleMutationRunning && !selecting, onClick = onChooseFolder) { Text("Escolher pasta") }
@@ -195,6 +200,16 @@ fun FileManagerScreen(
                 color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onChooseFolder) { Text("Escolher pasta novamente") }
         } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (navigation.size > 1) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${navigation.size - 1} nível(is) abaixo", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val ready = !loading && loadedDirectory == directory && !batchRunning && !singleMutationRunning
             batchResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
@@ -217,10 +232,14 @@ fun FileManagerScreen(
             }
             if (!ready && entries.isEmpty()) CircularProgressIndicator()
             if (ready && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
+            if (ready && entries.isNotEmpty()) {
+                VexSectionLabel("Conteúdo da pasta", "${entries.size} item(ns)")
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.uri.toString() }) { entry ->
                     var menuOpen by remember(entry.uri) { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         if (selecting && !entry.isDirectory) Checkbox(
                             checked = entry.uri in selectedUris,
                             enabled = ready && (entry.uri in selectedUris || selectedUris.size < FILE_BATCH_RENAME_LIMIT),
@@ -228,8 +247,9 @@ fun FileManagerScreen(
                                 selectedUris = if (checked) selectedUris + entry.uri else selectedUris - entry.uri
                             },
                         )
-                        Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
-                            contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
+                            contentDescription = null, modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Column(Modifier.weight(1f)
                             .clickable(enabled = ready && openingUri != entry.uri.toString() && (!selecting || !entry.isDirectory)) {
                                 if (selecting) {
@@ -239,8 +259,8 @@ fun FileManagerScreen(
                                     loading = true
                                     navigation = navigation + entry.uri.toString()
                                 } else openFile(entry)
-                            }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text(entry.name, style = MaterialTheme.typography.bodyLarge)
+                            }.padding(12.dp)) {
+                            Text(entry.name, style = MaterialTheme.typography.titleSmall)
                             Text(if (entry.isDirectory) "Pasta" else entry.size?.let { formatFileManagerSize(it) } ?: "Tamanho desconhecido",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -266,8 +286,6 @@ fun FileManagerScreen(
                     }
                 }
             }
-            Text("O registro do download permanece no histórico quando o arquivo físico é apagado.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
@@ -276,7 +294,7 @@ fun FileManagerScreen(
         val preview = remember(selected, entries, batchPrefix, batchNumber) {
             runCatching { planFileBatchRename(selected, entries, batchPrefix, batchNumber.toIntOrNull() ?: 0) }
         }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { batchDialog = false },
             title = { Text("Renomear ${selected.size} arquivo(s)") },
             text = {
@@ -323,7 +341,7 @@ fun FileManagerScreen(
     }
 
     renameTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Renomear arquivo") },
             text = {
@@ -366,7 +384,7 @@ fun FileManagerScreen(
         )
     }
     deleteTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Apagar arquivo fisicamente?") },
             text = { Text("${target.entry.name} será apagado da pasta. O registro de download, se houver, permanecerá no histórico. Essa ação não pode ser desfeita.") },
@@ -405,11 +423,11 @@ private fun BoxMenu(
     enabled: Boolean,
 ) {
     androidx.compose.foundation.layout.Box {
-        IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Filled.MoreVert, "Ações do arquivo") }
+        IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Rounded.MoreVert, "Ações do arquivo") }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, onClick = onOpenWithAnotherApp)
-            DropdownMenuItem(text = { Text("Renomear") }, onClick = onRename)
-            DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = onDelete)
+            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = onOpenWithAnotherApp)
+            DropdownMenuItem(text = { Text("Renomear") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) }, onClick = onRename)
+            DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) }, onClick = onDelete)
         }
     }
 }

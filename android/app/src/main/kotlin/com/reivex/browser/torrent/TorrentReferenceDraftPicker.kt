@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ContentResolver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -102,7 +102,7 @@ internal fun rememberTorrentReferenceDraft(
         choices = null
         selection = null
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = ::close,
         title = { Text("Escolher referência") },
         text = {

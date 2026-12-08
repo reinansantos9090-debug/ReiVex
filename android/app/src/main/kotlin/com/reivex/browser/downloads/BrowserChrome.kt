@@ -9,7 +9,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.draw.alpha
@@ -18,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -31,22 +34,27 @@ internal fun BrowserAddressBar(
     privateMode: Boolean = false,
     enabled: Boolean = true,
     onAddressFocus: (Boolean) -> Unit = {},
+    centeredHome: Boolean = false,
     actions: @Composable RowScope.() -> Unit,
 ) {
+    val foreground = if (centeredHome) Color.White else MaterialTheme.colorScheme.onSurface
+    val hint = if (centeredHome) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = if (centeredHome) Modifier.fillMaxWidth()
+            else Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = if (centeredHome) CircleShape else MaterialTheme.shapes.extraLarge,
+        color = if (centeredHome) Color(0xFF49494B) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = hint,
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 14.dp, end = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = if (centeredHome) 54.dp else 52.dp).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 when {
-                    privateMode -> Icons.Filled.VisibilityOff
-                    httpsLoaded -> Icons.Filled.Lock
-                    else -> Icons.Filled.Language
+                    privateMode -> Icons.Outlined.VisibilityOff
+                    httpsLoaded -> Icons.Outlined.Lock
+                    else -> Icons.Outlined.Language
                 },
                 contentDescription = when {
                     privateMode -> "Guia privada"
@@ -54,7 +62,8 @@ internal fun BrowserAddressBar(
                     else -> "Endereço da web"
                 },
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = if (privateMode) MaterialTheme.colorScheme.primary
+                    else hint,
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
@@ -63,16 +72,16 @@ internal fun BrowserAddressBar(
                 modifier = Modifier.weight(1f).onFocusChanged { onAddressFocus(it.isFocused) },
                 enabled = enabled,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = foreground),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onGo = { onGo() }),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (address.isBlank()) Text(
                             "Endereço ou pesquisa",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                            color = hint,
+                            style = if (centeredHome) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                         )
                         inner()
@@ -90,12 +99,12 @@ internal fun BrowserPageProgress(progress: Int, loading: Boolean) {
         if (loading) {
             if (progress in 1..99) LinearProgressIndicator(
                 progress = { progress / 100f }, modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ) else LinearProgressIndicator(
                 Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.onSurface,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
     }

@@ -1,5 +1,6 @@
 package com.reivex.browser.dashboard
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
@@ -21,26 +22,45 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PublishedWithChanges
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.DevicesOther
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,6 +98,7 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.components.ReiVexPageTransition
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexNavigationRow
+import com.reivex.browser.ui.components.VexSectionLabel
 
 class ReiVexHomeActivity : ComponentActivity() {
     private val smartClipboard by lazy { SmartDownloadClipboard(applicationContext) }
@@ -207,27 +228,27 @@ class ReiVexHomeActivity : ComponentActivity() {
 
 internal enum class Destination(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Filled.Dashboard),
-    DOWNLOADS("Downloads", Icons.Filled.Download),
-    BROWSER("Navegador", Icons.Filled.Language),
-    FILES("Arquivos", Icons.Filled.FolderOpen),
+    DOWNLOADS("Downloads", Icons.Rounded.FileDownload),
+    BROWSER("Navegador", Icons.Outlined.Language),
+    FILES("Arquivos", Icons.Rounded.Folder),
     TRANSFER("Fila", Icons.Filled.Speed),
-    SCHEDULED("Agendados", Icons.Filled.Schedule),
-    BATCH("Importar links", Icons.Filled.PlaylistAdd),
-    INTEGRITY("Integridade", Icons.Filled.Verified),
-    LINK_CHECK("Checar link", Icons.Filled.Link),
-    MEDIA_CONVERSION("Converter mídia", Icons.Filled.Build),
-    MEDIA_INSPECTION("Informações da mídia", Icons.Filled.Info),
-    TEXT_EDITOR("Editor de texto", Icons.Filled.Edit),
-    REMOTE_ZIP("Prévia de ZIP remoto", Icons.Filled.FolderOpen),
-    WEBDAV_TOOL("WebDAV", Icons.Filled.FolderOpen),
-    SFTP_TOOL("SFTP", Icons.Filled.FolderOpen),
-    FTPS_TOOL("FTPS", Icons.Filled.FolderOpen),
-    ACTIVITY("Atividades", Icons.Filled.History),
-    DEVICES("Entre dispositivos", Icons.Filled.Devices),
-    DEVICE_PEER("Conectar a outro ReiVex", Icons.Filled.Devices),
-    SETTINGS("Configurações", Icons.Filled.Settings),
-    BACKUP("Backup de favoritos", Icons.Filled.Backup),
-    TOOLS("Ferramentas", Icons.Filled.Build),
+    SCHEDULED("Agendados", Icons.Rounded.EventAvailable),
+    BATCH("Importar links", Icons.Rounded.PlaylistAdd),
+    INTEGRITY("Integridade", Icons.Rounded.FactCheck),
+    LINK_CHECK("Checar link", Icons.Rounded.Link),
+    MEDIA_CONVERSION("Converter mídia", Icons.Rounded.PublishedWithChanges),
+    MEDIA_INSPECTION("Informações da mídia", Icons.Rounded.Info),
+    TEXT_EDITOR("Editor de texto", Icons.Rounded.EditNote),
+    REMOTE_ZIP("Prévia de ZIP remoto", Icons.Rounded.FolderZip),
+    WEBDAV_TOOL("WebDAV", Icons.Rounded.CloudQueue),
+    SFTP_TOOL("SFTP", Icons.Rounded.Lock),
+    FTPS_TOOL("FTPS", Icons.Rounded.EnhancedEncryption),
+    ACTIVITY("Atividades", Icons.Rounded.History),
+    DEVICES("Entre dispositivos", Icons.Rounded.Devices),
+    DEVICE_PEER("Conectar a outro ReiVex", Icons.Rounded.DevicesOther),
+    SETTINGS("Configurações", Icons.Rounded.Settings),
+    BACKUP("Backup de favoritos", Icons.Rounded.BookmarkAdded),
+    TOOLS("Ferramentas", Icons.Rounded.Build),
     MORE("", Icons.Filled.MoreHoriz), // saved name from the former tools tab
 
     // Retain serialized enum names so Android can restore a process saved before
@@ -340,7 +361,7 @@ private fun ReiVexShell(
             val active = selectedPrimaryRoute(destination, toolParent)
             val body: @Composable (Modifier) -> Unit = { modifier ->
                 Box(modifier) {
-                    ReiVexPageTransition(destination, label = "ReiVex page", modifier = Modifier.fillMaxSize()) { page ->
+                    ReiVexPageTransition(destination, modifier = Modifier.fillMaxSize()) { page ->
                         holder.SaveableStateProvider(page.name) {
                             when (page) {
                                 Destination.DOWNLOADS -> Column(Modifier.fillMaxSize().imePadding()) {
@@ -391,7 +412,7 @@ private fun ReiVexShell(
                                     com.reivex.browser.filehub.webdav.WebDavBrowserScreen(onBack = ::goBack)
                                 }
                                 Destination.DEVICES -> if (page == destination) {
-                                    // Never retain a live network session in an outgoing animated page.
+                                    // The route owns the local session only while displayed.
                                     LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
                                 }
                                 Destination.DEVICE_PEER -> if (page == destination) {
@@ -417,10 +438,10 @@ private fun ReiVexShell(
                 }
             }
             val colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             // Keep the player composition alive when the host resizes into a PiP window.
@@ -428,17 +449,17 @@ private fun ReiVexShell(
             val movableBody = remember { movableContentOf<Modifier> { modifier -> latestBody(modifier) } }
             if (rail && !videoPresentation) {
                 Row(Modifier.fillMaxSize()) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
                                 icon = { Icon(entry.icon, contentDescription = entry.label) },
                                 label = { PrimaryRouteLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                             )
                         }
@@ -451,8 +472,8 @@ private fun ReiVexShell(
                     // Keep editors/scanners focused, especially while the keyboard is open.
                     if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
                         NavigationBar(
-                            modifier = Modifier.height(ReiVexTokens.Dimensions.bottomNavigationMinHeight),
-                            containerColor = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
@@ -474,43 +495,55 @@ private fun ReiVexShell(
 
 @Composable
 private fun PrimaryRouteLabel(entry: Destination) {
-    val style = MaterialTheme.typography.labelMedium
-    Text(entry.label, style = if (entry == Destination.SETTINGS) style.copy(fontSize = 11.sp) else style,
+    Text(entry.label, style = MaterialTheme.typography.labelMedium,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-@Composable
-private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) = Directory(
-    title = "Ferramentas",
-    subtitle = "Cada tarefa abre em sua própria tela",
-    tools = listOf(
-        Destination.SCHEDULED to "Consulte os próximos downloads agendados",
-        Destination.BATCH to "Adicione vários links de uma vez, por texto ou arquivo",
-        Destination.INTEGRITY to "Calcule o SHA-256 de um arquivo e compare com a fonte",
-        Destination.LINK_CHECK to "Confira a resposta, tamanho e suporte a retomada",
-        Destination.MEDIA_CONVERSION to "Recorte vídeo MP4 ou extraia áudio M4A de um arquivo local",
-        Destination.MEDIA_INSPECTION to "Consulte formato, duração e faixas de um arquivo local",
-        Destination.TEXT_EDITOR to "Abra um texto UTF-8 e salve uma cópia editada",
-        Destination.REMOTE_ZIP to "Liste o conteúdo de um ZIP a partir de um link HTTPS",
-        Destination.WEBDAV_TOOL to "Navegue por uma pasta HTTPS e salve arquivos que você escolher",
-        Destination.SFTP_TOOL to "Abra um servidor verificado e salve os arquivos escolhidos",
-        Destination.FTPS_TOOL to "Navegue e salve arquivos de um servidor FTP com TLS",
-        Destination.ACTIVITY to "Consulte o histórico de downloads e navegação",
-        Destination.DEVICES to "Envie e receba arquivos, links e textos pela rede local",
-    ).filterNot { (entry, _) -> entry == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O },
-    onBack = onBack, go = go,
+internal data class ToolEntry(val route: Destination, val label: String = route.label)
+internal data class ToolSection(val title: String, val tools: List<ToolEntry>)
+
+internal val toolSections = listOf(
+    ToolSection("Links e downloads", listOf(
+        ToolEntry(Destination.BATCH, "Importar links em lote"),
+        ToolEntry(Destination.LINK_CHECK, "Verificar link"),
+        ToolEntry(Destination.SCHEDULED, "Agendamentos"),
+    )),
+    ToolSection("Arquivos e mídia", listOf(
+        ToolEntry(Destination.INTEGRITY, "Verificar integridade"),
+        ToolEntry(Destination.MEDIA_CONVERSION),
+        ToolEntry(Destination.REMOTE_ZIP),
+        ToolEntry(Destination.MEDIA_INSPECTION),
+        ToolEntry(Destination.TEXT_EDITOR),
+    )),
+    ToolSection("Rede e dispositivos", listOf(
+        ToolEntry(Destination.DEVICES),
+        ToolEntry(Destination.WEBDAV_TOOL),
+        ToolEntry(Destination.SFTP_TOOL),
+        ToolEntry(Destination.FTPS_TOOL),
+    )),
+    ToolSection("Registros", listOf(ToolEntry(Destination.ACTIVITY))),
 )
 
 @Composable
-private fun Directory(
-    title: String, subtitle: String, tools: List<Pair<Destination, String>>,
-    onBack: () -> Unit, go: (Destination) -> Unit,
-) {
+private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { VexScreenHeader(title, subtitle, onBack = onBack) }
-            items(tools, key = { it.first.name }) { (entry, description) ->
-                VexNavigationRow(entry.icon, entry.label, description) { go(entry) }
+        LazyColumn(
+            Modifier.widthIn(max = 520.dp).fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            item(key = "tools-header") { VexScreenHeader("Ferramentas", onBack = onBack) }
+            toolSections.forEach { section ->
+                item(key = section.title) {
+                    val visible = section.tools.filterNot {
+                        it.route == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    }
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
+                        visible.forEach { entry ->
+                            VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
+                        }
+                    }
+                }
             }
         }
     }

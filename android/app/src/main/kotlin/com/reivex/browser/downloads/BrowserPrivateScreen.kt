@@ -1,5 +1,9 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.BrowserWebTrace
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
+import com.reivex.browser.ui.theme.ReiVexPreservedBrowserNavigationChrome
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.Build
@@ -28,9 +32,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -99,6 +105,7 @@ private class PrivateWebSession(
     val view: WebView,
     private val storage: WebStorage,
     private val cookies: CookieManager,
+    private val trace: BrowserWebTrace,
 ) {
     private var closed = false
     fun close(rendererGone: Boolean = false) {
@@ -106,7 +113,11 @@ private class PrivateWebSession(
         closed = true
         (view.parent as? ViewGroup)?.removeView(view)
         if (!rendererGone) runCatching { view.stopLoading() }
-        try { view.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
+        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
+        try {
+            view.destroy()
+            trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
+        } finally { PrivateProfiles.release(name, storage, cookies) }
     }
 }
 
@@ -126,7 +137,7 @@ internal fun BrowserPrivateScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
     val providerSupported = remember { supportsPrivateBrowser() }
     val completePurgeSupported = remember(providerSupported) {
         providerSupported && WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
@@ -169,8 +180,11 @@ internal fun BrowserPrivateScreen(
             var storage: WebStorage? = null
             var cookies: CookieManager? = null
             var session: PrivateWebSession? = null
+            val trace = BrowserWebTrace()
             try {
+                ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_WEBVIEW_CREATE)
                 val browser = WebView(context).also { view = it }
+                trace.record(DiagnosticEvent.WEBVIEW_CREATED, 4)
                 WebViewCompat.setProfile(browser, name)
                 val profile = WebViewCompat.getProfile(browser)
                 check(profile.name == name)
@@ -181,7 +195,7 @@ internal fun BrowserPrivateScreen(
                 privateCookies.setAcceptThirdPartyCookies(browser, false)
                 check(privateCookies.acceptCookie() == mayUseTemporaryCookies)
                 check(!privateCookies.acceptThirdPartyCookies(browser))
-                val created = PrivateWebSession(name, browser, profileStorage, privateCookies)
+                val created = PrivateWebSession(name, browser, profileStorage, privateCookies, trace)
                 session = created
                 browser.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 browser.settings.apply {
@@ -250,6 +264,8 @@ internal fun BrowserPrivateScreen(
                         canForward = view.canGoForward()
                     }
                     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                        trace.newDocument()
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_START)
                         if (PrivateBrowserHttpPolicy.page(url) == null) {
                             view.stopLoading()
                             navigation = navigation.mainFrameFailed()
@@ -267,6 +283,7 @@ internal fun BrowserPrivateScreen(
                         if (!home) address = url.take(4096)
                     }
                     override fun onPageCommitVisible(view: WebView, url: String) {
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_NAV_COMMIT)
                         if (loading && view.url == url && PrivateBrowserHttpPolicy.page(url) != null) {
                             navigation = navigation.pageCommitted(url)
                             if (!home) address = url.take(4096)
@@ -313,7 +330,8 @@ internal fun BrowserPrivateScreen(
                         message = "A autenticação não está disponível nesta sessão privada."
                     }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                        fullscreen.hide()
+                        ReiVexDiagnostics.note(DiagnosticEvent.PRIVATE_RENDERER_GONE, if (detail.didCrash()) 1 else 0)
+                        fullscreen.hide(notifyWebView = false)
                         rendererGone = true
                         navigation = navigation.mainFrameFailed()
                         loading = false
@@ -329,7 +347,13 @@ internal fun BrowserPrivateScreen(
             } catch (e: RuntimeException) {
                 val initialized = session
                 if (initialized != null) runCatching { initialized.close() }
-                else try { view?.destroy() } finally { PrivateProfiles.release(name, storage, cookies) }
+                else try {
+                    view?.let {
+                        trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 4)
+                        it.destroy()
+                        trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 4)
+                    }
+                } finally { PrivateProfiles.release(name, storage, cookies) }
                 throw e
             }
         }.getOrNull()
@@ -423,7 +447,7 @@ internal fun BrowserPrivateScreen(
         return
     }
     httpPrompt?.let { pending ->
-        AlertDialog(
+        BrowserAuxiliaryDialog(
             onDismissRequest = { httpPrompt = null },
             title = { Text("Conexão HTTP não criptografada") },
             text = {
@@ -449,7 +473,7 @@ internal fun BrowserPrivateScreen(
         )
     }
     if (showWebViewDiagnostics) BrowserWebViewDiagnosticsDialog { showWebViewDiagnostics = false }
-    if (privacyNote) AlertDialog(
+    if (privacyNote) BrowserAuxiliaryDialog(
         onDismissRequest = { privacyNote = false },
         title = { Text("Navegação privada") },
         text = { Text(
@@ -460,7 +484,7 @@ internal fun BrowserPrivateScreen(
         ) },
         confirmButton = { TextButton(onClick = { privacyNote = false }, colors = actionColors) { Text("Entendi") } },
     )
-    if (downloadNote) AlertDialog(
+    if (downloadNote) BrowserAuxiliaryDialog(
         onDismissRequest = { downloadNote = false },
         title = { Text("Downloads") },
         text = { Text("A guia privada não encaminha links ou credenciais ao gerenciador.") },
@@ -478,22 +502,25 @@ internal fun BrowserPrivateScreen(
                 enabled = browser != null,
             ) {
                 IconButton(onClick = { if (home) onOpenDownloads() else downloadNote = true }) {
-                    Icon(Icons.Filled.Download, "Downloads")
+                    Icon(Icons.Outlined.Download, "Downloads")
                 }
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu do navegador") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Menu do navegador") }
+                    BrowserApprovedDropdown(expanded = menu, onDismissRequest = { menu = false }) {
+                        BrowserMenuLabel("SESSÃO PRIVADA")
                         DropdownMenuItem(
                             text = { Text("Sobre a navegação privada") },
-                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
+                            leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) },
                             onClick = { menu = false; privacyNote = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Compatibilidade do WebView") },
+                            leadingIcon = { Icon(Icons.Outlined.Settings, null) },
                             onClick = { menu = false; showWebViewDiagnostics = true },
                         )
                         DropdownMenuItem(
                             text = { Text("Encerrar sessão privada") },
+                            leadingIcon = { Icon(Icons.Outlined.Close, null) },
                             onClick = { menu = false; onClose() },
                         )
                     }
@@ -557,18 +584,20 @@ internal fun BrowserPrivateScreen(
                     )
                 }
             }
-            if (!keyboardVisible) BrowserNavigationBar(
-                canBack = (home && pageVisible) || (!home && canBack),
-                canForward = !home && canForward,
-                tabCount = 1,
-                home = home,
-                loading = loading,
-                onBack = ::goBack,
-                onForward = { browser?.goForward() },
-                onHome = { home = true; address = ""; homeSearch = ""; addressError = false },
-                onTabs = { focusManager.clearFocus(); overview = true },
-                onAction = ::pageAction,
-            )
+            if (!keyboardVisible) ReiVexPreservedBrowserNavigationChrome {
+                BrowserNavigationBar(
+                    canBack = (home && pageVisible) || (!home && canBack),
+                    canForward = !home && canForward,
+                    tabCount = 1,
+                    home = home,
+                    loading = loading,
+                    onBack = ::goBack,
+                    onForward = { browser?.goForward() },
+                    onHome = { home = true; address = ""; homeSearch = ""; addressError = false },
+                    onTabs = { focusManager.clearFocus(); overview = true },
+                    onAction = ::pageAction,
+                )
+            }
         }
     }
 }
@@ -589,7 +618,7 @@ private fun PrivateBrowserPlaceholder(
             Text(detail, style = MaterialTheme.typography.bodyLarge)
             if (action != null) TextButton(
                 onClick = onAction,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
             ) { Text(action) }
 
         }

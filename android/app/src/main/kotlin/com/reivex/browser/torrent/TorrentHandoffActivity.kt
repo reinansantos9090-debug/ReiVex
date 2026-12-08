@@ -278,7 +278,7 @@ private fun TorrentHandoffPanel(
     ) {
         Surface(
             Modifier.widthIn(max = 620.dp).fillMaxWidth(.84f),
-            shape = MaterialTheme.shapes.large,
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column {

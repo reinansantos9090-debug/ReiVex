@@ -1,5 +1,6 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -20,8 +21,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -29,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import java.io.ByteArrayInputStream
 import java.util.Date
@@ -208,11 +215,9 @@ private fun OfflinePages(
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(
-                        "Páginas guardadas para ler sem internet. Vídeos e recursos não baixados podem ficar indisponíveis.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    VexSectionLabel("Armazenamento", "Páginas deste perfil, disponíveis sem internet.")
+                    Text("Vídeos e recursos não salvos podem ficar indisponíveis offline.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(usage?.let { "${it.pageCount} páginas · ${formatOfflineBytes(it.usedBytes)} de ${formatOfflineBytes(it.ceilingBytes)}" }
                             ?: "Calculando espaço usado…", Modifier.weight(1f).padding(top = 12.dp),
@@ -232,7 +237,7 @@ private fun OfflinePages(
                             }
                         }
                     }
-                    Text("O limite vale para este perfil. Reduzi-lo não apaga páginas salvas; novas cópias não serão salvas até liberar espaço ou aumentar o limite.",
+                    Text("Reduzir o limite não apaga páginas; pode impedir novas cópias até liberar espaço.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!pages.isNullOrEmpty()) TextButton(
                         onClick = {
@@ -287,13 +292,14 @@ private fun OfflinePages(
                 else -> {
                     val current = pages.orEmpty()
                     if (current.isNotEmpty()) item(key = "search") {
+                        VexSectionLabel("Buscar no conteúdo", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                         OutlinedTextField(value = query, onValueChange = { query = it.take(120) },
                             label = { Text("Procurar títulos e conteúdo") }, singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                cursorColor = MaterialTheme.colorScheme.onSurface,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                             ),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
                         Text("Busca em páginas salvas, coleções, tags e anotações.",
@@ -306,7 +312,7 @@ private fun OfflinePages(
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(expanded = collectionMenu, onDismissRequest = { collectionMenu = false }) {
-                                    DropdownMenuItem(text = { Text("Todas as coleções") },
+                                    DropdownMenuItem(text = { Text("Todas as coleções") }, leadingIcon = { Icon(Icons.Rounded.CollectionsBookmark, contentDescription = null) },
                                         onClick = { collectionMenu = false; collectionFilter = null; folderSelection = emptyList() })
                                     collections.forEach { name ->
                                         DropdownMenuItem(text = { Text(name, maxLines = 1) },
@@ -336,6 +342,10 @@ private fun OfflinePages(
                     when (val results = visiblePages) {
                         null -> item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)) }
                         else -> {
+                            if (results.isNotEmpty()) item(key = "saved-pages-heading") {
+                                VexSectionLabel("Páginas salvas", "${results.size} ${if (results.size == 1) "página" else "páginas"}",
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                            }
                             if (current.isNotEmpty() && results.isEmpty() && (childFolders.isEmpty() || query.isNotBlank())) item {
                                 VexEmptyState("Nenhum resultado", "Tente outro termo ou altere os filtros.", Modifier.padding(horizontal = 16.dp))
                             }
@@ -353,7 +363,7 @@ private fun OfflinePages(
                                     headlineContent = { Text(page.title, maxLines = 2) },
                                     supportingContent = {
                                         Column {
-                                            Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida")
+                                            Text(listOf(page.site, page.collection, day, if (page.isRead) "Lida" else "Não lida", formatOfflineBytes(page.bytes))
                                                 .filter(String::isNotBlank).joinToString(" · "))
                                             if (page.folderComponents.isNotEmpty()) Text(page.folderComponents.joinToString(" › "),
                                                 style = MaterialTheme.typography.bodySmall)
@@ -363,51 +373,52 @@ private fun OfflinePages(
                                             if (page.notes.isNotBlank()) Text(page.notes, maxLines = 2,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("Toque para ler sem internet", style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
                                     trailingContent = {
-                                        Box {
-                                            IconButton(onClick = { actionsOpen = true }) {
-                                                Icon(Icons.Filled.MoreVert, "Opções de ${page.title}")
-                                            }
-                                            DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                                                DropdownMenuItem(
-                                                    text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
-                                                    onClick = {
-                                                        actionsOpen = false
-                                                        scope.launch {
-                                                            val ok = withContext(Dispatchers.IO) { store.setRead(page.id, !page.isRead) }
-                                                            if (ok) updates++ else message = "Não foi possível atualizar o estado de leitura."
-                                                        }
-                                                    },
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Editar coleção, pasta, tags e nota") },
-                                                    onClick = { actionsOpen = false; editing = page },
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Ler sem internet") },
-                                                    onClick = { actionsOpen = false; preview = page },
-                                                )
-                                                if (onRefreshSelection != null && refreshSource(page) != null) {
+                                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                            TextButton(onClick = { preview = page }) { Text("Ler") }
+                                            Box {
+                                                IconButton(onClick = { actionsOpen = true }) {
+                                                    Icon(Icons.Outlined.MoreVert, "Opções de ${page.title}")
+                                                }
+                                                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
                                                     DropdownMenuItem(
-                                                        text = { Text("Atualizar página salva") },
-                                                        onClick = { actionsOpen = false; refresh = page },
+                                                        text = { Text(if (page.isRead) "Marcar como não lida" else "Marcar como lida") },
+                                                        onClick = {
+                                                            actionsOpen = false
+                                                            scope.launch {
+                                                                val ok = withContext(Dispatchers.IO) { store.setRead(page.id, !page.isRead) }
+                                                                if (ok) updates++ else message = "Não foi possível atualizar o estado de leitura."
+                                                            }
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Editar coleção, pasta, tags e nota") }, leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
+                                                        onClick = { actionsOpen = false; editing = page },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Ler sem internet") }, leadingIcon = { Icon(Icons.Rounded.OfflinePin, contentDescription = null) },
+                                                        onClick = { actionsOpen = false; preview = page },
+                                                    )
+                                                    if (onRefreshSelection != null && refreshSource(page) != null) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Atualizar página salva") }, leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                                            onClick = { actionsOpen = false; refresh = page },
+                                                        )
+                                                    }
+                                                    if (versionGroup(page, current).size > 1) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Ver versões salvas") }, leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                                                            onClick = { actionsOpen = false; showVersions = page },
+                                                        )
+                                                    }
+                                                    DropdownMenuItem(
+                                                        text = { Text("Excluir") },
+                                                        leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                                        onClick = { actionsOpen = false; remove = page },
                                                     )
                                                 }
-                                                if (versionGroup(page, current).size > 1) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("Ver versões salvas") },
-                                                        onClick = { actionsOpen = false; showVersions = page },
-                                                    )
-                                                }
-                                                DropdownMenuItem(
-                                                    text = { Text("Excluir") },
-                                                    leadingIcon = { Icon(Icons.Outlined.Delete, null) },
-                                                    onClick = { actionsOpen = false; remove = page },
-                                                )
                                             }
                                         }
                                     },
@@ -430,7 +441,7 @@ private fun OfflinePages(
         )
         var tags by remember(page.id) { mutableStateOf(page.tags.joinToString(", ")) }
         var notes by remember(page.id) { mutableStateOf(page.notes) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Detalhes da página") },
             text = {
@@ -459,7 +470,7 @@ private fun OfflinePages(
         )
     }
     remove?.let { page ->
-        AlertDialog(onDismissRequest = { remove = null }, title = { Text("Excluir página salva?") },
+        VexAlertDialog(onDismissRequest = { remove = null }, title = { Text("Excluir página salva?") },
             text = { Text("A cópia offline de ${page.title} será apagada deste perfil.") },
             confirmButton = { TextButton(onClick = { remove = null; confirmed = page }) { Text("Excluir") } },
             dismissButton = { TextButton(onClick = { remove = null }) { Text("Cancelar") } })
@@ -498,6 +509,7 @@ private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack
             failed -> Text("Não foi possível abrir a cópia neste WebView.", Modifier.padding(16.dp))
             grant == null -> CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
             else -> {
+                val renderer = remember(page.id) { com.reivex.browser.downloads.BrowserRendererLifetime() }
                 AndroidView(factory = { activity ->
                     WebView(activity).apply {
                         settings.javaScriptEnabled = false
@@ -521,15 +533,20 @@ private fun OfflinePreview(page: OfflinePage, store: BrowserOfflineStore, onBack
                                 if (request.isForMainFrame) failed = true
                             }
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                                failed = true
+                                if (renderer.onGone()) {
+                                    com.reivex.browser.downloads.destroyExitedBrowserView(view)
+                                    failed = true
+                                }
                                 return true
                             }
                         }
                         loadUrl(grant.toString())
                     }
                 }, modifier = Modifier.weight(1f).fillMaxWidth(), onRelease = {
-                    it.stopLoading()
-                    it.destroy()
+                    if (!renderer.gone) {
+                        it.stopLoading()
+                        it.destroy()
+                    }
                 })
             }
         }

@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexTonalPanel
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -102,7 +103,7 @@ internal fun MetalinkImportControl(
     val activeReview = review
     if (activeReview != null) {
         val selected = activeReview.selectedIndexes
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!busy) review = null },
             title = { Text("Revisar manifesto Metalink") },
             text = {
@@ -128,10 +129,7 @@ internal fun MetalinkImportControl(
                     activeReview.rows.forEach { row ->
                         val file = row.file
                         val checked = row.enabled && row.index in selected
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        VexTonalPanel(verticalSpacing = 4.dp) {
                             Row(
                                 Modifier.fillMaxWidth().toggleable(
                                     value = checked,

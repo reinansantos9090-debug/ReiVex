@@ -50,6 +50,10 @@ android {
                 !githubClientId.matches(Regex("(?i)(?:gh[pousr]_|github_pat_).*|[0-9a-f]{40}"))
             )) { "Configure apenas o Client ID público da GitHub App. Não forneça tokens nem segredos." }
         buildConfigField("String", "REIVEX_GITHUB_APP_CLIENT_ID", "\"$githubClientId\"")
+        val diagnosticCommit = providers.environmentVariable("CI_COMMIT_SHA")
+            .orElse(providers.environmentVariable("GITHUB_SHA"))
+            .orNull?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) } ?: "unknown"
+        buildConfigField("String", "REIVEX_BUILD_COMMIT", "\"$diagnosticCommit\"")
         applicationId = "com.reivex.browser"
         minSdk = 24
         targetSdk = 36
@@ -152,6 +156,27 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+// Host libtorrent cannot be loaded by plain JVM tests and Robolectric's sandbox
+// in the same JVM. GitLab partitions only the two suites that use both.
+val nativeTestPartition = providers.gradleProperty("reivexNativeTestPartition").orNull
+val nativeRobolectricSuites = listOf(
+    "com.reivex.browser.torrent.TorrentMagnetSelectionQueueTest",
+    "com.reivex.browser.torrent.TorrentPreviewCacheQueueTest",
+)
+require(nativeTestPartition == null || nativeTestPartition in setOf("regular", "robolectric"))
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (name == "testDebugUnitTest") {
+        when (nativeTestPartition) {
+            "regular" -> filter { nativeRobolectricSuites.forEach { excludeTestsMatching(it) } }
+            "robolectric" -> {
+                filter { nativeRobolectricSuites.forEach { includeTestsMatching(it) } }
+                forkEvery = 1L
+            }
+        }
+    }
 }
 
 // Keep the failing assertion and stack trace in CI, not just the test name.

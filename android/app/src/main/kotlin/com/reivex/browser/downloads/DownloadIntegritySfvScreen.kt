@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -68,38 +70,40 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Text(DownloadIntegritySfvPresentation.NOTICE)
-                OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
-                    try {
-                        manifestPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                        })
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        message = "O seletor de arquivos do Android não está disponível."
+                VexTonalPanel(verticalSpacing = 8.dp) {
+                    VexSectionLabel("Lista e pasta", DownloadIntegritySfvPresentation.NOTICE)
+                    OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
+                        try {
+                            manifestPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            })
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            message = "O seletor de arquivos do Android não está disponível."
+                        }
+                    }) { Text(if (manifest == null) "Escolher arquivo SFV" else "Trocar arquivo SFV") }
+                    OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
+                        try {
+                            folderPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            })
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            message = "O seletor de pastas do Android não está disponível."
+                        }
+                    }) { Text(if (folder == null) "Escolher pasta dos arquivos" else "Trocar pasta dos arquivos") }
+                    if (busy) {
+                        val current = progress
+                        if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else {
+                            LinearProgressIndicator(progress = { current.completed.toFloat() / current.total }, modifier = Modifier.fillMaxWidth())
+                            Text("${current.completed} de ${current.total} verificados")
+                        }
                     }
-                }) { Text(if (manifest == null) "Escolher arquivo SFV" else "Trocar arquivo SFV") }
-                OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
-                    try {
-                        folderPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                        })
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        message = "O seletor de pastas do Android não está disponível."
-                    }
-                }) { Text(if (folder == null) "Escolher pasta dos arquivos" else "Trocar pasta dos arquivos") }
-                if (busy) {
-                    val current = progress
-                    if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else {
-                        LinearProgressIndicator(progress = { current.completed.toFloat() / current.total }, modifier = Modifier.fillMaxWidth())
-                        Text("${current.completed} de ${current.total} verificados")
-                    }
+                    if (message.isNotEmpty()) Text(message)
+                    if (items.isNotEmpty()) Text("${items.count { it.status == DownloadIntegritySfv.Status.MATCH }} de ${items.size} correspondem")
+                    IntegrityReportExportControl(reportExport, report, manifest)
                 }
-                if (message.isNotEmpty()) Text(message)
-                if (items.isNotEmpty()) Text("${items.count { it.status == DownloadIntegritySfv.Status.MATCH }} de ${items.size} correspondem")
-                IntegrityReportExportControl(reportExport, report, manifest)
             }
             items(items, key = { it.entry.path }) { item ->
                 Column {

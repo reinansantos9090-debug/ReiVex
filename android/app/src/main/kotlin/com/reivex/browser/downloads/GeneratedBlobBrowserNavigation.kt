@@ -1,6 +1,8 @@
 package com.reivex.browser.downloads
 
 import android.webkit.WebView
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import androidx.annotation.UiThread
 import androidx.webkit.Navigation
 import androidx.webkit.NavigationListener
@@ -16,43 +18,61 @@ internal class GeneratedBlobBrowserNavigation(
 ) {
     private class Session(val target: GeneratedBlobWebViewController.Page) {
         val gate = GeneratedBlobNavigationGate(target.url, target.epoch)
-        var listener: NavigationListener? = null
         var committedPage: Page? = null
     }
 
     private var session: Session? = null
+    private var observedView: WebView? = null
 
     fun prepare(target: GeneratedBlobWebViewController.Page): Boolean {
         close()
-        if (target.scope() == null || !supportsNavigation() || !controller.prepareBeforeLoad(target)) return false
-        val opening = Session(target)
+        if (target.scope() == null || !supportsNavigation() || !observeOnce(target.view) ||
+            !controller.prepareBeforeLoad(target)) return false
+        session = Session(target)
+        return true
+    }
+
+    /**
+     * Chromium can dispatch over its live listener list. Revocation must not mutate
+     * that list from within a callback. This observer is owned by the WebView itself;
+     * it becomes passive on revoke and is released by WebView.destroy().
+     */
+    private fun observeOnce(view: WebView): Boolean {
+        if (observedView === view) return true
+        if (observedView != null) return false
         val listener = object : NavigationListener {
-            override fun onNavigationStarted(navigation: Navigation) = verify(opening) {
-                gate.navigationStarted(navigation, navigation.url, isDirectAppLoad(navigation))
+            private fun current(): Session? = session?.takeIf { it.target.view === view }
+
+            override fun onNavigationStarted(navigation: Navigation) {
+                current()?.let { opening ->
+                    verify(opening) { gate.navigationStarted(navigation, navigation.url, isDirectAppLoad(navigation)) }
+                }
             }
-            override fun onNavigationRedirected(navigation: Navigation) = verify(opening) { gate.revoke() }
-            override fun onNavigationCompleted(navigation: Navigation) = verify(opening) {
-                val success = isDirectAppLoad(navigation) && navigation.didCommit() &&
-                    !navigation.didCommitErrorPage() && navigation.statusCode in 200..299
-                val page = if (success) navigation.page else null
-                if (!gate.navigationCompleted(navigation, navigation.url, page != null)) return@verify false
-                committedPage = page
-                true
+            override fun onNavigationRedirected(navigation: Navigation) {
+                current()?.let { opening -> verify(opening) { gate.revoke() } }
+            }
+            override fun onNavigationCompleted(navigation: Navigation) {
+                current()?.let { opening -> verify(opening) {
+                    val success = isDirectAppLoad(navigation) && navigation.didCommit() &&
+                        !navigation.didCommitErrorPage() && navigation.statusCode in 200..299
+                    val page = if (success) navigation.page else null
+                    if (!gate.navigationCompleted(navigation, navigation.url, page != null)) return@verify false
+                    committedPage = page
+                    true
+                } }
             }
             override fun onPageDeleted(page: Page) {
-                if (session === opening && opening.committedPage === page) close()
+                if (current()?.committedPage === page) close()
             }
         }
-        opening.listener = listener
-        session = opening
         return try {
-            WebViewCompat.addNavigationListener(target.view, listener)
-            session === opening
+            WebViewCompat.addNavigationListener(view, listener)
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_NAV_OBSERVE)
+            observedView = view
+            true
         } catch (_: Exception) {
-            close()
             false
         } catch (_: LinkageError) {
-            close()
             false
         }
     }
@@ -99,10 +119,15 @@ internal class GeneratedBlobBrowserNavigation(
         session = null
         opening?.gate?.revoke()
         controller.close()
-        opening?.listener?.let { listener ->
-            runCatching { WebViewCompat.removeNavigationListener(opening.target.view, listener) }
-        }
         if (opening != null) onRevoked()
+    }
+
+    /** Invoked before explicit disposal, including after the renderer has gone. */
+    fun onViewDestroyed(view: WebView) {
+        if (observedView !== view) return
+        close()
+        observedView = null
+        controller.onViewDestroyed(view)
     }
 
     private inline fun verify(opening: Session, authorize: Session.() -> Boolean) {

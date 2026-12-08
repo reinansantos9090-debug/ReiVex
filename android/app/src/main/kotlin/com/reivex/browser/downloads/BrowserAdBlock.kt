@@ -1,4 +1,7 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.content.Context
 import android.webkit.WebView
@@ -6,7 +9,8 @@ import android.webkit.WebResourceRequest
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.edsuns.adblockclient.ResourceType
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.URI
 import org.json.JSONObject
 
@@ -29,14 +33,20 @@ internal object BrowserAdBlock {
             siteExceptionSnapshot = java.util.Collections.unmodifiableMap(next)
         }
     }
-    suspend fun prepare(context:Context):String = try {
-        BrowserCustomHosts.load(context)
-        val result=BrowserFilterLists.prepare(context)
-        ready=true
-        result
-    } catch(t:Throwable) {
-        ready=false
-        throw t
+    suspend fun prepare(context: Context, useNativeEngine: Boolean = true): String {
+        if (!useNativeEngine) {
+            BrowserCustomHosts.load(context)
+            return "Motor nativo isolado para diagnóstico."
+        }
+        return try {
+            BrowserCustomHosts.load(context)
+            val result=BrowserFilterLists.prepare(context)
+            ready=true
+            result
+        } catch(t:Throwable) {
+            ready=false
+            throw t
+        }
     }
     suspend fun refresh(context:Context)=BrowserFilterLists.refresh(context)
     val status:String get()=BrowserFilterLists.status
@@ -54,8 +64,9 @@ internal object BrowserAdBlock {
         profileId:String?=null,
         privateMode:Boolean=false,
         exceptionInitiatorPage:String?=null,
+        useNativeEngine:Boolean=true,
     ):Boolean {
-        if(selected=="off" || !ready || !url.startsWith("http"))return false
+        if(selected=="off" || (useNativeEngine && !ready) || !url.startsWith("http"))return false
         if(BrowserVerificationPolicy.isVerificationResource(url,page))return false
         // Never block top-level document navigation as a side effect of ad rules.
         if(type==ResourceType.DOCUMENT)return false
@@ -70,9 +81,9 @@ internal object BrowserAdBlock {
             }
             if(BrowserVerificationPolicy.isEssentialInBalanced(url,page,kind))return false
         }
-        return BrowserCustomHosts.blocked(url) || BrowserFilterLists.blocked(url,page,type,selected=="advanced")
+        return BrowserCustomHosts.blocked(url) || (useNativeEngine && BrowserFilterLists.blocked(url,page,type,selected=="advanced"))
     }
-    fun blocked(request:WebResourceRequest,page:String,profileId:String?=null,privateMode:Boolean=false):Boolean {
+    fun blocked(request:WebResourceRequest,page:String,profileId:String?=null,privateMode:Boolean=false,useNativeEngine:Boolean=true):Boolean {
         val headers=request.requestHeaders
         val dest=headers.entries.firstOrNull {it.key.equals("Sec-Fetch-Dest",true)}?.value
         val type=when {
@@ -87,31 +98,49 @@ internal object BrowserAdBlock {
         }
         val referrer=headers.entries.firstOrNull {it.key.equals("Referer",true)}?.value
         return blocked(request.url.toString(),page=referrer ?: page,type=type,profileId=profileId,
-            privateMode=privateMode,exceptionInitiatorPage=page.takeIf {
+            privateMode=privateMode,useNativeEngine=useNativeEngine,exceptionInitiatorPage=page.takeIf {
                 referrer != null && BrowserSiteAdExceptionPolicy.isKnownSubresourceDestination(dest)
             })
     }
-    fun install(context:Context,view:WebView,scope:CoroutineScope) {
+    fun install(context: Context, view: WebView, replies: BrowserCosmeticReplyLifetime, isolation: BrowserDiagnosticSelection) {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))return
         // Same bridge discipline as media capture: bounded input, origin checked,
         // no enqueue/file/network operations exposed to page JavaScript.
-        WebViewCompat.addWebMessageListener(view,"ReiVexFilters",setOf("*")) { _,msg,origin,_,reply ->
+        if (isolation.cosmeticListener) WebViewCompat.addWebMessageListener(view,"ReiVexFilters",setOf("*")) { _,msg,origin,mainFrame,reply ->
             if(msg.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=msg.data ?: return@addWebMessageListener
             if(raw.length>16384 || origin.scheme !in setOf("http","https"))return@addWebMessageListener
             val url=runCatching {JSONObject(raw).getString("url")}.getOrNull() ?: return@addWebMessageListener
             if(!runCatching {DownloadHttp.sameOrigin(java.net.URL(url),java.net.URL(origin.toString()))}.getOrDefault(false))
                 return@addWebMessageListener
-            scope.launch {
-                val data=withContext(Dispatchers.IO) {
-                    if(mode=="off" || !ready ||
-                        BrowserVerificationPolicy.isVerificationResource(url,url))"{}"
-                    else BrowserFilterLists.cosmetics(url,mode=="advanced")
+            val stamp = if (ReiVexDiagnostics.allowSample(DiagnosticEvent.COSMETIC_REQUEST)) replies.trace.stamp(mainFrame) else null
+            stamp?.record(DiagnosticEvent.COSMETIC_REQUEST)
+            replies.request(
+                resolve = {
+                    withContext(Dispatchers.IO) {
+                        if (mode == "off" || !isolation.nativeAdBlock || !ready ||
+                            BrowserVerificationPolicy.isVerificationResource(url, url)
+                        ) "{}"
+                        else BrowserFilterLists.cosmetics(url, mode == "advanced")
+                    }
+                },
+                reply = { data ->
+                    if (isolation.cosmeticReply) {
+                        stamp?.record(DiagnosticEvent.COSMETIC_REPLY)
+                        reply.postMessage(data)
+                        stamp?.record(DiagnosticEvent.COSMETIC_REPLY_RETURNED)
+                    } else stamp?.record(DiagnosticEvent.COSMETIC_REPLY_SKIPPED)
+                },
+            )?.let { job ->
+                if (stamp != null) job.invokeOnCompletion { failure ->
+                    if (failure is kotlinx.coroutines.CancellationException)
+                        stamp.record(DiagnosticEvent.COSMETIC_REQUEST_CANCELLED)
                 }
-                reply.postMessage(data)
             }
         }
+        if (isolation.cosmeticListener) replies.trace.record(DiagnosticEvent.COSMETIC_SETUP, 1)
+        if (!isolation.cosmeticScript) return
         val libraries=context.assets.open("browser-filter/extended-css.min.js").bufferedReader().use {it.readText()}+
             "\n"+context.assets.open("browser-filter/scriptlets.min.js").bufferedReader().use {it.readText()}
         val script="""
@@ -156,5 +185,6 @@ internal object BrowserAdBlock {
             })();
         """.trimIndent()
         WebViewCompat.addDocumentStartJavaScript(view,script,setOf("*"))
+        replies.trace.record(DiagnosticEvent.COSMETIC_SETUP, 2)
     }
 }

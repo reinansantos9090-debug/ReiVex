@@ -48,6 +48,12 @@ internal class BrowserPageCapture(
     fun originalScrollForTab(url: String): Pair<Int, Int>? =
         originalScroll?.takeIf { view.url == url }
 
+    /** Forget UI restoration data: a dead renderer cannot be scrolled or reconfigured. */
+    fun discardRenderer() {
+        originalScroll = null
+        verticalScrollbar = null
+    }
+
     /** Also called synchronously before the Activity saves a retained tab. */
     fun restore() {
         val position = originalScroll

@@ -45,6 +45,7 @@ internal class NearbyHttpServer(
     private val onSessionsChanged: (List<NearbyDeviceSession>) -> Unit = {},
     private val onTransferChanged: () -> Unit = {},
     private val queueStatusSnapshot: () -> NearbyQueueStatus = { NearbyQueueStatusPolicy.snapshot(emptyList()) },
+    private val textEpoch: Long = store.sessionTextEpoch(),
 ) : Closeable {
     private val random = SecureRandom()
     @Volatile private var activePairingCode = (pairingCode ?: NearbySecurityPolicy.newPairingCode(random))
@@ -469,7 +470,7 @@ internal class NearbyHttpServer(
             ?: return writeSimple(output, 400, "Bad Request", "Texto incompleto.")
         val text = String(bytes, StandardCharsets.UTF_8)
         if (text.isBlank() || text.contains('\u0000')) return writeSimple(output, 400, "Bad Request", "Texto inválido.")
-        store.recordText(text, session.device)
+        store.recordText(text, session.device, textEpoch)
         writeJson(output, 201, JSONObject().put("accepted", true))
         onTransferChanged()
     }

@@ -1,5 +1,8 @@
 package com.reivex.browser.downloads
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,6 +23,7 @@ private enum class FilenameRuleKind(val label: String) {
     PREFIX("Prefixo"), SUFFIX("Sufixo"), REPLACE("Trocar texto"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadFilenameRuleDialog(
     originalName: String,
@@ -36,13 +39,13 @@ internal fun DownloadFilenameRuleDialog(
         FilenameRuleKind.REPLACE -> DownloadRenameRule.Operation.ReplaceLiteral(value, replacement)
     }
     val preview = DownloadRenameRule.preview(originalName, enabled = true, operation = operation)
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Ajustar nome com uma regra") },
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilenameRuleKind.entries.forEach { option ->
                         FilterChip(selected = kind == option, onClick = { kind = option },
                             label = { Text(option.label) })

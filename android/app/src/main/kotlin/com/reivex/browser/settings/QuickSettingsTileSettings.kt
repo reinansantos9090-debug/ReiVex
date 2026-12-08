@@ -1,5 +1,6 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.app.Activity
 import android.app.StatusBarManager
 import android.content.ComponentName
@@ -7,22 +8,22 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.drawable.Icon
 import android.os.Build
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.LooksTwo
+import androidx.compose.material.icons.rounded.LooksOne
+import androidx.compose.material.icons.rounded.Looks4
+import androidx.compose.material.icons.rounded.Looks3
+import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -52,6 +53,7 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
         "Atalho 3" to ReiVexTorrentsTile::class.java,
         "Atalho 4" to ReiVexHomeTile::class.java,
     )
+    val slotIcons = remember { listOf(Icons.Rounded.LooksOne, Icons.Rounded.LooksTwo, Icons.Rounded.Looks3, Icons.Rounded.Looks4) }
     val selected = remember { mutableStateMapOf<Int, String>().apply {
         (0..3).forEach { put(it, QuickSettingsTilePreferences.actionId(context, it)) }
     } }
@@ -74,44 +76,36 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             slots.forEachIndexed { index, (title, service) ->
-                ListItem(
-                    headlineContent = { Text(title) },
-                    supportingContent = { Text(labels[selected[index]] ?: "Downloads") },
-                    trailingContent = { androidx.compose.material3.Icon(Icons.Filled.MoreVert, contentDescription = "Escolher ação", tint = MaterialTheme.colorScheme.primary) },
-                    modifier = Modifier.fillMaxWidth().clickable { editingSlot = index },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                )
-                Button(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            val owner = activity
-                            if (owner == null) {
-                                message = "Abra esta opção pela tela do ReiVex para adicionar o atalho."
-                            } else {
-                                val statusBar = owner.getSystemService(StatusBarManager::class.java)
-                                if (statusBar == null) {
-                                    message = "Não foi possível abrir o painel de atalhos do Android."
-                                } else statusBar.requestAddTileService(
-                                    ComponentName(owner, service),
-                                    "ReiVex · ${labels[selected[index]] ?: "Downloads"}",
-                                    Icon.createWithResource(owner, com.reivex.browser.R.mipmap.ic_launcher),
-                                    Executor { runnable -> owner.runOnUiThread(runnable) },
-                                ) { result ->
-                                    message = when (result) {
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Atalho adicionado. Você já pode usá-lo no painel rápido."
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Esse atalho já está no painel rápido."
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "O Android não adicionou o atalho. Você pode adicioná-lo pelo botão Editar do painel rápido."
-                                        else -> "O painel do Android recebeu o pedido de adicionar o atalho."
-                                    }
+                SettingsFlatRow(slotIcons[index], title, labels[selected[index]] ?: "Downloads") {
+                    editingSlot = index
+                }
+                SettingsFlatRow(Icons.Rounded.AddToHomeScreen, "Adicionar ${title.lowercase()} ao painel") {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val owner = activity
+                        if (owner == null) {
+                            message = "Abra esta opção pela tela do ReiVex para adicionar o atalho."
+                        } else {
+                            val statusBar = owner.getSystemService(StatusBarManager::class.java)
+                            if (statusBar == null) {
+                                message = "Não foi possível abrir o painel de atalhos do Android."
+                            } else statusBar.requestAddTileService(
+                                ComponentName(owner, service),
+                                "ReiVex · ${labels[selected[index]] ?: "Downloads"}",
+                                Icon.createWithResource(owner, com.reivex.browser.R.mipmap.ic_launcher),
+                                Executor { runnable -> owner.runOnUiThread(runnable) },
+                            ) { result ->
+                                message = when (result) {
+                                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Atalho adicionado. Você já pode usá-lo no painel rápido."
+                                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Esse atalho já está no painel rápido."
+                                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "O Android não adicionou o atalho. Você pode adicioná-lo pelo botão Editar do painel rápido."
+                                    else -> "O painel do Android recebeu o pedido de adicionar o atalho."
                                 }
                             }
-                        } else {
-                            message = "No Android, abra o painel rápido, toque em Editar e arraste o atalho do ReiVex para a área ativa."
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                ) { Text("Adicionar ${title.lowercase()} ao painel") }
-                HorizontalDivider()
+                    } else {
+                        message = "No Android, abra o painel rápido, toque em Editar e arraste o atalho do ReiVex para a área ativa."
+                    }
+                }
             }
             message?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -119,21 +113,18 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
 
     if (editingSlot in 0..3) {
         val index = editingSlot
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { editingSlot = -1 },
             title = { Text("Ação do atalho ${index + 1}") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                     labels.forEach { (actionId, label) ->
-                        TextButton(
-                            onClick = {
-                                QuickSettingsTilePreferences.setActionId(context, index, actionId)
-                                selected[index] = actionId
-                                editingSlot = -1
-                                message = "Ação salva. Se o atalho já estiver adicionado, remova-o e adicione novamente para atualizar o rótulo."
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(label) }
+                        SettingsRadioRow(label, selected = selected[index] == actionId) {
+                            QuickSettingsTilePreferences.setActionId(context, index, actionId)
+                            selected[index] = actionId
+                            editingSlot = -1
+                            message = "Ação salva. Se o atalho já estiver adicionado, remova-o e adicione novamente para atualizar o rótulo."
+                        }
                     }
                 }
             },

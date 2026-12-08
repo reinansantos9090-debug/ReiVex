@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,7 +39,7 @@ internal fun DownloadExportSelectionDialog(
     var includeLinks by remember { mutableStateOf(false) }
     val selected = choices.filter { it.key in picked }
     val canIncludeAnyLink = selected.any { it.canIncludeLink }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Exportar downloads") },
         text = {

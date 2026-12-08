@@ -1,10 +1,10 @@
 package com.reivex.browser.downloads.translation
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -37,7 +37,7 @@ internal fun BrowserTranslationDialog(
     onClose: () -> Unit,
 ) {
     if (!state.visible) return
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Traduzir página") },
         text = {
@@ -77,7 +77,7 @@ internal fun BrowserTranslationDialog(
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Fechar") } },
     )
-    if (state.confirmSettings) AlertDialog(
+    if (state.confirmSettings) VexAlertDialog(
         onDismissRequest = onDismissSettings,
         title = { Text("Abrir configurações de tradução?") },
         text = { Text("O Android pode baixar o modelo de idioma. O ReiVex envia o texto da página apenas ao serviço local do dispositivo.") },

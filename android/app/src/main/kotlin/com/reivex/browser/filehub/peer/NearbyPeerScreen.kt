@@ -1,5 +1,6 @@
 package com.reivex.browser.filehub.peer
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.net.ssl.SSLException
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NearbyPeerScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
@@ -139,7 +141,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(link, { link = it.take(512) }, modifier = Modifier.fillMaxWidth(),
                         label = { Text("Link ou endereço HTTPS") }, singleLine = true, enabled = !busy)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
                             ExplicitNearbyClipboard.text(app, 512)?.let { link = it } ?: run { feedback = "Nenhum link para colar." }
                         }, enabled = !busy) { Text("Colar link") }
@@ -166,7 +168,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     VexSectionLabel("Aparelho pareado", "Transfira apenas itens escolhidos por você nesta sessão.")
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
                             val instance = active ?: return@TextButton
                             runJob {
@@ -265,7 +267,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
                                 }
                             }, enabled = !busy) { Text("Receber") }
                         }
-                    }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+                    }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow))
                 }
             }
             if (feedback.isNotEmpty()) item { Text(feedback, color = if (feedback.startsWith("Não") || feedback.startsWith("Confira")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -274,7 +276,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
 
     awaitingApproval?.let { address ->
         var shareCustomName by remember(address) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { awaitingApproval = null },
+        VexAlertDialog(onDismissRequest = { awaitingApproval = null },
             title = { Text("A impressão confere?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,7 +335,7 @@ internal fun NearbyPeerScreen(onBack: () -> Unit) {
         )
     }
     reading?.let { value ->
-        AlertDialog(onDismissRequest = { reading = null }, title = { Text("Texto compartilhado") },
+        VexAlertDialog(onDismissRequest = { reading = null }, title = { Text("Texto compartilhado") },
             text = { SelectionContainer { Text(value, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) } },
             confirmButton = { TextButton(onClick = { ExplicitNearbyClipboard.copy(app, "Texto", value); reading = null }) { Text("Copiar") } },
             dismissButton = { TextButton(onClick = { reading = null }) { Text("Fechar") } },

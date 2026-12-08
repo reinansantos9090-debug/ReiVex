@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.inspection
 
+import androidx.compose.foundation.background
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,7 +86,7 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
             onClick = { subtitleExport = true },
         ) { Text("Exportar legenda de MKV") }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (pickerError) Text("O seletor de arquivos do Android não está disponível.", Modifier.padding(16.dp))
+        if (pickerError) Text("O seletor de arquivos do Android não está disponível.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
         when (val current = result) {
             null -> if (!loading && !pickerError) Text(
                 "Consulte os dados que o Android consegue ler em um arquivo local. O arquivo não será alterado.",
@@ -107,14 +109,17 @@ internal fun MediaInspectionScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            VexSectionLabel("Arquivo")
                             info.containerMime?.let { Text("Tipo do arquivo: $it") }
                             info.durationMs?.let { Text("Duração: ${displayInspectionDuration(it)}") }
                             if (info.containerMetadataUnavailable) Text("O Android não informou o tipo do arquivo.")
                         }
                     }
+                    item { VexSectionLabel("Faixas identificadas") }
                     items(info.tracks, key = { it.index }) { track ->
-                        Column {
+                        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val kind = if (track.mime.startsWith("video/", ignoreCase = true)) "Vídeo" else "Áudio"
                             Text("$kind • Faixa ${track.index + 1}", style = MaterialTheme.typography.titleSmall)
                             Text(track.mime)

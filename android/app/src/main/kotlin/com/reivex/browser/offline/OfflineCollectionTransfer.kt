@@ -1,13 +1,16 @@
 package com.reivex.browser.offline
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileUpload
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -81,13 +84,13 @@ internal fun OfflineCollectionTransfer(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (activeCollection == null) "Exportar toda a biblioteca" else "Exportar esta coleção") },
                 enabled = hasPages, onClick = { menu = false; requestedCollection = activeCollection; question = "export" })
-            DropdownMenuItem(text = { Text("Importar pacote") }, onClick = { menu = false; question = "import" })
+            DropdownMenuItem(text = { Text("Importar pacote") }, leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) }, onClick = { menu = false; question = "import" })
         }
     }
     message?.let { Text(it) }
     question?.let { action ->
         val exporting = action == "export"
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { question = null },
             title = { Text(if (exporting) "Exportar cópias offline?" else "Importar cópias offline?") },
             text = { Text(if (exporting) {

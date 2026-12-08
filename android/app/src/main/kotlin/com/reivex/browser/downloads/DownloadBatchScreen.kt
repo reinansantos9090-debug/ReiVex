@@ -449,7 +449,10 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         }
                     }
                     if (reviewed.issues.isNotEmpty()) {
-                        item { VexSectionLabel("Linhas rejeitadas") }
+                        item {
+                            VexSectionLabel("Linhas rejeitadas",
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                        }
                         items(reviewed.issues.entries.toList(), key = { "rejected-" + it.key }) { (line, issue) ->
                             val reason = when (issue) {
                                 DownloadBatchIssue.INVALID_LINK -> "Endereço HTTP/HTTPS inválido"

@@ -2,16 +2,21 @@ package com.reivex.browser.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -20,14 +25,207 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.CompositionLocalProvider
 import com.reivex.browser.ui.components.LocalVexMonochromeSettings
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
+import com.reivex.browser.ui.theme.ReiVexTokens
 
-// Consistent monochrome settings, including native controls and dialogs.
+/** Use the installed theme, including its contrast-aware Material roles. */
 @Composable
 internal fun ReiVexSettingsStyle(content: @Composable () -> Unit) {
+    if (LocalReiVexLegacyBrowserChrome.current) LegacyBrowserSettingsStyle(content) else content()
+}
+
+@Composable
+internal fun SettingsSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        LegacyBrowserSettingsSwitch(checked, onCheckedChange, modifier, enabled)
+        return
+    }
+    Switch(
+        checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
+        thumbContent = if (checked) ({
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+        }) else null,
+    )
+}
+
+/** One accessible switch target, including its title and explanation. */
+@Composable
+internal fun SettingsToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    onChange: (Boolean) -> Unit,
+) = SettingsIconToggleRow(title, description, checked, enabled, icon, onChange)
+
+@Composable
+internal fun SettingsIconToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean,
+    icon: ImageVector?,
+    onChange: (Boolean) -> Unit,
+) {
+    val color = MaterialTheme.colorScheme.onBackground.let {
+        if (enabled) it else it.copy(alpha = 0.62f)
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Box(Modifier.padding(start = 8.dp, end = 16.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = color)
+            }
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = color,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium, color = color)
+        }
+        SettingsSwitch(checked, onCheckedChange = null,
+            modifier = Modifier.padding(start = 20.dp, end = 6.dp), enabled = enabled)
+    }
+}
+
+/** Radio choice whose entire label and supporting text share the same touch target. */
+@Composable
+internal fun SettingsRadioRow(
+    title: String,
+    description: String? = null,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
+    }
+}
+
+@Composable
+internal fun SettingsHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    compact: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        LegacyBrowserSettingsHeader(title, subtitle, onBack, compact, actions)
+        return
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Column(Modifier.weight(1f).padding(start = if (onBack != null) 4.dp else 12.dp)) {
+            Text(title, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() })
+            if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        actions()
+    }
+}
+
+@Composable
+internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge,
+            color = if (LocalReiVexLegacyBrowserChrome.current) settingsSectionAccent() else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.semantics { heading() })
+        if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+internal fun SettingsFlatRow(icon: ImageVector, title: String, description: String? = null, onClick: () -> Unit) {
+    SettingsListRow(icon, title, description, category = false, enabled = true, onClick = onClick)
+}
+
+@Composable
+internal fun SettingsCategoryRow(icon: ImageVector, title: String, preview: String, onClick: () -> Unit) {
+    SettingsListRow(icon, title, preview, category = true, enabled = true, onClick = onClick)
+}
+
+@Composable
+internal fun SettingsActionRow(
+    title: String,
+    description: String? = null,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    SettingsListRow(icon, title, description, category = false, enabled = enabled, onClick = onClick)
+}
+
+@Composable
+private fun SettingsListRow(
+    icon: ImageVector?,
+    title: String,
+    description: String?,
+    category: Boolean,
+    enabled: Boolean,
+    onClick: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    val contentColor = if (enabled) colors.onBackground else colors.onBackground.copy(alpha = 0.62f)
+    val interaction = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(interaction)
+            .padding(horizontal = if (category) 16.dp else 8.dp, vertical = if (category) 20.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Box(Modifier.padding(start = if (category) 0.dp else 8.dp, end = 16.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                    tint = if (category) colors.primary else contentColor)
+            }
+        } else {
+            Spacer(Modifier.width(if (category) 0.dp else 8.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (category) 2.dp else 0.dp)) {
+            Text(title, style = if (category) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                color = contentColor, maxLines = if (category) 1 else 2, overflow = TextOverflow.Ellipsis)
+            if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
+                color = if (category) colors.onSurfaceVariant else contentColor,
+                maxLines = if (category) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// Browser-only copies of the pre-Seal settings treatment; no shared defaults leak into it.
+@Composable
+private fun LegacyBrowserSettingsStyle(content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     CompositionLocalProvider(LocalVexMonochromeSettings provides true) {
@@ -58,7 +256,11 @@ private fun settingsForeground(): Color = if (MaterialTheme.colorScheme.backgrou
     Color.White else MaterialTheme.colorScheme.onSurface
 
 @Composable
-internal fun SettingsSwitch(
+private fun settingsSectionAccent(): Color = if (MaterialTheme.colorScheme.background == Color.Black)
+    ReiVexTokens.Colors.sectionAccent else ReiVexTokens.Colors.lightSectionAccent
+
+@Composable
+private fun LegacyBrowserSettingsSwitch(
     checked: Boolean,
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -67,7 +269,7 @@ internal fun SettingsSwitch(
     val colors = MaterialTheme.colorScheme
     Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
         colors = SwitchDefaults.colors(
-            checkedTrackColor = settingsForeground(), checkedThumbColor = colors.background,
+            checkedTrackColor = settingsSectionAccent(), checkedThumbColor = Color.White,
             checkedBorderColor = Color.Transparent,
             uncheckedTrackColor = colors.surfaceContainerHigh,
             uncheckedThumbColor = colors.onSurfaceVariant,
@@ -76,7 +278,7 @@ internal fun SettingsSwitch(
 }
 
 @Composable
-internal fun SettingsHeader(
+private fun LegacyBrowserSettingsHeader(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
@@ -99,54 +301,5 @@ internal fun SettingsHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         actions()
-    }
-}
-
-@Composable
-internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.semantics { heading() })
-        if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-    }
-}
-
-@Composable
-internal fun SettingsFlatRow(icon: ImageVector, title: String, description: String? = null, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = if (description == null) 52.dp else 68.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = if (description == null) 10.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Icon(icon, null, Modifier.size(24.dp), tint = settingsForeground())
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** Flat index with the same visual language as Downloads and Arquivos. */
-@Composable
-internal fun SettingsCategoryRow(icon: ImageVector, title: String, preview: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 76.dp).clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = settingsForeground())
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(preview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

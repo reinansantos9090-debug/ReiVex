@@ -1,4 +1,8 @@
 package com.reivex.browser.downloads
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import com.reivex.browser.diagnostics.BrowserWebTrace
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 
 import android.net.Uri
 import android.webkit.WebView
@@ -17,14 +21,18 @@ internal object BrowserMediaCapture {
         onDownload: (BrowserMediaOption,String)->Unit = { _,_ -> },
         captureSubtitles: Boolean = false,
         acceptOrigin: (String) -> Boolean = { true },
+        isolation: BrowserDiagnosticSelection = BrowserDiagnosticSelection.STANDARD,
+        trace: BrowserWebTrace? = null,
     ): ((Set<String>) -> Unit)? {
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
-        WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,_,_ ->
+        if (isolation.mediaListener) WebViewCompat.addWebMessageListener(web,"ReiVexMedia",setOf("*")) { _,message,sourceOrigin,mainFrame,_ ->
             if(sourceOrigin.scheme !in setOf("http","https") || !acceptOrigin(sourceOrigin.toString()))return@addWebMessageListener
             if(message.type!=androidx.webkit.WebMessageCompat.TYPE_STRING)return@addWebMessageListener
             val raw=message.data ?: return@addWebMessageListener
             if(raw.length>32768)return@addWebMessageListener
+            if (ReiVexDiagnostics.allowSample(DiagnosticEvent.MEDIA_SIGNAL)) trace?.stamp(mainFrame)?.record(DiagnosticEvent.MEDIA_SIGNAL)
+            if (!isolation.mediaCallbacks) return@addWebMessageListener
             runCatching {
                 val obj=JSONObject(raw)
                 val frame=obj.optString("frame")
@@ -43,6 +51,8 @@ internal object BrowserMediaCapture {
                 onMedia(frame,item)
             }
         }
+        if (isolation.mediaListener) trace?.record(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 1)
+        if (!isolation.mediaScript) return null
         val subtitles = if (captureSubtitles) "window.__reiSubtitlesEnabled=true;\n" else ""
         var registration: ScriptHandler? = null
         return { disabled ->
@@ -50,6 +60,7 @@ internal object BrowserMediaCapture {
             val origins = JSONArray(BrowserDetectionRules.clean(disabled)).toString()
             val script = "(() => { if ($origins.includes(location.origin)) return; " + subtitles + SCRIPT + " })();"
             registration = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
+            trace?.record(DiagnosticEvent.MEDIA_BRIDGE_SETUP, 2)
         }
     }
     val SCRIPT="""
@@ -272,13 +283,35 @@ internal object BrowserMediaCapture {
       if(quality)emitEmbedded(entry[1],quality);
     }
   }catch(e){}};
-  const readSmallText=async(response,limit=262144)=>{let reader;try{
-    const clone=response.clone();if(!clone.body||!clone.body.getReader)return;
-    reader=clone.body.getReader();const decoder=new TextDecoder();let text='',bytes=0;
-    while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;
-      if(bytes>limit){reader.cancel().catch(()=>{});return;}text+=decoder.decode(part.value,{stream:true});}
-    scanTextForSources(text+decoder.decode());
-  }catch(e){}finally{try{if(reader)reader.releaseLock();}catch(e){}}};
+  // A response branch is optional observation. Never queue cloned bodies or let
+  // unrelated JSON responses use the slots reserved for media manifests.
+  const mediaReads={active:0,limit:3}, metadataReads={active:0,limit:2};
+  const readObservedText=async(response,limit,pool,consume)=>{let reader,timer,complete=false,expired=false;
+    if(pool.active>=pool.limit)return;
+    pool.active++;
+    try{
+      const clone=response.clone();if(!clone.body||!clone.body.getReader)return;
+      reader=clone.body.getReader();
+      const cancel=()=>{try{Promise.resolve(reader.cancel()).catch(()=>{});}catch(e){}};
+      timer=setTimeout(()=>{if(!complete){expired=true;cancel();}},5000);
+      const decoder=new TextDecoder();let text='',bytes=0;
+      while(!expired){
+        const part=await reader.read();if(expired)return;if(part.done)break;
+        bytes+=part.value.byteLength;
+        if(bytes>limit){cancel();return;}
+        text+=decoder.decode(part.value,{stream:true});
+      }
+      if(expired)return;
+      complete=true;
+      consume(text+decoder.decode());
+    }catch(e){}finally{
+      complete=true;
+      if(timer!==undefined)clearTimeout(timer);
+      try{if(reader)reader.releaseLock();}catch(e){}
+      pool.active--;
+    }
+  };
+  const readSmallText=(response,limit,pool=metadataReads)=>readObservedText(response,limit,pool,scanTextForSources);
   const downloadableExtension=path=>/\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|txt|csv|md|apk|apks|apkm|xapk|aab|exe|msi|dmg|deb|rpm|jar|iso|srt|ass|ssa|vtt|ttml|png|jpe?g|webp|gif|avif|hei[cf]|bmp|svg|tiff?|ico|mp4|mkv|webm|mov|avi|wmv|flv|3gp|m4v|mpeg|mpg|mp3|m4a|aac|ogg|oga|opus|wav|flac|aiff?|wma|m3u8|mpd)${'$'}/i.exec(path)?.[0]?.slice(1).toLowerCase();
   const offerDownloadLink=(anchor,explicit,visibleOnly=false)=>{try{
     const url=new URL(anchor.getAttribute('href'),location.href);
@@ -728,31 +761,26 @@ internal object BrowserMediaCapture {
     message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin,
       mimeHint:resolvedMime,reportedMime:mime,disposition:attachment?disposition:'',estimatedBytes});
   }catch(e){}};
-  const readManifest=async response=>{let reader;try{
-    const clone=response.clone();if(!clone.body||!clone.body.getReader)return;
-    reader=clone.body.getReader();const decoder=new TextDecoder();let text='',bytes=0;
-    while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;
-      if(bytes>1048576){reader.cancel().catch(()=>{});return;}text+=decoder.decode(part.value,{stream:true});}
-    inspect(response.url,text+decoder.decode());
-  }catch(e){}finally{try{if(reader)reader.releaseLock();}catch(e){}}};
+  const readManifest=response=>readObservedText(response,1048576,mediaReads,text=>inspect(response.url,text));
   const fetchOriginal=window.fetch;
   if(fetchOriginal)window.fetch=function(...args){return fetchOriginal.apply(this,args).then(response=>{
     try{
       const type=response.headers.get('content-type')||'',
         length=Number(response.headers.get('content-length')||0),
         downloadable=successfulGet(response.status,args[1]?.method??args[0]?.method??'GET');
-      if(downloadable&&hls(response.url,type)&&length<=1048576)readManifest(response);
+      const hlsResponse=downloadable&&hls(response.url,type),dashResponse=downloadable&&/dash\+xml/i.test(type);
+      if(hlsResponse&&length<=1048576)readManifest(response);
       if(downloadable){
         observeDirect(response.url,type,response.status);
         observeDownloadable(response.url,type,response.headers.get('content-disposition'),response.status,
           length,response.headers.get('content-range'),fetchHeader(args[0],args[1],'accept'),fetchHeader(args[0],args[1],'range'));
       }
-      if(downloadable&&/dash\+xml/i.test(type)){
+      if(dashResponse){
         emitEmbedded(response.url,'','application/dash+xml');
-        if(!length||length<=1048576)readSmallText(response,1048576);
+        if(!length||length<=1048576)readSmallText(response,1048576,mediaReads);
       }else if(downloadable&&type.toLowerCase().startsWith('video/')&&qualityFrom('',response.url)!=='Qualidade não informada')
         emitEmbedded(response.url,'',type);
-      if((/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
+      if(!hlsResponse&&!dashResponse&&(/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
           (/^(?:text\/plain|text\/html)/i.test(type)&&/(?:api|ajax|embed|episode|player|source|stream|video)/i.test(response.url)))&&(!length||length<=262144))
         readSmallText(response,262144);
     }catch(e){}return response;

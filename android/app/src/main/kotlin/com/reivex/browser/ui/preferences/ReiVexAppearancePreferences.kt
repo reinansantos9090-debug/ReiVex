@@ -13,6 +13,11 @@ internal class ReiVexAppearancePreferences(context: Context) {
         preferences.edit().putString(KEY_THEME, mode).apply()
     }
 
+    fun dynamicColors(): Boolean = preferences.getBoolean(KEY_DYNAMIC_COLORS, false)
+    fun setDynamicColors(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_DYNAMIC_COLORS, enabled).apply()
+    }
+
     // Reduced motion is now the fixed app-wide behavior, including existing installs.
     fun animationsDisabled(): Boolean = true
     fun setAnimationsDisabled(disabled: Boolean) {
@@ -28,6 +33,7 @@ internal class ReiVexAppearancePreferences(context: Context) {
         const val THEME_SYSTEM = "system"
         private const val PREFERENCES = "reivex_appearance"
         private const val KEY_THEME = "theme_mode"
+        const val KEY_DYNAMIC_COLORS = "dynamic_colors"
         private const val KEY_REDUCE_MOTION = "reduce_motion"
         private val THEMES = setOf(THEME_DARK, THEME_LIGHT, THEME_SYSTEM)
     }

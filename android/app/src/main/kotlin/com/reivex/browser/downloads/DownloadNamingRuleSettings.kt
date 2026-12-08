@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -65,7 +66,7 @@ internal fun DownloadNamingRuleSettings(onDismiss: () -> Unit) {
             if (index == current.size) updated.add(rule) else updated[index] = rule
             save(updated)
         })
-    } else AlertDialog(
+    } else VexAlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Regras de nome") },
         text = {
@@ -80,8 +81,9 @@ internal fun DownloadNamingRuleSettings(onDismiss: () -> Unit) {
                     else -> current.forEachIndexed { position, rule ->
                         HorizontalDivider()
                         val match = listOfNotNull(rule.host, rule.extension?.let { ".$it" }).joinToString(" · ")
-                        Text("${position + 1}. $match", style = MaterialTheme.typography.titleSmall)
-                        Text(rule.operation.describe(), style = MaterialTheme.typography.bodySmall)
+                        Text("${position + 1}. $match", style = MaterialTheme.typography.titleMedium)
+                        Text(rule.operation.describe(), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
                             TextButton(enabled = !saving, onClick = { error = null; editingIndex = position }) { Text("Editar") }
                             TextButton(enabled = !saving, onClick = { save(current.filterIndexed { i, _ -> i != position }) }) {
@@ -146,7 +148,7 @@ private fun DownloadNamingRuleEditor(
     val candidate = DownloadNamingRules.validated(host.trim().ifEmpty { null }, extension.trim().ifEmpty { null },
         action.operation(literal, replacement))
 
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onBack,
         title = { Text(if (rule == null) "Nova regra de nome" else "Editar regra de nome") },
         text = {

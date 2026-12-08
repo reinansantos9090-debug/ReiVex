@@ -1,5 +1,8 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
+import com.reivex.browser.settings.SettingsIconToggleRow
+import com.reivex.browser.settings.SettingsActionRow
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +15,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GppBad
+import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -317,7 +324,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     DownloadSettingsLayout(page, ::back, !enabled, failure) {
         when {
             network -> {
-                SettingsSectionLabel("Condições de download")
+                SettingsSectionLabel("Rede")
                 DownloadConditionSwitch(
                     title = "Somente Wi-Fi",
                     explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
@@ -332,6 +339,14 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     checked = unmetered,
                     enabled = enabled,
                 ) { save(UNMETERED_ONLY, it.toString()) }
+                DownloadConditionSwitch(
+                    title = "Exigir VPN ativa",
+                    explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
+                    icon = Icons.Filled.VpnKey,
+                    checked = requireVpn,
+                    enabled = enabled,
+                ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
+                SettingsSectionLabel("Bateria")
                 DownloadConditionSwitch(
                     title = "Somente ao carregar",
                     explanation = "A fila espera até o Android indicar que o dispositivo está carregando.",
@@ -349,13 +364,6 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(batteryThresholdOption, values[batteryThresholdOption.key], enabled && pauseOnLowBattery) {
                     selected = batteryThresholdOption
                 }
-                DownloadConditionSwitch(
-                    title = "Exigir VPN ativa",
-                    explanation = "Só inicia se o Android informar uma VPN ativa. Isso não confirma o roteamento do app em VPNs com split tunneling.",
-                    icon = Icons.Filled.VpnKey,
-                    checked = requireVpn,
-                    enabled = enabled,
-                ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
                 SettingsSectionLabel("Velocidade compartilhada")
                 DownloadSettingRow(speedOption, values[speedOption.key], enabled) { selected = speedOption }
                 SettingsSectionLabel("Velocidade por tipo de rede")
@@ -374,6 +382,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(backgroundSpeedOption, values[backgroundSpeedOption.key], enabled && backgroundCapEnabled) {
                     selected = backgroundSpeedOption
                 }
+                SettingsSectionLabel("Servidores")
                 DownloadSettingRow(hostConnectionOption, values[hostConnectionOption.key], enabled) {
                     selected = hostConnectionOption
                 }
@@ -466,31 +475,40 @@ private fun DownloadConditionSwitch(
     enabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(explanation) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface) },
-        trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
-        modifier = Modifier.fillMaxWidth().toggleable(
-            value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
-        ),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-    )
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(explanation) },
+            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+            trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
+            modifier = Modifier.fillMaxWidth().toggleable(
+                value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
+            ),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+        )
+        return
+    }
+    SettingsIconToggleRow(title, explanation, checked, enabled, icon, onChange)
 }
 
 @Composable
 private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(value.name) },
-        supportingContent = {
-            current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                ?: Text("Valor ainda não carregado")
-        },
-        leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.onSurface) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-    )
+    if (LocalReiVexLegacyBrowserChrome.current) {
+        ListItem(
+            headlineContent = { Text(value.name) },
+            supportingContent = {
+                current?.let { Text(value.label(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    ?: Text("Valor ainda não carregado")
+            },
+            leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.onSurface) },
+            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface) },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        )
+        return
+    }
+    SettingsActionRow(value.name, current?.let(value::label) ?: "Valor ainda não carregado",
+        enabled = enabled, icon = value.icon, onClick = onClick)
 }
 
 @Composable
@@ -570,6 +588,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Escolher pasta padrão")
         }
+        SettingsSectionLabel("Organização automática")
         OutlinedButton(enabled = !loading && !changing, onClick = { showFolderRules = true }) {
             Text("Regras de pasta")
         }
@@ -629,6 +648,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // The browser checks the effective ad mode when it resumes. Let the
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
+    val legacy = LocalReiVexLegacyBrowserChrome.current
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
         SettingsSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
         Column(Modifier.fillMaxWidth().selectableGroup()) {
@@ -637,7 +657,17 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                 ListItem(
                     headlineContent = { Text(label) },
                     supportingContent = { Text(description) },
-                    leadingContent = { RadioButton(selected = active, onClick = null, enabled = loaded && !saving) },
+                    leadingContent = {
+                        if (legacy) RadioButton(selected = active, onClick = null, enabled = loaded && !saving)
+                        else Icon(when (id) {
+                            "off" -> Icons.Rounded.GppBad
+                            "aggressive" -> Icons.Rounded.GppGood
+                            else -> Icons.Rounded.Shield
+                        }, contentDescription = null)
+                    },
+                    trailingContent = if (legacy) null else ({
+                        RadioButton(selected = active, onClick = null, enabled = loaded && !saving)
+                    }),
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
                     modifier = Modifier.fillMaxWidth().selectable(
                         selected = active, enabled = loaded && !saving, role = Role.RadioButton,
@@ -678,7 +708,13 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                 catch (_: Exception) { error = "Não foi possível atualizar. As listas salvas continuam ativas." }
                 finally { refreshing = false }
             } },
-        ) { Text(if (refreshing) "Atualizando…" else "Atualizar filtros") }
+        ) {
+            if (!legacy) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (refreshing) "Atualizando…" else "Atualizar filtros")
+        }
     }
 }
 
@@ -725,11 +761,12 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
                 } finally { busy = false }
             }
         }) { Text("Carregar opções do link") }
-        SettingsSectionLabel("Credenciais e cabeçalhos")
+        SettingsSectionLabel("Credenciais HTTP")
         OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
             enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("Senha") },
             enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        SettingsSectionLabel("Cabeçalhos da sessão")
         OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie da sessão") },
             enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(referer, { referer = it }, label = { Text("Referer, se exigido") },

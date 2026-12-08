@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.archives.ArchivePreviewRow
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -146,20 +147,20 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
             result?.let { message -> item { Text(message) } }
             if (task != null) item { TextButton(onClick = { task?.cancel() }) { Text("Cancelar operação") } }
             if (selected == null) item {
-                Text("Compactar arquivos em ZIP", style = MaterialTheme.typography.titleLarge)
-                Text("Selecione os arquivos e a pasta de destino. O ReiVex cria um ZIP novo e mantém os originais.")
+                VexSectionLabel("Compactar arquivos em ZIP", "O ReiVex cria um ZIP novo e mantém os originais.")
                 OutlinedButton(enabled = task == null, onClick = { sourcePicker.launch(arrayOf("*/*")) }) {
                     Text("Selecionar arquivos")
                 }
-                HorizontalDivider()
-                Text("Compactar uma pasta mantendo sua estrutura", style = MaterialTheme.typography.titleLarge)
-                Text("Escolha a pasta de origem e, em seguida, um destino separado. Pastas vazias e arquivos ocultos listados pelo provedor serão incluídos. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.")
+            }
+            if (selected == null) item {
+                VexSectionLabel("Compactar uma pasta", "Escolha a origem e um destino separado. A estrutura, as pastas vazias e os arquivos ocultos listados pelo provedor são preservados.")
+                Text("Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e prazo verificado de 2 minutos; o provedor SAF pode demorar mais para responder.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(enabled = task == null, onClick = { folderSource.launch(null) }) {
                     Text("Selecionar pasta")
                 }
             } else if (name.endsWith(".tar", true) && selected?.let { it in files } == true) {
                 item {
-                    Text("Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
+                    VexSectionLabel("Extrair TAR", "Extrai arquivos TAR sem compactação em uma nova pasta dentro do destino escolhido.")
                     Text("Somente ustar padrão, arquivos e pastas comuns; extensões GNU/PAX não são aceitas. Limites: 1.500 itens, 256 MB por arquivo, 1 GB total e 2 minutos.",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(enabled = task == null, onClick = {
@@ -168,7 +169,7 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 }
             } else if (name.endsWith(".gz", true) && selected?.let { it in files } == true) {
                 item {
-                    Text("Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
+                    VexSectionLabel("Descomprimir GZIP", "Descomprime um único arquivo GZIP em uma nova pasta da pasta escolhida.")
                     Text("Limites: até 256 MB comprimidos, 1 GB descomprimido e 2 minutos.",
                         style = MaterialTheme.typography.bodySmall)
                     if (name.endsWith(".tar.gz", true)) {
@@ -204,10 +205,12 @@ internal fun ArchiveLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> 
                 if (!loading && entries.isEmpty() && result == null) item {
                     VexEmptyState("ZIP vazio", "Este arquivo não contém itens para extrair.")
                 }
+                if (entries.isNotEmpty()) item { VexSectionLabel("Conteúdo do ZIP") }
                 items(entries) { entry ->
                     val checked = entry.rawName in selectedEntries
                     ListItem(
-                        headlineContent = { Text(entry.name) },
+                        headlineContent = { Text(entry.name, style = MaterialTheme.typography.titleSmall) },
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         supportingContent = {
                             Text(when {
                                 entry.encrypted -> "Protegido"

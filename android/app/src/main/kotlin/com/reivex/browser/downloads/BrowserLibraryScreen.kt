@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -7,8 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexSectionLabel
 import java.text.DateFormat
 import java.util.Date
 
@@ -63,6 +65,14 @@ internal fun BrowserLibraryScreen(
         }
     }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    val historyGroups = remember(displayed, history) {
+        if (!history) emptyMap() else {
+            val dayFormat = DateFormat.getDateInstance(DateFormat.LONG)
+            displayed.groupBy { link ->
+                link.visitedAtMillis?.let { dayFormat.format(Date(it)) } ?: "Sem data"
+            }
+        }
+    }
     BackHandler(onBack = onBack)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
@@ -73,7 +83,7 @@ internal fun BrowserLibraryScreen(
             ) {
                 if (history && entries.isNotEmpty()) TextButton(
                     onClick = { lastDayOnly = false; clear = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 ) {
                     Text("Limpar")
                 }
@@ -83,10 +93,10 @@ internal fun BrowserLibraryScreen(
                 label = { Text(if (history) "Pesquisar no histórico" else "Pesquisar favoritos") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    cursorColor = MaterialTheme.colorScheme.onSurface,
+                    focusedLabelColor = MaterialTheme.colorScheme.primary,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
             )
             if (!history && favoriteStore != null) {
@@ -94,14 +104,14 @@ internal fun BrowserLibraryScreen(
                     Box(Modifier.weight(1f)) {
                         TextButton(
                             onClick = { chooseFilter = true },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                         ) {
                             Text(folderNames[folderFilter] ?: if (folderFilter == "") "Sem pasta" else "Todos", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     TextButton(
                         onClick = { manageFolders = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                     ) { Text("Pastas") }
                 }
             }
@@ -116,42 +126,23 @@ internal fun BrowserLibraryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(displayed, key = { it.url }) { link ->
-                    var options by remember { mutableStateOf(false) }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.weight(1f).heightIn(min = 64.dp).clickable { onOpen(link.url) }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!history && favoriteStore != null) {
-                                val favicon = rememberBrowserFavicon(link.url, favoriteStore)
-                                if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
-                                else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface)
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(link.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                                Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                val folderName = folderNames[link.folderId]
-                                if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.bodyMedium)
-                                if (history) Text(
-                                    link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                if (history) {
+                    historyGroups.forEach { (day, links) ->
+                        item(key = "day:$day") {
+                            VexSectionLabel(day, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
                         }
-                        Box {
-                            IconButton(onClick = { options = true }) { Icon(Icons.Filled.MoreVert, "Opções de ${link.title}") }
-                            DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
-                                if (!history) DropdownMenuItem(text = { Text("Editar") }, onClick = { options = false; edit = link })
-                                if (!history && favoriteStore != null) DropdownMenuItem(
-                                    text = { Text("Mover para pasta") }, onClick = { options = false; move = link },
-                                )
-                                DropdownMenuItem(text = { Text("Remover") }, onClick = { options = false; onRemove(link) })
-                            }
+                        items(links, key = { "history:${it.url}:${it.visitedAtMillis}" }) { link ->
+                            BrowserLibraryRow(link, true, favoriteStore, folderNames, date,
+                                onOpen = onOpen, onRemove = onRemove, onEdit = { edit = it }, onMove = { move = it })
                         }
+                    }
+                } else {
+                    item(key = "favorite-heading") {
+                        VexSectionLabel("Páginas salvas", modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                    }
+                    items(displayed, key = { "favorite:${it.url}" }) { link ->
+                        BrowserLibraryRow(link, false, favoriteStore, folderNames, date,
+                            onOpen = onOpen, onRemove = onRemove, onEdit = { edit = it }, onMove = { move = it })
                     }
                 }
             }
@@ -173,7 +164,7 @@ internal fun BrowserLibraryScreen(
     if (manageFolders && favoriteStore != null) FavoriteFolderManager(
         folders, favoriteStore, onUpdate = ::refreshFolders, onClose = { manageFolders = false },
     )
-    if (clear) AlertDialog(
+    if (clear) VexAlertDialog(
         onDismissRequest = { clear = false },
         title = { Text("Limpar histórico?") },
         text = {
@@ -181,14 +172,14 @@ internal fun BrowserLibraryScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = !lastDayOnly, onClick = { lastDayOnly = false },
-                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary),
                     )
                     Text("Todo o histórico")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(
                         selected = lastDayOnly, onClick = { lastDayOnly = true },
-                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.onSurface),
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary),
                     )
                     Text("Últimas 24 horas")
                 }
@@ -199,16 +190,16 @@ internal fun BrowserLibraryScreen(
             TextButton(onClick = {
                 clear = false
                 onClearHistory(if (lastDayOnly) System.currentTimeMillis() - 86_400_000L else null)
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Limpar") }
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Limpar") }
         },
-        dismissButton = { TextButton(onClick = { clear = false }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
+        dismissButton = { TextButton(onClick = { clear = false }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Cancelar") } },
     )
     val item = edit
     if (item != null) {
         var title by remember(item) { mutableStateOf(item.title) }
         var url by remember(item) { mutableStateOf(item.url) }
         var error by remember(item) { mutableStateOf(false) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { edit = null },
             title = { Text("Editar favorito") },
             text = {
@@ -216,20 +207,20 @@ internal fun BrowserLibraryScreen(
                     OutlinedTextField(
                         title, { title = it }, label = { Text("Nome") }, singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                            focusedLabelColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     OutlinedTextField(
                         url, { url = it; error = false }, label = { Text("Endereço HTTP ou HTTPS") },
                         singleLine = true, isError = error,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = MaterialTheme.colorScheme.onSurface,
+                            focusedLabelColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     if (error) Text("Endereço inválido ou já salvo.", color = MaterialTheme.colorScheme.error)
@@ -238,10 +229,65 @@ internal fun BrowserLibraryScreen(
             confirmButton = {
                 TextButton(
                     onClick = { if (onEdit(item, url, title)) edit = null else error = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 ) { Text("Salvar") }
             },
-            dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { edit = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("Cancelar") } },
         )
+    }
+}
+
+@Composable
+private fun BrowserLibraryRow(
+    link: BrowserStartLink,
+    history: Boolean,
+    favoriteStore: BrowserStartPageStore?,
+    folderNames: Map<String, String>,
+    date: DateFormat,
+    onOpen: (String) -> Unit,
+    onRemove: (BrowserStartLink) -> Unit,
+    onEdit: (BrowserStartLink) -> Unit,
+    onMove: (BrowserStartLink) -> Unit,
+) {
+    var options by remember(link.url) { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.weight(1f).heightIn(min = 64.dp).clickable { onOpen(link.url) }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!history && favoriteStore != null) {
+                val favicon = rememberBrowserFavicon(link.url, favoriteStore)
+                if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(22.dp))
+                else Icon(Icons.Outlined.StarBorder, null, Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(link.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge)
+                Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val folderName = folderNames[link.folderId]
+                if (!history && folderName != null) Text(folderName, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (history) Text(
+                    link.visitedAtMillis?.let { date.format(Date(it)) } ?: "Data não registrada",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { options = true }) { Icon(Icons.Outlined.MoreVert, "Opções de ${link.title}") }
+            BrowserAuxiliaryMenu(expanded = options, onDismissRequest = { options = false }) {
+                if (!history) DropdownMenuItem(text = { Text("Editar") },
+                    onClick = { options = false; onEdit(link) })
+                if (!history && favoriteStore != null) DropdownMenuItem(
+                    text = { Text("Mover para pasta") }, onClick = { options = false; onMove(link) },
+                )
+                DropdownMenuItem(text = { Text("Remover") }, onClick = { options = false; onRemove(link) })
+            }
+        }
     }
 }

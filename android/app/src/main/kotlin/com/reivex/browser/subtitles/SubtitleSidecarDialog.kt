@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -55,7 +55,7 @@ fun SubtitleSidecarDialog(item: DownloadItem, onDismiss: () -> Unit) {
         SubtitleSidecarPolicy.directSubtitle(subtitleUrl, item.name, language)
     }
 
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(if (queuedName == null) "Adicionar legenda" else "Legenda adicionada") },
         text = {

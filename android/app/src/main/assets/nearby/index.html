@@ -7,7 +7,10 @@
   <meta name="color-scheme" content="dark light">
   <title>ReiVex · Entre dispositivos</title>
   <style>
-    :root { color-scheme:dark; --bg:#000; --surface:#101014; --line:#757575; --text:#fff; --muted:#b7b8bf; --accent:#2579ff; --warning:#f6c85f; }
+    :root { color-scheme:light dark; --bg:#fcf9f2; --surface:#edf0e8; --raised:#e6e9e0; --line:#727b6d; --text:#1b1d19; --muted:#414a3e; --accent:#38682c; --on-accent:#fff; --warning:#795600; }
+    @media (prefers-color-scheme: dark) {
+     :root { --bg:#131315; --surface:#1e1e21; --raised:#29292d; --line:#929098; --text:#e3e2e6; --muted:#c5c5d0; --accent:#c0c6dc; --on-accent:#283246; --warning:#f6c85f; }
+    }
     * { box-sizing:border-box; }
     body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,sans-serif; }
     main { width:min(760px,100%); margin:auto; padding:20px 16px 40px; }
@@ -21,11 +24,11 @@
     input,textarea { width:100%; min-height:44px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--text); padding:8px 12px; font:inherit; }
     textarea { min-height:100px; resize:vertical; }
     input[type=file] { padding:8px; }
-    button { appearance:none; border:0; border-radius:8px; min-height:44px; background:var(--text); color:#171719; font:600 .95rem system-ui,sans-serif; padding:8px 14px; cursor:pointer; margin:10px 8px 0 0; }
-    button.secondary { color:var(--text); background:#262628; }
+    button { appearance:none; border:0; border-radius:999px; min-height:44px; background:var(--accent); color:var(--on-accent); font:600 .95rem system-ui,sans-serif; padding:8px 14px; cursor:pointer; margin:10px 8px 0 0; }
+    button.secondary { color:var(--text); background:var(--raised); }
     button:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
     button:disabled { opacity:.5; cursor:wait; }
-    .notice { padding:12px; background:var(--surface); border-radius:8px; color:var(--warning); font-size:.9rem; }
+    .notice { padding:12px; background:var(--surface); border-radius:16px; color:var(--warning); font-size:.9rem; }
     .status { min-height:1.5em; margin-top:8px; color:var(--text); overflow-wrap:anywhere; }
     .muted { color:var(--muted); font-size:.9rem; }
     ul { list-style:none; margin:8px 0 0; padding:0; }

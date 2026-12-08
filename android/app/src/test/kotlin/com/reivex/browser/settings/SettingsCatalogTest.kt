@@ -1,11 +1,23 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.dashboard.toolSections
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsCatalogTest {
+    @Test fun catalogPrivacyAndToolsUseDistinctRoundedGlyphs() {
+        val catalog = SettingsTarget.entries.map { it.icon().name }
+        val privacy = BrowserDataControl.entries.map { it.icon().name }
+        val tools = toolSections.flatMap { section -> section.tools.map { it.route.icon.name } }
+        listOf(catalog, privacy, tools).forEach { icons ->
+            assertTrue(icons.isNotEmpty())
+            assertTrue(icons.all { it.startsWith("Rounded.") })
+            assertEquals(icons.size, icons.toSet().size)
+        }
+    }
+
     @Test fun browserSearchUsesOnlyExistingBrowserRoutes() {
         assertEquals(listOf(SettingsTarget.ADS), findBrowserSettingsTargets("listas de filtros"))
         assertEquals(listOf(SettingsTarget.HTTPS_FIRST), findBrowserSettingsTargets("priorizar https"))
@@ -16,8 +28,10 @@ class SettingsCatalogTest {
     }
 
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
-        assertEquals(listOf("Geral", "Downloads", "Navegador", "Ferramentas",
-            "Armazenamento", "Sobre"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Geral", "Downloads e torrents", "Navegador", "Ferramentas e rede",
+            "Armazenamento e backup", "Sobre o ReiVex"), SettingsGroup.entries.map { it.label })
+        assertEquals(listOf("Fila e conexões", "Rede e limites", "Gerenciamento"),
+            SettingsGroup.DOWNLOADS.sections.map { it.title })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
         assertEquals(SettingsTarget.entries.toSet(), entries.toSet())
         assertTrue(entries.groupingBy { it }.eachCount().values.all { it == 1 })
@@ -46,7 +60,9 @@ class SettingsCatalogTest {
         assertEquals(listOf(SettingsTarget.FAVORITES_BACKUP), findSettingsTargets("backup de favoritos"))
         assertTrue(SettingsTarget.TORRENT in findSettingsTargets("criptografia portas"))
         assertTrue(SettingsTarget.QUEUE in findSettingsTargets("conexoes buffer"))
-        assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("preto amoled"))
+        assertTrue(findSettingsTargets("preto amoled").isEmpty())
+        assertTrue(findSettingsTargets("amoled").isEmpty())
+        assertTrue(SettingsTarget.APPEARANCE in findSettingsTargets("cores dinamicas"))
         assertTrue(SettingsTarget.BATCH in findSettingsTargets("lote txt"))
         assertTrue(SettingsTarget.VIDEO_PLAYER in findSettingsTargets("gestos pip"))
         listOf("miniaturas", "ordenação", "cache de miniaturas", "continuar assistindo", "restaurar padrões")

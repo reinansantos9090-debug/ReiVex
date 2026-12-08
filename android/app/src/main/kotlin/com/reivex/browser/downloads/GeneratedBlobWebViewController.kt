@@ -1,7 +1,11 @@
 package com.reivex.browser.downloads
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.webkit.WebView
+import com.reivex.browser.diagnostics.DiagnosticEvent
+import com.reivex.browser.diagnostics.ReiVexDiagnostics
 import androidx.annotation.UiThread
 import androidx.webkit.JavaScriptExecutionException
 import androidx.webkit.JavaScriptExecutionWorld
@@ -12,6 +16,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewOutcomeReceiver
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,6 +46,7 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         val target: Page,
         val targetScope: GeneratedBlobDownloadPolicy.Scope,
         val world: JavaScriptExecutionWorld,
+        val sink: String,
     ) {
         var script: ScriptHandler? = null
         var installed = false
@@ -63,6 +69,17 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         val result = CompletableDeferred<GeneratedDataDownloadPolicy.DecodedFile?>()
     }
 
+    private val main = Handler(Looper.getMainLooper())
+    private val retirement = GeneratedBlobRetirement<Registration>(
+        post = { action -> main.post { action() } },
+        cleanup = { old ->
+            quietly { old.script?.remove() }
+            if (old.installed) quietly {
+                WebViewCompat.removeWebMessageListener(old.target.view, old.world, old.sink)
+                ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_BRIDGE_RELEASE)
+            }
+        },
+    )
     private var registration: Registration? = null
     private var probing: Any? = null
     private var review: Review? = null
@@ -75,20 +92,28 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
     fun prepareBeforeLoad(target: Page): Boolean {
         close()
         val scope = target.scope() ?: return false
-        if (bootstrap.isBlank() || bootstrap.length > MAX_BOOTSTRAP_CHARS || !isSupported()) return false
+        if (bootstrap.isBlank() || bootstrap.length > MAX_BOOTSTRAP_CHARS ||
+            retirement.size >= MAX_RETIRED || !isSupported()) return false
         return try {
             val world = WebViewCompat.getExecutionWorld(target.view, GeneratedBlobJavaScript.WORLD)
-            val installing = Registration(target, scope, world)
+            // A queued cleanup must never be able to remove a replacement listener.
+            val sink = GeneratedBlobJavaScript.SINK + NEXT_SINK.incrementAndGet()
+            val bootstrapSink = "globalThis." + GeneratedBlobJavaScript.SINK
+            if (!bootstrap.contains(bootstrapSink)) return false
+            val installing = Registration(target, scope, world, sink)
             registration = installing
             WebViewCompat.addWebMessageListener(
-                target.view, GeneratedBlobJavaScript.SINK, setOf(scope.origin), world,
+                target.view, sink, setOf(scope.origin), world,
             ) { view, message, origin, mainFrame, proxy ->
                 onMessage(installing, view, message, origin.toString(), mainFrame, proxy)
             }
             installing.installed = true
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_BRIDGE_REGISTER, 1)
             installing.script = WebViewCompat.addJavaScriptOnEvent(
-                target.view, bootstrap, WebViewCompat.INJECTION_EVENT_DOCUMENT_END, setOf(scope.origin), world,
+                target.view, bootstrap.replace(bootstrapSink, "globalThis.$sink"),
+                WebViewCompat.INJECTION_EVENT_DOCUMENT_END, setOf(scope.origin), world,
             )
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_BRIDGE_REGISTER, 2)
             true
         } catch (_: Exception) {
             close()
@@ -140,26 +165,30 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         val pending = Active(owner, source, transfer, currentPage,
             GeneratedBlobProtocol.ReceiveLease(transfer, SystemClock.elapsedRealtime(), SystemClock::elapsedRealtime))
         active = pending
+        var completed = false
         try {
             return withTimeoutOrNull(RECEIVE_TIMEOUT_MILLIS) {
                 val start = GeneratedBlobJavaScript.start(transfer, binding.origin, owner.target.url)
                 if (execute(source.proxy, start) != "true" ||
                     currentBinding(owner, source, currentPage()) == null) return@withTimeoutOrNull null
                 val result = pending.result.await()
-                result?.takeIf { currentBinding(owner, source, currentPage()) != null }
+                result?.takeIf { currentBinding(owner, source, currentPage()) != null }.also { completed = it != null }
             }
         } finally {
             pending.lease.cancel()
             if (active === pending) active = null
             if (!pending.result.isCompleted) pending.result.cancel()
-            call(source.proxy, GeneratedBlobJavaScript.cancel(transfer))
+            if (!completed) main.post {
+                if (active == null && currentBinding(owner, source, currentPage()) != null)
+                    call(source.proxy, GeneratedBlobJavaScript.cancel(transfer))
+            }
         }
     }
 
     fun dismiss(selection: Review) {
         if (review !== selection) return
         review = null
-        registration?.channel?.let { call(it.proxy, GeneratedBlobJavaScript.cancel(null)) }
+        // The unconsumed JS offers expire by themselves; there is no transfer to cancel.
     }
 
     fun close() {
@@ -167,13 +196,21 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         registration = null
         probing = null
         review = null
-        active?.let(::fail)
+        val transfer = active
         active = null
-        // Unregister from precisely the isolated world in which the contract was installed.
-        quietly { old?.script?.remove() }
-        if (old?.installed == true) quietly {
-            WebViewCompat.removeWebMessageListener(old.target.view, old.world, GeneratedBlobJavaScript.SINK)
+        old?.channel = null
+        // Revocation can run inside a provider callback or after renderer termination.
+        // Cancel native work immediately; do not execute JS on the revoked document.
+        transfer?.let(::fail)
+        if (old != null) {
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_BRIDGE_REVOKE)
+            retirement.retire(old)
         }
+    }
+
+    fun onViewDestroyed(view: WebView) {
+        if (registration?.target?.view === view) close()
+        retirement.forget { it.target.view === view }
     }
 
     private fun onMessage(
@@ -186,7 +223,10 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         // The pre-installed top-document isolated script only sends this capability handshake on bootstrap.
         if (channel == null) {
             if (message.type == WebMessageCompat.TYPE_STRING && message.data == GeneratedBlobJavaScript.READY &&
-                message.ports.isNullOrEmpty()) owner.channel = Channel(proxy, origin)
+                message.ports.isNullOrEmpty()) {
+                owner.channel = Channel(proxy, origin)
+                ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_BRIDGE_READY)
+            }
             return
         }
         if (channel.proxy !== proxy) return
@@ -206,10 +246,17 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
         }
         when (val step = pending.lease.receive(binding, event)) {
             GeneratedBlobProtocol.Reply.AcceptBody -> {
-                val accepted = call(proxy, GeneratedBlobJavaScript.accept(pending.transfer)) { result ->
-                    if (active === pending && !pending.result.isCompleted && result != "true") fail(pending)
+                main.post {
+                    if (active !== pending || pending.result.isCompleted) return@post
+                    if (currentBinding(owner, channel, pending.currentPage()) == null) {
+                        fail(pending)
+                        return@post
+                    }
+                    val accepted = call(proxy, GeneratedBlobJavaScript.accept(pending.transfer)) { result ->
+                        if (active === pending && !pending.result.isCompleted && result != "true") fail(pending)
+                    }
+                    if (!accepted) fail(pending)
                 }
-                if (!accepted) fail(pending)
             }
             is GeneratedBlobProtocol.Reply.Complete -> pending.result.complete(step.file)
             GeneratedBlobProtocol.Reply.Failed -> fail(pending)
@@ -220,7 +267,7 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
     private fun fail(pending: Active) {
         pending.lease.cancel()
         pending.result.complete(null)
-        call(pending.channel.proxy, GeneratedBlobJavaScript.cancel(pending.transfer))
+
     }
 
     private fun currentBinding(
@@ -251,7 +298,9 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
                     override fun onError(error: JavaScriptExecutionException) = callback(null)
                 }
             }
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_PROXY_CALL)
             proxy.executeJavaScript(script, receiver)
+            ReiVexDiagnostics.critical(DiagnosticEvent.BLOB_PROXY_RETURNED)
             true
         } catch (_: Exception) {
             false
@@ -275,6 +324,8 @@ internal class GeneratedBlobWebViewController(private val bootstrap: String) {
     }
 
     companion object {
+        private val NEXT_SINK = AtomicLong()
+        private const val MAX_RETIRED = 4
         private const val MAX_BOOTSTRAP_CHARS = 32 * 1024
         private const val EXECUTE_TIMEOUT_MILLIS = 2_500L
         private const val RECEIVE_TIMEOUT_MILLIS = 16_000L

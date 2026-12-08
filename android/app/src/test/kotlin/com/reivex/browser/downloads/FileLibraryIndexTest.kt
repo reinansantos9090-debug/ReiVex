@@ -4,6 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FileLibraryIndexTest {
+    @Test fun internalStorageCardUsesOnlyValidFilesystemCounters() {
+        val storage = requireNotNull(fileLibraryStorageSummary(1_000L, 600L))
+        assertEquals(1_000L, storage.totalBytes)
+        assertEquals(400L, storage.usedBytes)
+        assertEquals(0.4f, storage.usedFraction, 0.001f)
+        assertEquals(0f, fileLibraryStorageSummary(1_000L, 1_000L)!!.usedFraction, 0f)
+        assertEquals(1f, fileLibraryStorageSummary(1_000L, 0L)!!.usedFraction, 0f)
+        org.junit.Assert.assertNull(fileLibraryStorageSummary(0L, 0L))
+        org.junit.Assert.assertNull(fileLibraryStorageSummary(100L, 101L))
+        org.junit.Assert.assertNull(fileLibraryStorageSummary(100L, -1L))
+    }
+
+
     @Test fun splitPackagesAreGroupedEvenIfServerCallsThemZip() {
         for (ext in listOf("apk", "apks", "apkm", "xapk", "aab"))
             org.junit.Assert.assertEquals(FileLibraryCategory.APKS, FileLibraryCategory.classify("application/zip", "app.$ext"))

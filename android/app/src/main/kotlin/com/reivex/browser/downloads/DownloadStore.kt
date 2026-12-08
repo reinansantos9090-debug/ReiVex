@@ -159,7 +159,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     constructor(context: Context) : this(context, DownloadSecrets)
 
     private val context = context.applicationContext
-    private val db = ReiVexDownloadsDatabase(context)
+    private val db = ReiVexDownloadsDatabase.shared(this.context)
     private val queueGroups = DownloadQueueGroups(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
     fun partial(id: String): File {

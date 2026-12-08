@@ -1,5 +1,7 @@
 package com.reivex.browser.medialibrary.packages
 
+import androidx.compose.ui.draw.clip
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -105,9 +107,10 @@ internal fun ApkLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit
                 selected == null || selected !in files -> VexEmptyState("Nenhum APK selecionado", "Volte e escolha um aplicativo.")
                 app == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 else -> {
-                    app.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp)) }
+                    app.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp).clip(MaterialTheme.shapes.large)) }
                     Text(app.name, style = MaterialTheme.typography.headlineSmall)
-                    Text(app.packageName)
+                    Text(app.packageName, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Versão ${app.version.ifBlank { "não informada" }} · Código ${app.code}")
                     Text("Abrir o APK no Android não autoriza a instalação por si só. O sistema pode exigir confirmação ou bloquear a origem.")
                     OutlinedButton(onClick = { confirm = true }) { Text("Abrir com instalador do Android") }
@@ -115,7 +118,7 @@ internal fun ApkLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Unit
             }
         }
     }
-    if (confirm && selected != null && apk != null) AlertDialog(
+    if (confirm && selected != null && apk != null) VexAlertDialog(
         onDismissRequest = { confirm = false }, title = { Text("Abrir este APK?") },
         text = { Text("Prossiga apenas se você confia na origem do arquivo. A instalação é controlada pelo Android.") },
         confirmButton = { TextButton(onClick = {

@@ -12,6 +12,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexEmptyState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,13 +58,27 @@ internal fun OfflineArticleMarkingScreen(page: OfflinePage, store: BrowserOfflin
         VexScreenHeader(page.title, "Destaques da cópia local", onBack)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (current == null) {
-            if (!busy) Text("Não há texto compatível para destacar nesta cópia.", Modifier.padding(16.dp))
+            if (!busy) VexEmptyState(
+                title = "Sem texto para destacar",
+                message = "Esta cópia não tem texto compatível.",
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
             return@Column
         }
-        Text("Toque e segure para selecionar um trecho de até 400 caracteres.",
-            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
-        if (current.truncated) Text("Nesta tela só aparece o começo do artigo. A cópia completa não foi alterada.",
-            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Toque e segure para selecionar até 400 caracteres.", style = MaterialTheme.typography.bodyMedium)
+                if (current.truncated) Text(
+                    "Só o começo do artigo aparece aqui. A cópia completa não foi alterada.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Row(Modifier.padding(horizontal = 8.dp)) {
             TextButton(
                 enabled = !busy && canMark,

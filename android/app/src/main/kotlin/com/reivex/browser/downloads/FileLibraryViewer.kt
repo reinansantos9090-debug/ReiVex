@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.theme.ReiVexOriginalPlayerTheme
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.media3.common.MediaItem
@@ -52,12 +53,14 @@ internal fun LocalFileLibraryViewer(
                     title = "Vídeo indisponível", message = "Confira se o arquivo ainda está acessível.",
                     action = { androidx.compose.material3.TextButton(onClick = onBack) { androidx.compose.material3.Text("Voltar") } },
                 )
-                else -> ReiVexPlayerContent(
-                    request = createPlayerContentRequest(current,
-                        episodePlaybackQueue(current, local.filter { it.groupTitle.equals(current.groupTitle, ignoreCase = true) }),
-                        subtitles),
-                    onExit = onBack,
-                )
+                else -> ReiVexOriginalPlayerTheme {
+                    ReiVexPlayerContent(
+                        request = createPlayerContentRequest(current,
+                            episodePlaybackQueue(current, local.filter { it.groupTitle.equals(current.groupTitle, ignoreCase = true) }),
+                            subtitles),
+                        onExit = onBack,
+                    )
+                }
             }
         }
         FileLibraryCategory.MUSIC -> MusicLibraryPane(selected, files, onBack)

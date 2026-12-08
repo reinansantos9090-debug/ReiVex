@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.diagnostics.BrowserDiagnosticSelection
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -66,12 +68,13 @@ internal fun BrowserSplitPanel(
     sessionCurrent: () -> Boolean,
     bindProfile: (WebView) -> CookieManager?,
     onClose: () -> Unit,
+    isolation: BrowserDiagnosticSelection = BrowserDiagnosticSelection.STANDARD,
 ) {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(sessionCurrent)
     val binder by rememberUpdatedState(bindProfile)
     val secondary = remember(request) {
-        BrowserSplitWebView(request, scope, { current() }, { binder(it) }, preferences)
+        BrowserSplitWebView(request, scope, { current() }, { binder(it) }, preferences, isolation)
     }
     var edit by remember(request) { mutableStateOf(false) }
     SideEffect { secondary.applyPreferences(preferences) }
@@ -130,7 +133,7 @@ internal fun BrowserSplitAddressDialog(initial: String = "", onDismiss: () -> Un
         val valid = BrowserSplitPolicy.address(address)
         if (valid == null) invalid = true else onOpen(valid)
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Abrir no segundo painel") },
         text = {

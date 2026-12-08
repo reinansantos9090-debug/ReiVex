@@ -188,7 +188,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                            browserProfileBound=browserProfileBound)
+                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp)
                         try {
                             require(c.responseCode==if(span==null)200 else 206) {
                                 "O servidor não forneceu o intervalo do segmento HLS"

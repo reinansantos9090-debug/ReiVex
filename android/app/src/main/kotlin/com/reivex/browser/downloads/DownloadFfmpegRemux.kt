@@ -20,6 +20,7 @@ import java.io.File
 /** Copies video, audio and subtitle streams to a local pending file/SAF document. */
 internal object DownloadFfmpegRemux {
     private const val TAG = "ReiVexFfmpegRemux"
+    private const val PROBE_TIMEOUT_MS = 30_000L
     private val lock = Mutex()
     private var closingNative: CompletableDeferred<*>? = null
 
@@ -129,22 +130,36 @@ internal object DownloadFfmpegRemux {
         }.toTypedArray()
         val done = CompletableDeferred<Probe?>()
         val session = MediaInformationSession.create(args) { finished ->
-            val info = finished.mediaInformation
-            done.complete(if (ReturnCode.isSuccess(finished.returnCode) && info != null)
-                Probe(info.format.orEmpty(), info.streams.map { Track(it.type.orEmpty(), it.codec.orEmpty()) })
-            else null)
+            var parsed: Probe? = null
+            try {
+                val info = finished.mediaInformation
+                if (ReturnCode.isSuccess(finished.returnCode) && info != null) {
+                    parsed = Probe(info.format.orEmpty(), info.streams.map { Track(it.type.orEmpty(), it.codec.orEmpty()) })
+                }
+            } catch (failure: Exception) {
+                Log.w(TAG, "Falha ao ler metadados da conversão: ${failure.javaClass.simpleName}")
+            } finally {
+                done.complete(parsed)
+            }
         }
         FFmpegKitConfig.asyncGetMediaInformationExecute(session, 1_000)
-        return awaitNative(session.sessionId, done)
+        // Bound metadata probing, not the duration of a potentially large remux.
+        return withTimeoutOrNull(PROBE_TIMEOUT_MS) { awaitNative(session.sessionId, done) }
     }
 
     private suspend fun <T> awaitNative(id: Long, done: CompletableDeferred<T>): T = try {
         done.await()
     } catch (cancelled: CancellationException) {
-        FFmpegKit.cancel(id)
-        // A system file provider can stall. Wait briefly for descriptors to
-        // close and reject further native work until this callback completes.
+        // Register the fence first: even a failure to signal native cancellation
+        // must not allow a second job to start while the first still owns files.
         closingNative = done
+        try {
+            FFmpegKit.cancel(id)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Falha ao interromper a conversão: ${failure.javaClass.simpleName}")
+        } catch (_: LinkageError) {
+            Log.w(TAG, "Cancelamento nativo da conversão indisponível.")
+        }
         withContext(NonCancellable) { withTimeoutOrNull(5_000L) { done.await() } }
         throw cancelled
     }

@@ -20,9 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -585,7 +583,7 @@ internal fun BrowserImagesDialog(
     val selectedOutsideFilters = remember(filtered, selected) {
         selected.size - filtered.count { it.url in selected }
     }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Imagens desta página") },
         text = {
@@ -604,7 +602,7 @@ internal fun BrowserImagesDialog(
                             TextButton(onClick = { formatMenu = true }, enabled = formats.isNotEmpty()) {
                                 Text(formatOnly?.uppercase() ?: "Formatos")
                             }
-                            androidx.compose.material3.DropdownMenu(formatMenu, { formatMenu = false }) {
+                            BrowserAuxiliaryMenu(formatMenu, { formatMenu = false }) {
                                 androidx.compose.material3.DropdownMenuItem(text = { Text("Todos") },
                                     onClick = { formatOnly = null; formatMenu = false })
                                 formats.forEach { format ->
@@ -671,17 +669,12 @@ internal fun BrowserImagesDialog(
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Checkbox(
-                                    checked = checked,
-                                    enabled = canToggle,
-                                    onCheckedChange = null,
-                                )
                                 val thumbnail = remember(item.thumbnail) { decodeGalleryPreview(item.thumbnail) }
                                 thumbnail?.let {
                                     Image(it.asImageBitmap(), "Prévia", modifier = Modifier.size(52.dp))
                                 }
                                 val displayAddress = item.url.substringBefore('?').substringBefore('#')
-                                Column(Modifier.padding(start = 8.dp)) {
+                                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                                     Text(
                                         item.label.ifBlank { displayAddress },
                                         maxLines = 2,
@@ -715,6 +708,11 @@ internal fun BrowserImagesDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }
+                                Checkbox(
+                                    checked = checked,
+                                    enabled = canToggle,
+                                    onCheckedChange = null,
+                                )
                             }
                         }
                     }
@@ -756,7 +754,7 @@ private fun GalleryDimensionsDialog(
     val parsed = remember(minWidth, maxWidth, minHeight, maxHeight, aspect) {
         BrowserImageCapture.parseDimensionFilter(minWidth, maxWidth, minHeight, maxHeight, aspect)
     }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Dimensões e proporção") },
         text = {
@@ -776,7 +774,7 @@ private fun GalleryDimensionsDialog(
                 }
                 androidx.compose.foundation.layout.Box {
                     TextButton(onClick = { choosingAspect = true }) { Text(aspect.label) }
-                    DropdownMenu(expanded = choosingAspect, onDismissRequest = { choosingAspect = false }) {
+                    BrowserAuxiliaryMenu(expanded = choosingAspect, onDismissRequest = { choosingAspect = false }) {
                         BrowserImageCapture.Aspect.entries.forEach { option ->
                             DropdownMenuItem(
                                 modifier = Modifier.semantics { selected = aspect == option },

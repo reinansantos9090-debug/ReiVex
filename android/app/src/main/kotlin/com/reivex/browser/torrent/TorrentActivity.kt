@@ -1,5 +1,6 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -11,16 +12,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexTransferCard
+import com.reivex.browser.ui.components.VexTransferProgress
 import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.settings.SettingsHeader
@@ -56,8 +72,19 @@ class TorrentActivity : ComponentActivity() {
                             }
                         } else VexScreenHeader("Torrents", onBack = { finish() }) {
                             if (Build.VERSION.SDK_INT >= 26) {
-                                TextButton(onClick = { creating = true }) { Text("Criar") }
-                                TextButton(onClick = { settings = true }) { Text("Configurações") }
+                                var showTorrentMenu by remember { mutableStateOf(false) }
+                                IconButton(onClick = { creating = true }) { Icon(Icons.Default.Add, "Criar torrent") }
+                                Box {
+                                    IconButton(onClick = { showTorrentMenu = true }) {
+                                        Icon(Icons.Default.MoreVert, "Opções de torrent")
+                                    }
+                                    DropdownMenu(expanded = showTorrentMenu, onDismissRequest = { showTorrentMenu = false }) {
+                                        DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = {
+                                            showTorrentMenu = false
+                                            settings = true
+                                        })
+                                    }
+                                }
                             }
                         }
                         if (Build.VERSION.SDK_INT < 26) Text("O motor de torrent requer Android 8 ou mais recente.",Modifier.padding(16.dp))
@@ -99,6 +126,7 @@ class TorrentActivity : ComponentActivity() {
 private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Unit) {
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
+    var jobFilter by rememberSaveable { mutableStateOf("Todos") }
     val referenceExport = rememberTorrentPublicReferenceExport(queue, jobs)
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
@@ -203,6 +231,15 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=20.dp,end=20.dp,top=8.dp,bottom=24.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item(key = "torrent-filters") {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Todos", "Baixando", "Semeando").forEach { label ->
+                    FilterChip(selected = jobFilter == label, onClick = { jobFilter = label },
+                        label = { Text(label) })
+                }
+            }
+        }
         item(key = "add-torrent") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 VexSectionLabel("Adicionar torrent", "Cole um magnet ou InfoHash, ou escolha um arquivo .torrent.")
@@ -223,7 +260,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                             .onFailure { error="Não foi possível abrir o seletor de arquivos." }
                     }) { Text("Abrir arquivo .torrent") }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy) Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Aguarde…", style = MaterialTheme.typography.bodySmall)
+                }
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
             }
         }
@@ -244,9 +285,14 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
-        items(jobs,key={it.id}) { job ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(job.title,style=MaterialTheme.typography.titleMedium)
+        items(jobs.filter { job -> when (jobFilter) {
+            "Baixando" -> job.phase == TorrentPhase.DOWNLOADING
+            "Semeando" -> job.seedingNow || job.seedPending
+            else -> true
+        } },key={it.id}) { job ->
+            var detailsExpanded by remember(job.id) { mutableStateOf(false) }
+            VexTransferCard {
+                Text(job.title,style=MaterialTheme.typography.titleSmall)
                 Text(when(job.phase) {
                     TorrentPhase.QUEUED -> "Na fila"
                     TorrentPhase.DOWNLOADING -> "Baixando"
@@ -257,17 +303,10 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }, style=MaterialTheme.typography.bodySmall,
                     color=if(job.phase==TorrentPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (job.total > 0L) {
-                    LinearProgressIndicator(progress={ (job.downloaded.toDouble()/job.total).coerceIn(0.0,1.0).toFloat() },
-                        modifier=Modifier.fillMaxWidth().padding(top = 4.dp))
+                    VexTransferProgress((job.downloaded.toDouble() / job.total).toFloat())
                     Text(Formatter.formatShortFileSize(context,job.downloaded)+" de "+Formatter.formatShortFileSize(context,job.total),
                         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(enabled = !busy, onClick = {
-                    trackerDialogJob = job.id
-                    trackerDialogGeneration++
-                    trackerInput = ""
-                    loadTrackerReview(job.id, trackerDialogGeneration)
-                }) { Text("Rastreadores") }
                 if (job.seedPending) {
                     Text(if (job.seedingNow) "Semeando • " + Formatter.formatShortFileSize(context, job.uploadRate.toLong()) + "/s"
                         else "Semeadura na fila", style=MaterialTheme.typography.bodySmall)
@@ -275,13 +314,37 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                         perform("Não foi possível parar a semeadura.") { queue.stopSeed(job.id) }
                     }) { Text("Parar semeadura") }
                 }
-                if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
-                    TextButton(onClick = { peerDialogJob = job.id }) { Text("Pares conectados") }
-                    TextButton(onClick = { piecesDialogJob = job.id }) { Text("Peças verificadas") }
-                    TextButton(onClick = { availabilityDialogJob = job.id }) { Text("Disponibilidade das peças") }
-                }
-                if (job.canInspectLocalPieces && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    TextButton(enabled = !busy, onClick = { localCheckJob = job.id }) { Text("Verificar peças locais (v1)") }
+                Box {
+                    TextButton(onClick = { detailsExpanded = true }) { Text("Diagnóstico e rastreadores") }
+                    DropdownMenu(expanded = detailsExpanded, onDismissRequest = { detailsExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Rastreadores") }, leadingIcon = { Icon(Icons.Rounded.Radar, contentDescription = null) }, enabled = !busy, onClick = {
+                            detailsExpanded = false
+                            trackerDialogJob = job.id
+                            trackerDialogGeneration++
+                            trackerInput = ""
+                            loadTrackerReview(job.id, trackerDialogGeneration)
+                        })
+                        if (job.phase == TorrentPhase.DOWNLOADING || job.seedingNow) {
+                            DropdownMenuItem(text = { Text("Pares conectados") }, leadingIcon = { Icon(Icons.Rounded.Group, contentDescription = null) }, onClick = {
+                                detailsExpanded = false
+                                peerDialogJob = job.id
+                            })
+                            DropdownMenuItem(text = { Text("Peças verificadas") }, leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null) }, onClick = {
+                                detailsExpanded = false
+                                piecesDialogJob = job.id
+                            })
+                            DropdownMenuItem(text = { Text("Disponibilidade das peças") }, leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) }, onClick = {
+                                detailsExpanded = false
+                                availabilityDialogJob = job.id
+                            })
+                        }
+                        if (job.canInspectLocalPieces && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            DropdownMenuItem(text = { Text("Verificar peças locais (v1)") }, leadingIcon = { Icon(Icons.Rounded.FactCheck, contentDescription = null) }, enabled = !busy, onClick = {
+                                detailsExpanded = false
+                                localCheckJob = job.id
+                            })
+                        }
+                    }
                 }
                 if (job.rate>0) Text(Formatter.formatShortFileSize(context,job.rate.toLong())+"/s",
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -341,7 +404,8 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             }
         }
         val result = report
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { localCheckJob = null },
             title = { Text("Verificar peças locais (v1)") },
             text = {
@@ -387,7 +451,8 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     trackerDialogJob?.let { id ->
         val current = jobs.firstOrNull { it.id == id }
         if (current == null) LaunchedEffect(id) { trackerDialogJob = null }
-        else AlertDialog(
+        else VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { trackerDialogJob = null; trackerInput = "" },
             title = { Text("Rastreadores do torrent") },
             text = {
@@ -447,7 +512,8 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         )
     }
     removing?.let { job ->
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { removing = null },
             title = { Text("Remover torrent?") },
             text = { Text(if (job.phase == TorrentPhase.SAVED) "O arquivo salvo na pasta escolhida será mantido."
@@ -496,14 +562,15 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             magnetReviewError = "Não foi possível obter a lista de arquivos pelos pares."
         }
     }
-    if (!options.mayDownload && incoming != null) AlertDialog(
+    if (!options.mayDownload && incoming != null) VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Downloads por torrent desativados") },
         text = { Text("Ative o suporte e o download nas configurações de torrent.") },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
     )
     if (options.mayDownload && link != null && review == null) {
-        AlertDialog(onDismissRequest = ::dismissMagnet, title = { Text("Revisar torrent") },
+        VexAlertDialog(onDismissRequest = ::dismissMagnet, title = { Text("Revisar torrent") },
             text = {
                 Text(if (incomingReference?.memberIndex != null)
                     "O aplicativo enviou um arquivo específico. Busque os metadados P2P para conferir antes de baixar. Os pares podem ver seu endereço IP."
@@ -531,7 +598,8 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         fun dismissReview() {
             if (review != null) dismissMagnet() else { pendingFile = null; onDismiss() }
         }
-        AlertDialog(
+        VexAlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = ::dismissReview,
             title = { Text(parsed?.title ?: "Revisar arquivos") },
             text = {
