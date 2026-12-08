@@ -1163,6 +1163,16 @@ internal fun markDownloadCancelled(row: JSONObject): Boolean {
     return true
 }
 
+/** Only the attempt that owns verification may publish a mismatch. */
+internal fun markDownloadHashMismatch(row: JSONObject, generation: Long, signature: String): Boolean {
+    if (row.optString("state") != "VERIFYING" || row.optLong("generation") != generation ||
+        row.optString("signature") != signature
+    ) return false
+    row.put("state", "CORRUPT").put("speed", 0)
+        .put("message", "O arquivo recebido não confere com o hash esperado. Reinicie o download para obter outra cópia.")
+    return true
+}
+
 internal fun downloadSourceSignature(url: String, workspaceId: String, browserProfileBound: Boolean): String =
     if (workspaceId == DEFAULT_BROWSER_PROFILE_ID && !browserProfileBound)
         DownloadStore.digest(url.toByteArray())

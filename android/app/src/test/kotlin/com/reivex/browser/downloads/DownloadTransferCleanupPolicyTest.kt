@@ -84,4 +84,18 @@ class DownloadTransferCleanupPolicyTest {
         assertEquals("COMPLETE", complete.getString("state"))
         assertFalse(complete.has("transferCleanupPending"))
     }
+
+    @Test fun staleDigestCannotOverwriteTheUsersControlDecision() {
+        fun row(state: String, generation: Long = 4, signature: String = "signature") =
+            JSONObject().put("state", state).put("generation", generation).put("signature", signature)
+
+        for (item in listOf(row("PAUSED"), row("CANCELLED"), row("VERIFYING", 5), row("VERIFYING", signature = "replacement"))) {
+            val before = item.toString()
+            assertFalse(markDownloadHashMismatch(item, 4, "signature"))
+            assertEquals(before, item.toString())
+        }
+        val active = row("VERIFYING")
+        assertTrue(markDownloadHashMismatch(active, 4, "signature"))
+        assertEquals("CORRUPT", active.getString("state"))
+    }
 }

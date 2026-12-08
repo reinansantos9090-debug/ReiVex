@@ -941,7 +941,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val item=store.get(id) ?: return
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
-        store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","VERIFYING") }
+        val signature = item.json.optString("signature")
+        val verifying = store.mutate(id) {
+            if (it.optString("state") in DownloadState.pending &&
+                it.optLong("generation") == item.generation && it.optString("signature") == signature
+            ) it.put("state", "VERIFYING")
+        }
+        if (verifying.state != "VERIFYING" || verifying.generation != item.generation ||
+            verifying.json.optString("signature") != signature
+        ) return
         // Hash only when the server supplied a digest or the user attached an
         // expected one. Read the partial once and compare every available hash.
         val expectedHashes=listOf(
@@ -967,7 +975,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 )
             }
             if(mismatch) {
-                store.mutate(id){it.put("state","CORRUPT").put("message","O arquivo recebido não confere com o hash esperado. Reinicie o download para obter outra cópia.")}
+                store.mutate(id) { markDownloadHashMismatch(it, item.generation, signature) }
                 return
             }
         }
