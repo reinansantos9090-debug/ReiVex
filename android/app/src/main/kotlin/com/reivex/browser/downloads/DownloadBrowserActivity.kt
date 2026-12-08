@@ -1696,7 +1696,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                 settings.useWideViewPort=true; settings.loadWithOverviewMode=tab.desktopMode
                 settings.textZoom=pageTextScale
                 setFindListener { active, count, done ->
-                    if (showPageFind && findQuery.isNotBlank()) {
+                    if (mainRenderer.canUse(currentBrowserWebView === this@apply) &&
+                        showPageFind && findQuery.isNotBlank()
+                    ) {
                         findActive = active
                         findCount = count
                         findReady = done
@@ -2285,7 +2287,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        fun stepPageFind(forward: Boolean) {
+            if (mainRenderer.canUse(currentBrowserWebView === browser) &&
+                showPageFind && findReady && findCount > 0
+            ) browser.findNext(forward)
+        }
         LaunchedEffect(browser,showPageFind,findQuery) {
+            if (!mainRenderer.canUse(currentBrowserWebView === browser)) return@LaunchedEffect
             browser.clearMatches()
             findActive = 0
             findCount = 0
@@ -2293,10 +2301,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             val query = findQuery.trim()
             if (showPageFind && query.isNotEmpty()) {
                 delay(180)
-                browser.findAllAsync(query)
+                if (mainRenderer.canUse(currentBrowserWebView === browser) &&
+                    showPageFind && findQuery.trim() == query
+                ) browser.findAllAsync(query)
             }
         }
         LaunchedEffect(browser, pageTextScale, pageLoading, committedOrigin) {
+            if (!mainRenderer.canUse(web === browser)) return@LaunchedEffect
             if (privateOpen) {
                 if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
             } else if (!pageLoading && tab.id in committedNormalTabs &&
@@ -4273,7 +4284,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                             keyboardActions = KeyboardActions(onSearch = {
-                                if (findReady && findCount > 0) browser.findNext(true)
+                                stepPageFind(true)
                             }),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -4283,10 +4294,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ),
                             modifier = Modifier.weight(1f).focusRequester(findFocus),
                         )
-                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(false) }) {
+                        IconButton(enabled = findReady && findCount > 0, onClick = { stepPageFind(false) }) {
                             Icon(Icons.Filled.KeyboardArrowUp,"Ocorrência anterior")
                         }
-                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(true) }) {
+                        IconButton(enabled = findReady && findCount > 0, onClick = { stepPageFind(true) }) {
                             Icon(Icons.Filled.KeyboardArrowDown,"Próxima ocorrência")
                         }
                         IconButton(onClick = ::closePageFind) { Icon(Icons.Filled.Close,"Fechar busca na página") }

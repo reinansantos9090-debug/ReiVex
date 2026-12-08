@@ -173,4 +173,15 @@ class ProgressiveMediaCoreTest {
         assertEquals(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.NOT_STARTED),
             assessAvailablePrefix(empty).assessment)
     }
+
+    @Test fun readerRejectsNewInMemoryGenerationEvenIfObservationIsStale() {
+        lateinit var target: ProgressiveDownloadSession
+        target = session(generation = {
+            target.configure(8L, 100L, rangeSafe = true, initialCommittedPrefix = 4L)
+            7L
+        })
+        assertThrows(ProgressiveReadInterruptedException::class.java) {
+            target.awaitWindow(0L, 1, timeoutMillis = 0L, isCancelled = { false }, expectedGeneration = 7L)
+        }
+    }
 }

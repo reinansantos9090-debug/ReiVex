@@ -25,3 +25,11 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 - Checagem estática transversal: árvore de fontes, Manifesto/permissões, inicialização, entry points, widgets e busca de ações vazias. Um interceptador de toque vazio no painel do player é intencional; não é botão funcional.
 - Falta validação ponta a ponta: permission denials, perda de Wi-Fi, pressão de memória/ANR, multitarefa, bateria/temperatura, reprodução parcial com SAF, HLS/DASH, P2P, WebView/serviços nativos, migração e testes reais em Android 7, 13 e 16. A assinatura antiga do WebView do Galaxy A15 não foi reproduzida nesta rodada, e não foi usada para atribuir novos crashes.
 - A cobertura ainda não engloba cada tela, opção, combinação de preferências, módulo proprietário/nativo e caminho de erro. A auditoria não está encerrada.
+
+## Segunda rodada da auditoria
+
+- **HLS/DASH:** o caminho HLS sem faixas separadas rejeitava HTTP transitório como erro definitivo. As faixas separadas não repassavam a espera informada pelo servidor. Os caminhos compartilham agora a política de retentativas, respeitando Retry-After. Em HLS, o corpo incompleto é retomável e não avança o checkpoint. A validação da faixa solicitada continua obrigatória.
+- **Reprodução durante downloads:** a leitura espera pelo intervalo da mesma geração. A checagem roda sob o mesmo bloqueio que atualiza o intervalo confirmado, evitando que uma observação antiga habilite leitura após reinício da transferência. Foi acrescentada uma regressão determinística dessa ordem.
+- **WebView:** busca na página e ajuste de texto verificam se o renderer ainda é utilizável. Depois do atraso de busca, verifica-se novamente a propriedade do WebView e o texto da busca; callbacks de uma aba antiga são descartados. Isso não comprova que todos os crashes do aparelho usem esse caminho.
+- **SAF:** refazer a seleção da mesma pasta recria a tela e o repositório conforme inspeção de código; não se adicionou uma correção especulativa. Validação em dispositivo de revogação e reabertura continua pendente.
+- **Validação local:** 12 testes JVM de política HTTP e ciclo de vida foram executados com sucesso nesta rodada. A execução Gradle Android foi retomada com o JDK 17 e a plataforma base correta. Não se declara APK gerado nem validação em aparelho.
