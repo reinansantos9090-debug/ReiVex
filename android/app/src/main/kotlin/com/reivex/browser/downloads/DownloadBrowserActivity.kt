@@ -1858,6 +1858,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         pageCaptureRun?.discardRenderer()
                         fullscreen.hide(notifyWebView = false)
                         cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_RELEASE_BEGIN, 1)
+                        if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.onViewDestroyed(view)
                         destroyExitedBrowserView(view)
                         cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
                         cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
@@ -2476,6 +2477,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 tab.scrollY = originalScroll?.second ?: browser.scrollY
                 browser.onPause();browser.stopLoading()
                 (browser.parent as? android.view.ViewGroup)?.removeView(browser)
+                if (generatedBlobNavigation.isInitialized()) generatedBlobNavigation.value.onViewDestroyed(browser)
                 browser.destroy()
                 cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_LISTENERS_RELEASED, 1)
                 cosmeticReplies.trace.record(DiagnosticEvent.WEBVIEW_DESTROYED, 1)
