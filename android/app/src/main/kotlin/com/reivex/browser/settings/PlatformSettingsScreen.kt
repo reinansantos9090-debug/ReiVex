@@ -19,6 +19,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Web
@@ -819,36 +820,86 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
     }
 }
 
+private enum class AboutPage(val title: String) {
+    HOME("Sobre"),
+    PRIVACY("Privacidade e tratamento de dados"),
+    CREDITS("Licenças e créditos"),
+    APACHE("Apache License 2.0"),
+}
+
 @Composable
 private fun AboutSettings(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     var failure by remember { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf(AboutPage.HOME) }
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
-    var showPrivacy by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showPrivacy) { showPrivacy = false }
-    SettingsPageLayout(if (showPrivacy) "Privacidade e tratamento de dados" else "Sobre",
-        onBack = { if (showPrivacy) showPrivacy = false else onBack() }) {
-        if (!showPrivacy) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("ReiVex", style = MaterialTheme.typography.headlineMedium)
-            Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    fun back() {
+        when (page) {
+            AboutPage.HOME -> onBack()
+            AboutPage.APACHE -> page = AboutPage.CREDITS
+            else -> page = AboutPage.HOME
         }
-        SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
-        SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { open("https://github.com/reinansantos9090-debug/ReiVex/blob/main/NOTICE") }
-        SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
-        SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/releases") }
-        SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { showPrivacy = true }
-        failure?.let { SettingsMessage(it, error = true) }
-        } else {
-        SettingsSectionLabel("Como o ReiVex trata os dados")
-        SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
-        SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
-        SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
-        SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
-        SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
+    }
+    BackHandler(enabled = page != AboutPage.HOME, onBack = ::back)
+    key(page) {
+        SettingsPageLayout(page.title, onBack = ::back) {
+            when (page) {
+                AboutPage.HOME -> {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("ReiVex", style = MaterialTheme.typography.headlineMedium)
+                        Text("Versão ${BuildConfig.VERSION_NAME} · Compilação ${BuildConfig.VERSION_CODE}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                    SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
+                    SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { page = AboutPage.CREDITS }
+                    SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://gitlab.com/reinan-group1/reivex") }
+                    SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/sttspalominha-droid/ReiVex-CI/actions") }
+                    SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { page = AboutPage.PRIVACY }
+                    failure?.let { SettingsMessage(it, error = true) }
+                }
+                AboutPage.PRIVACY -> {
+                    SettingsSectionLabel("Como o ReiVex trata os dados")
+                    SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
+                    SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
+                    SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
+                    SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
+                    SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
+                }
+                AboutPage.CREDITS -> {
+                    SettingsFlatRow(Icons.Rounded.Archive, "Apache License 2.0") { page = AboutPage.APACHE }
+                    AboutLegalAsset("licenses/REIVEX-NOTICE.txt")
+                }
+                AboutPage.APACHE -> AboutLegalAsset("licenses/REIVEX-Apache-2.0.txt")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutLegalAsset(path: String) {
+    val assets = LocalContext.current.assets
+    val contents by produceState<Result<String>?>(null, assets, path) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                Result.success(assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() })
+            } catch (failure: java.io.IOException) {
+                Result.failure(failure)
+            }
+        }
+    }
+    val result = contents
+    when {
+        result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        result.isFailure -> SettingsMessage("Não foi possível ler o arquivo de licença neste APK.", error = true)
+        else -> SelectionContainer {
+            Text(
+                result.getOrThrow(),
+                modifier = Modifier.padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
