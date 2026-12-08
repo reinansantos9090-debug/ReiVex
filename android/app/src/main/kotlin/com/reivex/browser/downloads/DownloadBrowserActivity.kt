@@ -2034,11 +2034,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         val namedProfile = activeProfileId != DEFAULT_BROWSER_PROFILE_ID
                         val cookiePolicyApplied = runCatching {
-                            BrowserThirdPartyCookies.popupAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
+                            siteControlPolicy.popupCookieAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
                                 val cookieManager = if (namedProfile) WebViewCompat.getProfile(popup).cookieManager
                                     else CookieManager.getInstance()
-                                cookieManager.setAcceptThirdPartyCookies(popup,
-                                    accept && siteControlPolicy.acceptsThirdPartyCookies(blockThirdPartyCookies))
+                                cookieManager.setAcceptThirdPartyCookies(popup, accept)
                                 check(cookieManager.acceptThirdPartyCookies(popup) == accept)
                             }
                         }.isSuccess
@@ -2071,7 +2070,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
 
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
-                                if(BrowserAdBlock.blocked(r,tab.url))
+                                if(BrowserAdBlock.blocked(r,tab.url,profileId=adFilterProfileId))
                                     WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf())) else null
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
@@ -2546,6 +2545,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     val history = browser.copyBackForwardList()
                     history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
                         applySiteDisplayPreference(browser, it)
+                        applySiteRestrictions(browser, it)
                     }
                     browser.goBack()
                 }
@@ -3352,6 +3352,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             historySheet = null
             if (delta != null && browser.canGoBackOrForward(delta)) navigate {
                 applySiteDisplayPreference(browser, entry.expectedUrl)
+                applySiteRestrictions(browser, entry.expectedUrl)
                 browser.goBackOrForward(delta)
             }
         }

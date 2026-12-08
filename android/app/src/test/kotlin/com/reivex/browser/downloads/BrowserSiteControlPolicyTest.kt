@@ -92,4 +92,18 @@ class BrowserSiteControlPolicyTest {
         assertEquals(all, view.forMainFrame(site, true, reset, false))
         assertEquals(defaults, BrowserSiteControlPolicy().forMainFrame(site, true, reset, false))
     }
+
+    @Test fun popupCookiePolicyAppliesSiteAndProfileRulesBeforeVerification() {
+        val normal = BrowserSiteControlPolicy()
+        assertNull(normal.popupCookieAcceptance(false, false))
+        assertEquals(true, normal.popupCookieAcceptance(false, true))
+        assertEquals(false, normal.popupCookieAcceptance(true, false))
+        assertEquals(false, normal.popupCookieAcceptance(true, true))
+
+        val restricted = BrowserSiteControlPolicy()
+        val prefs = BrowserSiteControlPreferences(thirdPartyCookieOrigins = setOf(site))
+        restricted.forMainFrame(site, true, prefs, false)
+        assertEquals(false, restricted.popupCookieAcceptance(false, false))
+        assertEquals(false, restricted.popupCookieAcceptance(false, true))
+    }
 }
