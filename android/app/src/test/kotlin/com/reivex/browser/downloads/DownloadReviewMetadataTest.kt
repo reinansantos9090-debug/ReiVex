@@ -28,6 +28,15 @@ class DownloadReviewMetadataTest {
         assertEquals(false, planDownloadReviewMetadata("https://example.com/file.zip", false, false)?.headersOnly)
     }
 
+    @Test fun externalViewOfferDoesNotConsumeTheFirstRequestBeforeConfirmation() {
+        val target = "https://handoff.example/s/opaque-entry"
+        assertNull(planDownloadReviewMetadata(target, false, false, externalOffer = true))
+        assertNull(planDownloadReviewMetadata("https://handoff.example/a.m3u8", false, true, externalOffer = true))
+        assertEquals(DownloadReviewMetadata(target, headersOnly = true),
+            planDownloadReviewMetadata(target, false, false, externalOffer = true, explicitRefresh = true))
+        assertEquals(false, planDownloadReviewMetadata(target, false, false)?.headersOnly)
+    }
+
     @Test fun invalidOrCredentialEmbeddedUrlNeverStartsAProbe() {
         for (url in listOf("", "copy link here", "content://local/video", "https://u:p@example.com/video")) {
             assertNull(planDownloadReviewMetadata(url, true, false))

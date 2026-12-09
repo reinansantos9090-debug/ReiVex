@@ -494,16 +494,22 @@ class DownloadBrowserActivity: ComponentActivity() {
         // Nuvio's external-player ACTION_VIEW can also land in the browser,
         // which has a separate Android VIEW intent filter. Preserve the same
         // String[] headers here as in DownloadsActivity.
-        sourceHeaders=DownloadIncomingHeaders.parse(intent)
+        val viewData = intent.dataString.takeIf { intent.action == Intent.ACTION_VIEW }
         val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
-        val candidates=DownloadSourceSelection.choose(
+        val candidates=DownloadSourceSelection.incoming(
             texts=listOf(raw,intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()),
             explicitUrls=listOfNotNull(intent.dataString,
                 intent.getStringExtra("url"),
                 intent.getStringExtra("downloadUrl"),
-                intent.getStringExtra("mediaUrl"))
+                intent.getStringExtra("mediaUrl")), viewData=viewData
         )
         requested=candidates.firstOrNull()?.url.orEmpty()
+        val headerSource = intent.dataString?.takeIf { rawUrl ->
+            runCatching { DownloadHttp.validateUrl(rawUrl) }.isSuccess
+        } ?: candidates.singleOrNull()?.url
+        sourceHeaders = DownloadSourceSelection.scopedIncomingHeaders(
+            DownloadIncomingHeaders.parse(intent), headerSource, requested,
+        )
         incomingGeneration++
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT)
     }
@@ -623,12 +629,14 @@ class DownloadBrowserActivity: ComponentActivity() {
         }
         fun rememberClosed(tab: BrowserTab) {
             val committed = committedNormalTabs.remove(tab.id)
-            offlineBatchCredentialTabs.remove(tab.id)
+            val hadObservedCredentials = offlineBatchCredentialTabs.remove(tab.id)
             offlineBatchReadyTabs.remove(tab.id)
             invalidateGuideDocument(tab.id)
             if (!tab.home && committed) {
                 recentlyClosed.record(
-                    tab.url, browserHomeUrl, tab.headers.isNotEmpty(), tab.desktopMode, tab.desktopModeOverride,
+                    tab.url, browserHomeUrl,
+                    tab.headers.isNotEmpty() || hadObservedCredentials || hasObservedExportCredential(tab.url),
+                    tab.desktopMode, tab.desktopModeOverride,
                 )
                 canReopenTab = recentlyClosed.hasEntries
             }
@@ -781,7 +789,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             val pages = tabs.map { tab ->
                 BrowserSavedSessionPage(
                     url = tab.url.takeIf { !tab.home && tab.id in committedNormalTabs }.orEmpty(),
-                    hasExternalHeaders = tab.headers.isNotEmpty() || hasObservedExportCredential(tab.url),
+                    hasExternalHeaders = tab.headers.isNotEmpty() || tab.id in offlineBatchCredentialTabs ||
+                        hasObservedExportCredential(tab.url),
                 )
             }
             BrowserSavedSessionsDialog(sessions, pages, tabs.size,
@@ -1696,7 +1705,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                 settings.useWideViewPort=true; settings.loadWithOverviewMode=tab.desktopMode
                 settings.textZoom=pageTextScale
                 setFindListener { active, count, done ->
-                    if (showPageFind && findQuery.isNotBlank()) {
+                    if (mainRenderer.canUse(currentBrowserWebView === this@apply) &&
+                        showPageFind && findQuery.isNotBlank()
+                    ) {
                         findActive = active
                         findCount = count
                         findReady = done
@@ -2034,11 +2045,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                         }
                         val namedProfile = activeProfileId != DEFAULT_BROWSER_PROFILE_ID
                         val cookiePolicyApplied = runCatching {
-                            BrowserThirdPartyCookies.popupAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
+                            siteControlPolicy.popupCookieAcceptance(blockThirdPartyCookies, namedProfile)?.let { accept ->
                                 val cookieManager = if (namedProfile) WebViewCompat.getProfile(popup).cookieManager
                                     else CookieManager.getInstance()
-                                cookieManager.setAcceptThirdPartyCookies(popup,
-                                    accept && siteControlPolicy.acceptsThirdPartyCookies(blockThirdPartyCookies))
+                                cookieManager.setAcceptThirdPartyCookies(popup, accept)
                                 check(cookieManager.acceptThirdPartyCookies(popup) == accept)
                             }
                         }.isSuccess
@@ -2071,7 +2081,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             }
 
                             override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse? =
-                                if(BrowserAdBlock.blocked(r,tab.url))
+                                if(BrowserAdBlock.blocked(r,tab.url,profileId=adFilterProfileId))
                                     WebResourceResponse("text/plain","UTF-8",java.io.ByteArrayInputStream(byteArrayOf())) else null
                             override fun shouldOverrideUrlLoading(v: WebView,r: WebResourceRequest): Boolean {
                                 if(r.url.toString()=="about:blank")return false
@@ -2286,7 +2296,13 @@ class DownloadBrowserActivity: ComponentActivity() {
                 }
             }
         }
+        fun stepPageFind(forward: Boolean) {
+            if (mainRenderer.canUse(currentBrowserWebView === browser) &&
+                showPageFind && findReady && findCount > 0
+            ) browser.findNext(forward)
+        }
         LaunchedEffect(browser,showPageFind,findQuery) {
+            if (!mainRenderer.canUse(currentBrowserWebView === browser)) return@LaunchedEffect
             browser.clearMatches()
             findActive = 0
             findCount = 0
@@ -2294,10 +2310,13 @@ class DownloadBrowserActivity: ComponentActivity() {
             val query = findQuery.trim()
             if (showPageFind && query.isNotEmpty()) {
                 delay(180)
-                browser.findAllAsync(query)
+                if (mainRenderer.canUse(currentBrowserWebView === browser) &&
+                    showPageFind && findQuery.trim() == query
+                ) browser.findAllAsync(query)
             }
         }
         LaunchedEffect(browser, pageTextScale, pageLoading, committedOrigin) {
+            if (!mainRenderer.canUse(web === browser)) return@LaunchedEffect
             if (privateOpen) {
                 if (browser.settings.textZoom != pageTextScale) browser.settings.textZoom = pageTextScale
             } else if (!pageLoading && tab.id in committedNormalTabs &&
@@ -2546,6 +2565,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     val history = browser.copyBackForwardList()
                     history.getItemAtIndex(history.currentIndex - 1)?.url?.let {
                         applySiteDisplayPreference(browser, it)
+                        applySiteRestrictions(browser, it)
                     }
                     browser.goBack()
                 }
@@ -3352,6 +3372,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             historySheet = null
             if (delta != null && browser.canGoBackOrForward(delta)) navigate {
                 applySiteDisplayPreference(browser, entry.expectedUrl)
+                applySiteRestrictions(browser, entry.expectedUrl)
                 browser.goBackOrForward(delta)
             }
         }
@@ -4272,7 +4293,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                             keyboardActions = KeyboardActions(onSearch = {
-                                if (findReady && findCount > 0) browser.findNext(true)
+                                stepPageFind(true)
                             }),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -4282,10 +4303,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ),
                             modifier = Modifier.weight(1f).focusRequester(findFocus),
                         )
-                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(false) }) {
+                        IconButton(enabled = findReady && findCount > 0, onClick = { stepPageFind(false) }) {
                             Icon(Icons.Filled.KeyboardArrowUp,"Ocorrência anterior")
                         }
-                        IconButton(enabled = findReady && findCount > 0, onClick = { browser.findNext(true) }) {
+                        IconButton(enabled = findReady && findCount > 0, onClick = { stepPageFind(true) }) {
                             Icon(Icons.Filled.KeyboardArrowDown,"Próxima ocorrência")
                         }
                         IconButton(onClick = ::closePageFind) { Icon(Icons.Filled.Close,"Fechar busca na página") }

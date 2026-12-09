@@ -17,7 +17,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 internal class BrowserFullscreen(private val activity:Activity) {
     private var container:FrameLayout?=null
     private var callback:WebChromeClient.CustomViewCallback?=null
-    private var barsWereVisible=true
+    private var previousVisibleBars = WindowInsetsCompat.Type.systemBars()
     private var previousBehavior=0
     private var previousOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var fullscreenWasSet=false
@@ -30,7 +30,11 @@ internal class BrowserFullscreen(private val activity:Activity) {
             result.onCustomViewHidden()
             return
         }
-        barsWereVisible=ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.systemBars()) ?: true
+        val insets = ViewCompat.getRootWindowInsets(decor)
+        previousVisibleBars = if (insets == null) WindowInsetsCompat.Type.systemBars() else
+            listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars(),
+                WindowInsetsCompat.Type.captionBar(), WindowInsetsCompat.Type.systemOverlays())
+                .filter { insets.isVisible(it) }.fold(0) { mask, type -> mask or type }
         val controls=WindowCompat.getInsetsController(activity.window,decor)
         previousBehavior=controls.systemBarsBehavior
         previousOrientation=activity.requestedOrientation
@@ -58,7 +62,9 @@ internal class BrowserFullscreen(private val activity:Activity) {
         if(!fullscreenWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         val controls=WindowCompat.getInsetsController(activity.window,activity.window.decorView)
         controls.systemBarsBehavior=previousBehavior
-        if(barsWereVisible)controls.show(WindowInsetsCompat.Type.systemBars())
+        val previouslyHidden = WindowInsetsCompat.Type.systemBars() and previousVisibleBars.inv()
+        if (previouslyHidden != 0) controls.hide(previouslyHidden)
+        if (previousVisibleBars != 0) controls.show(previousVisibleBars)
         val done=callback;callback=null
         if (notifyWebView) done?.onCustomViewHidden()
     }

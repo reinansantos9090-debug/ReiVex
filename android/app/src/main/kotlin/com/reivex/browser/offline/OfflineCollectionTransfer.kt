@@ -157,7 +157,7 @@ private suspend fun importOfflinePackage(context: Context, store: BrowserOffline
             }
             val data = OfflinePackageCodec.decode(file, payloads) { ensureActive() }
             ensureActive()
-            store.importPages(data)
+            store.importPages(data) { ensureActive() }
         } finally {
             temporary.deleteRecursively()
         }

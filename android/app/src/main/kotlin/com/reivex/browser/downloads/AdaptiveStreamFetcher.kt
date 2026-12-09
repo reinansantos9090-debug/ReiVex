@@ -24,7 +24,9 @@ internal class AdaptiveStreamFetcher(
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
             useOkHttp = useOkHttp, browserProfileBound = profileBound)
         try {
-            if (connection.responseCode != if (span == null) 200 else 206)
+            val status = connection.responseCode
+            throwIfRetryableDownloadHttpStatus(status) { connection.getHeaderField("Retry-After") }
+            if (status != if (span == null) 200 else 206)
                 throw IOException("Resposta HTTP inesperada na transmissão")
             if (span != null) {
                 val range = DownloadHttp.range(connection.getHeaderField("Content-Range"))

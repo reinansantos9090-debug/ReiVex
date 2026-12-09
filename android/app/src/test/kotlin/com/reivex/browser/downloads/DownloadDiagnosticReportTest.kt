@@ -25,9 +25,18 @@ class DownloadDiagnosticReportTest {
         assertTrue(expected.contains("Bytes confirmados: 5"))
     }
 
+    @Test fun dnsStageIsReportedWithoutRevealingTheDestination() {
+        val report = DownloadDiagnosticReport.render(JSONObject()
+            .put("lastFailureKind", "UnknownHostException").put(DOWNLOAD_LAST_DNS_STAGE, "AFTER_REDIRECT")
+            .put("sourceHost", "internal.test").put("effectiveHost", "restricted.test"))
+        assertTrue(report.contains("Após redirecionamento"))
+        assertFalse(report.contains("internal.test"))
+        assertFalse(report.contains("restricted.test"))
+    }
+
     @Test fun unknownOrMalformedInputsAreNotRepublished() {
         val hostile = "GET https://privado.example/?token=123"
-        val row = JSONObject().put("state", hostile).put("lastFailurePhase", hostile)
+        val row = JSONObject().put(DOWNLOAD_LAST_DNS_STAGE, hostile).put("state", hostile).put("lastFailurePhase", hostile)
             .put("lastFailureKind", hostile).put("lastHttpStatus", 700).put("attempts", -5)
             .put("bytes", 50).put("total", 25)
         val report = DownloadDiagnosticReport.render(row)

@@ -66,7 +66,8 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
     }
 
     /** Decoded archive files live in a private staging directory until this succeeds. */
-    fun importPages(bundle: OfflinePackageCodec.DecodedPackage): Int = synchronized(lock) {
+    fun importPages(bundle: OfflinePackageCodec.DecodedPackage, checkCancelled: () -> Unit = {}): Int = synchronized(lock) {
+        checkCancelled()
         OfflinePackageCodec.validateImportedRevisions(bundle.pages)
         val current = listUnlocked()
         val global = root.listFiles()?.asSequence().orEmpty()
@@ -83,7 +84,9 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
         try {
             val ids = List(bundle.pages.size) { UUID.randomUUID().toString().replace("-", "") }
             if (ids.distinct().size != ids.size) throw IOException("Duplicate import identifiers")
+            val buffer = ByteArray(32 * 1024)
             val imports = bundle.pages.mapIndexed { position, item ->
+                checkCancelled()
                 val id = ids[position]
                 val index = File(dir, "$id.json")
                 val archive = File(dir, "$id.mhtml")
@@ -96,7 +99,14 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                     throw IOException("Staged page changed")
                 }
                 item.archive.inputStream().use { input ->
-                    part.outputStream().use { output -> input.copyTo(output) }
+                    part.outputStream().use { output ->
+                        while (true) {
+                            checkCancelled()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
                 }
                 if (part.length() != item.bytes || !part.renameTo(archive)) {
                     throw IOException("Cannot move offline page")
@@ -110,9 +120,11 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                 page to index
             }
             for ((page, index) in imports) {
+                checkCancelled()
                 if (!writeJsonAtomically(index, metadata(page))) throw IOException("Cannot save offline page index")
                 created.add(index)
             }
+            checkCancelled()
             imports.size
         } catch (failure: Exception) {
             created.asReversed().forEach(File::delete)

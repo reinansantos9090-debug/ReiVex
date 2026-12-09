@@ -144,9 +144,12 @@ private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbi
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
+    internal val unreadableRows = MutableStateFlow(0)
     fun refresh(context: Context) { tryRefresh(context) }
     internal fun tryRefresh(context: Context): Boolean = runCatching {
-        items.value = DownloadStore(context).all()
+        val snapshot = DownloadStore(context).queueRead()
+        items.value = snapshot.items
+        unreadableRows.value = snapshot.unreadableRows
     }.isSuccess
 }
 
@@ -169,6 +172,7 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingName by mutableStateOf("")
     private var incomingHeaders by mutableStateOf<Map<String,String>>(emptyMap())
     private var incomingSizeHint by mutableStateOf<Long?>(null)
+    private var incomingExternalView by mutableStateOf(false)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -185,7 +189,8 @@ class DownloadsActivity: ComponentActivity() {
                         DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
                             initialEstimatedSize=incomingSizeHint,
-                            initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish)
+                            initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish,
+                            initialExternalView = incomingExternalView)
                     }
                 }
             }
@@ -236,6 +241,7 @@ class DownloadsActivity: ComponentActivity() {
             incomingHlsHint = false
             incomingHeaders = emptyMap()
             incomingSizeHint = null
+            incomingExternalView = false
             incomingChoices = emptyList()
             return
         }
@@ -264,15 +270,17 @@ class DownloadsActivity: ComponentActivity() {
                 }
             }
         }
-        incomingChoices=DownloadSourceSelection.choose(
+        val viewData = intent.dataString.takeIf { intent.action == Intent.ACTION_VIEW }
+        incomingChoices=DownloadSourceSelection.incoming(
             texts=listOfNotNull(
                 raw,
                 intent.getStringExtra(Intent.EXTRA_TEXT),
                 intent.getStringExtra(Intent.EXTRA_SUBJECT)
             )+copiedItems,
-            explicitUrls=directFields
+            explicitUrls=directFields, viewData=viewData
         )
         incoming=incomingChoices.firstOrNull()?.url.orEmpty()
+        incomingExternalView = viewData?.trim() == incoming && incoming.isNotBlank()
         // Some sharing apps put the episode label next to the link in EXTRA_TEXT,
         // not EXTRA_TITLE. Keep only the text; do not treat the CDN path as a title.
         val sharedText=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else ""
@@ -306,7 +314,12 @@ class DownloadsActivity: ComponentActivity() {
         intent.removeExtra("hlsHint")
         // Nuvio and several external players send Array<String> headers, not
         // a Bundle. Parse both contracts without exposing values to logs.
-        incomingHeaders=DownloadIncomingHeaders.parse(intent)
+        val headerSource = intent.dataString?.takeIf { rawUrl ->
+            runCatching { DownloadHttp.validateUrl(rawUrl) }.isSuccess
+        } ?: incomingChoices.singleOrNull()?.url
+        incomingHeaders = DownloadSourceSelection.scopedIncomingHeaders(
+            DownloadIncomingHeaders.parse(intent), headerSource, incoming,
+        )
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT); intent.removeExtra("headers"); intent.removeExtra("com.android.browser.headers")
     }
 }
@@ -321,12 +334,15 @@ onWorkspaceRequestConsumed: (() -> Unit)? = null,
 isActive: Boolean = true,
 onImportLinks: (() -> Unit)? = null,
 onOpenSettings: (() -> Unit)? = null,
-onBack: (() -> Unit)? = null) {
+onBack: (() -> Unit)? = null,
+initialExternalView: Boolean = false) {
     val context=LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val store=remember(context) { DownloadStore(context) }
     val scope=rememberCoroutineScope()
     val items by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    val unreadableRows by DownloadSnapshots.unreadableRows.collectAsStateWithLifecycle()
+    var snapshotReadFailed by remember { mutableStateOf(false) }
     var queueMenu by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showScheduleCenter by rememberSaveable { mutableStateOf(false) }
@@ -423,17 +439,19 @@ onBack: (() -> Unit)? = null) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 preferenceRevision++
                 scope.launch {
-                    val currentScope = withContext(Dispatchers.IO) {
-                        BrowserProfileRepository(context.applicationContext).selectedId()
-                    }
-                    val currentUndo = recordUndo
-                    if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
-                        recordUndo = null
-                    } else if (currentUndo == null) {
-                        recordUndo = withContext(Dispatchers.IO) {
-                            store.latestCompletedRecordUndo(currentScope)
-                        }
-                    }
+                    loadCompletedHistoryOnResume(
+                        readScope = {
+                            withContext(Dispatchers.IO) {
+                                BrowserProfileRepository(context.applicationContext).selectedId()
+                            }
+                        },
+                        readCurrentUndo = { recordUndo },
+                        readLatestUndo = { profileId ->
+                            withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(profileId) }
+                        },
+                        showUndo = { recordUndo = it },
+                        reportFailure = { error = it },
+                    )
                 }
             }
         }
@@ -459,7 +477,7 @@ onBack: (() -> Unit)? = null) {
                 withContext(Dispatchers.IO) { store.ready() }
                 initialized=true
                 while (currentCoroutineContext().isActive) {
-                    withContext(Dispatchers.IO) { DownloadSnapshots.refresh(context) }
+                    snapshotReadFailed = !withContext(Dispatchers.IO) { DownloadSnapshots.tryRefresh(context) }
                     delay(1000)
                 }
             } catch(cancelled: CancellationException) { throw cancelled }
@@ -969,6 +987,10 @@ onBack: (() -> Unit)? = null) {
                 }
             },
         )
+        if (snapshotReadFailed) Text("Não foi possível atualizar a lista. Mostrando a última leitura disponível.",
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        if (unreadableRows > 0) Text("Alguns registros não puderam ser lidos e foram preservados.",
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         recordUndo?.let { undo ->
             Row(
@@ -1123,9 +1145,10 @@ onBack: (() -> Unit)? = null) {
                                             val snapshot=listOf(
                                                 "Estado: "+item.state,
                                                 "Fonte: "+item.json.optString("sourceHost","não registrada"),
-                                                "Servidor final: "+item.json.optString("effectiveHost","não confirmado"),
+                                                "Último servidor que respondeu: "+item.json.optString("effectiveHost","não confirmado"),
                                                 "Etapa: "+item.json.optString("lastFailurePhase","unknown"),
                                                 "Falha: "+item.json.optString("lastFailureKind","unknown"),
+                                                "DNS: "+downloadDnsStageLabel(item.json.optString(DOWNLOAD_LAST_DNS_STAGE)),
                                                 "HTTP: "+item.json.optInt("lastHttpStatus",-1),
                                                 "Cabeçalhos enviados: "+item.json.optString("requestHeaderNames","não registrados"),
                                                 "Tentativas: "+item.json.optInt("attempts"),
@@ -1301,13 +1324,10 @@ onBack: (() -> Unit)? = null) {
     )
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
-    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id) {
-        val sameOrigin=runCatching {
-            DownloadHttp.sameOrigin(java.net.URL(initialUrl),java.net.URL(selectedSource))
-        }.getOrDefault(false)
-        val chosenHeaders=if(!usingIncoming || edit != null) emptyMap() else if(sameOrigin) suppliedHeaders else suppliedHeaders.filterKeys {
-            it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
-        }
+    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id, workspaceRequest.takeIf { usingIncoming }) {
+        val exactExternalOffer = usingIncoming && edit == null && initialExternalView && selectedSource == initialUrl
+        val chosenHeaders = if (!usingIncoming || edit != null) emptyMap() else
+            DownloadSourceSelection.scopedIncomingHeaders(suppliedHeaders, initialUrl, selectedSource)
         DownloadDialog(
             initialUrl = selectedSource.takeIf { usingIncoming && edit == null }.orEmpty(),
             initialHeaders = chosenHeaders,
@@ -1328,7 +1348,8 @@ onBack: (() -> Unit)? = null) {
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
-                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
+                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
+                        externalInitialGet=exactExternalOffer && url.trim() == initialUrl.trim())
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
@@ -1340,7 +1361,8 @@ onBack: (() -> Unit)? = null) {
             finally { busy=false }
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
-        initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
+        initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl },
+        externalOffer=exactExternalOffer) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1554,22 +1576,41 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, isActive) {
+        if (!isActive) return@DisposableEffect onDispose {}
+        var historyLoad: Job? = null
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
-                val currentScope = withContext(Dispatchers.IO) {
-                    BrowserProfileRepository(context.applicationContext).selectedId()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    historyLoad?.cancel()
+                    historyLoad = scope.launch {
+                        loadCompletedHistoryOnResume(
+                            readScope = {
+                                withContext(Dispatchers.IO) {
+                                    BrowserProfileRepository(context.applicationContext).selectedId()
+                                }
+                            },
+                            readCurrentUndo = { recordUndo },
+                            readLatestUndo = { profileId ->
+                                withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(profileId) }
+                            },
+                            showUndo = { recordUndo = it },
+                            reportFailure = {
+                                message = it
+                                isError = true
+                            },
+                        )
+                    }
                 }
-                val currentUndo = recordUndo
-                if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
-                    recordUndo = null
-                } else if (currentUndo == null) {
-                    recordUndo = withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(currentScope) }
-                }
+                Lifecycle.Event.ON_PAUSE -> historyLoad?.cancel()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            historyLoad?.cancel()
+        }
     }
     val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
     val currentSort = if (category == FileLibraryCategory.VIDEOS) {
@@ -1650,10 +1691,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         else buildVideoDownloadIndex(
             snapshots,
             completedUri = { null },
-            partialUri = { item -> item.virtualUri.takeIf { uri ->
-                uri.authority == "${context.packageName}.downloads" &&
-                    LocalVideoCatalog.isLocalReadableUri(uri)
-            } },
+            partialUri = { item ->
+                item.json.optString("virtualUri").takeIf(String::isNotBlank)?.let(Uri::parse)?.takeIf { uri ->
+                    uri.scheme == "content" && uri.authority == "${context.packageName}.downloads" &&
+                        uri.pathSegments.size == 2 && uri.pathSegments.firstOrNull() == item.id &&
+                        LocalVideoCatalog.isLocalReadableUri(uri)
+                }
+            },
         )
     }
     val torrentVideos by produceState<List<ProgressiveTorrentRegistry.CatalogFile>>(
@@ -2102,6 +2146,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     replaceWithInitialSource: Boolean = false,
     onChooseExisting: (() -> Unit)? = null,
     sessionWorkspaceId: String? = null,
+    externalOffer: Boolean = false,
 ) {
     val context=LocalContext.current
     var activeSessionWorkspaceId by remember(editing?.id,sessionWorkspaceId) { mutableStateOf(sessionWorkspaceId) }
@@ -2243,13 +2288,14 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         suggestedByRule = suggestedFolder != null)
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    var explicitRefreshRevision by remember { mutableStateOf<Int?>(null) }
     val probeInputRevision = directReviewInputRevision
     // Discard HLS preview evidence on any source/session edit or new attempt.
     // The evidence itself does not retain headers, URLs or credentials.
     val hlsReviewAttempt = remember(
         probeInputRevision,
         url, initialUrl, originalHeaders, cookie, referer, user, password, hlsHint,
-        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser,
+        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser, externalOffer,
         activeSessionWorkspaceId, browserProfileBound, sourceLoading, sourceSessionFailed,
         editing?.id, replaceWithInitialSource, initialHeaders, sessionWorkspaceId,
     ) { Any() }
@@ -2291,7 +2337,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
             val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
-            val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls) ?: return@LaunchedEffect
+            val externalTarget = externalOffer && url.trim() == initialUrl.trim()
+            val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls, externalTarget,
+                explicitRefresh = explicitRefreshRevision == probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
             val probeHeaders=if(browserProfileBound) {
@@ -2316,7 +2364,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
                     plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
-                        cookieProvider,browserProfileBound))
+                        cookieProvider,browserProfileBound, allowBoundedS3Range = !externalTarget))
                     else -> BrowserHlsSize.Preview(DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
                         cookieProvider,browserProfileBound))
                 }
@@ -2515,7 +2563,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 if(sessionOrigin?.let { !DownloadHttp.sameOrigin(it,nextOrigin) }==true) {
                                     originalHeaders=originalHeaders.filterKeys {
                                         if(browserProfileBound) it.equals("User-Agent", true)
-                                        else it.lowercase() !in setOf("authorization","cookie","referer","origin","proxy-authorization")
+                                        else false // a different origin must not inherit external headers
                                     }
                                     cookie="";user="";password="";referer=""
                                 }
@@ -2579,7 +2627,11 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
                         } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
-                            IconButton(onClick={ invalidateReviewMetadata(); sizeRetry++ },modifier=Modifier.size(48.dp)) {
+                            IconButton(onClick={
+                                invalidateReviewMetadata()
+                                explicitRefreshRevision = directReviewInputRevision
+                                sizeRetry++
+                            },modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
                             }

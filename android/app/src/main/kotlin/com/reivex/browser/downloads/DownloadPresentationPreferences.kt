@@ -24,55 +24,55 @@ internal class DownloadPresentationPreferences(context: Context) {
         context.applicationContext.getSharedPreferences("reivex.download_presentation", Context.MODE_PRIVATE)
 
     var showCategoryFilter: Boolean
-        get() = store.getBoolean(KEY_CATEGORY_FILTER, true)
+        get() = store.readDownloadBoolean(KEY_CATEGORY_FILTER, true)
         set(value) { store.edit().putBoolean(KEY_CATEGORY_FILTER, value).apply() }
 
     var showAgeFilter: Boolean
-        get() = store.getBoolean(KEY_AGE_FILTER, false)
+        get() = store.readDownloadBoolean(KEY_AGE_FILTER, false)
         set(value) { store.edit().putBoolean(KEY_AGE_FILTER, value).apply() }
 
     var speedInBits: Boolean
-        get() = store.getBoolean(KEY_BITS, false)
+        get() = store.readDownloadBoolean(KEY_BITS, false)
         set(value) { store.edit().putBoolean(KEY_BITS, value).apply() }
 
     var showEstimatedTime: Boolean
-        get() = store.getBoolean(KEY_ETA, true)
+        get() = store.readDownloadBoolean(KEY_ETA, true)
         set(value) { store.edit().putBoolean(KEY_ETA, value).apply() }
 
     var showPlaylistPartProgress: Boolean
-        get() = store.getBoolean(KEY_PARTS, true)
+        get() = store.readDownloadBoolean(KEY_PARTS, true)
         set(value) { store.edit().putBoolean(KEY_PARTS, value).apply() }
 
     var showProgressAtBottom: Boolean
-        get() = store.getBoolean(KEY_BOTTOM_PROGRESS, true)
+        get() = store.readDownloadBoolean(KEY_BOTTOM_PROGRESS, true)
         set(value) { store.edit().putBoolean(KEY_BOTTOM_PROGRESS, value).apply() }
 
     var showFullFilename: Boolean
-        get() = store.getBoolean(KEY_FULL_NAME, false)
+        get() = store.readDownloadBoolean(KEY_FULL_NAME, false)
         set(value) { store.edit().putBoolean(KEY_FULL_NAME, value).apply() }
 
     var pullToRefresh: Boolean
-        get() = store.getBoolean(KEY_PULL_REFRESH, false)
+        get() = store.readDownloadBoolean(KEY_PULL_REFRESH, false)
         set(value) { store.edit().putBoolean(KEY_PULL_REFRESH, value).apply() }
 
     var showFloatingBrowser: Boolean
-        get() = store.getBoolean(KEY_FLOATING_BROWSER, false)
+        get() = store.readDownloadBoolean(KEY_FLOATING_BROWSER, false)
         set(value) { store.edit().putBoolean(KEY_FLOATING_BROWSER, value).apply() }
 
     var swapFloatingButtons: Boolean
-        get() = store.getBoolean(KEY_SWAP_FLOATING, false)
+        get() = store.readDownloadBoolean(KEY_SWAP_FLOATING, false)
         set(value) { store.edit().putBoolean(KEY_SWAP_FLOATING, value).apply() }
 
     var showQueueFromFileIcon: Boolean
-        get() = store.getBoolean("file_icon_queue", false)
+        get() = store.readDownloadBoolean("file_icon_queue", false)
         set(value) { store.edit().putBoolean("file_icon_queue", value).apply() }
 
     var progressHeightDp: Int
-        get() = store.getInt(KEY_PROGRESS_HEIGHT, 4).coerceIn(2, 12)
+        get() = store.readDownloadInt(KEY_PROGRESS_HEIGHT, 4).coerceIn(2, 12)
         set(value) { store.edit().putInt(KEY_PROGRESS_HEIGHT, value.coerceIn(2, 12)).apply() }
 
     var progressDisplay: DownloadProgressDisplay
-        get() = DownloadProgressDisplay.fromStored(store.getString(KEY_PROGRESS_DISPLAY, null))
+        get() = DownloadProgressDisplay.fromStored(store.readDownloadString(KEY_PROGRESS_DISPLAY, null))
         set(value) { store.edit().putString(KEY_PROGRESS_DISPLAY, value.name).apply() }
 
     companion object {
@@ -94,3 +94,22 @@ internal class DownloadPresentationPreferences(context: Context) {
 internal fun downloadAgeMatches(createdAt: Long, filter: DownloadAgeFilter, now: Long): Boolean =
     filter == DownloadAgeFilter.ANY ||
         (createdAt > 0L && createdAt <= now && now - createdAt <= filter.windowMillis)
+
+// Restored or legacy values may not have the type this version expects.
+private inline fun <T> readDownloadPreference(fallback: T, read: () -> T): T =
+    try { read() } catch (_: ClassCastException) { fallback }
+
+internal fun SharedPreferences.readDownloadBoolean(key: String, fallback: Boolean): Boolean =
+    readDownloadPreference(fallback) { getBoolean(key, fallback) }
+
+internal fun SharedPreferences.readDownloadInt(key: String, fallback: Int): Int =
+    readDownloadPreference(fallback) { getInt(key, fallback) }
+
+internal fun SharedPreferences.readDownloadString(key: String, fallback: String?): String? =
+    readDownloadPreference(fallback) { getString(key, fallback) }
+
+internal fun SharedPreferences.readDownloadStringSet(key: String): Set<String>? =
+    readDownloadPreference<Set<String>?>(null) {
+        val raw: Set<*>? = getStringSet(key, null)
+        raw?.filterIsInstance<String>()?.toSet()
+    }

@@ -47,6 +47,7 @@ internal object DownloadDiagnosticReport {
             "Etapa: $phase",
             "Categoria da falha: $failure",
             "Último HTTP confirmado: $status",
+            "Ponto da falha de DNS: ${downloadDnsStageLabel(row.optString(DOWNLOAD_LAST_DNS_STAGE))}",
             "Tentativas com falha: ${retries ?: "Não informadas"}",
             "Bytes confirmados: ${confirmed ?: "Não informados"}",
             "Total conhecido: ${total ?: "Não informado"}",

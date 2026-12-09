@@ -145,9 +145,10 @@ internal fun ImageLibraryPane(selected: Uri?, files: List<Uri>, onBack: () -> Un
                 }
             }
         } else if (item != null) {
-            val state by produceState(ImageState(), item.uri) {
-                value = ImageState()
-                value = ImageState(loadImage(context, item.uri, 1500), true)
+            val state by key(item.uri) {
+                produceState(ImageState()) {
+                    value = ImageState(loadImage(context, item.uri, 1500), true)
+                }
             }
             var scale by remember(item.uri) { mutableFloatStateOf(1f) }
             var offset by remember(item.uri) { mutableStateOf(Offset.Zero) }

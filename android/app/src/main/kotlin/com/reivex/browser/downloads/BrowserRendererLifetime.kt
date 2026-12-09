@@ -8,6 +8,8 @@ internal class BrowserRendererLifetime {
     var gone: Boolean = false
         private set
 
+    fun canUse(isCurrentView: Boolean): Boolean = !gone && isCurrentView
+
     fun onGone(): Boolean {
         if (gone) return false
         gone = true

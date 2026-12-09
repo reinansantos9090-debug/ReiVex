@@ -65,6 +65,7 @@ internal class TorrentQueue(
     private val verifiedTorrentPreviews: VerifiedTorrentPreviewCache = VerifiedTorrentPreviewCache(
         inspectDescriptor = { TorrentNativeRunner.descriptorTrackerMetadata(it) },
     ),
+    private val cancelDownloadWork: (suspend (String) -> Unit)? = null,
     private val scheduleWork: (suspend (String) -> Unit)? = null,
 ) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
@@ -81,6 +82,9 @@ internal class TorrentQueue(
     private val lockExports = Mutex()
     private val taskLocks = Array(32) { Mutex() }
     private fun taskLock(id: String) = taskLocks[id.hashCode() and 31]
+    // Command ordering is independent of the lock held while the torrent runs.
+    private val downloadControlLocks = Array(32) { Mutex() }
+    private fun downloadControlLock(id: String) = downloadControlLocks[id.hashCode() and 31]
     private val root get() = File(app.noBackupFilesDir,"reivex-torrents")
     private fun folder(id:String): File {
         require(id.matches(Regex("[0-9a-f-]{36}")))
@@ -94,6 +98,9 @@ internal class TorrentQueue(
         val list=JSONArray(prefs.getString("jobs","[]"))
         (0 until minOf(list.length(),200)).mapNotNull { i ->
             val obj=list.optJSONObject(i) ?: return@mapNotNull null
+            val id = (obj.opt("id") as? String)?.takeIf { it.matches(Regex("[0-9a-f-]{36}")) }
+                ?: return@mapNotNull null
+            val title = (obj.opt("title") as? String)?.takeIf { it.isNotBlank() } ?: "Torrent"
             val phase=runCatching { TorrentPhase.valueOf(obj.getString("phase")) }.getOrElse { TorrentPhase.ERROR }
             val identities = obj.optJSONArray("infoHashes")?.let { hashes ->
                 (0 until hashes.length()).mapNotNull { TorrentIdentity.parse(hashes.optString(it)) }.toSet()
@@ -106,7 +113,7 @@ internal class TorrentQueue(
                     index >= 0 && selected?.contains(index) == true
                 } }.toSet()
             }.orEmpty()
-            TorrentJob(obj.getString("id"),obj.getString("title"),phase,obj.optLong("done"),obj.optLong("total"),0,
+            TorrentJob(id,title,phase,obj.optLong("done"),obj.optLong("total"),0,
                 obj.optString("error"), identities, obj.optBoolean("seedPending"),
                 obj.optLong("seedBytes").coerceAtLeast(0), obj.optLong("seedMillis").coerceAtLeast(0),
                 selectedFiles = selected, highPriorityFiles = high,
@@ -257,14 +264,22 @@ internal class TorrentQueue(
     }.getOrNull()
 
     suspend fun applyAvailability(previous: TorrentOptions, current: TorrentOptions) = withContext(NonCancellable + Dispatchers.IO) {
-        availabilityLock.withLock { reconcileAvailability(previous, current) }
+        availabilityLock.withLock {
+            val effective = readOptions()
+            // A delayed settings callback must never reapply an older persisted policy.
+            reconcileAvailability(previous, if (current == effective) current else effective)
+        }
     }
 
     private suspend fun reconcileAvailability(previous: TorrentOptions, current: TorrentOptions) {
         val manager = WorkManager.getInstance(app)
         if (previous.mayDownload && !current.mayDownload) {
             for (job in records.value) if (job.phase in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)) {
-                manager.cancelUniqueWork(workName(job.id)).result.get()
+                downloadControlLock(job.id).withLock {
+                    if (!readOptions().mayDownload && records.value.any {
+                            it.id == job.id && it.phase in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)
+                        }) manager.cancelUniqueWork(workName(job.id)).result.get()
+                }
             }
         } else if (!previous.mayDownload && current.mayDownload) {
             for (job in records.value) if (job.phase in setOf(TorrentPhase.DOWNLOADING, TorrentPhase.QUEUED)) {
@@ -545,7 +560,13 @@ internal class TorrentQueue(
     fun hasScheduledImport(id: String): Boolean =
         records.value.any { it.id == id && it.phase != TorrentPhase.ERROR }
 
-    private suspend fun scheduleOrMarkError(id: String) {
+    private suspend fun scheduleOrMarkError(id: String) =
+        downloadControlLock(id).withLock { scheduleRunnableDownload(id) }
+
+    private suspend fun scheduleRunnableDownload(id: String) {
+        if (!readOptions().mayDownload || records.value.none {
+                it.id == id && it.phase in setOf(TorrentPhase.QUEUED, TorrentPhase.DOWNLOADING)
+            }) return
         try {
             scheduleWork?.invoke(id) ?: schedule(id)
         } catch (cancelled: CancellationException) {
@@ -600,24 +621,33 @@ internal class TorrentQueue(
     }
 
     suspend fun pause(id:String) = withContext(Dispatchers.IO) {
-        change(id) {
-            if (it.phase in setOf(TorrentPhase.QUEUED,TorrentPhase.DOWNLOADING))
-                it.copy(phase=TorrentPhase.PAUSED,rate=0) else it
+        downloadControlLock(id).withLock {
+            withContext(NonCancellable) {
+                change(id) {
+                    if (it.phase in setOf(TorrentPhase.QUEUED, TorrentPhase.DOWNLOADING))
+                        it.copy(phase = TorrentPhase.PAUSED, rate = 0) else it
+                }
+                if (cancelDownloadWork != null) cancelDownloadWork.invoke(id)
+                else WorkManager.getInstance(app).cancelUniqueWork(workName(id)).result.get()
+                Unit
+            }
         }
-        WorkManager.getInstance(app).cancelUniqueWork(workName(id)).result.get()
-        Unit
     }
 
     suspend fun resume(id:String) = withContext(Dispatchers.IO) {
-        checkAdding()
-        var runnable=false
-        change(id) {
-            if (it.phase in setOf(TorrentPhase.PAUSED,TorrentPhase.ERROR,TorrentPhase.QUEUED)) {
-                runnable=true
-                it.copy(phase=TorrentPhase.QUEUED,error="")
-            } else it
+        downloadControlLock(id).withLock {
+            withContext(NonCancellable) {
+                checkAdding()
+                var runnable = false
+                change(id) {
+                    if (it.phase in setOf(TorrentPhase.PAUSED, TorrentPhase.ERROR, TorrentPhase.QUEUED)) {
+                        runnable = true
+                        it.copy(phase = TorrentPhase.QUEUED, error = "")
+                    } else it
+                }
+                if (runnable) scheduleRunnableDownload(id)
+            }
         }
-        if (runnable) scheduleOrMarkError(id)
     }
 
     /** An on-demand local inspection; it never schedules, changes or resumes the transfer. */

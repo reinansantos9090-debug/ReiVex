@@ -83,6 +83,25 @@ object DownloadSourceSelection {
         return runCatching {DownloadHttp.validateUrl(value);value}.getOrNull()
     }
 
+    /** For ACTION_VIEW, the Android data URI is the requested resource, not a hint. */
+    internal fun incoming(texts: List<String>, explicitUrls: List<String>, viewData: String?): List<Candidate> {
+        val ranked = choose(texts, explicitUrls)
+        val exact = viewData?.let { normalize(it, sharedText = false) } ?: return ranked
+        val preferred = ranked.firstOrNull { it.url == exact }
+            ?: Candidate(exact, kind(exact), 0, "explicit")
+        return listOf(preferred) + ranked.filterNot { it.url == exact }.take(23)
+    }
+
+    /** Only an identified handoff resource can supply session headers to its origin. */
+    internal fun scopedIncomingHeaders(
+        headers: Map<String, String>, source: String?, chosen: String,
+    ): Map<String, String> {
+        if (headers.isEmpty() || source.isNullOrBlank() || chosen.isBlank()) return emptyMap()
+        val same = runCatching { DownloadHttp.sameOrigin(java.net.URL(source), java.net.URL(chosen)) }
+            .getOrDefault(false)
+        return if (same) headers else emptyMap()
+    }
+
     /**
      * Input is bounded and includes only the intent's explicit URL fields and
      * URLs literally present in shared text. Never dereference nested page

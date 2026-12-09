@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DownloadSourceSelectionTest {
+    @Test fun androidViewResourceBeatsAnAlternativeFilenameAndOwnsTheSuppliedHeaders() {
+        val view = "https://handoff.example/opaque%2Bentry"
+        val alternate = "https://alternate.example/label.mp4"
+        val chosen = DownloadSourceSelection.incoming(listOf(alternate), listOf(view), view)
+        assertEquals(listOf(view, alternate), chosen.map { it.url })
+        val provided = mapOf("User-Agent" to "MediaSender-Test", "X-Session" to "test-value")
+        assertEquals(provided, DownloadSourceSelection.scopedIncomingHeaders(provided, view, chosen.first().url))
+        assertEquals(emptyMap<String,String>(), DownloadSourceSelection.scopedIncomingHeaders(provided, view, alternate))
+        assertEquals(emptyMap<String,String>(), DownloadSourceSelection.scopedIncomingHeaders(provided, null, alternate))
+        assertEquals(alternate, DownloadSourceSelection.incoming(listOf(alternate), listOf(view), null).first().url)
+    }
+
     @Test fun directSharedLinkWinsAgainstGatewayEvenIfGatewayComesFirst() {
         val text="Player: https://frost.example/watch/ep01\n"+
             "Arquivo: https://cdn.example/episode-01.mp4?token=abc123"

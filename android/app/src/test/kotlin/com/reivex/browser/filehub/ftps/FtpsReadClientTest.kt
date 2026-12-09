@@ -30,6 +30,13 @@ import org.junit.Test
 class FtpsReadClientTest {
     private val expected = byteArrayOf(3, 7, 9)
 
+    @Test fun acceptsOneTrailingSlashWithoutAllowingAmbiguousPaths() {
+        fun parse(path: String) = FtpsEndpoint.parse("example.com", "21", path)?.directory
+        assertEquals("/media", parse("/media/"))
+        assertEquals("/", parse("/"))
+        for (path in listOf("/media//", "//", "/media/../", "/media//nested/")) assertNull(parse(path))
+    }
+
     @Test fun protectedReadUsesOnlyTheReviewedPathAndFinishesBeforeSuccess() {
         Fixture(expected).use { server ->
             FtpsReadClient(server.endpoint(), server.trust).use { client ->

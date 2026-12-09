@@ -98,7 +98,9 @@ internal fun QuickSettingsTileSettings(onBack: () -> Unit) {
                                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Atalho adicionado. Você já pode usá-lo no painel rápido."
                                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Esse atalho já está no painel rápido."
                                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "O Android não adicionou o atalho. Você pode adicioná-lo pelo botão Editar do painel rápido."
-                                    else -> "O painel do Android recebeu o pedido de adicionar o atalho."
+                                    StatusBarManager.TILE_ADD_REQUEST_ERROR_APP_NOT_IN_FOREGROUND ->
+                        "Volte à tela do ReiVex e tente adicionar o atalho novamente."
+                    else -> "O Android não conseguiu adicionar o atalho. Tente adicioná-lo pelo botão Editar do painel rápido."
                                 }
                             }
                         }

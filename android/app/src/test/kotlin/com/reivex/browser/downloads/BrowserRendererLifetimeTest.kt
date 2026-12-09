@@ -22,4 +22,13 @@ class BrowserRendererLifetimeTest {
         assertTrue(replacement.onGone())
         assertTrue(original.gone)
     }
+
+    @org.junit.Test fun onlyLiveCurrentViewCanRunDelayedWork() {
+        val old = BrowserRendererLifetime()
+        org.junit.Assert.assertTrue(old.canUse(true))
+        org.junit.Assert.assertFalse(old.canUse(false))
+        old.onGone()
+        org.junit.Assert.assertFalse(old.canUse(true))
+        org.junit.Assert.assertTrue(BrowserRendererLifetime().canUse(true))
+    }
 }

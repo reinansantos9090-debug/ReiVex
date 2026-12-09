@@ -50,4 +50,15 @@ class PlainTextValidationTest {
         assertEquals("nota.editado.txt", PlainTextValidation.editedCopyName("nota.txt"))
         assertEquals("arquivo.editado.txt", PlainTextValidation.editedCopyName("arquivo"))
     }
+
+    @Test fun crlfAndBomCountTowardUtf8Limit() {
+        val draft = "á\n".repeat(131_072)
+        assertEquals(512 * 1024, PlainTextValidation.encode(draft, "\r\n", false).size)
+        try {
+            PlainTextValidation.encode(draft, "\r\n", true)
+            throw AssertionError("Expected the BOM to exceed 512 KiB")
+        } catch (error: PlainTextValidationException) {
+            assertEquals(PlainTextValidationException.Reason.TOO_LARGE, error.reason)
+        }
+    }
 }

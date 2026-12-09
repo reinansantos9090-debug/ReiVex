@@ -470,26 +470,26 @@ internal object WebDavXml {
             val entries = mutableListOf<WebDavEntry>()
             val received = hashSetOf<HttpUrl>()
             for (response in responses) {
-                val hrefText = response.children("href").firstOrNull()?.text.toString()?.trim() ?: continue
+                val hrefText = response.children("href").firstOrNull()?.text?.toString()?.trim()?.takeIf(String::isNotEmpty) ?: continue
                 val url = WebDavAddress.resolveHref(requestUrl, hrefText, rootUrl) ?: continue
                 if (WebDavAddress.samePath(url, requestUrl)) continue
                 if (!WebDavAddress.isDirectChild(url, requestUrl)) continue
                 val prop = response.children("propstat").firstNotNullOfOrNull { propstat ->
-                    val status = propstat.children("status").firstOrNull()?.text.toString().orEmpty()
+                    val status = propstat.children("status").firstOrNull()?.text?.toString().orEmpty()
                     propstat.children("prop").firstOrNull().takeIf { status.contains(" 200 ") }
                 } ?: continue
                 val properties = prop.children("*")
                 val displayName = properties.firstOrNull { it.name == "displayname" }
-                    ?.text.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                     ?: url.pathSegments.lastOrNull { it.isNotEmpty() }
                     ?: continue
                 val isCollection = properties
                     .firstOrNull { it.name == "resourcetype" }
                     ?.children("collection")?.isNotEmpty() == true
                 val size = properties.firstOrNull { it.name == "getcontentlength" }
-                    ?.text.toString()?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+                    ?.text?.toString()?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
                 val modified = properties.firstOrNull { it.name == "getlastmodified" }
-                    ?.text.toString()?.trim()?.takeIf { it.length <= 128 }
+                    ?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
                 val entryUrl = if (isCollection && !url.encodedPath.endsWith("/")) {
                     url.newBuilder().encodedPath(url.encodedPath + "/").build()
                 } else url

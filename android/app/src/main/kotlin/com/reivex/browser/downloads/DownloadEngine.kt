@@ -349,9 +349,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
             val mirrorRangeEnd = pieces?.size?.minus(1)?.takeIf { recheckMirror && resume > 0 }
+            val keepInitialResponse = keepInitialExternalResponse(resume, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 end=mirrorRangeEnd,
-                preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
+                preferInitialRange=!keepInitialResponse && preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
                 allowMediaHttpDowngrade=!ordinaryOnly,
@@ -368,6 +369,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             store.mutate(id) {
                 it.put("lastHttpStatus",code)
                 it.put("effectiveHost",actualHost)
+                it.remove(DOWNLOAD_LAST_DNS_STAGE)
             }
             if(webDavTransfer && code in setOf(401, 403, 404, 410))
                 throw PermanentFailure("O servidor recusou o arquivo WebDAV (HTTP $code). Revise o arquivo novamente em Ferramentas → WebDAV.", code)
@@ -375,8 +377,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
             if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
             if(code==416) { restart(id,target,progressiveSession); throw IOException("Faixa anterior indisponível; reiniciando") }
-            if(code==408 || code==425 || code==429 || code>=500)
-                throw DownloadRetryableHttpFailure(code,connection.getHeaderField("Retry-After"))
+            val retryResponse = connection
+            throwIfRetryableDownloadHttpStatus(code) { retryResponse.getHeaderField("Retry-After") }
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
@@ -523,7 +525,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val useExistingParallelRanges = connections>1 && rangeSafe &&
+            val useExistingParallelRanges = !keepInitialResponse && connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")
             // Keep ordinary downloads on their established contiguous path. Progressive range
@@ -818,8 +820,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 .put("attempts", attempts).put("speed", 0).put("nextAttempt", next)
                                 .put(DOWNLOAD_SERVER_RETRY_UNTIL, serverDeadline)
                                 .put("lastHttpStatus", confirmedStatus)
-                                .put("lastFailureKind", error.javaClass.simpleName.take(64))
+                                .put("lastFailureKind", downloadFailureKind(error))
                                 .put("lastFailurePhase", phase.name)
+                                .put(DOWNLOAD_LAST_DNS_STAGE, downloadDnsStage(error))
                                 .put("message", if (preservePrefix) "A parte salva será conferida antes de tentar o próximo espelho."
                                     else "A próxima fonte confirmada será tentada desde o início.")
                             listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost",
@@ -860,8 +863,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
                     .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                     .put("lastHttpStatus",confirmedStatus)
-                    .put("lastFailureKind",error.javaClass.simpleName.take(64))
+                    .put("lastFailureKind",downloadFailureKind(error))
                     .put("lastFailurePhase",phase.name)
+                    .put(DOWNLOAD_LAST_DNS_STAGE, downloadDnsStage(error))
                     .put("message",if(storageFailure && exhausted) DownloadFailureMessage.storageExhausted() else when(error) {
                         is DownloadCaptureGuard.Rejected -> error.message
                         is PermanentFailure -> error.message
@@ -941,7 +945,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val item=store.get(id) ?: return
         if(item.state !in DownloadState.pending) return
         DownloadCaptureGuard.probe(context,store,id,target.readUri(),item.bytes,complete=true)
-        store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","VERIFYING") }
+        val signature = item.json.optString("signature")
+        val verifying = store.mutate(id) {
+            if (it.optString("state") in DownloadState.pending &&
+                it.optLong("generation") == item.generation && it.optString("signature") == signature
+            ) it.put("state", "VERIFYING")
+        }
+        if (verifying.state != "VERIFYING" || verifying.generation != item.generation ||
+            verifying.json.optString("signature") != signature
+        ) return
         // Hash only when the server supplied a digest or the user attached an
         // expected one. Read the partial once and compare every available hash.
         val expectedHashes=listOf(
@@ -967,7 +979,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 )
             }
             if(mismatch) {
-                store.mutate(id){it.put("state","CORRUPT").put("message","O arquivo recebido não confere com o hash esperado. Reinicie o download para obter outra cópia.")}
+                store.mutate(id) { markDownloadHashMismatch(it, item.generation, signature) }
                 return
             }
         }

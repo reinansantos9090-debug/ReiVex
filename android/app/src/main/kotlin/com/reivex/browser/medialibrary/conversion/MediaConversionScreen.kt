@@ -2,6 +2,7 @@ package com.reivex.browser.medialibrary.conversion
 
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -72,12 +73,14 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
     val context = androidx.compose.ui.platform.LocalContext.current
     var input by rememberSaveable { mutableStateOf<Uri?>(null) }
     var mode by rememberSaveable { mutableStateOf(ConversionMode.MP4) }
-    var start by remember { mutableStateOf("0") }
-    var end by remember { mutableStateOf("") }
-    var preset by remember { mutableStateOf(CompressionPreset.BALANCED) }
-    var bitrateKbps by remember { mutableStateOf((preset.defaultBitrateBps / 1_000).toString()) }
+    var start by rememberSaveable { mutableStateOf("0") }
+    var end by rememberSaveable { mutableStateOf("") }
+    var preset by rememberSaveable { mutableStateOf(CompressionPreset.BALANCED) }
+    var bitrateKbps by rememberSaveable { mutableStateOf((CompressionPreset.BALANCED.defaultBitrateBps / 1_000).toString()) }
     var state by remember { mutableStateOf<ConversionState>(ConversionState.Idle) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var waitingForDestination by rememberSaveable { mutableStateOf(false) }
+    val canEdit = job == null && !waitingForDestination
     val scope = rememberCoroutineScope()
     fun request() = ConversionRequest(mode, if (mode.lossless) 0L else (start.toLongOrNull() ?: -1L) * 1000,
         if (mode.lossless) null else end.takeIf(String::isNotBlank)?.let { (it.toLongOrNull() ?: -1L) * 1000 },
@@ -91,12 +94,19 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
     }
 
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
         input = uri
         state = ConversionState.Idle
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mode.mime)) { destination ->
-        val source = input ?: return@rememberLauncherForActivityResult
+        val isPending = waitingForDestination
+        waitingForDestination = false
         val target = destination ?: return@rememberLauncherForActivityResult
+        val source = input
+        if (!isPending || source == null || job != null) {
+            state = ConversionState.Failed("O preparo da exportação foi interrompido. Confira as opções e tente novamente.")
+            return@rememberLauncherForActivityResult
+        }
         val sameDocument = source == target || runCatching {
             source.authority == target.authority &&
                 android.provider.DocumentsContract.getDocumentId(source) == android.provider.DocumentsContract.getDocumentId(target)
@@ -136,7 +146,7 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
         com.reivex.browser.ui.components.VexScreenHeader("Converter mídia", "Crie uma cópia sem alterar o original", onBack = onBack)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         VexSectionLabel("Arquivo de origem", "Os formatos disponíveis dependem dos codecs do aparelho.")
-        OutlinedButton(onClick = { open.launch(arrayOf("video/*", "audio/*")) }, enabled = job == null) {
+        OutlinedButton(onClick = { open.launch(arrayOf("video/*", "audio/*")) }, enabled = canEdit) {
             Text(if (input == null) "Escolher arquivo" else "Trocar arquivo")
         }
         if (input != null) Text("Arquivo selecionado")
@@ -145,10 +155,10 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
             Row(Modifier.fillMaxWidth().background(
                 if (mode == option) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                 MaterialTheme.shapes.medium,
-            ).selectable(mode == option, enabled = job == null,
+            ).selectable(mode == option, enabled = canEdit,
                 role = Role.RadioButton, onClick = { mode = option }),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                RadioButton(mode == option, onClick = null, enabled = job == null, modifier = Modifier.padding(8.dp))
+                RadioButton(mode == option, onClick = null, enabled = canEdit, modifier = Modifier.padding(8.dp))
                 Text(option.label, style = MaterialTheme.typography.titleSmall,
                     color = if (mode == option) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
             }
@@ -157,9 +167,9 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
             Text("Copia o arquivo inteiro para outro contêiner, sem recorte ou nova codificação. Não descarta faixas incompatíveis.")
         } else {
             OutlinedTextField(start, { start = it.filter { ch -> ch in '0'..'9' }.take(9) }, label = { Text("Início (segundos)") },
-                enabled = job == null, modifier = Modifier.fillMaxWidth())
+                enabled = canEdit, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(end, { end = it.filter { ch -> ch in '0'..'9' }.take(9) }, label = { Text("Fim (segundos, opcional)") },
-                enabled = job == null, modifier = Modifier.fillMaxWidth())
+                enabled = canEdit, modifier = Modifier.fillMaxWidth())
             Text("Deixe o fim em branco para converter até o final do arquivo.")
         }
         if (mode == ConversionMode.MP4) {
@@ -169,7 +179,7 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
                     androidx.compose.material3.FilterChip(
                         selected = preset == option,
                         onClick = { preset = option; bitrateKbps = (option.defaultBitrateBps / 1_000).toString() },
-                        label = { Text(option.label) }, enabled = job == null,
+                        label = { Text(option.label) }, enabled = canEdit,
                     )
                 }
             }
@@ -178,16 +188,22 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
                 onValueChange = { bitrateKbps = it.filter(Char::isDigit).take(4) },
                 label = { Text("Bitrate de vídeo (kbps)") },
                 supportingText = { Text("Alvo solicitado; o codificador pode limitar o valor suportado.") },
-                enabled = job == null, modifier = Modifier.fillMaxWidth(),
+                enabled = canEdit, modifier = Modifier.fillMaxWidth(),
             )
             Text("O preset limita a resolução de saída. O bitrate é solicitado ao codificador durante uma nova codificação.")
         }
         Button(onClick = {
-            if (input == null) { open.launch(arrayOf("video/*", "audio/*")); return@Button }
+            if (job != null || waitingForDestination || input == null) return@Button
             val request = request()
             request.validationError()?.let { state = ConversionState.Failed(it); return@Button }
-            save.launch("copia.${mode.extension}")
-        }, enabled = input != null && job == null) { Text("Exportar cópia") }
+            waitingForDestination = true
+            try {
+                save.launch("copia.${mode.extension}")
+            } catch (_: ActivityNotFoundException) {
+                waitingForDestination = false
+                state = ConversionState.Failed("O seletor de documentos não está disponível neste dispositivo.")
+            }
+        }, enabled = input != null && canEdit) { Text("Exportar cópia") }
         when (val current = state) {
             is ConversionState.Running -> {
                 if (current.progress.exporting) {

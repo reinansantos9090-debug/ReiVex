@@ -308,8 +308,11 @@ internal class ProgressiveDownloadSession(
             if (isCancelled()) throw ProgressiveReadInterruptedException()
             val observed = refreshObserved()
             synchronized(monitor) {
-                if (requiredGeneration >= 0L && observed.generation >= 0L && observed.generation != requiredGeneration)
-                    throw ProgressiveReadInterruptedException("Download reiniciado durante a reprodução")
+                // A writer can reset the transfer after refreshObserved() but before this lock.
+                if (requiredGeneration >= 0L &&
+                    ((generation >= 0L && generation != requiredGeneration) ||
+                        (observed.generation >= 0L && observed.generation != requiredGeneration))
+                ) throw ProgressiveReadInterruptedException("Download reiniciado durante a reprodução")
                 val currentTotal = totalBytes ?: observed.totalBytes
                 if (observed.state == "CANCELLED")
                     throw ProgressiveReadUnavailableException(ProgressiveUnavailableReason.CANCELLED)

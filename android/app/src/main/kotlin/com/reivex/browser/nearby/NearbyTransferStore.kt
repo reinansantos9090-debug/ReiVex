@@ -229,7 +229,6 @@ internal class NearbyTransferStore(context: Context) {
     private fun recordLocked(entry: NearbyHistoryEntry) {
         val existing = readEntriesLocked() ?: return
         val entries = existing.toMutableList().apply { add(0, entry.copy(text = null)) }
-        if (entries.size > HISTORY_LIMIT) entries.subList(HISTORY_LIMIT, entries.size).clear()
         writeEntriesLocked(entries)
     }
 
@@ -252,11 +251,25 @@ internal class NearbyTransferStore(context: Context) {
         }.getOrNull()
     }
 
+    private fun retainedHistoryLocked(entries: List<NearbyHistoryEntry>): List<NearbyHistoryEntry> {
+        if (entries.size <= HISTORY_LIMIT) return entries
+        // Keep the label and sender of retained files even when optional history rolls over.
+        val live = entries.asSequence().filter {
+            it.direction == "incoming" && it.kind == "file" && receivedBlob(it.id)?.isFile == true
+        }.map { it.id }.toHashSet()
+        var remaining = (HISTORY_LIMIT - live.size).coerceAtLeast(0)
+        return entries.filter {
+            if (it.id in live) true
+            else if (remaining > 0) { remaining--; true }
+            else false
+        }.take(HISTORY_LIMIT)
+    }
+
     /** AtomicFile provides write/rename/rollback semantics for the history snapshot. */
     private fun writeEntriesLocked(entries: List<NearbyHistoryEntry>): Boolean {
         if (!ensureDirectoriesLocked()) return false
         val json = JSONArray()
-        entries.take(HISTORY_LIMIT).forEach { entry ->
+        retainedHistoryLocked(entries).forEach { entry ->
             json.put(JSONObject().apply {
                 put("id", entry.id)
                 put("direction", entry.direction)
@@ -324,7 +337,7 @@ internal class NearbyTransferStore(context: Context) {
             }
         if (recovered.isNotEmpty()) {
             entries.addAll(0, recovered)
-            writeEntriesLocked(entries.take(HISTORY_LIMIT))
+            writeEntriesLocked(entries)
         }
     }
 
