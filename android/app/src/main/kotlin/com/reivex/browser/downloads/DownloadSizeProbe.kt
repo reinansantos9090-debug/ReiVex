@@ -26,7 +26,8 @@ internal object DownloadSizeProbe {
     data class Result(val bytes: Long?, val exact: Boolean, val source: String,
         val name: String? = null, val mime: String? = null,
         val resolvedUrl: String? = null, val directDispositionName: String? = null,
-        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN) {
+        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN,
+        val responsePage: Boolean = false) {
         companion object { val Unknown = Result(null, false, "unknown") }
     }
     internal data class HlsPlan(val segments: List<String>, val init: String?, val durationSeconds: Double,
@@ -244,7 +245,11 @@ internal object DownloadSizeProbe {
             mime,directDispositionName=declared,resumeEvidence=downloadResumeEvidence(
                 if (boundedS3Range) "GET" else "HEAD", 0L.takeIf { boundedS3Range }, status,
                 range, length, encoding, mime, acceptRanges, 0L.takeIf { boundedS3Range },
-            ))
+            ),
+            responsePage = status == HttpURLConnection.HTTP_OK &&
+                mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
+                    setOf("text/html", "application/xhtml+xml") &&
+                !DownloadPublicationPolicy.namedHtmlAttachment(disposition))
     }
 
     private data class Headers(

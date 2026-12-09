@@ -120,4 +120,104 @@ class DownloadQueueLegacyReadTest {
             ShadowStatFs.unregisterStats(store.directory)
         }
     }
+    @Test fun externalOpaqueRedirectKeepsFirstBodyAndDoesNotForwardCredentials() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val codec = object : DownloadSecretCodec {
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
+        }
+        val store = DownloadStore(app, codec)
+        ReiVexPreferences(app).setPreference("downloads.connections", "8")
+        val payload = ByteArray(5 * 1024 * 1024) { (it % 251).toByte() }
+        byteArrayOf(0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109).copyInto(payload)
+        val originRequests = ConcurrentLinkedQueue<List<String>>()
+        val deliveryRequests = ConcurrentLinkedQueue<List<String>>()
+        val failures = ConcurrentLinkedQueue<Exception>()
+        val local = InetAddress.getByName("127.0.0.1")
+        val gateway = ServerSocket(0, 8, local)
+        val delivery = ServerSocket(0, 8, local)
+        fun runServer(
+            listener: ServerSocket,
+            requests: ConcurrentLinkedQueue<List<String>>,
+            writeResponse: (Int, java.io.OutputStream) -> Unit,
+        ) = thread(isDaemon = true) {
+            while (!listener.isClosed) try {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    val reader = socket.getInputStream().bufferedReader()
+                    requests.add(generateSequence { reader.readLine() }.takeWhile { it.isNotBlank() }.toList())
+                    socket.getOutputStream().apply {
+                        writeResponse(requests.size, this)
+                        flush()
+                    }
+                }
+            } catch (error: Exception) {
+                if (!listener.isClosed) failures.add(error)
+            }
+        }
+        val expired = "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        val deliveryPath = "/delivery/opaque?ticket=not%2Fa%2Freal%2Btoken&order=2&order=1"
+        val firstServer = runServer(gateway, originRequests) { number, output ->
+            val location = when (number) {
+                1 -> "/handoff/continue?step=1%2B2"
+                2 -> "http://127.0.0.1:${delivery.localPort}$deliveryPath"
+                else -> null
+            }
+            val response = if (location == null) expired else
+                "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            output.write(response.toByteArray())
+        }
+        val secondServer = runServer(delivery, deliveryRequests) { number, output ->
+            if (number != 1) output.write(expired.toByteArray())
+            else {
+                output.write(("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nAccept-Ranges: bytes\r\n" +
+                    "ETag: \"opaque-fixture\"\r\nContent-Type: video/mp4\r\n" +
+                    "Content-Disposition: attachment; filename*=UTF-8''Aula%20de%20teste.mp4\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray())
+                output.write(payload)
+            }
+        }
+        try {
+            ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 180_000)
+            val inboundPath = "/handoff/opaque?ticket=one%2Btwo%2Fthree"
+            val item = store.enqueue(
+                "http://127.0.0.1:${gateway.localPort}$inboundPath", "download", "", "", "SHA-256",
+                mapOf("Authorization" to "Bearer synthetic", "Cookie" to "session=synthetic",
+                    "X-Origin-Only" to "synthetic", "User-Agent" to "Sender-Fixture",
+                    "Referer" to "http://127.0.0.1:${gateway.localPort}/private/path?q=synthetic"),
+                automaticName = true, recordQueueActivity = false, externalInitialGet = true,
+            )
+            withTimeout(20_000) { DownloadEngine(app, store).run({}) }
+            val done = checkNotNull(store.get(item.id))
+            assertEquals(done.json.optString("message"), "COMPLETE", done.state)
+            assertEquals(payload.size.toLong(), done.total)
+            assertEquals(payload.size.toLong(), done.bytes)
+            assertEquals("Aula de teste.mp4", done.name)
+            assertEquals("video/mp4", done.json.optString("mime"))
+            assertArrayEquals(payload, File(checkNotNull(Uri.parse(done.output).path)).readBytes())
+            assertEquals(listOf("GET $inboundPath HTTP/1.1", "GET /handoff/continue?step=1%2B2 HTTP/1.1"),
+                originRequests.map { it.first() })
+            val delivered = deliveryRequests.single()
+            assertEquals("GET $deliveryPath HTTP/1.1", delivered.first())
+            for (request in originRequests) {
+                assertTrue(request.any { it.equals("Authorization: Bearer synthetic", true) })
+                assertTrue(request.any { it.equals("Cookie: session=synthetic", true) })
+                assertTrue(request.any { it.equals("X-Origin-Only: synthetic", true) })
+                assertTrue(request.any { it.contains("/private/path?q=synthetic") })
+            }
+            assertTrue(delivered.any { it.equals("User-Agent: Sender-Fixture", true) })
+            assertTrue(delivered.any { it.equals("Referer: http://127.0.0.1:${gateway.localPort}/", true) })
+            assertFalse(delivered.any { it.substringBefore(':').lowercase() in
+                setOf("authorization", "cookie", "x-origin-only") })
+            assertFalse((originRequests.flatten() + delivered).any { it.startsWith("Range:", true) })
+            assertTrue(failures.toString(), failures.isEmpty())
+        } finally {
+            gateway.close()
+            delivery.close()
+            firstServer.join(3_000)
+            secondServer.join(3_000)
+            ShadowStatFs.unregisterStats(store.directory)
+        }
+    }
+
 }

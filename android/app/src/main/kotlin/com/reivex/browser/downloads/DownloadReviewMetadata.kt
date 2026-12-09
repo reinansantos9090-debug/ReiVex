@@ -5,6 +5,17 @@ import java.util.Locale
 
 internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boolean)
 
+/** An opaque external link may hand over a video only when the confirmed GET runs. */
+internal fun reviewShouldShowPageWarning(
+    url: String, externalOffer: Boolean, metadata: DownloadSizeProbe.Result?,
+): Boolean {
+    if (url.isBlank()) return false
+    if (metadata?.responsePage == true) return true
+    if (metadata?.directDispositionName != null || (metadata?.exact == true &&
+            DownloadResourceIdentity.externalResponseExtension(metadata.mime) != null)) return false
+    return !externalOffer && DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
+}
+
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
 
