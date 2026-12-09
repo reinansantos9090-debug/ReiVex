@@ -25,10 +25,11 @@ class DownloadQueueGroupsTest {
         override fun decrypt(text: String) = text
     }
 
-    private fun seed(state: String = "QUEUED", retryAt: Long = 0L): String {
+    private fun seed(state: String = "QUEUED", retryAt: Long = 0L, createdAt: Long? = null): String {
         val id = UUID.randomUUID().toString()
         val row = JSONObject().put("id", id).put("name", "arquivo").put("state", state)
             .put("bytes", 211L).put("nextAttempt", retryAt)
+        createdAt?.let { row.put("created", it) }
         ReiVexDownloadsDatabase(app).use { database ->
             database.transaction { db ->
                 db.insertOrThrow("native_downloads", null, ContentValues().apply {
@@ -80,10 +81,12 @@ class DownloadQueueGroupsTest {
         val high = store.createDownloadQueue("Prioridade")
         val low = store.createDownloadQueue("Regular")
         val held = store.createDownloadQueue("Retida", held = true)
-        val high1 = seed()
-        val high2 = seed()
-        val low1 = seed()
-        val held1 = seed()
+        // Admission breaks equal-priority ties by creation time, then ID.
+        // Give the older task an explicit timestamp instead of relying on random UUID order.
+        val high1 = seed(createdAt = 1L)
+        val high2 = seed(createdAt = 2L)
+        val low1 = seed(createdAt = 3L)
+        val held1 = seed(createdAt = 4L)
         store.assignDownloadQueue(high1, high.id)
         store.assignDownloadQueue(high2, high.id)
         store.assignDownloadQueue(low1, low.id)
@@ -110,6 +113,16 @@ class DownloadQueueGroupsTest {
         )
         assertTrue(whileActive.isEmpty())
         assertEquals("QUEUED", refreshed.get(high2)?.state)
+    }
+
+    @Test fun equalCreationTimesUseStableIdOrderRegardlessOfInputOrder() {
+        val store = DownloadStore(app)
+        val ids = List(3) { seed(createdAt = 1L) }.sorted()
+        val jobs = ids.reversed().map { checkNotNull(store.get(it)) }
+        val groups = store.downloadQueues()
+        val expected = ids.take(2)
+        assertEquals(expected, chooseDownloadQueueAdmissions(jobs, groups, emptyMap(), 2, 10L).map { it.id })
+        assertEquals(expected, chooseDownloadQueueAdmissions(jobs.reversed(), groups, emptyMap(), 2, 10L).map { it.id })
     }
 
     @Test fun admitsAndClaimsFiveButLeavesSixthQueued() {
