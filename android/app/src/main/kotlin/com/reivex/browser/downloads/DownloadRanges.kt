@@ -1,6 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
 
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +78,6 @@ internal object DownloadRanges {
         rolling: Boolean = false,
         balanceTail: Boolean = false,
         useOkHttp: Boolean = false,
-        transferProxy: DownloadTransferProxy? = null,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
         progressiveSession: ProgressiveDownloadSession? = null,
@@ -138,7 +136,6 @@ internal object DownloadRanges {
             url, headers, start, total, validator, limiter, expectedResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(redirectCookieProvider, browserProfileBound),
             useOkHttp = useOkHttp,
-            transferProxy = transferProxy,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             followRedirects = followRedirects,
@@ -343,7 +340,6 @@ internal object DownloadRanges {
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
         private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
-        private val transferProxy: DownloadTransferProxy? = null,
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val onSparseCommit: ((Part, Long, Long) -> Unit)? = null,
@@ -378,7 +374,6 @@ internal object DownloadRanges {
                     target, headers, offset, validator, end,
                     allowMediaHttpDowngrade = allowMediaHttpDowngrade && target == url,
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
-                    transferProxy = transferProxy,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
                     hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,

@@ -73,6 +73,13 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
+// Preserve persisted session provenance for existing queue records after rollback.
+internal const val DOWNLOAD_EXTERNAL_SESSION_ISOLATED = "externalSessionIsolated"
+
+internal fun hasIsolatedDownloadSession(payload: JSONObject, legacyExternalInitialGet: Boolean = false): Boolean =
+    !payload.optBoolean("browserProfileBound") &&
+        (payload.opt(DOWNLOAD_EXTERNAL_SESSION_ISOLATED) as? Boolean ?: legacyExternalInitialGet)
+
 internal data class DownloadSessionBinding(
     val workspaceId: String,
     val browserProfileBound: Boolean,
@@ -843,11 +850,40 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 ((group?.parallelLimit ?: 0) == 0 || planned.activeBefore < checkNotNull(group).parallelLimit))
             val admittedAt = liveClock?.invoke() ?: now
             if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt) && canAdmit(it)) {
-                it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
-                claimed = true
+                // Do not silently bypass protections unavailable in the restored engine.
+                val rollbackHold = rollbackTransferHold(it)
+                if (rollbackHold != null) {
+                    it.put("state", "PAUSED").put("message", rollbackHold).put("speed", 0)
+                } else {
+                    it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
+                    claimed = true
+                }
             }
         }
         item.takeIf { claimed }
+    }
+
+    private fun rollbackTransferHold(row: JSONObject): String? {
+        val proxyEnabled = runCatching {
+            com.reivex.browser.proxy.DownloadProxySettingsStore(context).enabled()
+        }.getOrDefault(true)
+        val mobileLimitEnabled = runCatching {
+            val preferences = context.getSharedPreferences("reivex_preferences", Context.MODE_PRIVATE)
+            readDownloadMobileFileLimit(preferences.getString(DOWNLOAD_MOBILE_FILE_LIMIT, "0")) > 0
+        }.getOrDefault(true)
+        if (!proxyEnabled && !mobileLimitEnabled) return null
+        val payload = runCatching { JSONObject(secretCodec.decrypt(row.getString("secret"))) }.getOrNull()
+            ?: return "Aguardando revisão das proteções de transferência em Rede e limites."
+        val path = runCatching { java.net.URI(payload.optString("url")).path.orEmpty() }.getOrDefault("")
+        val adaptive = row.optBoolean("hls") || row.optBoolean("adaptiveDash") ||
+            path.endsWith(".m3u8", true) || path.endsWith(".mpd", true)
+        val ordinaryOnly = payload.has(DOWNLOAD_WEBDAV_SCOPE) || payload.has("metalinkSources")
+        if (adaptive || ordinaryOnly) return null
+        if (proxyEnabled && !payload.optBoolean("browserProfileBound"))
+            return "Proxy indisponível nesta versão. Desative-o em Rede e limites antes de retomar."
+        if (mobileLimitEnabled)
+            return "Limite de tamanho indisponível nesta versão. Remova o limite em Rede e limites antes de retomar."
+        return null
     }
 
     /** Startup-only, before starting any transfer under DownloadEngine's runner lock. */

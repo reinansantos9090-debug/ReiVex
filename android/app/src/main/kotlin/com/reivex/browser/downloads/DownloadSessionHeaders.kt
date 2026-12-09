@@ -9,7 +9,6 @@ import androidx.webkit.WebViewFeature
 import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
 import com.reivex.browser.profiles.isProfileId
-import org.json.JSONObject
 import java.io.IOException
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -18,21 +17,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal typealias DownloadCookieProvider = (String) -> String?
-
-internal const val DOWNLOAD_EXTERNAL_SESSION_ISOLATED = "externalSessionIsolated"
-
-/** Earlier releases marked exact external ACTION_VIEW tasks only for first-GET behavior. */
-internal fun hasIsolatedDownloadSession(
-    payload: JSONObject,
-    legacyExternalInitialGet: Boolean = false,
-): Boolean = !payload.optBoolean("browserProfileBound") &&
-    (payload.opt(DOWNLOAD_EXTERNAL_SESSION_ISOLATED) as? Boolean ?: legacyExternalInitialGet)
-
-/** Explicit intent/site credentials remain usable on the exact origin, never through the browser jar. */
-internal inline fun isolatedDownloadCookieProvider(
-    isolated: Boolean,
-    browserCookieProvider: () -> DownloadCookieProvider,
-): DownloadCookieProvider = if (isolated) ({ _ -> null }) else browserCookieProvider()
 
 /** Default cookies are available only to legacy items with no browser origin. */
 internal fun effectiveDownloadCookieProvider(

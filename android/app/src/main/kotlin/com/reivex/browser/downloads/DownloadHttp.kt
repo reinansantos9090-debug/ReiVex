@@ -1,7 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadProxyFailure
-import com.reivex.browser.proxy.DownloadTransferProxy
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -37,7 +35,7 @@ object DownloadHttp {
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, true, null, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -47,11 +45,10 @@ object DownloadHttp {
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
         hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
         followRedirects: Boolean = true, stillActive: () -> Boolean,
-        transferProxy: DownloadTransferProxy? = null,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
-            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -60,8 +57,7 @@ object DownloadHttp {
         probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
-        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?,
-        acquire: (String) -> AutoCloseable?,
+        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
         require(method in setOf("GET","HEAD"))
@@ -82,8 +78,7 @@ object DownloadHttp {
             var opened: HttpURLConnection? = null
             var returned = false
             try {
-                val connection = (if(useOkHttp || transferProxy != null) DownloadOkHttpConnection(target, transferProxy)
-                else target.openConnection() as HttpURLConnection)
+                val connection = (if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection)
                     .also { opened = it }
                 connection.instanceFollowRedirects=false
                 connection.connectTimeout=connectTimeoutMs.coerceIn(1000,30_000)
@@ -118,14 +113,8 @@ object DownloadHttp {
                 val code = try {
                     connection.responseCode
                 } catch (error: UnknownHostException) {
-                    if (transferProxy != null) throw DownloadProxyFailure(
-                        false, "O endereço do proxy não foi localizado (DNS). Confira a conexão e o proxy configurado.",
-                    )
                     throw DownloadDnsLookupFailure(redirects > 0, error)
                 }
-                if (transferProxy != null && code == 407) throw DownloadProxyFailure(
-                    true, "O proxy pediu autenticação. Confira as credenciais nas configurações.",
-                )
                 if(code in setOf(301,302,303,307,308)) {
                     if (!followRedirects) throw RestrictedDownloadRedirect()
                     val location=connection.getHeaderField("Location")

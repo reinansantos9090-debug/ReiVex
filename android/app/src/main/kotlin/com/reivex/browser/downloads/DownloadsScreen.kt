@@ -2462,9 +2462,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             // extended metadata fallbacks for other sources.
             val preview=withTimeoutOrNull(20_000) {
                 val workspace=activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
-                val cookieProvider = isolatedDownloadCookieProvider(externalSessionIsolated) {
-                    DownloadSessionHeaders.cookieProvider(context, workspace, browserProfileBound)
-                }
+                val cookieProvider=DownloadSessionHeaders.cookieProvider(context,workspace,browserProfileBound)
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
                     cookieProvider,browserProfileBound)
                 when {

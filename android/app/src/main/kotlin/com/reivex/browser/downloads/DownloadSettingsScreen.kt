@@ -190,10 +190,9 @@ private val cellularSpeedOption = DownloadChoice(
 )
 private val cellularFileSizeOption = DownloadChoice(
     "Tamanho máximo por arquivo nos dados móveis",
-    "Vale nas próximas tentativas de arquivos HTTP diretos. Acima do limite ou sem tamanho confirmado, " +
-        "aguarda Wi-Fi ou Ethernet. VPN de rede desconhecida recebe a mesma proteção.",
+    "Indisponível no motor restaurado. Se um limite estava ativo, novos arquivos HTTP diretos ficam pausados até você selecionar Sem limite de tamanho e retomar.",
     Icons.Filled.DataUsage, DOWNLOAD_MOBILE_FILE_LIMIT, "0",
-    downloadMobileFileLimitChoices.map { it.toString() to if (it == 0) "Sem limite de tamanho" else "$it MiB" },
+    listOf("0" to "Sem limite de tamanho"),
 )
 private val batteryThresholdOption = DownloadChoice(
     "Nível mínimo de bateria", "Ao atingir esse nível ou ligar o carregador, a fila pode retomar os downloads.",
