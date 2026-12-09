@@ -1,7 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
-
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
@@ -29,15 +27,13 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
         cookieProvider: DownloadCookieProvider, browserProfileBound: Boolean,
         outputFormat: StreamOutputFormat = StreamOutputFormat.MP4,
         pacer: DownloadChunkPacer? = null,
-        mobileGuard: MobileFileSizeGuard? = null,
-        transferProxy: DownloadTransferProxy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = false)
         try {
             val fetcher = AdaptiveStreamFetcher(assembly, url, requestHeaders, cookieProvider, browserProfileBound,
                 allowMediaHttpDowngrade = false,
                 useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP),
-                pacer = pacer, transferProxy = transferProxy)
+                pacer = pacer)
             val body = ByteArrayOutputStream()
             val effectiveUrl = fetcher.read(url, body, 2L * 1024 * 1024)
             val bytes = body.toByteArray()
@@ -71,19 +67,6 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
                 if (index.getSegmentCount(durationUs) !in 1L..MAX_DASH_SEGMENTS.toLong())
                     throw Unsupported("DASH com índice aberto ou número de segmentos acima do limite.")
             }
-            val size = mobileGuard?.let { knownAdaptivePayloadBytes(sequence {
-                tracks.forEach { (_, track) ->
-                    val index = checkNotNull(track.index)
-                    val first = index.firstSegmentNum
-                    track.initializationUri?.let { yield(it.length.takeIf { n -> n > 0 }) }
-                    for (offset in 0 until index.getSegmentCount(durationUs)) {
-                        parsingContext.ensureActive()
-                        yield(index.getSegmentUrl(Math.addExact(first, offset)).length.takeIf { n -> n > 0 })
-                    }
-                }
-            }) }
-            mobileGuard?.check(size, immediately = true)
-            if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
             assembly.assemble(durationUs / 1_000_000.0) { directory ->
                 tracks.mapIndexed { number, (type, representation) ->
                     val file = File(directory, "track-$number")

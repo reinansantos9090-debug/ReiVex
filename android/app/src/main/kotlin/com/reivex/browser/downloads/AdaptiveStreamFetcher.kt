@@ -1,7 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
-
 import java.io.IOException
 import java.io.OutputStream
 
@@ -15,20 +13,16 @@ internal class AdaptiveStreamFetcher(
     private val allowMediaHttpDowngrade: Boolean,
     private val useOkHttp: Boolean,
     private val pacer: DownloadChunkPacer? = null,
-    private val transferProxy: DownloadTransferProxy? = null,
 ) {
-    var beforeMediaBody: ((immediately: Boolean) -> Unit)? = null
-
     suspend fun read(
         url: String, output: OutputStream, limit: Long, span: DownloadHls.ByteSpan? = null,
         decrypt: javax.crypto.Cipher? = null,
     ): String {
         assembly.checkActive()
-        beforeMediaBody?.invoke(true)
         val connection = DownloadHttp.connect(url, headers, span?.start ?: 0L, null,
             end = span?.end, credentialOrigin = origin, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
-            useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy)
+            useOkHttp = useOkHttp, browserProfileBound = profileBound)
         try {
             val status = connection.responseCode
             throwIfRetryableDownloadHttpStatus(status) { connection.getHeaderField("Retry-After") }
@@ -39,10 +33,14 @@ internal class AdaptiveStreamFetcher(
                 if (range == null || range.start != span.start || range.end != span.end)
                     throw IOException("Faixa adaptativa incorreta")
             }
-            val counted = BoundedAdaptiveWireBody(connection.inputStream, span?.length)
+            var wireBytes = 0L
+            val counted = object : java.io.FilterInputStream(connection.inputStream) {
+                override fun read(): Int = super.read().also { if (it >= 0) wireBytes++ }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    super.read(buffer, offset, length).also { if (it > 0) wireBytes += it }
+            }
             val body = if (decrypt == null) counted else javax.crypto.CipherInputStream(counted, decrypt)
-            body.use { assembly.copyPart(it, output, limit, pacer, beforeMediaBody) }
-            val wireBytes = counted.received
+            body.use { assembly.copyPart(it, output, limit, pacer) }
             if (connection.contentLengthLong >= 0 && connection.contentLengthLong != wireBytes ||
                 span != null && wireBytes != span.length)
                 throw IOException("Parte adaptativa incompleta")

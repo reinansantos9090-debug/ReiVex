@@ -5,30 +5,45 @@ import java.util.Locale
 
 internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boolean)
 
-/** An opaque external link may hand over a video only when the confirmed GET runs. */
-internal fun reviewShouldShowPageWarning(
-    url: String, externalOffer: Boolean, metadata: DownloadSizeProbe.Result?,
-): Boolean {
-    if (url.isBlank()) return false
-    if (metadata?.responsePage == true) return true
-    if (metadata?.directDispositionName != null || (metadata?.exact == true &&
-            DownloadResourceIdentity.externalResponseExtension(metadata.mime) != null)) return false
-    return !externalOffer && DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
+/** The external player can supply an exact URL whose path is not a filename. */
+internal fun externalReviewUrl(action: String?, data: String?, sharedText: String?): String? {
+    fun exact(raw: String?): String? = raw?.trim()?.takeIf {
+        it.length in 10..16384 && runCatching { DownloadHttp.validateUrl(it) }.isSuccess
+    }
+    val uri = exact(data)
+    return when (action) {
+        android.content.Intent.ACTION_VIEW -> uri
+        android.content.Intent.ACTION_SEND -> {
+            val text = exact(sharedText)
+            when {
+                text != null && (uri == null || uri == text) -> text
+                sharedText.isNullOrBlank() -> uri
+                else -> null
+            }
+        }
+        else -> null
+    }
 }
+
+internal fun requiresExternalHeaderReview(isView: Boolean, url: String): Boolean =
+    isView || DownloadSignedLinkPolicy.avoidPrefetch(url) ||
+        !(directReviewMayStartWithoutSize(url) ||
+            DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.DIRECT_FILE)
+
+internal fun reviewShouldShowPageWarning(url: String, externalReview: Boolean, metadata: DownloadSizeProbe.Result?): Boolean =
+    url.isNotBlank() && if (externalReview) metadata?.responsePage == true
+    else DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
 
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
 
 internal fun planDownloadReviewMetadata(
-    raw: String, fromBrowser: Boolean, hlsHint: Boolean,
-    externalOffer: Boolean = false, explicitRefresh: Boolean = false, inputRevision: Int = 0,
+    raw: String, fromBrowser: Boolean, hlsHint: Boolean, externalReview: Boolean = false,
 ): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
-    // Review the incoming handoff once with HEAD. Do not run another probe for
-    // field edits, or use GET/Range to inspect an offer that may allow only one GET.
-    if (externalOffer) return DownloadReviewMetadata(url, headersOnly = true)
-        .takeIf { inputRevision == 0 || explicitRefresh }
+    // A protected external preview is HEAD-only; never consume the file while opening the editor.
+    if (externalReview) return DownloadReviewMetadata(url, headersOnly = true)
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)

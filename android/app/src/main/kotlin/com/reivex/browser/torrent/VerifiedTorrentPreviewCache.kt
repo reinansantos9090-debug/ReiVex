@@ -26,32 +26,14 @@ internal class VerifiedTorrentPreviewCache(
     private var storedBytes = 0
     private var privacyEpoch = 0L
 
-    internal class Snapshot internal constructor(
-        val bytes: ByteArray,
-        internal val privacyEpoch: Long,
-    )
-
-    fun find(requested: Set<TorrentIdentity>, anonymous: Boolean): ByteArray? =
-        readSnapshot(requested, anonymous)?.bytes
-
     @Synchronized
-    fun readSnapshot(requested: Set<TorrentIdentity>, anonymous: Boolean): Snapshot? {
+    fun find(requested: Set<TorrentIdentity>, anonymous: Boolean): ByteArray? {
         if (anonymous) {
             clear()
             return null
         }
         expire(clockMs())
-        return canonicalV1(requested)?.let(entries::get)?.let { Snapshot(it.bytes.copyOf(), privacyEpoch) }
-    }
-
-    /** Discard the parse even if anonymity was turned on and off before it completed. */
-    @Synchronized
-    fun isStillPublic(snapshot: Snapshot, anonymous: Boolean): Boolean {
-        if (anonymous) {
-            clear()
-            return false
-        }
-        return snapshot.privacyEpoch == privacyEpoch
+        return canonicalV1(requested)?.let(entries::get)?.bytes?.copyOf()
     }
 
     fun remember(

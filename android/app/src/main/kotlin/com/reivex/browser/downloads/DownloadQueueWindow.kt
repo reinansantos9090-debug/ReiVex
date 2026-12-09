@@ -4,63 +4,13 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-/** Device-local queue window; bits encode Mon..Sun. One-shot deadlines are immutable instants. */
-internal data class DownloadQueueWindow(
-    val weekdays: Int,
-    val start: Int,
-    val end: Int,
-    val oneShotStart: Long = 0L,
-    val oneShotEnd: Long = 0L,
-    val strictEnd: Boolean = false,
-    val silent: Boolean = false,
-    val disableOnComplete: Boolean = false,
-    val configuredAt: Long = 0L,
-) {
-    init {
-        require(weekdays in 1..127 && start in 0..1439 && end in 0..1439 && start != end)
-        require(oneShotStart == 0L && oneShotEnd == 0L ||
-            oneShotStart > 0L && oneShotEnd > oneShotStart && oneShotEnd - oneShotStart <= 2 * DAY_MILLIS)
-        require(configuredAt >= 0L && (!disableOnComplete || configuredAt > 0L))
-    }
-
-    val isOneShot: Boolean get() = oneShotStart > 0L
-    val usesBoundaryAlarm: Boolean get() = configuredAt > 0L
-
-    fun oneShot(now: Long, zone: TimeZone = TimeZone.getDefault()): DownloadQueueWindow {
-        val weekly = copy(oneShotStart = 0L, oneShotEnd = 0L)
-        val open = if (weekly.allows(now, zone)) weekly.nextClosed(now, zone) else now
-        val nextStart = checkNotNull(weekly.nextAllowed(open, zone))
-        return weekly.copy(oneShotStart = nextStart, oneShotEnd = weekly.nextClosed(nextStart, zone))
-    }
-
-    fun shouldSuspendActive(at: Long, zone: TimeZone = TimeZone.getDefault()): Boolean =
-        strictEnd && !allows(at, zone)
-
-    fun silencesNotifications(at: Long, zone: TimeZone = TimeZone.getDefault()): Boolean =
-        silent && allows(at, zone)
-
-    fun nextBoundary(at: Long, zone: TimeZone = TimeZone.getDefault()): Long? =
-        if (allows(at, zone)) nextClosed(at, zone) else nextAllowed(at, zone)
-
-    /** Match [allows] even if the next DST transition falls before the nominal local end. */
-    private fun nextClosed(at: Long, zone: TimeZone): Long {
-        if (isOneShot) return oneShotEnd
-        var cursor = at
-        while (allows(cursor, zone)) {
-            val offset = zone.getOffset(cursor)
-            val local = cursor + offset
-            val midnight = local - Math.floorMod(local, DAY_MILLIS)
-            val nominalEnd = midnight + end * MINUTE_MILLIS - offset
-            val candidate = if (nominalEnd <= cursor) nominalEnd + DAY_MILLIS else nominalEnd
-            cursor = nextOffsetChange(cursor, candidate, zone, offset) ?: candidate
-        }
-        return cursor
-    }
+/** Recurring device-local window for starting downloads; bits encode Mon..Sun. */
+internal data class DownloadQueueWindow(val weekdays: Int, val start: Int, val end: Int) {
+    init { require(weekdays in 1..127 && start in 0..1439 && end in 0..1439 && start != end) }
 
     private fun selected(calendarDay: Int): Boolean = weekdays and (1 shl ((calendarDay + 5) % 7)) != 0
 
     fun allows(at: Long, zone: TimeZone = TimeZone.getDefault()): Boolean {
-        if (isOneShot) return at in oneShotStart until oneShotEnd
         val local = Calendar.getInstance(zone).apply { timeInMillis = at }
         val minutes = local.get(Calendar.HOUR_OF_DAY) * 60 + local.get(Calendar.MINUTE)
         val day = local.get(Calendar.DAY_OF_WEEK)
@@ -70,11 +20,6 @@ internal data class DownloadQueueWindow(
     }
 
     fun nextAllowed(at: Long, zone: TimeZone = TimeZone.getDefault()): Long? {
-        if (isOneShot) return when {
-            at < oneShotStart -> oneShotStart
-            at < oneShotEnd -> at
-            else -> null
-        }
         val limit = at + 15 * DAY_MILLIS
         var cursor = at
         while (cursor <= limit) {
@@ -104,10 +49,6 @@ internal data class DownloadQueueWindow(
     }
 
     fun summary(): String {
-        if (isOneShot) {
-            val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
-            return "Uma vez · ${format.format(java.util.Date(oneShotStart))} até ${format.format(java.util.Date(oneShotEnd))}"
-        }
         val dayNames = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
         return dayNames.filterIndexed { i, _ -> weekdays and (1 shl i) != 0 }.joinToString(", ") +
             " · " + formatQueueLocalMinute(start) + "–" + formatQueueLocalMinute(end) +
@@ -141,24 +82,3 @@ private fun nextOffsetChange(at: Long, until: Long, zone: TimeZone, offset: Int)
 
 internal fun formatQueueLocalMinute(value: Int): String =
     String.format(Locale.ROOT, "%02d:%02d", value / 60, value % 60)
-
-/** A strict window can preempt network payload, never a verification/publication already beginning. */
-internal class DownloadQueueFinalizationGate {
-    private val finalizing = hashSetOf<String>()
-
-    @Synchronized
-    fun begin(id: String, ensureActive: () -> Unit) {
-        ensureActive()
-        finalizing.add(id)
-    }
-
-    @Synchronized
-    fun cancelPayload(id: String, cancel: () -> Unit) {
-        if (id !in finalizing) cancel()
-    }
-
-    @Synchronized
-    fun end(id: String) {
-        finalizing.remove(id)
-    }
-}

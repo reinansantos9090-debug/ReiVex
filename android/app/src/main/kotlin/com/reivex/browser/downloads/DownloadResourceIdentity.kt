@@ -136,20 +136,7 @@ internal object DownloadResourceIdentity {
         val name=authoritativeName(disposition) ?: fromUrl(url)
         val declared=DownloadFileKind.ordinaryExtensionFromMime(contentType)
         if(name==null) return declared?.let { "download.$it" }
-        val inferred = externalResponseExtension(contentType)
-        val extension=DownloadFileKind.extension(name)
-        val normalized=when {
-            inferred==null -> name
-            extension=="bin" && declared!=null -> name.substringBeforeLast('.')+"."+inferred
-            !hasExplicitSuffix(name) -> "$name.$inferred"
-            else -> name
-        }
-        return clean(normalized).takeIf(String::isNotBlank)
-    }
-
-    /** Specific server MIME only; wildcard/generic MIME cannot supply a suffix. */
-    fun externalResponseExtension(contentType: String?): String? =
-        DownloadFileKind.ordinaryExtensionFromMime(contentType) ?: when(contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
+        val inferred = declared ?: when(contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
             "video/mp4" -> "mp4"
             "video/mp2t" -> "ts"
             "video/x-matroska" -> "mkv"
@@ -162,6 +149,15 @@ internal object DownloadResourceIdentity {
             "video/mpeg" -> "mpeg"
             else -> null
         }
+        val extension=DownloadFileKind.extension(name)
+        val normalized=when {
+            inferred==null -> name
+            extension=="bin" && declared!=null -> name.substringBeforeLast('.')+"."+inferred
+            !hasExplicitSuffix(name) -> "$name.$inferred"
+            else -> name
+        }
+        return clean(normalized).takeIf(String::isNotBlank)
+    }
 
     fun resolvedName(disposition: String?, resolvedUrl: String, originalUrl: String, contentType: String?): String? {
         val declared=authoritativeName(disposition)

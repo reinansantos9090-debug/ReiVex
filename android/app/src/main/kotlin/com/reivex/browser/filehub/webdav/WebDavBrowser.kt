@@ -8,7 +8,6 @@ import okhttp3.Response
 import org.xmlpull.v1.XmlPullParser
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import com.reivex.browser.proxy.DownloadTransferProxy
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -30,16 +29,14 @@ import java.util.concurrent.TimeUnit
 class WebDavBrowserSession internal constructor(
     authorizedDirectoryUrl: String,
     credentials: WebDavCredentials?,
-    downloadCallFactory: Call.Factory?,
-    private val transferProxy: DownloadTransferProxy? = null,
+    downloadCallFactory: Call.Factory?
 ) : Closeable {
     constructor(authorizedDirectoryUrl: String, credentials: WebDavCredentials? = null) :
         this(authorizedDirectoryUrl, credentials, null)
 
     private val sessionToken = Any()
     private val queueScope = java.util.UUID.randomUUID().toString()
-    private val rootUrl: HttpUrl = WebDavAddress.authorizedRoot(authorizedDirectoryUrl)
-        ?: throw IllegalArgumentException("Enter an HTTPS WebDAV directory URL without credentials, query, or fragment.")
+    private val rootUrl: HttpUrl
     @Volatile private var credentials: WebDavCredentials? = credentials
     @Volatile private var closed = false
     private val callsLock = Any()
@@ -50,7 +47,6 @@ class WebDavBrowserSession internal constructor(
         .callTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
-        .apply { transferProxy?.configure(this, rootUrl.toUrl()) }
         .build()
     private val downloadCalls = downloadCallFactory ?: client.newBuilder()
         .readTimeout(30, TimeUnit.SECONDS)
@@ -58,6 +54,11 @@ class WebDavBrowserSession internal constructor(
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    init {
+        rootUrl = WebDavAddress.authorizedRoot(authorizedDirectoryUrl)
+            ?: throw IllegalArgumentException("Enter an HTTPS WebDAV directory URL without credentials, query, or fragment.")
+    }
 
     /** The first directory the user explicitly authorized. */
     val root: WebDavDirectory
@@ -259,7 +260,6 @@ class WebDavBrowserSession internal constructor(
         }
         pending.forEach(Call::cancel)
         client.connectionPool.evictAll()
-        transferProxy?.close()
     }
 
     private inline fun <T> execute(callsFactory: Call.Factory, request: Request, block: (Response, Call) -> T): T {

@@ -1,7 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
-
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -75,15 +73,10 @@ internal object DownloadRanges {
         limiter: DownloadChunkPacer,
         expectedResource: String? = null,
         partPreference: String = "1",
-        minimumPartBytes: Long = 0,
-        turboMetered: Boolean? = null,
-        nextWorkerCap: (() -> Int?)? = null,
         preallocate: Boolean = false,
         rolling: Boolean = false,
-        intelligent: Boolean = false,
         balanceTail: Boolean = false,
         useOkHttp: Boolean = false,
-        transferProxy: DownloadTransferProxy? = null,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
         progressiveSession: ProgressiveDownloadSession? = null,
@@ -94,11 +87,9 @@ internal object DownloadRanges {
         space: DownloadSpaceGuard? = null,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
-        hostConnections: DownloadHostAdmission? = null, originUserAgent: String? = null,
+        hostConnections: DownloadHostConnections? = null,
         onBodyBytesRead: ((Int) -> Unit)? = null,
-        beforeBodyRead: ((immediately: Boolean) -> Unit)? = null,
     ): Boolean = target.open().use { out ->
-        beforeBodyRead?.invoke(true)
         val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
             inspectionGeneration != null && SparseHttpCheckpoint.eligibleTag(validator) }
             ?.let { DownloadStore.digest(ResolvedDownloadResource.key(url, it).toByteArray()) }
@@ -142,14 +133,12 @@ internal object DownloadRanges {
             url, headers, start, total, validator, limiter, expectedResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(redirectCookieProvider, browserProfileBound),
             useOkHttp = useOkHttp,
-            transferProxy = transferProxy,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             followRedirects = followRedirects,
             pacerForHosts = pacerForHosts,
-            hostConnections = hostConnections, originUserAgent = originUserAgent,
+            hostConnections = hostConnections,
             onBodyBytesRead = onBodyBytesRead,
-            beforeBodyRead = beforeBodyRead,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
@@ -188,128 +177,33 @@ internal object DownloadRanges {
             return@use receivePrioritized(transfer, progressiveSession,
                 android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
         }
-        val workers = downloadHttpPartWorkerCeiling(connections, minimumPartBytes, limiter.rateLimited)
-        val turbo = turboMetered?.takeUnless { limiter.rateLimited }?.let { DownloadTurboTuning(workers, partPreference, it) }
-        fun currentWorkers() = if (!rolling)
-            downloadHttpPartWorkerCeiling(nextWorkerCap?.invoke() ?: workers, minimumPartBytes, limiter.rateLimited)
-            else workers
         val wave: (Long) -> List<LongRange> = { position ->
-            val manual = if (!rolling) nextWorkerCap?.invoke() else null
-            val selected = turbo?.current?.takeIf { manual == null && !limiter.rateLimited }
-                ?: HttpRangeTuning(currentWorkers(), partPreference)
-            downloadSegmentWave(position, total, minOf(selected.workers, currentWorkers()), selected.preferredPart, limiter.rateLimited,
-                balanceTail = balanceTail, minimumPartBytes = minimumPartBytes)
+            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited,
+                balanceTail = balanceTail && !rolling)
         }
-        if (intelligent) {
-            val maximum = 16L * 1024 * 1024
-            val minimum = minimumPartBytes.coerceIn(512L * 1024, if (limiter.rateLimited) 1024L * 1024 else maximum)
-            receiveSmart(transfer, android.os.SystemClock::elapsedRealtime, workers, minimum, maximum, ::currentWorkers, wave)
-        } else if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, workers, wave)
-        else receive(transfer, android.os.SystemClock::elapsedRealtime, wave) { bytes, millis, remaining ->
-            if (!limiter.rateLimited && nextWorkerCap?.invoke() == null) turbo?.record(bytes, millis, remaining)
-        }
+        if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections, wave)
+        else receive(transfer, android.os.SystemClock::elapsedRealtime, wave)
     }
-
-    internal suspend fun receive(
-        transfer: Transfer, elapsedMillis: () -> Long, wave: (Long) -> List<LongRange>,
-    ): Boolean = receive(transfer, elapsedMillis, wave) { _, _, _ -> }
 
     internal suspend fun receive(
         transfer: Transfer,
         elapsedMillis: () -> Long,
         wave: (Long) -> List<LongRange>,
-        sample: ((bytes: Long, elapsedMillis: Long, remaining: Long) -> Unit),
     ): Boolean = supervisorScope {
         while (transfer.position < transfer.total) {
             ensureActive()
             if (!transfer.isDownloadingNow()) return@supervisorScope false
             val time = elapsedMillis()
-            val before = transfer.position
-            val parts = wave(before).map { range ->
+            val parts = wave(transfer.position).map { range ->
                 async(Dispatchers.IO) { transfer.read(range) }
             }
             try {
                 if (!commitAvailablePrefix(transfer, parts.iterator(), time)) return@supervisorScope false
-                sample(transfer.position - before, elapsedMillis() - time, transfer.total - transfer.position)
             } finally {
                 parts.forEach { it.cancel() }
             }
         }
         true
-    }
-
-    /**
-     * Buffer only an ordered 16 MiB reservation window. A slot freed by an early
-     * out-of-order completion can take more work while the prefix reader is slow.
-     * Redistribute only unclaimed bytes; never race a second request for an active range.
-     */
-    internal suspend fun receiveSmart(
-        transfer: Transfer, elapsedMillis: () -> Long, workers: Int, minimum: Long, memoryBudget: Long,
-        currentCap: () -> Int = { workers }, wave: (Long) -> List<LongRange>,
-    ): Boolean = supervisorScope {
-        val active = linkedMapOf<Long, Pair<Long, Deferred<Result<Part>>>>()
-        val ready = sortedMapOf<Long, Result<Part>>()
-        var next = transfer.position
-        var splitFuture = false
-        var failed = false
-        var committedAt = elapsedMillis()
-        try {
-            while (transfer.position < transfer.total) {
-                ensureActive()
-                if (!transfer.isDownloadingNow()) return@supervisorScope false
-                val prefix = ArrayList<Part>()
-                var prefixEnd = transfer.position
-                var prefixFailure: Throwable? = null
-                while (true) {
-                    val entry = ready.remove(prefixEnd) ?: break
-                    val part = entry.getOrNull()
-                    if (part == null) {
-                        prefixFailure = checkNotNull(entry.exceptionOrNull())
-                        break
-                    }
-                    prefix += part
-                    prefixEnd += part.bytes.size
-                }
-                if (prefix.isNotEmpty()) {
-                    if (!transfer.commit(prefix, committedAt)) return@supervisorScope false
-                    committedAt = elapsedMillis()
-                    prefix.clear()
-                }
-                prefixFailure?.let { throw it }
-                while (!failed && active.size < currentCap().coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS) && next < transfer.total) {
-                    val budget = memoryBudget - (next - transfer.position)
-                    if (budget <= 0 || (budget < minimum && transfer.total - next > budget)) break
-                    val first = wave(next).first()
-                    val baseline = first.last - first.first + 1
-                    val adjusted = if (splitFuture) maxOf(minimum, baseline / 2) else baseline
-                    val length = minOf(budget, baseline, adjusted)
-                    if (length <= 0) break
-                    val start = next
-                    next += length
-                    val span = start until next
-                    active[start] = elapsedMillis() to async(Dispatchers.IO) {
-                        try { Result.success(transfer.read(span)) }
-                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (error: IOException) { Result.failure(error) }
-                    }
-                }
-                if (transfer.position >= transfer.total) break
-                check(active.isNotEmpty()) { "Nenhuma faixa em andamento para o próximo trecho." }
-                val finished = select<Pair<Long, Result<Part>>> {
-                    active.forEach { (start, entry) ->
-                        entry.second.onAwait { result -> start to result }
-                    }
-                }
-                val timing = checkNotNull(active.remove(finished.first)).first
-                val now = elapsedMillis()
-                val headStarted = active[transfer.position]?.first
-                splitFuture = finished.first != transfer.position && headStarted != null &&
-                    now - headStarted >= maxOf(750L, 2L * (now - timing).coerceAtLeast(0L))
-                ready[finished.first] = finished.second
-                failed = failed || finished.second.isFailure
-            }
-            true
-        } finally { active.values.forEach { it.second.cancel() } }
     }
 
     /** Starts a queued range as soon as a committed slot is free, without exceeding the wave budget. */
@@ -442,7 +336,6 @@ internal object DownloadRanges {
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
         private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
-        private val transferProxy: DownloadTransferProxy? = null,
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val onSparseCommit: ((Part, Long, Long) -> Unit)? = null,
@@ -451,10 +344,8 @@ internal object DownloadRanges {
         private val followRedirects: Boolean = true,
         private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
-        private val hostConnections: DownloadHostAdmission? = null,
-        private val originUserAgent: String? = null,
+        private val hostConnections: DownloadHostConnections? = null,
         private val onBodyBytesRead: ((Int) -> Unit)? = null,
-        private val beforeBodyRead: ((immediately: Boolean) -> Unit)? = null,
     ) {
         var position = start
             private set
@@ -468,20 +359,17 @@ internal object DownloadRanges {
         suspend fun read(range: LongRange): Part {
             currentCoroutineContext().ensureActive()
             if (!isDownloading()) throw Paused()
-            beforeBodyRead?.invoke(true)
             val offset = range.first
             val end = range.last
             val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
             suspend fun open(target: String): DownloadHttpResponse = try {
-                beforeBodyRead?.invoke(true)
                 DownloadHttp.connectTransfer(
                     target, headers, offset, validator, end,
                     allowMediaHttpDowngrade = allowMediaHttpDowngrade && target == url,
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
-                    transferProxy = transferProxy,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-                    hostConnections = hostConnections, originUserAgent = originUserAgent, credentialOrigin = url, followRedirects = followRedirects,
+                    hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,
                     stillActive = isDownloading,
                 )
             } catch (_: DownloadHostWaitStopped) { throw Paused() }
@@ -522,12 +410,10 @@ internal object DownloadRanges {
                 inspected = beginInspection?.invoke(offset, end + 1)
                 val bytes = ByteArray((end - offset + 1).toInt())
                 var read = 0
-                beforeBodyRead?.invoke(true)
                 connection.inputStream.use { input ->
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
-                        beforeBodyRead?.invoke(false)
                         val readSize = bodyPacer.readSize(bytes.size - read)
                         val count = try {
                             input.read(bytes, read, readSize)
@@ -544,7 +430,6 @@ internal object DownloadRanges {
                         bodyPacer.consume(count)
                         read += count
                     }
-                    beforeBodyRead?.invoke(false)
                     if (input.read() != -1) {
                         onBodyBytesRead?.invoke(1)
                         throw IOException("Faixa maior que o esperado")

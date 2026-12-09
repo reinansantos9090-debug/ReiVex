@@ -103,14 +103,12 @@ internal class AdaptiveStreamAssembly(
 
     suspend fun copyPart(
         input: InputStream, output: OutputStream, limit: Long, pacer: DownloadChunkPacer? = null,
-        beforeBody: ((Boolean) -> Unit)? = null,
     ): Long {
         checkActive()
         val buffer = ByteArray(64 * 1024)
         var received = 0L
         while (true) {
             checkBlock()
-            beforeBody?.invoke(false)
             val count = input.read(buffer, 0, pacer?.readSize(buffer.size) ?: buffer.size)
             if (count < 0) break
             if (count == 0) continue

@@ -5,9 +5,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 /** Private database for ReiVex's download queue and saved per-link credentials. */
 internal class ReiVexDownloadsDatabase(context: Context) :
@@ -26,9 +23,6 @@ internal class ReiVexDownloadsDatabase(context: Context) :
             }
         }
     }
-
-    private val commits = MutableStateFlow(0L)
-    internal val changes = commits.asStateFlow()
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE native_downloads (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, signature TEXT)")
@@ -62,15 +56,14 @@ internal class ReiVexDownloadsDatabase(context: Context) :
 
     fun <T> transaction(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
-        val nested = db.inTransaction()
         db.beginTransaction()
-        val result = try {
-            block(db).also { db.setTransactionSuccessful() }
+        try {
+            val result = block(db)
+            db.setTransactionSuccessful()
+            return result
         } finally {
             db.endTransaction()
         }
-        if (!nested) commits.update { it + 1 }
-        return result
     }
 }
 

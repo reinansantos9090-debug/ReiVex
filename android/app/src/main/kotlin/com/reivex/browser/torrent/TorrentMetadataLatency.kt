@@ -10,19 +10,10 @@ internal class TorrentMetadataLatency(private val clockNanos: () -> Long = Syste
         val verifiedMetadataMs: Long?,
         val cleanupStartedMs: Long?,
         val completedMs: Long?,
-        val previewLockAcquiredMs: Long? = null,
-        val nativeStartMs: Long? = null,
-        val nativeMetadataAlertMs: Long? = null,
-        val cacheHit: Boolean = false,
     )
 
     private val observations = java.util.EnumSet.noneOf(TorrentMetadataSignal::class.java)
-    private var requestStartNanos: Long? = null
     private var sessionStartNanos: Long? = null
-    private var previewLockAcquiredMs: Long? = null
-    private var nativeStartMs: Long? = null
-    private var nativeMetadataAlertMs: Long? = null
-    private var cacheHit = false
     private var sessionReadyMs: Long? = null
     private var discoveryStartedMs: Long? = null
     private var firstPeerObservedMs: Long? = null
@@ -31,30 +22,8 @@ internal class TorrentMetadataLatency(private val clockNanos: () -> Long = Syste
     private var completedMs: Long? = null
 
     @Synchronized
-    fun beginRequest() {
-        if (requestStartNanos == null) requestStartNanos = clockNanos()
-    }
-    @Synchronized
-    fun lockAcquired() {
-        if (previewLockAcquiredMs == null) previewLockAcquiredMs = elapsedMs()
-    }
-    @Synchronized
     fun beginSession() {
-        if (sessionStartNanos == null) {
-            sessionStartNanos = clockNanos()
-            nativeStartMs = requestStartNanos?.let { elapsedMs() }
-        }
-    }
-    @Synchronized
-    fun metadataReceived() {
-        observe(TorrentMetadataSignal.METADATA_RECEIVED)
-        if (nativeMetadataAlertMs == null) nativeMetadataAlertMs = elapsedMs()
-    }
-    @Synchronized
-    fun servedFromCache() {
-        cacheHit = true
-        metadataVerified()
-        cleanupCompleted()
+        if (sessionStartNanos == null) sessionStartNanos = clockNanos()
     }
     @Synchronized
     fun sessionReady() {
@@ -88,8 +57,7 @@ internal class TorrentMetadataLatency(private val clockNanos: () -> Long = Syste
     }
 
     @Synchronized
-    fun timings() = Timings(sessionReadyMs, discoveryStartedMs, firstPeerObservedMs, verifiedMetadataMs,
-        cleanupStartedMs, completedMs, previewLockAcquiredMs, nativeStartMs, nativeMetadataAlertMs, cacheHit)
+    fun timings() = Timings(sessionReadyMs, discoveryStartedMs, firstPeerObservedMs, verifiedMetadataMs, cleanupStartedMs, completedMs)
 
     @Synchronized
     fun observe(signal: TorrentMetadataSignal) {
@@ -99,10 +67,10 @@ internal class TorrentMetadataLatency(private val clockNanos: () -> Long = Syste
     @Synchronized
     fun diagnosis(): TorrentMetadataDiagnosis {
         val snapshot = observations.toSet()
-        return TorrentMetadataDiagnosis(torrentMetadataStage(snapshot), snapshot, elapsedMs(), timings())
+        return TorrentMetadataDiagnosis(torrentMetadataStage(snapshot), snapshot, elapsedMs())
     }
 
-    private fun elapsedMs() = (requestStartNanos ?: sessionStartNanos)?.let { (clockNanos() - it) / 1_000_000L }
+    private fun elapsedMs() = sessionStartNanos?.let { (clockNanos() - it) / 1_000_000L }
 }
 
 /** The isolated preview still respects a stricter per-torrent setting. */

@@ -28,45 +28,6 @@ class DownloadReviewMetadataTest {
         assertEquals(false, planDownloadReviewMetadata("https://example.com/file.zip", false, false)?.headersOnly)
     }
 
-    @Test fun freshExternalOfferAutomaticallyUsesOnlyHeaders() {
-        for (target in listOf("https://handoff.example/s/opaque-entry?token=one%2Btwo",
-            "https://handoff.example/a.m3u8")) {
-            val hls = target.endsWith(".m3u8")
-            val expected = DownloadReviewMetadata(target, headersOnly = true)
-            assertEquals(expected, planDownloadReviewMetadata(target, false, hls, externalOffer = true))
-            assertEquals(expected,
-                planDownloadReviewMetadata(target, false, hls, externalOffer = true, explicitRefresh = true))
-        }
-    }
-
-    @Test fun editingExternalOfferCredentialsDoesNotProbeAgainWithoutRefresh() {
-        val target = "https://handoff.example/opaque"
-        assertNull(planDownloadReviewMetadata(target, false, false, externalOffer = true, inputRevision = 1))
-        assertEquals(DownloadReviewMetadata(target, headersOnly = true), planDownloadReviewMetadata(target,
-            false, false, externalOffer = true, explicitRefresh = true, inputRevision = 1))
-    }
-
-    @Test fun opaqueExternalOfferDoesNotLookLikePageWithoutServerEvidence() {
-        val offer = "https://gateway.example/ff/r/CapTokenQk92aKz7sXd91ljP2"
-        assertFalse(reviewShouldShowPageWarning(offer, externalOffer = true, metadata = null))
-        assertTrue(reviewShouldShowPageWarning(offer, externalOffer = true,
-            metadata = DownloadSizeProbe.Result(null, false, "headers-only", mime = "text/html",
-                responsePage = true)))
-        assertFalse(reviewShouldShowPageWarning(offer, externalOffer = false,
-            metadata = DownloadSizeProbe.Result(8192, true, "headers-only", mime = "video/mp4")))
-        assertTrue(reviewShouldShowPageWarning("https://site.example/watch/episode", false, null))
-    }
-
-    @Test fun onlySuccessfulNonAttachmentHtmlIsEvidenceOfPage() {
-        fun headers(code: Int, mime: String, disposition: String? = null) =
-            DownloadSizeProbe.directHeadersResult("https://gateway.example/opaque",
-                "https://cdn.example/final", code, 82, null, mime, disposition, null, false)
-        assertTrue(headers(200, "text/html; charset=UTF-8").responsePage)
-        assertFalse(headers(405, "text/html").responsePage)
-        assertFalse(headers(403, "text/html").responsePage)
-        assertFalse(headers(200, "text/html", "attachment; filename=Page.html").responsePage)
-    }
-
     @Test fun invalidOrCredentialEmbeddedUrlNeverStartsAProbe() {
         for (url in listOf("", "copy link here", "content://local/video", "https://u:p@example.com/video")) {
             assertNull(planDownloadReviewMetadata(url, true, false))

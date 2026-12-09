@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
@@ -18,7 +19,7 @@ internal class BrowserFullscreen(private val activity:Activity) {
     private var callback:WebChromeClient.CustomViewCallback?=null
     private var previousVisibleBars = WindowInsetsCompat.Type.systemBars()
     private var previousBehavior=0
-    private var previousOrientation:Int?=null
+    private var previousOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var fullscreenWasSet=false
     val active:Boolean get()=container!=null
 
@@ -36,6 +37,7 @@ internal class BrowserFullscreen(private val activity:Activity) {
                 .filter { insets.isVisible(it) }.fold(0) { mask, type -> mask or type }
         val controls=WindowCompat.getInsetsController(activity.window,decor)
         previousBehavior=controls.systemBarsBehavior
+        previousOrientation=activity.requestedOrientation
         fullscreenWasSet=activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
         val holder = FrameLayout(activity).apply {
             setBackgroundColor(Color.BLACK)
@@ -46,18 +48,8 @@ internal class BrowserFullscreen(private val activity:Activity) {
         callback = result
         container = holder
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        val orientation = BrowserFullscreenPolicy.orientationRequest(
-            landscape = BrowserMaintenancePreferences(activity).landscapeFullscreen(),
-            multiWindow = activity.isInMultiWindowMode,
-        )
-        if (orientation != null && orientation != activity.requestedOrientation) {
-            val before = activity.requestedOrientation
-            // Some device/form-factor policies disallow locking the Activity.
-            // The WebView custom view must still enter and exit fullscreen.
-            if (runCatching { activity.requestedOrientation = orientation }.isSuccess) {
-                previousOrientation = before
-            }
-        }
+        // Match the browser's normal mobile behavior while watching in fullscreen.
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         controls.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controls.hide(WindowInsetsCompat.Type.systemBars())
     }
@@ -66,9 +58,7 @@ internal class BrowserFullscreen(private val activity:Activity) {
         container=null
         holder.removeAllViews()
         (holder.parent as? ViewGroup)?.removeView(holder)
-        val orientationToRestore = previousOrientation
-        previousOrientation = null
-        orientationToRestore?.let { runCatching { activity.requestedOrientation = it } }
+        activity.requestedOrientation=previousOrientation
         if(!fullscreenWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         val controls=WindowCompat.getInsetsController(activity.window,activity.window.decorView)
         controls.systemBarsBehavior=previousBehavior

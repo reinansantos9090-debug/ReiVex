@@ -66,17 +66,6 @@ class DownloadOutcomeNotificationPolicyTest {
             DownloadOutcomeNotificationPolicy.Outcome.IN_PROGRESS))
         assertFalse(decide(DownloadOutcomeNotificationPolicy.Outcome.FAILED).independentlyCustomizable)
     }
-    @Test fun queueCompletionHasIndependentOptInAndHonorsAllSuppressors() {
-        val policy = DownloadOutcomeNotificationPolicy
-        assertTrue(policy.queueFinishedAllowed(true, false, true, true, true))
-        assertFalse(policy.queueFinishedAllowed(false, false, true, true, true))
-        assertFalse(policy.queueFinishedAllowed(true, true, true, true, true))
-        assertFalse(policy.queueFinishedAllowed(true, false, false, true, true))
-        assertFalse(policy.queueFinishedAllowed(true, false, true, false, true))
-        assertFalse(policy.queueFinishedAllowed(true, false, true, true, false))
-        assertEquals(4, DownloadAlertEvent.entries.map { it.channelId }.toSet().size)
-    }
-
     @Test fun separatesOnlyFreshOptedInFailuresWithoutOverrideOfTheLegacyMute() {
         val policy = DownloadOutcomeNotificationPolicy
         org.junit.Assert.assertTrue(policy.separateFailureAllowed(true, "DOWNLOADING", true, true, false))

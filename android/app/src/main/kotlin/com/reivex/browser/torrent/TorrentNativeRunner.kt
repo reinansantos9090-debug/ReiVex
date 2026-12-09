@@ -32,7 +32,6 @@ internal data class TorrentManifest(
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
     val verifiedV1PreviewDescriptor: ByteArray? = null,
-    val previewDiagnosis: TorrentMetadataDiagnosis? = null,
 )
 internal data class TorrentTrackerMetadata(
     val identities: Set<TorrentIdentity>,
@@ -158,9 +157,9 @@ internal object TorrentNativeRunner {
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onPoll: suspend () -> Unit = {},
         latency: TorrentMetadataLatency? = null,
-        pool: TorrentSessionPool = TorrentSessionPool(),
     ): TorrentManifest = withContext(Dispatchers.IO) {
         require(staging.isDirectory)
+        val pool = TorrentSessionPool()
         val connectionLimit = options.magnetPreviewConnectionLimit()
         val limited = options.copy(
             globalConnections = connectionLimit,
@@ -169,12 +168,11 @@ internal object TorrentNativeRunner {
         )
         onPoll()
         latency?.beginSession()
-        val wakeup = TorrentMetadataWakeup()
-        val listener = TorrentMetadataAlerts(latency ?: TorrentMetadataLatency(), wakeup)
+        val listener = latency?.let(::TorrentMetadataAlerts)
         val session = try {
             pool.acquire(limited) { manager, params ->
                 // Register before start so the initial socket events can be captured.
-                manager.addListener(listener)
+                listener?.let(manager::addListener)
                 // The isolated preview can race already-provided trackers. The normal
                 // download/seed pool still follows the original tracker-tier policy.
                 configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
@@ -182,8 +180,6 @@ internal object TorrentNativeRunner {
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
-        } catch (error: TorrentProxyUnavailable) {
-            throw TorrentMetadataPreflightFailure(TORRENT_PROXY_BLOCKED)
         } catch (error: LinkageError) {
             latency?.observe(TorrentMetadataSignal.JNI_ERROR)
             throw error
@@ -197,9 +193,8 @@ internal object TorrentNativeRunner {
             val handle = fetchMagnetMetadata(
                 session, magnet, staging, onPoll, latency,
                 awaitDhtStartup = limited.waitForDhtBeforeTrackerlessPreview(magnet),
-                wakeup = wakeup,
             ) { added = it }
-            latency?.metadataReceived()
+            latency?.observe(TorrentMetadataSignal.METADATA_RECEIVED)
             val info = handle.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             try {
                 val files = validatedFiles(info)
@@ -225,7 +220,7 @@ internal object TorrentNativeRunner {
                         pool.release(session)
                         latency?.cleanupCompleted()
                     } finally {
-                        session.removeListener(listener)
+                        listener?.let(session::removeListener)
                     }
                 }
             }
@@ -253,11 +248,6 @@ internal object TorrentNativeRunner {
         urgentRanges: () -> List<TorrentUrgentRange> = { emptyList() },
         onPeerTick: (TorrentHandle, Int, TorrentStatus) -> Unit = { _, _, _ -> },
         pieceInspection: TorrentPieceInspection.Target? = null,
-        commandInbox: TorrentEngineCommandInbox? = null,
-        commandLease: TorrentEngineCommandInbox.Lease? = null,
-        mayRunCommand: (TorrentEngineCommand) -> Boolean = { false },
-        beforeRecheck: () -> Unit = {},
-        checkSelectedPayload: suspend (Long, Boolean) -> Unit = { _, _ -> },
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -268,8 +258,6 @@ internal object TorrentNativeRunner {
                 (expectedMagnetRevision != null && !isTorrentMagnetRevision(expectedMagnetRevision)))
         ) throw TorrentMagnetSelectionChanged()
         val session = pool.acquire(options, startSession)
-        val commands = if (commandInbox != null && commandLease != null)
-            TorrentNativeCommands(session, commandInbox, commandLease) else null
         var added: TorrentHandle? = null
         var ownedDescriptor: TorrentInfo? = null
         try {
@@ -289,10 +277,6 @@ internal object TorrentNativeRunner {
             if (magnet != null && selectedFiles != null)
                 verifyTorrentMagnetSelection(magnet, identities, allFiles, expectedMagnetRevision)
             val exported = selectTorrentMembers(allFiles, selectedFiles)
-            val selectedPayloadBytes = if (seed == null) selectedTorrentPayloadBytes(exported) else null
-            // A pending magnet still has UPLOAD_MODE and STOP_WHEN_READY; never publish
-            // members or enable payload requests until the verified selection fits.
-            if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, true)
             // Use actual peers, not extra URLs embedded as HTTP web seeds.
             info.setWebSeeds(emptyList())
             val parent = staging.canonicalFile
@@ -347,11 +331,9 @@ internal object TorrentNativeRunner {
             job.swig().set_max_connections(options.effectivePerTorrentConnections)
             job.swig().set_max_uploads(options.uploadSlots)
             job.setUploadLimit(if (seed == null) options.maxUploadKiB * 1024 else 1)
-            onMembers(exported, pieceLength)
-            if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, true)
-            // No suspension between permission check and enabling requests.
             pendingMagnet?.unsetFlags(if (seed == null) TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY)
                 else TorrentFlags.STOP_WHEN_READY)
+            onMembers(exported, pieceLength)
             job.resume()
             val checkStarted = System.nanoTime()
             val deadlinePieces = hashSetOf<Int>()
@@ -359,19 +341,6 @@ internal object TorrentNativeRunner {
             val pieceCount = info.numPieces()
             while (true) {
                 currentCoroutineContext().ensureActive()
-                if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, false)
-                commands?.tick(job, mayRunCommand, beforeRecheck)
-                if (commands?.waitingForRecheck == true) {
-                    val status = job.status(true)
-                    if (status.errorCode().isError) throw IOException("O motor não conseguiu verificar este torrent.")
-                    if (!commands.recheckCompleted(status)) {
-                        // A cached native snapshot must not republish formerly verified ranges.
-                        delay(1_000)
-                        continue
-                    }
-                    deadlinePieces.clear()
-                    onMembers(exported, pieceLength)
-                }
                 val sample = if (seed == null) pieceInspection?.claim(pieceCount) else null
                 val finished = withTickStatus(job, trackProgressiveMedia, sample) { status ->
                     if (status.errorCode().isError) throw IOException("O motor não conseguiu continuar esta transferência.")
@@ -435,7 +404,6 @@ internal object TorrentNativeRunner {
                 val before = job.status().totalPayloadUpload()
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    commands?.tick(job, mayRunCommand, beforeRecheck)
                     val sample = pieceInspection?.claim(pieceCount)
                     val rate = withTickStatus(job, false, sample) { status ->
                         if (status.errorCode().isError || !status.isSeeding) null
@@ -454,7 +422,7 @@ internal object TorrentNativeRunner {
             pieceInspection?.finish()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try {
-                    try { commands?.clearCheck() } finally { added?.let { session.remove(it) } }
+                    added?.let { session.remove(it) }
                 } finally {
                     // Descriptor constructors own a bdecoded add_torrent_params.
                     // A handle's torrentFile() is session metadata, not ours to delete.
@@ -536,7 +504,6 @@ internal object TorrentNativeRunner {
         onPoll: suspend () -> Unit = {},
         latency: TorrentMetadataLatency? = null,
         awaitDhtStartup: Boolean = false,
-        wakeup: TorrentMetadataWakeup? = null,
         onAdded: (TorrentHandle) -> Unit,
     ): TorrentHandle {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
@@ -559,11 +526,9 @@ internal object TorrentNativeRunner {
                 checkAllowed = onPoll,
                 wait = { delay(250) },
                 onWaiting = { latency?.observe(TorrentMetadataSignal.DHT_STARTUP_WAIT) },
-                resume = {
-                    latency?.discoveryStarted()
-                    handle.resume()
-                },
+                resume = handle::resume,
             )
+            latency?.discoveryStarted()
             var status = handle.status()
             latency?.observeConnectedPeers(status.numPeers())
             while (!status.hasMetadata()) {
@@ -572,15 +537,13 @@ internal object TorrentNativeRunner {
                     latency?.observe(TorrentMetadataSignal.NATIVE_STATUS_ERROR)
                     throw IOException("Não foi possível obter os metadados.")
                 }
-                if (wakeup == null) delay(500) else wakeup.awaitOrPoll()
-                // An alert can arrive within the wrapper's 500 ms status cache.
-                // Force a fresh snapshot; the alert alone is not proof of valid metadata.
-                status = handle.status(wakeup != null)
+                delay(500)
+                status = handle.status()
                 latency?.observeConnectedPeers(status.numPeers())
             }
             onPoll()
             handle
-        } ?: throw TorrentMetadataNotAvailable()
+        } ?: throw IOException("Metadados do torrent indisponíveis.")
     }
 }
 

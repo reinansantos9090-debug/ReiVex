@@ -83,23 +83,20 @@ object DownloadSourceSelection {
         return runCatching {DownloadHttp.validateUrl(value);value}.getOrNull()
     }
 
-    /** For ACTION_VIEW, the Android data URI is the requested resource, not a hint. */
-    internal fun incoming(texts: List<String>, explicitUrls: List<String>, viewData: String?): List<Candidate> {
-        val ranked = choose(texts, explicitUrls)
-        val exact = viewData?.let { normalize(it, sharedText = false) } ?: return ranked
-        val preferred = ranked.firstOrNull { it.url == exact }
-            ?: Candidate(exact, kind(exact), 0, "explicit")
+    /** Preserve the exact URL provided by a player or share intent, not a prose extraction. */
+    internal fun incoming(texts: List<String>, explicitUrls: List<String>, exactUrl: String?): List<Candidate> {
+        val exact = exactUrl?.let { normalize(it, sharedText = false) }
+        val ranked = choose(texts.filterNot { exact != null && it.trim() == exact }, explicitUrls)
+        if (exact == null) return ranked
+        val preferred = ranked.firstOrNull { it.url == exact } ?: Candidate(exact, kind(exact), 0, "explicit")
         return listOf(preferred) + ranked.filterNot { it.url == exact }.take(23)
     }
 
-    /** Only an identified handoff resource can supply session headers to its origin. */
-    internal fun scopedIncomingHeaders(
-        headers: Map<String, String>, source: String?, chosen: String,
-    ): Map<String, String> {
-        if (headers.isEmpty() || source.isNullOrBlank() || chosen.isBlank()) return emptyMap()
-        val same = runCatching { DownloadHttp.sameOrigin(java.net.URL(source), java.net.URL(chosen)) }
-            .getOrDefault(false)
-        return if (same) headers else emptyMap()
+    /** Never attach another origin's intent credentials to a selected alternative. */
+    internal fun scopedExternalHeaders(headers: Map<String, String>, source: String?, chosen: String): Map<String, String> {
+        if (source.isNullOrBlank() || chosen.isBlank()) return emptyMap()
+        return if (runCatching { DownloadHttp.sameOrigin(java.net.URL(source), java.net.URL(chosen)) }.getOrDefault(false))
+            headers else emptyMap()
     }
 
     /**

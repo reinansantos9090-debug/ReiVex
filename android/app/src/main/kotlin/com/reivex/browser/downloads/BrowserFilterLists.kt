@@ -4,8 +4,6 @@ import android.content.Context
 import io.github.edsuns.adblockclient.AdBlockClient
 import io.github.edsuns.adblockclient.ResourceType
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -17,35 +15,16 @@ import java.util.zip.GZIPOutputStream
 /** Fixed HTTPS subscriptions, last-good cache and an offline snapshot ship with the app. */
 internal object BrowserFilterLists {
     private data class ListSource(val id:String,val url:String,val advanced:Boolean)
-    private data class Loaded(val source:ListSource,val client:AdBlockClient,val fetchedAt:Long = 0L)
-    internal data class UpdateState(
-        val sourceStamps: List<Long> = emptyList(),
-        val lastAttempt: Long? = null,
-        val failedSources: Int = 0,
-        val sourceCount: Int = 0,
-        val compatibleOnly: Boolean = false,
-    )
+    private data class Loaded(val source:ListSource,val client:AdBlockClient)
     private val lock=Any()
+    private val maintenance=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val updateLock=Mutex()
     @Volatile private var loaded:List<Loaded> = emptyList()
     @Volatile private var fallback:BrowserFallbackBlocker?=null
     @Volatile var diagnostic:String=""; private set
     @Volatile var status="Carregando filtros…"; private set
     private const val MAX_BYTES=12*1024*1024
-    @Volatile private var updateGeneration = 0L
-    private val mutableUpdates = MutableStateFlow(UpdateState())
-    val updates = mutableUpdates.asStateFlow()
-
-    private fun publishUpdates(inputs: List<ListSource>, attempt: Long? = null, failures: Int = 0) {
-        val byId = loaded.associateBy { it.source.id }
-        mutableUpdates.value = UpdateState(
-            inputs.map { byId[it.id]?.fetchedAt ?: 0L },
-            attempt,
-            failures,
-            inputs.size,
-            compatibleOnly = fallback != null,
-        )
-    }
+    @Volatile private var lastAttempt=0L
 
     private fun sources(context:Context):List<ListSource> {
         val json=context.assets.open("browser-filter/sources.json").bufferedReader().use {JSONArray(it.readText())}
@@ -63,27 +42,13 @@ internal object BrowserFilterLists {
             try {
                 // A complete gzip can still contain an invalid or stale filter list.
                 // Validate it with the engine before trusting it over the APK copy.
-                return client(s,GZIPInputStream(local.inputStream()).use {readListBytes(it)})
-                    .copy(fetchedAt = local.lastModified())
+                return client(s,GZIPInputStream(local.inputStream()).use {it.readBytes()})
             } catch(e:Exception) {
                 android.util.Log.w("ReiVexFilters","Cache inválido para "+s.id+"; restaurando lista embarcada",e)
             }
         }
         return client(s,bundled(context,s))
     }
-    private fun readListBytes(input: java.io.InputStream, ensureActive: () -> Unit = {}): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(16_384)
-        while (true) {
-            ensureActive()
-            val count = input.read(buffer)
-            if (count < 0) break
-            require(out.size() + count <= MAX_BYTES)
-            out.write(buffer, 0, count)
-        }
-        return out.toByteArray()
-    }
-
     private fun client(s:ListSource,data:ByteArray):Loaded {
         require(data.size in 1000..MAX_BYTES)
         val text=data.toString(Charsets.UTF_8)
@@ -124,7 +89,6 @@ internal object BrowserFilterLists {
                         loaded=items.toList()
                         status=items.sumOf {it.client.getFiltersCount()}.toString()+
                             " regras • "+items.size+"/"+inputs.size+" listas"
-                        publishUpdates(inputs)
                     }
                 } catch(t:Throwable) {
                     items.forEach {runCatching {it.client.close()}}
@@ -144,7 +108,6 @@ internal object BrowserFilterLists {
                             fallback=compatible
                             status="Bloqueio ativo (compatibilidade): "+compatible.ruleCount+
                                 " regras • "+compatible.listCount+" listas"
-                            publishUpdates(inputs)
                         }
                     } catch(fallbackFailure:Throwable) {
                         status="Bloqueador indisponível"
@@ -154,36 +117,35 @@ internal object BrowserFilterLists {
                 }
             }
         }
+        // Updates never delay opening the first tab or destroy working offline rules.
+        if(System.currentTimeMillis()-lastAttempt>24*60*60*1000L)maintenance.launch {refresh(context,false)}
         status
     }
-
-    suspend fun refresh(
-        context: Context,
-        force: Boolean = true,
-        intervalDays: Int = BrowserMaintenancePreferences(context).updateInterval(),
-    ): String = withContext(Dispatchers.IO) {
-        val generationAtRequest = updateGeneration
-        if (loaded.isEmpty() && fallback == null) prepare(context)
-        if (loaded.isEmpty() || (!force && intervalDays == 0)) return@withContext status
+    suspend fun refresh(context:Context,force:Boolean=true):String=withContext(Dispatchers.IO) {
+        if(loaded.isEmpty() && fallback==null)prepare(context)
+        if(loaded.isEmpty() && fallback!=null)return@withContext status
         updateLock.withLock {
-            // A concurrent refresh serves this request as well. Don't download a
-            // second complete set when the scheduler and the user meet here.
-            if (updateGeneration != generationAtRequest) return@withLock
-            val now = System.currentTimeMillis()
-            val inputs = sources(context)
-            val prior = loaded.associateBy { it.source.id }
-            val selected = inputs.filter { source ->
-                force || BrowserFilterUpdatePolicy.sourceDue(prior[source.id]?.fetchedAt ?: 0L, now, intervalDays)
-            }
-            if (selected.isEmpty()) return@withLock
-            var failures = 0
-            val task = currentCoroutineContext()
-            for (s in selected) {
-                task.ensureActive()
-                val file = cache(context, s)
+            val now=System.currentTimeMillis()
+            if(!force && now-lastAttempt<24*60*60*1000L)return@withLock
+            lastAttempt=now
+            var updated=0
+            for(s in sources(context)) {
+                val file=cache(context,s)
+                if(!force && file.exists() && now-file.lastModified()<24*60*60*1000L)continue
                 try {
-                    val bytes = fetchList(s.url, task::ensureActive)
-                    task.ensureActive()
+                    // No page cookies, history, media URLs or credentials go to list servers.
+                    val c=java.net.URL(s.url).openConnection() as java.net.HttpURLConnection
+                    c.connectTimeout=8000;c.readTimeout=8000
+                    val bytes=try {
+                        require(c.responseCode==200)
+                        require(c.getHeaderFieldLong("Content-Length",-1)<=MAX_BYTES)
+                        c.inputStream.use {input ->
+                            val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(16384)
+                            while(true) {currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break
+                                require(out.size()+n<=MAX_BYTES);out.write(buffer,0,n)}
+                            out.toByteArray()
+                        }
+                    }finally {c.disconnect()}
                     val replacement=client(s,bytes)
                     try {
                         file.parentFile?.mkdirs()
@@ -198,43 +160,20 @@ internal object BrowserFilterLists {
                         }catch(t:Throwable){atomic.failWrite(stream);throw t}
                         synchronized(lock) {
                             val old=loaded.firstOrNull {it.source.id==s.id}
-                            loaded=loaded.filterNot {it.source.id==s.id}+replacement.copy(fetchedAt = file.lastModified())
+                            loaded=loaded.filterNot {it.source.id==s.id}+replacement
                             old?.client?.close()
                         }
+                        updated++
                     }catch(t:Throwable){replacement.client.close();throw t}
                 }catch(c:CancellationException){throw c}
-                catch (_: Exception) { failures++ } // Last-good filters remain active.
+                catch(_:Exception){ /* Last-good filters remain active. */ }
             }
             synchronized(lock) {
-                status = "${loaded.sumOf { it.client.getFiltersCount() }} regras • ${loaded.size}/${inputs.size} listas"
-                updateGeneration++
-                publishUpdates(inputs, now, failures)
+                status="${loaded.sumOf {it.client.getFiltersCount()}} regras • "+
+                    if(updated>0)"listas atualizadas" else "usando listas salvas"
             }
         }
         status
-    }
-
-    private val listTransport by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-            .authenticator(okhttp3.Authenticator.NONE)
-            .followSslRedirects(false)
-            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
-    }
-
-    private fun fetchList(url: String, ensureActive: () -> Unit): ByteArray {
-        // Bundled public HTTPS subscriptions only. Never include browser cookies,
-        // page headers or account credentials in a subscription request.
-        val request = okhttp3.Request.Builder().url(url).get().build()
-        check(request.url.isHttps)
-        return listTransport.newCall(request).execute().use { response ->
-            val body = checkNotNull(response.body)
-            check(response.code == 200 && response.request.url.isHttps && body.contentLength() <= MAX_BYTES)
-            body.byteStream().use { readListBytes(it, ensureActive) }
-        }
     }
     fun blocked(url:String,page:String,type:ResourceType,advanced:Boolean):Boolean=synchronized(lock) {
         fallback?.let {

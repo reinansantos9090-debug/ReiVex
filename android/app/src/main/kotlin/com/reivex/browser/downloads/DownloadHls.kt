@@ -1,7 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
-
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.*
@@ -101,17 +99,14 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
     }
     internal suspend fun receive(id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         limiter: DownloadChunkPacer,cookieProvider:DownloadCookieProvider?=null,
-        browserProfileBound:Boolean=false, outputFormat: StreamOutputFormat = StreamOutputFormat.MP4,
-        mobileGuard: MobileFileSizeGuard? = null,
-        transferProxy: DownloadTransferProxy? = null,
-    ): Boolean {
+        browserProfileBound:Boolean=false, outputFormat: StreamOutputFormat = StreamOutputFormat.MP4): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
         suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
             withContext(Dispatchers.IO) {
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy)
+                useOkHttp=useOkHttp,browserProfileBound=browserProfileBound)
             try {
                 val status = c.responseCode
                 throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -125,7 +120,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         "Servidor não retornou a faixa HLS correta"
                     }
                 }
-                BoundedAdaptiveWireBody(c.inputStream, span?.length).use { input ->
+                c.inputStream.use { input ->
                     val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(64*1024)
                     while(true) { currentCoroutineContext().ensureActive(); if(store.get(id)?.state !in DownloadState.pending) throw Paused()
                         val n=input.read(buffer,0,limiter.readSize(buffer.size)); if(n<0)break; limiter.consume(n); require(out.size().toLong()+n<=max) {"Parte da playlist excede o limite seguro"}; out.write(buffer,0,n) }
@@ -146,14 +141,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 val tracks = HlsAssemblyPlan.externalTracks(text, manifest, chosen)
                 if (tracks.isNotEmpty()) {
                     return receiveSplit(id, url, chosen, tracks, HlsAssemblyPlan.hasInBandAudio(text, chosen),
-                        headers, target, limiter, cookieProvider, browserProfileBound, useOkHttp, outputFormat, mobileGuard, transferProxy)
+                        headers, target, limiter, cookieProvider, browserProfileBound, useOkHttp, outputFormat)
                 }
                 text = String(fetch(chosen.url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }), Charsets.UTF_8)
             }
             val playlist=parse(text,manifest)
-            val payloadSize = mobileGuard?.let { knownAdaptivePayloadBytes(playlist.declaredPayloadParts()) }
-            mobileGuard?.check(payloadSize, immediately = true)
-
             val fingerprint=DownloadStore.digest(text.toByteArray())
             var item=store.get(id) ?: return false
             if(item.bytes>target.size() || item.json.optString("hlsFingerprint")!=fingerprint) {
@@ -178,7 +170,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             val keys=mutableMapOf<String,ByteArray>()
             target.open().use { out ->
                 out.setLength(count); out.seek(count)
-                if(count==0L && playlist.init!=null) {mobileGuard?.check(payloadSize, immediately = true);val bytes=fetch(playlist.init,16*1024*1024,playlist.initByteSpan); out.write(bytes);out.sync();count=bytes.size.toLong();store.mutate(id){it.put("bytes",count)}}
+                if(count==0L && playlist.init!=null) {val bytes=fetch(playlist.init,16*1024*1024,playlist.initByteSpan); out.write(bytes);out.sync();count=bytes.size.toLong();store.mutate(id){it.put("bytes",count)}}
                 while(index<playlist.segments.size) {
                     currentCoroutineContext().ensureActive(); if(store.get(id)?.state!="DOWNLOADING")return false
                     val start=android.os.SystemClock.elapsedRealtime();val segment=playlist.segments[index]
@@ -186,7 +178,6 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     // interrupted or corrupt segment is truncated back to the
                     // last committed boundary; no full segment is cached in app data.
                     val segmentStart=count
-                    mobileGuard?.check(payloadSize, immediately = true)
                     var received=0L
                     try {
                         val cipher=if(segment.key!=null) {
@@ -197,7 +188,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy)
+                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp)
                         try {
                             val status = c.responseCode
                             throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -210,22 +201,24 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                     "O servidor retornou uma faixa HLS incorreta"
                                 }
                             }
-                            val counting = BoundedAdaptiveWireBody(c.inputStream, span?.length)
+                            val counting=object:java.io.FilterInputStream(c.inputStream) {
+                                override fun read():Int = super.read().also {if(it>=0) received++}
+                                override fun read(buffer:ByteArray,off:Int,len:Int):Int =
+                                    super.read(buffer,off,len).also {if(it>0)received+=it}
+                            }
                             (if(cipher==null) counting else javax.crypto.CipherInputStream(counting,cipher)).use { input ->
                                 val buffer=ByteArray(512*1024)
                                 while(true) {
                                     currentCoroutineContext().ensureActive()
                                     if(store.get(id)?.state!="DOWNLOADING") throw Paused()
-                                    mobileGuard?.check(payloadSize)
                                     val n=input.read(buffer,0,limiter.readSize(buffer.size))
                                     if(n<0)break
                                     limiter.consume(n)
-                                    require(counting.received<=1024L*1024*1024) {"Segmento excede o limite seguro"}
+                                    require(received<=1024L*1024*1024) {"Segmento excede o limite seguro"}
                                     tsIntegrity?.accept(buffer,0,n)
                                     out.write(buffer,0,n)
                                 }
                             }
-                            received = counting.received
                             checkHlsResponseBody(received, c.contentLengthLong, span?.length)
                             tsIntegrity?.finishSegment()
                             out.sync()
@@ -249,13 +242,12 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         id: String, origin: String, variant: HlsVariant, tracks: List<HlsExternalTrack>,
         hasInBandAudio: Boolean, headers: Map<String, String>, target: DownloadTransferFile,
         pacer: DownloadChunkPacer, cookies: DownloadCookieProvider?, profileBound: Boolean,
-        useOkHttp: Boolean, outputFormat: StreamOutputFormat, mobileGuard: MobileFileSizeGuard?,
-        transferProxy: DownloadTransferProxy?,
+        useOkHttp: Boolean, outputFormat: StreamOutputFormat,
     ): Boolean = withContext(Dispatchers.IO) {
         val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = true)
         try {
             val fetcher = AdaptiveStreamFetcher(assembly, origin, headers, cookies, profileBound,
-                allowMediaHttpDowngrade = true, useOkHttp = useOkHttp, pacer = pacer, transferProxy = transferProxy)
+                allowMediaHttpDowngrade = true, useOkHttp = useOkHttp, pacer = pacer)
             suspend fun playlist(url: String): Playlist {
                 val buffer = java.io.ByteArrayOutputStream()
                 val effectiveUrl = fetcher.read(url, buffer, 2L * 1024 * 1024)
@@ -267,12 +259,6 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             }
             val media = playlist(variant.url)
             val renditions = tracks.map { it to playlist(it.url) }
-            val size = mobileGuard?.let { knownAdaptivePayloadBytes(sequence {
-                yieldAll(media.declaredPayloadParts())
-                renditions.forEach { (_, parts) -> yieldAll(parts.declaredPayloadParts()) }
-            }) }
-            mobileGuard?.check(size, immediately = true)
-            if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
             assembly.assemble(media.duration) { directory ->
                 val video = File(directory, "video")
                 val main = stageRendition(fetcher, media, video, StreamTrackType.VIDEO)
@@ -285,11 +271,6 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         } catch (_: AdaptiveTransferPaused) {
             false
         }
-    }
-
-    private fun Playlist.declaredPayloadParts(): Sequence<Long?> = sequence {
-        if (init != null) yield(initByteSpan?.length)
-        for (segment in segments) yield(segment.byteSpan?.length)
     }
 
     private suspend fun stageRendition(

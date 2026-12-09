@@ -1,6 +1,5 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadTransferProxy
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -12,10 +11,7 @@ import java.util.TreeMap
 import java.util.concurrent.TimeUnit
 
 /** Routes a single HTTP hop through OkHttp. DownloadHttp still owns redirects and credentials. */
-internal class DownloadOkHttpConnection(
-    url: URL,
-    private val transferProxy: DownloadTransferProxy? = null,
-) : HttpURLConnection(url) {
+internal class DownloadOkHttpConnection(url: URL) : HttpURLConnection(url) {
     private val outgoing = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
     private var response: Response? = null
     private var call: okhttp3.Call? = null
@@ -29,9 +25,8 @@ internal class DownloadOkHttpConnection(
         check(!connected)
         val request = Request.Builder().url(url).method(requestMethod, null)
         outgoing.forEach { (key, value) -> request.header(key, value) }
-        val builder = shared.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS)
-        val client = (transferProxy?.configure(builder, url) ?: builder).build()
+        val client = shared.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS).build()
         val active = client.newCall(request.build())
         call = active
         response = active.execute()
@@ -52,7 +47,7 @@ internal class DownloadOkHttpConnection(
         return checkNotNull(response?.body).byteStream()
     }
     override fun getErrorStream(): java.io.InputStream? = response?.takeIf { it.code >= 400 }?.body?.byteStream()
-    override fun usingProxy(): Boolean = transferProxy != null
+    override fun usingProxy(): Boolean = false
     override fun disconnect() {
         try { response?.close() } finally { call?.cancel(); response = null; call = null; connected = false }
     }

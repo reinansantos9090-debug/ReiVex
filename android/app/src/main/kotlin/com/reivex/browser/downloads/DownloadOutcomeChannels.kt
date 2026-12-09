@@ -1,67 +1,22 @@
 package com.reivex.browser.downloads
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.media.RingtoneManager
 import android.os.Build
 import android.provider.Settings
-import androidx.core.app.NotificationCompat
 
 internal object DownloadOutcomeChannels {
     private const val PREFS = "download_outcome_notifications"
     private const val SPLIT_FAILURE = "separate_failure_v1"
-    private const val QUEUE_FINISHED_AT = "queue_finished_enabled_epoch_v1"
-    private const val INTERCEPTION_REPEAT = "new_link_realert_v1"
     const val FAILURE_TAG = "reivex.download.failure"
 
-    private fun preference(context: Context, key: String) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).readDownloadBoolean(key, false)
+    fun userOptedIn(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(SPLIT_FAILURE, false)
 
-    private fun setPreference(context: Context, key: String, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, enabled).apply()
-    }
-
-    fun userOptedIn(context: Context) = preference(context, SPLIT_FAILURE)
-    fun setOptIn(context: Context, enabled: Boolean) = setPreference(context, SPLIT_FAILURE, enabled)
-
-    fun queueFinishedEnabledAt(context: Context): Long = runCatching {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(QUEUE_FINISHED_AT, 0L)
-    }.getOrDefault(0L).coerceAtLeast(0L)
-
-    fun queueFinishedEnabled(context: Context) = queueFinishedEnabledAt(context) > 0L
-
-    fun setQueueFinishedEnabled(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val edit = prefs.edit()
-        if (enabled) edit.putLong(QUEUE_FINISHED_AT, System.currentTimeMillis())
-        else edit.remove(QUEUE_FINISHED_AT)
-        edit.apply()
-    }
-
-    fun alertEachIntercept(context: Context) = preference(context, INTERCEPTION_REPEAT)
-    fun setAlertEachIntercept(context: Context, enabled: Boolean) = setPreference(context, INTERCEPTION_REPEAT, enabled)
-
-    private fun legacyKey(event: DownloadAlertEvent, sound: Boolean) =
-        "legacy_${event.channelId}_${if (sound) "sound" else "vibration"}"
-
-    fun legacyAlert(context: Context, event: DownloadAlertEvent, sound: Boolean) =
-        preference(context, legacyKey(event, sound))
-
-    fun setLegacyAlert(context: Context, event: DownloadAlertEvent, sound: Boolean, enabled: Boolean) =
-        setPreference(context, legacyKey(event, sound), enabled)
-
-    /** Android 7 predates channels. Android still decides whether to interrupt the user. */
-    fun applyLegacyAlerts(
-        builder: NotificationCompat.Builder, context: Context, event: DownloadAlertEvent,
-    ): NotificationCompat.Builder = builder.apply {
-        if (Build.VERSION.SDK_INT < 26) {
-            if (legacyAlert(context, event, sound = true)) setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
-            if (legacyAlert(context, event, sound = false)) setVibrate(longArrayOf(0, 180))
-            DownloadAlertCustomization.applyLegacy(this, context, event)
-        }
+    fun setOptIn(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(SPLIT_FAILURE, enabled).apply()
     }
 
     fun ensureOriginal(context: Context) {
@@ -84,29 +39,6 @@ internal object DownloadOutcomeChannels {
             setSound(null, null)
             enableVibration(false)
         })
-    }
-
-    fun ensureEvent(context: Context, event: DownloadAlertEvent) {
-        if (Build.VERSION.SDK_INT < 26) return
-        when (event) {
-            DownloadAlertEvent.SUCCESS -> ensureOriginal(context)
-            DownloadAlertEvent.FAILURE -> ensureFailure(context)
-            DownloadAlertEvent.INTERCEPTION, DownloadAlertEvent.QUEUE -> {
-                val manager = context.getSystemService(NotificationManager::class.java) ?: return
-                if (manager.getNotificationChannel(event.channelId) != null) return
-                val name = if (event == DownloadAlertEvent.INTERCEPTION) "Links detectados" else "Fila de downloads finalizada"
-                manager.createNotificationChannel(NotificationChannel(
-                    event.channelId, name, NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply {
-                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                    if (event == DownloadAlertEvent.QUEUE) {
-                        description = "Avisa quando o último download termina e não há tarefas pendentes."
-                        setSound(null, null)
-                        enableVibration(false)
-                    }
-                })
-            }
-        }
     }
 
     fun legacyAllowsSplit(manager: NotificationManager): Boolean {

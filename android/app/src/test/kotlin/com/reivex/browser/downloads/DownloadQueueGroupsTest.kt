@@ -25,11 +25,10 @@ class DownloadQueueGroupsTest {
         override fun decrypt(text: String) = text
     }
 
-    private fun seed(state: String = "QUEUED", retryAt: Long = 0L, createdAt: Long? = null): String {
+    private fun seed(state: String = "QUEUED", retryAt: Long = 0L): String {
         val id = UUID.randomUUID().toString()
         val row = JSONObject().put("id", id).put("name", "arquivo").put("state", state)
             .put("bytes", 211L).put("nextAttempt", retryAt)
-        createdAt?.let { row.put("created", it) }
         ReiVexDownloadsDatabase(app).use { database ->
             database.transaction { db ->
                 db.insertOrThrow("native_downloads", null, ContentValues().apply {
@@ -81,12 +80,10 @@ class DownloadQueueGroupsTest {
         val high = store.createDownloadQueue("Prioridade")
         val low = store.createDownloadQueue("Regular")
         val held = store.createDownloadQueue("Retida", held = true)
-        // Admission breaks equal-priority ties by creation time, then ID.
-        // Give the older task an explicit timestamp instead of relying on random UUID order.
-        val high1 = seed(createdAt = 1L)
-        val high2 = seed(createdAt = 2L)
-        val low1 = seed(createdAt = 3L)
-        val held1 = seed(createdAt = 4L)
+        val high1 = seed()
+        val high2 = seed()
+        val low1 = seed()
+        val held1 = seed()
         store.assignDownloadQueue(high1, high.id)
         store.assignDownloadQueue(high2, high.id)
         store.assignDownloadQueue(low1, low.id)
@@ -115,16 +112,6 @@ class DownloadQueueGroupsTest {
         assertEquals("QUEUED", refreshed.get(high2)?.state)
     }
 
-    @Test fun equalCreationTimesUseStableIdOrderRegardlessOfInputOrder() {
-        val store = DownloadStore(app)
-        val ids = List(3) { seed(createdAt = 1L) }.sorted()
-        val jobs = ids.reversed().map { checkNotNull(store.get(it)) }
-        val groups = store.downloadQueues()
-        val expected = ids.take(2)
-        assertEquals(expected, chooseDownloadQueueAdmissions(jobs, groups, emptyMap(), 2, 10L).map { it.id })
-        assertEquals(expected, chooseDownloadQueueAdmissions(jobs.reversed(), groups, emptyMap(), 2, 10L).map { it.id })
-    }
-
     @Test fun admitsAndClaimsFiveButLeavesSixthQueued() {
         val store = DownloadStore(app)
         val group = store.createDownloadQueue("Transferências")
@@ -151,43 +138,6 @@ class DownloadQueueGroupsTest {
         assertTrue(chooseDownloadQueueAdmissions(reopened.all(), groups, active, MAX_QUEUE_SIMULTANEOUS, 10L).isEmpty())
         assertNull(reopened.claimPending(remaining, 10L, DownloadQueueAdmission(remaining, group.id, activeBefore = 5)))
         assertEquals("QUEUED", reopened.get(remaining)?.state)
-    }
-
-    @Test fun forceIsOneEligibleAdmissionNotAnOverrideOfRetryOrHold() {
-        val store = DownloadStore(app)
-        val ordinary = seed()
-        val maximum = seed()
-        val forced = seed("WAITING", retryAt = 900L)
-        val held = seed()
-        val heldGroup = store.createDownloadQueue("Retida", held = true)
-        store.assignDownloadQueue(held, heldGroup.id)
-        store.setQueuePriority(ordinary, DownloadQueuePriority.LOW)
-        store.setQueuePriority(maximum, DownloadQueuePriority.MAXIMUM)
-        store.preferNextEligibleDownload(forced)
-        store.preferNextEligibleDownload(held)
-        fun order(now: Long) =
-            chooseDownloadQueueAdmissions(store.all(), store.downloadQueues(), emptyMap(), 5, now).map { it.id }
-
-        assertEquals(listOf(maximum, ordinary), order(899L))
-        assertEquals(listOf(forced, maximum, ordinary), order(900L))
-        assertNull(store.claimPending(held, 900L))
-        assertEquals("DOWNLOADING", store.claimPending(forced, 900L)?.state)
-        assertFalse(checkNotNull(store.get(forced)).json.optBoolean(DOWNLOAD_PREFER_NEXT))
-        assertThrows(IllegalArgumentException::class.java) { store.preferNextEligibleDownload(forced) }
-    }
-
-    @Test fun topPlacementReordersNewTasksOnlyWithinTheirPriority() {
-        val store = DownloadStore(app)
-        val standard = seed()
-        val top = seed()
-        val priority = seed()
-        store.mutate(standard) { it.put("created", 100L) }
-        store.mutate(top) { it.put("created", 200L)
-            .put(DOWNLOAD_QUEUE_ADDED_AT, downloadQueuePlacementAt(200L, "TOP")) }
-        store.setQueuePriority(priority, DownloadQueuePriority.HIGH)
-
-        val ordered = chooseDownloadQueueAdmissions(store.all(), store.downloadQueues(), emptyMap(), 5, 200L)
-        assertEquals(listOf(priority, top, standard), ordered.map { it.id })
     }
 
     @Test fun weeklyWindowPersistsAndBlocksOnlyNewClaims() {

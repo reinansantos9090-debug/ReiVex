@@ -8,35 +8,8 @@ import java.util.UUID
 
 internal const val DEFAULT_DOWNLOAD_QUEUE_GROUP_ID = "default"
 internal const val DOWNLOAD_QUEUE_GROUP_ID = "queueGroupId"
-internal const val QUEUED_SCHEDULE_SILENT = "queueScheduleSilent"
-internal const val QUEUED_SCHEDULE_CONFIGURED_AT = "queueScheduleConfiguredAt"
 
 internal const val MAX_QUEUE_BATCH_MOVE = 200
-internal const val DOWNLOAD_NEW_QUEUE_PLACEMENT = "downloads.new_queue_placement"
-internal const val DOWNLOAD_QUEUE_ADDED_AT = "queueAddedAt"
-
-internal fun downloadQueuePlacementAt(created: Long, placement: String): Long =
-    if (placement == "TOP") -created.coerceAtLeast(0L) else created.coerceAtLeast(0L)
-
-internal val downloadQueuePlacementOrder = compareBy<DownloadItem> {
-    it.json.optLong(DOWNLOAD_QUEUE_ADDED_AT, it.json.optLong("created"))
-}.thenBy { it.json.optLong(DOWNLOAD_QUEUE_MANUAL_TIE) }
-    .thenBy { it.json.optLong("created") }.thenBy { it.id }
-
-internal const val DOWNLOAD_PREFER_NEXT = "preferNextEligible"
-
-internal enum class DownloadQueuePriority(val rank: Int, val label: String) {
-    MAXIMUM(2, "Máxima"),
-    HIGH(1, "Alta"),
-    STANDARD(0, "Padrão"),
-    LOW(-1, "Baixa"),
-    MINIMUM(-2, "Mínima");
-
-    companion object {
-        fun fromRank(rank: Int): DownloadQueuePriority = entries.firstOrNull { it.rank == rank } ?: STANDARD
-    }
-}
-
 
 internal fun canMoveDownloadInBatch(state: String): Boolean = when (state) {
     "QUEUED", "WAITING", "PAUSED", "ERROR", "CORRUPT" -> true
@@ -72,10 +45,8 @@ internal fun chooseDownloadQueueAdmissions(
     val counts = activeGroups.values.groupingBy { it }.eachCount().toMutableMap()
     val eligible = jobs.asSequence().filter {
         it.id !in active && it.queueGroupId !in closedGroups && downloadQueueEligible(it.json, now)
-    }.sortedWith(compareByDescending<DownloadItem> { it.json.optBoolean(DOWNLOAD_PREFER_NEXT) }
-        .thenByDescending { groupById[it.queueGroupId]?.highPriority == true }
-        .thenByDescending { DownloadQueuePriority.fromRank(it.json.optInt("priority")).rank }
-        .then(downloadQueuePlacementOrder))
+    }.sortedWith(compareByDescending<DownloadItem> { groupById[it.queueGroupId]?.highPriority == true }
+        .thenByDescending { it.json.optInt("priority") }.thenBy { it.json.optLong("created") })
     return buildList {
         for (item in eligible) {
             val groupId = item.queueGroupId
@@ -147,13 +118,6 @@ internal class DownloadQueueGroups(context: Context) {
         save(groups.map { if (it.id == id) it.copy(window = window) else it })
     }
 
-    /** Stop this schedule without releasing any task added while it was ending. */
-    fun finishWindow(id: String, expected: DownloadQueueWindow) = withState { groups ->
-        if (expected.disableOnComplete && id !in packageRegistrations &&
-            groups.any { it.id == id && it.window == expected }
-        ) save(groups.map { if (it.id == id) it.copy(window = null, held = true) else it })
-    }
-
     fun requireNotRegistering(id: String) = synchronized(lock) {
         check(id !in packageRegistrations) { "Aguarde o registro do pacote terminar." }
     }
@@ -200,17 +164,7 @@ internal class DownloadQueueGroups(context: Context) {
             require(id == DEFAULT_DOWNLOAD_QUEUE_GROUP_ID || groupId.matches(id)) { "Identificador de fila inválido." }
             require(name.length in 1..MAX_NAME_LENGTH && name.isNotBlank()) { "Nome de fila inválido." }
             val window = item.optJSONObject("window")?.let { data ->
-                runCatching {
-                    DownloadQueueWindow(
-                        data.getInt("days"), data.getInt("start"), data.getInt("end"),
-                        oneShotStart = if (data.has("onceStart")) data.getLong("onceStart") else 0L,
-                        oneShotEnd = if (data.has("onceEnd")) data.getLong("onceEnd") else 0L,
-                        strictEnd = data.optBoolean("strictEnd"),
-                        silent = data.optBoolean("silent"),
-                        disableOnComplete = data.optBoolean("disableOnComplete"),
-                        configuredAt = if (data.has("configuredAt")) data.getLong("configuredAt") else 0L,
-                    )
-                }.getOrNull()
+                runCatching { DownloadQueueWindow(data.getInt("days"), data.getInt("start"), data.getInt("end")) }.getOrNull()
             }
             // Old groups have no window. Invalid configurations must never start a task unrestricted.
             val held = item.optBoolean("held") || (item.has("window") && window == null)
@@ -232,10 +186,7 @@ internal class DownloadQueueGroups(context: Context) {
             payload.put(JSONObject().put("id", group.id).put("name", group.name).put("held", group.held)
                 .put("parallelLimit", group.parallelLimit).put("highPriority", group.highPriority).put("rateKiB", group.rateKiB)
                 .apply { group.window?.let { put("window", JSONObject().put("days", it.weekdays)
-                    .put("start", it.start).put("end", it.end)
-                    .put("onceStart", it.oneShotStart).put("onceEnd", it.oneShotEnd)
-                    .put("strictEnd", it.strictEnd).put("silent", it.silent)
-                    .put("disableOnComplete", it.disableOnComplete).put("configuredAt", it.configuredAt)) } })
+                    .put("start", it.start).put("end", it.end)) } })
         }
         val raw = payload.toString()
         require(raw.length <= MAX_SERIALIZED_CHARS) { "As preferências de filas ultrapassam o limite." }

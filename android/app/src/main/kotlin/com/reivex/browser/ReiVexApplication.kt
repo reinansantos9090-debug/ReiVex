@@ -3,13 +3,11 @@ package com.reivex.browser
 import android.app.Application
 import android.util.Log
 import com.reivex.browser.downloads.DownloadAdvancedPreferences
-import com.reivex.browser.downloads.DownloadHistoryRetention
 import com.reivex.browser.downloads.DownloadScheduling
 import com.reivex.browser.downloads.DownloadState
 import com.reivex.browser.downloads.DownloadStore
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.feeds.FeedRepository
-import com.reivex.browser.overlay.DownloadProgressOverlay
 import com.reivex.browser.torrent.TorrentQueue
 import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.widgets.DownloadProgressWidgets
@@ -23,7 +21,6 @@ import kotlinx.coroutines.launch
 class ReiVexApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        DownloadProgressOverlay.initialize(this)
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         // ProfileStore is UI-thread-only. Remove provider state before named profiles can open;
         // keep the deletion marker until local file cleanup and its commit finish off the UI thread.
@@ -63,13 +60,6 @@ class ReiVexApplication : Application() {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("ReiVex", "Torrent queue recovery was deferred", error)
-            }
-            try {
-                DownloadHistoryRetention(this@ReiVexApplication).reconcile()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w("ReiVex", "Download history retention scheduling was deferred", error)
             }
             try {
                 FeedRepository.get(this@ReiVexApplication).reconcilePeriodicSync()

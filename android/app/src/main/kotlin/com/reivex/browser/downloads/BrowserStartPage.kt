@@ -52,6 +52,7 @@ internal data class BrowserStartLink(
     val url: String, val title: String, val visitedAtMillis: Long? = null, val folderId: String? = null,
 )
 
+internal data class BrowserFavoriteFolder(val id: String, val name: String)
 
 /** Backup-only projection for the explicitly selected profile. */
 internal data class BrowserFavoritePortableLink(val url: String, val title: String, val folderName: String? = null)
