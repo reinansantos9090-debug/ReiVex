@@ -16,6 +16,43 @@ internal class BrowserPackageLinkPaging {
         val privateMode: Boolean = false,
     )
 
+    enum class ReadBlock(val description: String) {
+        CONTEXT("A leitura local não está disponível nesta guia agora."),
+        HTTPS("A leitura local requer uma página HTTPS válida."),
+        ADDRESS_LENGTH("O endereço desta página ultrapassa o limite da leitura local."),
+        CUSTOM_HEADERS("A leitura local não está disponível nesta página com cabeçalhos personalizados."),
+        JAVASCRIPT("A leitura local requer JavaScript ativado nesta página."),
+    }
+
+    fun readBlock(
+        context: Context,
+        hasCustomHeaders: Boolean = false,
+        javaScriptEnabled: Boolean = true,
+    ): ReadBlock? {
+        if (!context.isMainFrame || context.privateMode || context.profileId.isBlank() ||
+            context.navigationEpoch < 0
+        ) return ReadBlock.CONTEXT
+        if (context.pageUrl.length > MAX_URL_LENGTH) return ReadBlock.ADDRESS_LENGTH
+        val address = runCatching { URI(context.pageUrl) }.getOrNull()
+        if (context.pageUrl.length < 8 || address == null || address.isOpaque ||
+            !address.scheme.equals("https", true) || address.rawUserInfo != null ||
+            address.host.isNullOrBlank() || address.port !in -1..65535
+        ) return ReadBlock.HTTPS
+        if (hasCustomHeaders) return ReadBlock.CUSTOM_HEADERS
+        if (!javaScriptEnabled) return ReadBlock.JAVASCRIPT
+        return null
+    }
+
+    fun completionMessage(replacing: Boolean, finished: Boolean, newCount: Int): String = when {
+        replacing && newCount == 0 && finished -> "Nenhum link compatível foi encontrado nesta leitura."
+        replacing && newCount == 0 -> "Nenhum link compatível neste bloco. Você pode carregar mais."
+        replacing && finished -> "Lista refeita com os links encontrados. Confira sua seleção."
+        replacing -> "Lista refeita com este bloco. Você pode carregar mais links."
+        finished -> "Leitura local concluída. Confira a seleção antes de confirmar."
+        newCount == 0 -> "Nenhum link novo neste bloco. Você pode carregar mais."
+        else -> "+$newCount links disponíveis. A seleção anterior foi mantida."
+    }
+
     data class Cursor internal constructor(
         internal val sessionId: String,
         internal val position: Int,
@@ -37,7 +74,7 @@ internal class BrowserPackageLinkPaging {
 
     @Synchronized
     fun begin(context: Context, userGesture: Boolean): Cursor? {
-        if (!userGesture || !eligibleContext(context)) return null
+        if (!userGesture || readBlock(context) != null) return null
         // One active cursor per instance keeps abandoned user sessions bounded.
         sessions.clear()
         val id = UUID.randomUUID().toString().replace("-", "")
@@ -57,7 +94,7 @@ internal class BrowserPackageLinkPaging {
     /** Decode evaluateJavascript's JSON-encoded result and advance only this cursor. */
     @Synchronized
     fun decode(context: Context, cursor: Cursor, userGesture: Boolean, rawResult: String?): Page? {
-        if (!userGesture || !eligibleContext(context) ||
+        if (!userGesture || readBlock(context) != null ||
             !sameContext(cursor.context, context) || sessions[cursor.sessionId] != cursor ||
             rawResult.isNullOrBlank() || rawResult.length > MAX_RESULT_CHARS
         ) {
@@ -87,10 +124,10 @@ internal class BrowserPackageLinkPaging {
 
         val scanned = payload.optInt("scanned", -1)
         val skipped = payload.optInt("skipped", -1)
-        val done = payload.optBoolean("done")
+        val claimedDone = payload.optBoolean("done")
         val nextPosition = payload.optInt("nextPosition", -1)
         if (scanned !in 0..MAX_NODES_PER_CALL || skipped !in 0..MAX_NODES_PER_CALL ||
-            nextPosition != cursor.position + scanned || (!done && scanned == 0)
+            nextPosition != cursor.position + scanned || (!claimedDone && scanned == 0)
         ) {
             sessions.remove(cursor.sessionId)
             return null
@@ -122,6 +159,7 @@ internal class BrowserPackageLinkPaging {
             rejectedInPayload = filtered
         }
 
+        val done = claimedDone && scanned < MAX_NODES_PER_CALL && array.length() < PAGE_SIZE
         val next = if (done) {
             sessions.remove(cursor.sessionId)
             null
@@ -155,13 +193,6 @@ internal class BrowserPackageLinkPaging {
             })();
         """.trimIndent()
     }
-
-    private fun eligibleContext(context: Context): Boolean =
-        context.isMainFrame && !context.privateMode && context.profileId.isNotBlank() &&
-            context.navigationEpoch >= 0 && context.pageUrl.length in 8..MAX_URL_LENGTH &&
-            runCatching { URI(context.pageUrl) }.getOrNull()?.let {
-                !it.isOpaque && it.scheme.equals("https", true) && it.rawUserInfo == null && !it.host.isNullOrBlank()
-            } == true
 
     private fun sameContext(a: Context, b: Context): Boolean =
         a.pageUrl == b.pageUrl && a.profileId == b.profileId &&

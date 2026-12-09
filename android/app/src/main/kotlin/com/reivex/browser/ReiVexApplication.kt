@@ -10,6 +10,7 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.feeds.FeedRepository
 import com.reivex.browser.torrent.TorrentQueue
 import com.reivex.browser.profiles.BrowserProfileRepository
+import com.reivex.browser.widgets.DownloadProgressWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,12 +44,14 @@ class ReiVexApplication : Application() {
                 downloads.ready()
                 val initialSnapshot = downloads.all()
                 DownloadSnapshots.items.value = initialSnapshot
+                DownloadProgressWidgets.onQueueRead(this@ReiVexApplication, success = true)
                 if (initialSnapshot.any { it.state in DownloadState.pending }) {
                     DownloadScheduling.schedule(this@ReiVexApplication, userInitiated = false)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                DownloadProgressWidgets.onQueueRead(this@ReiVexApplication, success = false)
                 Log.w("ReiVex", "Download queue recovery was deferred", error)
             }
             try {

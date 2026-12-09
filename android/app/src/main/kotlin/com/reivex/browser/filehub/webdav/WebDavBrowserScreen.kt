@@ -1,5 +1,8 @@
 package com.reivex.browser.filehub.webdav
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,11 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -41,13 +41,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.util.Locale
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.downloads.DOWNLOAD_DEFAULT_DESTINATION
+import com.reivex.browser.downloads.DownloadScheduling
+import com.reivex.browser.downloads.DownloadSnapshots
+import com.reivex.browser.downloads.DownloadStore
+import com.reivex.browser.downloads.selectedDownloadTree
+import com.reivex.browser.downloads.ReiVexPreferences
 
-/** The route has no saved account state and never interacts with DownloadStore. */
+/** The route never saves an account; queue credentials are scoped to explicitly confirmed files. */
 @Composable
 fun WebDavBrowserScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -64,8 +71,9 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(session) {
-        onDispose { session?.close() }
+    val effectSession = session
+    DisposableEffect(effectSession) {
+        onDispose { effectSession?.close() }
     }
 
     val saveDocument = rememberLauncherForActivityResult(
@@ -88,17 +96,11 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                 status = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        try {
-                            val output = context.contentResolver.openOutputStream(uri, "wt")
-                                ?: return@withContext WebDavTransferResult.Failure(
-                                    WebDavTransferFailure.INVALID_RESPONSE
-                                )
-                            output.use { activeSession.downloadTo(handoff, it) }
-                        } catch (_: IOException) {
-                            WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
-                        } catch (_: SecurityException) {
-                            WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_RESPONSE)
-                        }
+                        activeSession.downloadTo(
+                            handoff,
+                            openOutput = { context.contentResolver.openOutputStream(uri, "wt") },
+                            checkCancellation = { ensureActive() }
+                        )
                     }
                     busy = false
                     selected = null
@@ -106,9 +108,50 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                         is WebDavTransferResult.Success ->
                             status = "Salvo no destino escolhido (" + result.bytesWritten + " bytes)."
                         is WebDavTransferResult.Failure ->
-                            error = transferFailureMessage(result.reason)
+                            error = transferFailureMessage(result)
                     }
                 }
+            }
+        }
+    }
+
+    fun enqueueReviewed(entry: WebDavEntry) {
+        val active = session ?: return
+        if (busy) return
+        val request = active.reviewForDownload(entry)?.let(active::consumeForQueue)
+        if (request == null) {
+            error = "O arquivo não está mais disponível nesta sessão WebDAV. Atualize a pasta."
+            return
+        }
+        busy = true
+        error = null
+        status = null
+        scope.launch {
+            try {
+                val started = withContext(Dispatchers.IO) {
+                    val app = context.applicationContext
+                    val destination = ReiVexPreferences(app).getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
+                    require(destination.isBlank() || selectedDownloadTree(app, destination) != null)
+                    DownloadStore(app).enqueue(request.url, safeSuggestedName(request.displayName),
+                        destination, "", "SHA-256", request.headers,
+                        detectedSize = request.size, preserveExisting = true, webDavScope = request.scope)
+                    try {
+                        DownloadScheduling.schedule(app, userInitiated = true, ensureSuccessor = true)
+                        DownloadSnapshots.refresh(app)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) { false }
+                }
+                status = if (started) "Adicionado a Downloads. A fila inicia conforme as regras definidas."
+                    else "Adicionado a Downloads. Abra a fila para conferir o início."
+                selected = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível adicionar à fila. Confira se a pasta padrão de Downloads está acessível."
+            } finally {
+                busy = false
             }
         }
     }
@@ -205,7 +248,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
             onBack = { if (busy) leaveConfirm = true else leaveBrowser() })
         if (session == null) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text("Conecte-se apenas a uma pasta HTTPS informada por você. O app não procura servidores.")
+            VexSectionLabel("Pasta autorizada", "Informe a pasta HTTPS. O ReiVex não procura servidores.")
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = directoryUrl,
@@ -245,34 +288,32 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
                     Text("Atualizar")
                 }
             }
-            Text(current?.address.orEmpty(), modifier = Modifier.padding(vertical = 8.dp))
-            HorizontalDivider()
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            VexSectionLabel("Endereço atual", current?.address, modifier = Modifier.padding(vertical = 8.dp))
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(entries, key = { it.address }) { entry ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            androidx.compose.material3.Icon(
-                                if (entry.isCollection) Icons.Filled.FolderOpen else Icons.Filled.Folder,
-                                contentDescription = null
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.displayName)
-                                Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes))
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium).padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.material3.Icon(
+                            if (entry.isCollection) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+                            contentDescription = null
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(if (entry.isCollection) "Pasta" else sizeLabel(entry.sizeBytes),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(enabled = !busy, onClick = {
+                            if (entry.isCollection) {
+                                val target = session?.open(entry)
+                                target?.let { loadDirectory(it) }
+                            } else {
+                                selected = entry
                             }
-                            TextButton(enabled = !busy, onClick = {
-                                if (entry.isCollection) {
-                                    val target = session?.open(entry)
-                                    target?.let { loadDirectory(it) }
-                                } else {
-                                    selected = entry
-                                }
-                            }) {
-                                Text(if (entry.isCollection) "Abrir" else "Revisar")
-                            }
+                        }) {
+                            Text(if (entry.isCollection) "Abrir" else "Revisar")
                         }
                     }
                 }
@@ -290,7 +331,7 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
         status?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
     }
 
-    if (leaveConfirm) AlertDialog(
+    if (leaveConfirm) VexAlertDialog(
         onDismissRequest = { leaveConfirm = false },
         title = { Text("Sair do WebDAV?") },
         text = { Text("A conexão será encerrada. Se estiver salvando um arquivo, a cópia pode ficar incompleta.") },
@@ -298,20 +339,25 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
         dismissButton = { TextButton(onClick = { leaveConfirm = false }) { Text("Continuar") } },
     )
     selected?.takeUnless { busy || leaveConfirm }?.let { entry ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!busy) selected = null },
             title = { Text("Revisar download") },
             text = {
                 Text(
                     entry.displayName + "\n" + sizeLabel(entry.sizeBytes) +
-                        "\n\nO arquivo será salvo diretamente no local que você escolher. " +
-                        "Ele não entra na fila de Downloads e a senha não é armazenada."
+                        "\n\nEscolha um destino para salvar sem guardar a senha, ou use a fila do ReiVex e a pasta padrão de Downloads." +
+                        if (session?.hasQueueCredentials() == true)
+                            "\nNa fila, a credencial desta tarefa é protegida no aparelho para permitir novas tentativas."
+                        else ""
                 )
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    saveDocument.launch(safeSuggestedName(entry.displayName))
-                }) { Text("Escolher destino") }
+                Column {
+                    TextButton(enabled = !busy, onClick = { enqueueReviewed(entry) }) { Text("Usar fila de Downloads") }
+                    TextButton(enabled = !busy, onClick = {
+                        saveDocument.launch(safeSuggestedName(entry.displayName))
+                    }) { Text("Escolher destino") }
+                }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancelar") }
@@ -340,15 +386,18 @@ private fun listingFailureMessage(reason: WebDavFailure): String = when (reason)
     WebDavFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "A pasta está fora do diretório autorizado."
 }
 
-private fun transferFailureMessage(reason: WebDavTransferFailure): String = when (reason) {
-    WebDavTransferFailure.CONNECTION_FAILED ->
-        "A transferência não terminou. O documento escolhido pode conter um arquivo parcial."
-    WebDavTransferFailure.REDIRECT_REFUSED ->
-        "O servidor pediu redirecionamento. Nenhuma credencial foi enviada a outro endereço."
-    WebDavTransferFailure.SERVER_REJECTED -> "O servidor recusou o download."
-    WebDavTransferFailure.SIZE_CHANGED ->
-        "O tamanho mudou desde a revisão. O documento escolhido pode estar incompleto."
-    WebDavTransferFailure.INVALID_RESPONSE -> "A resposta do servidor não pôde ser salva."
-    WebDavTransferFailure.INVALID_OR_USED_REVIEW -> "A revisão expirou. Revise o arquivo novamente."
-    WebDavTransferFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "O arquivo está fora do diretório autorizado."
+private fun transferFailureMessage(failure: WebDavTransferResult.Failure): String {
+    val message = when (failure.reason) {
+        WebDavTransferFailure.CONNECTION_FAILED -> "A transferência foi interrompida."
+        WebDavTransferFailure.REDIRECT_REFUSED -> "O servidor pediu redirecionamento. O download foi interrompido."
+        WebDavTransferFailure.SERVER_REJECTED -> "O servidor recusou o download."
+        WebDavTransferFailure.SIZE_CHANGED -> "O tamanho mudou desde a revisão."
+        WebDavTransferFailure.INVALID_RESPONSE -> "A resposta do servidor não pôde ser salva."
+        WebDavTransferFailure.DESTINATION_UNAVAILABLE -> "Não foi possível abrir o documento escolhido para gravação."
+        WebDavTransferFailure.INVALID_OR_USED_REVIEW -> "A revisão expirou. Revise o arquivo novamente."
+        WebDavTransferFailure.OUTSIDE_AUTHORIZED_DIRECTORY -> "O arquivo está fora do diretório autorizado."
+    }
+    return if (failure.destinationMayHaveChanged) {
+        "$message O documento escolhido pode ter sido alterado ou estar incompleto."
+    } else message
 }

@@ -87,6 +87,9 @@ internal object LocalMediaInspector {
                     channels = if (type == "audio") intOrNull(format, MediaFormat.KEY_CHANNEL_COUNT) else null,
                     sampleRateHz = if (type == "audio") intOrNull(format, MediaFormat.KEY_SAMPLE_RATE) else null,
                     bitrateBps = intOrNull(format, MediaFormat.KEY_BIT_RATE),
+                    language = runCatching { format.getString(MediaFormat.KEY_LANGUAGE) }.getOrNull(),
+                    frameRate = if (type == "video") numberOrNull(format, MediaFormat.KEY_FRAME_RATE) else null,
+                    colorTransfer = if (type == "video") intOrNull(format, MediaFormat.KEY_COLOR_TRANSFER) else null,
                 )
                 if (track == null) unreadableTrackCount++ else tracks += track
             }
@@ -144,6 +147,12 @@ internal object LocalMediaInspector {
     private fun intOrNull(format: MediaFormat, key: String): Int? = runCatching {
         format.getInteger(key).takeIf { it > 0 }
     }.getOrNull()
+
+    // Extractors normally report integer FPS; some containers expose a fractional value.
+    // Do not estimate FPS from duration, bitrate or sample count.
+    private fun numberOrNull(format: MediaFormat, key: String): Double? =
+        runCatching { format.getInteger(key).toDouble() }.getOrNull()
+            ?: runCatching { format.getFloat(key).toDouble() }.getOrNull()
 
     private fun longOrNull(format: MediaFormat, key: String): Long? = runCatching {
         format.getLong(key).takeIf { it > 0L }

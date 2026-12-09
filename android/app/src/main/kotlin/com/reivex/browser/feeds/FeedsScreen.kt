@@ -1,5 +1,7 @@
 package com.reivex.browser.feeds
 
+import com.reivex.browser.ui.components.VexTonalPanel
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,8 +24,10 @@ import kotlinx.coroutines.launch
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.components.VexToggle
+import com.reivex.browser.ui.components.VexEmptyState
 
 /** Dedicated settings destination for user-added RSS/Atom sources and the review-only item inbox. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FeedsScreen(
     onBack: () -> Unit,
@@ -80,6 +84,7 @@ fun FeedsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Adicione apenas fontes escolhidas por você. Itens novos aparecem para revisão; nenhum arquivo é baixado automaticamente.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (message != null) Text(message!!, color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    VexSectionLabel("Automação")
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Atualização periódica", style = MaterialTheme.typography.titleMedium)
@@ -94,18 +99,19 @@ fun FeedsScreen(
             }
             item(key = "sources-heading") { VexSectionLabel("Fontes (${sources.size})") }
             if (sources.isEmpty()) item(key = "sources-empty") {
-                Text("Nenhuma fonte adicionada. Use + para informar o endereço RSS ou Atom.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                VexEmptyState("Nenhuma fonte adicionada", "Escolha um endereço RSS ou Atom para revisar publicações.",
+                    action = { TextButton(onClick = { addDialog = true }, enabled = !busy) { Text("Adicionar fonte") } })
             }
             items(sources, key = { "source:${it.id}" }) { source ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VexTonalPanel(verticalSpacing = 8.dp) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(source.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(source.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(source.url, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         VexToggle(enabled = !busy, checked = source.enabled, onCheckedChange = { enabled -> runTask { repository.setSourceEnabled(source.id, enabled) } })
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(enabled = !busy, onClick = { runTask { val found = repository.sync(source.id); message = "$found item(ns) novo(s) para revisar." } }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Atualizar")
                         }
@@ -121,11 +127,11 @@ fun FeedsScreen(
 
             item(key = "inbox-heading") { VexSectionLabel("Caixa de revisão", "${inbox.count { !it.reviewed }} itens aguardam revisão") }
             if (inbox.isEmpty()) item(key = "inbox-empty") {
-                Text("Ainda não há itens. Atualize uma fonte para consultar as publicações.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                VexEmptyState("Nenhum item para revisar", "Atualize uma fonte para consultar as publicações.")
             }
             items(inbox, key = { "entry:${it.id}" }) { entry ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                VexTonalPanel(verticalSpacing = 6.dp) {
+                    Text(entry.title, style = MaterialTheme.typography.titleSmall)
                     Text(entry.sourceTitle + (entry.publishedAt?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (entry.summary.isNotBlank()) Text(entry.summary, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     val enclosure = entry.enclosureUrl
@@ -160,7 +166,7 @@ fun FeedsScreen(
 private fun AddFeedDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Adicionar fonte RSS / Atom") },
+    VexAlertDialog(onDismissRequest = onDismiss, title = { Text("Adicionar fonte RSS / Atom") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(title, { title = it.take(100) }, label = { Text("Nome (opcional)") }, singleLine = true)
             OutlinedTextField(url, { url = it.take(2_048) }, label = { Text("Endereço HTTP(S) do feed") }, singleLine = true)
@@ -178,7 +184,7 @@ private fun FeedRulesDialog(source: FeedSource, repository: FeedRepository, onDi
         includes = rules.includeTerms.joinToString("\n")
         excludes = rules.excludeTerms.joinToString("\n")
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Filtros de ${source.title}") },
+    VexAlertDialog(onDismissRequest = onDismiss, title = { Text("Filtros de ${source.title}") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Filtros atuam no título e resumo; exclusões têm prioridade. Separe termos por linha.", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(includes, { includes = it.take(1_600) }, label = { Text("Incluir termos (opcional)") }, minLines = 2)

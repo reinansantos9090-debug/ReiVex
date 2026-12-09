@@ -162,7 +162,7 @@ class FeedRepository private constructor(private val context: Context) {
                 }
                 output.toByteArray()
             }
-            bytes.toString(Charsets.UTF_8)
+            bytes
         }
         val parsed = FeedParser.parse(payload)
         mutex.withLock {
@@ -208,7 +208,17 @@ class FeedRepository private constructor(private val context: Context) {
 
     private fun encodeSources(items: List<FeedSource>) = JSONArray().also { array -> items.forEach { array.put(JSONObject().put("id",it.id).put("title",it.title).put("url",it.url).put("enabled",it.enabled).put("added",it.addedAt)) } }
     private fun encodeEntries(items: List<FeedEntry>) = JSONArray().also { array -> items.forEach { array.put(JSONObject().put("id",it.id).put("source",it.sourceId).put("sourceTitle",it.sourceTitle).put("title",it.title).put("summary",it.summary).put("link",it.link).put("enclosure",it.enclosureUrl).put("mime",it.enclosureMime).put("published",it.publishedAt).put("discovered",it.discoveredAt).put("reviewed",it.reviewed)) } }
-    private fun decodeSources(raw: String?) = runCatching { JSONArray(raw ?: "[]").let { arr -> (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> FeedSource(o.optString("id"),o.optString("title"),validateFeedUrl(o.optString("url")),o.optBoolean("enabled",true),o.optLong("added")) } }.take(MAX_FEED_SOURCES) } }.getOrDefault(emptyList())
+    private fun decodeSources(raw: String?): List<FeedSource> = runCatching {
+        val array = JSONArray(raw ?: "[]")
+        (0 until array.length()).asSequence().mapNotNull { index ->
+            val row = array.optJSONObject(index) ?: return@mapNotNull null
+            runCatching {
+                val id = row.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                FeedSource(id, row.optString("title"), validateFeedUrl(row.optString("url")),
+                    row.optBoolean("enabled", true), row.optLong("added"))
+            }.getOrNull()
+        }.take(MAX_FEED_SOURCES).toList()
+    }.getOrDefault(emptyList())
     private fun decodeEntries(raw: String?) = runCatching { JSONArray(raw ?: "[]").let { arr -> (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> FeedEntry(o.optString("id"),o.optString("source"),o.optString("sourceTitle"),o.optString("title"),o.optString("summary"),o.optString("link").ifBlank { null },o.optString("enclosure").ifBlank { null },o.optString("mime").ifBlank { null },o.optString("published").ifBlank { null },o.optLong("discovered"),o.optBoolean("reviewed")) } }.take(MAX_FEED_ITEMS) } }.getOrDefault(emptyList())
 
     companion object {

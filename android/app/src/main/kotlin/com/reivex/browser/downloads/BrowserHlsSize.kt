@@ -20,6 +20,7 @@ import okhttp3.Response
 /** A bounded, cancellable preview. The confirmed transfer uses its original URL and settings. */
 internal object BrowserHlsSize {
     internal data class Reply(val status: Int, val url: String, val text: String? = null, val length: Long? = null)
+    internal data class Preview(val size: DownloadSizeProbe.Result, val issue: BrowserHlsReviewIssue? = null)
     private const val MAX_BYTES = 1024L * 1024
     private val client by lazy {
         OkHttpClient.Builder()
@@ -34,7 +35,7 @@ internal object BrowserHlsSize {
     }
 
     suspend fun inspect(url: String, headers: Map<String, String>,
-        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): DownloadSizeProbe.Result =
+        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): Preview =
         withContext(Dispatchers.IO) {
             inspect(url, fetch = { target, sizeOnly -> fetch(url, target, headers, sizeOnly,
                 cookieProvider=cookieProvider,browserProfileBound=browserProfileBound) })
@@ -54,12 +55,12 @@ internal object BrowserHlsSize {
         url: String,
         budgetMs: Long = 6_000,
         fetch: suspend (String, Boolean) -> Reply?,
-    ): DownloadSizeProbe.Result = withTimeoutOrNull(budgetMs) { estimate(url, fetch) }
+    ): Preview = withTimeoutOrNull(budgetMs) { estimate(url, fetch) }
         ?: unknown("hls-preview-timeout")
 
-    private fun unknown(source: String) = DownloadSizeProbe.Result(null, false, source)
+    private fun unknown(source: String) = Preview(DownloadSizeProbe.Result(null, false, source))
 
-    private suspend fun estimate(url: String, fetch: suspend (String, Boolean) -> Reply?): DownloadSizeProbe.Result {
+    private suspend fun estimate(url: String, fetch: suspend (String, Boolean) -> Reply?): Preview {
         var target = url
         var rate: Long? = null
         val seen = mutableSetOf<String>()
@@ -67,7 +68,7 @@ internal object BrowserHlsSize {
             if (!seen.add(target)) return unknown("hls-preview-unavailable")
             val reply = fetch(target, false) ?: return unknown("hls-preview-unavailable")
             if (reply.status in setOf(401,403)) return unknown("signed-http-${reply.status}")
-            val text = reply.text?.takeIf { it.trimStart().startsWith("#EXTM3U") }
+            val text = reply.text?.takeIf { reply.status == 200 && it.trimStart().startsWith("#EXTM3U") }
                 ?: return unknown(if (reply.status in setOf(404,410)) "hls-preview-missing" else "hls-preview-unavailable")
             val variant = DownloadSizeProbe.parseMaster(text, reply.url)
             if (variant != null) {
@@ -76,12 +77,20 @@ internal object BrowserHlsSize {
                 return@repeat
             }
             if (text.lineSequence().none { it.trim() == "#EXT-X-ENDLIST" }) return unknown("hls-preview-live")
-            val plan = DownloadHlsMetadata.parse(text, reply.url) ?: return unknown("hls-preview-unavailable")
-            plan.knownRangeSize?.let { return DownloadSizeProbe.Result(it, false, "hls-ranges") }
-            DownloadSizeProbe.bitrateEstimate(plan.duration, rate)?.let {
-                return DownloadSizeProbe.Result(it, false, "hls-bitrate")
+            // Only present a refusal for the exact requested media playlist.
+            // A chosen child or redirect may not describe the actual transfer.
+            val issue = BrowserHlsReviewIssue.fromMediaPlaylist(text)
+            if (issue != null && seen.size == 1 && reply.url == url) {
+                return unknown("hls-preview-unavailable").copy(issue = issue)
             }
-            if (plan.pieces.isEmpty()) return unknown("hls-preview-unavailable")
+            val plan = DownloadHlsMetadata.parse(text, reply.url) ?: return unknown("hls-preview-unavailable")
+            plan.knownRangeSize?.let { return Preview(DownloadSizeProbe.Result(it, false, "hls-ranges")) }
+            DownloadSizeProbe.bitrateEstimate(plan.duration, rate)?.let {
+                return Preview(DownloadSizeProbe.Result(it, false, "hls-bitrate"))
+            }
+            // Preserve already derivable estimates for an indirect playlist,
+            // but never sample segments of a leaf with an incompatible declaration.
+            if (issue != null || plan.pieces.isEmpty()) return unknown("hls-preview-unavailable")
             val sections = listOf(0, plan.pieces.lastIndex / 2, plan.pieces.lastIndex).distinct()
             val lengths = coroutineScope {
                 sections.map { i ->
@@ -90,7 +99,7 @@ internal object BrowserHlsSize {
             }
             val estimate = DownloadHlsMetadata.weightedEstimate(plan.pieces, lengths)
                 ?: return unknown("hls-preview-unavailable")
-            return DownloadSizeProbe.Result(estimate, false, "hls-segment-sample")
+            return Preview(DownloadSizeProbe.Result(estimate, false, "hls-segment-sample"))
         }
         return unknown("hls-preview-unavailable")
     }

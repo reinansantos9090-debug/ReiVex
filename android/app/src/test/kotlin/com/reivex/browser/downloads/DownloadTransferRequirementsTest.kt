@@ -75,4 +75,19 @@ class DownloadTransferRequirementsTest {
         assertTrue(meetsDownloadSplitThreshold(16*mib, "16"))
         assertTrue(meetsDownloadSplitThreshold(4*mib, "not-a-setting"))
     }
+
+    @Test fun configurableBatteryThresholdStillHonorsChargingAndDefault() {
+        assertEquals(20, readDownloadBatteryThreshold(null))
+        assertEquals(20, readDownloadBatteryThreshold("101"))
+        assertEquals(20, readDownloadBatteryThreshold("35"))
+        assertEquals(40, readDownloadBatteryThreshold("40"))
+        fun blocked(charging: Boolean, capacity: Int?, enabled: Boolean = true) =
+            blockedDownloadRequirement(false, false, false, charging, pauseOnLowBattery = enabled,
+                batteryPercent = capacity, lowBatteryThreshold = 40)
+        assertEquals(DownloadRequirement.LOW_BATTERY, blocked(false, 39))
+        assertEquals(DownloadRequirement.LOW_BATTERY, blocked(false, null))
+        assertNull(blocked(false, 40))
+        assertNull(blocked(true, 10))
+        assertNull(blocked(false, 10, enabled = false))
+    }
 }

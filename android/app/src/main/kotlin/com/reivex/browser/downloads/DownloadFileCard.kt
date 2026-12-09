@@ -10,17 +10,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import com.reivex.browser.ui.components.VexTransferCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -45,19 +46,18 @@ internal fun DownloadFileCard(
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    VexTransferCard {
             @Composable
             fun progressBar() {
                 when (progress) {
                     is DownloadCardProgress.Fraction -> LinearProgressIndicator(
                         progress = { progress.value },
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        trackColor = colors.surfaceContainerHighest,
                     )
                     DownloadCardProgress.Indeterminate -> LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 3.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(progressHeightDp.coerceIn(2, 12).dp),
+                        trackColor = colors.surfaceContainerHighest,
                     )
                     DownloadCardProgress.Hidden -> Unit
                 }
@@ -69,13 +69,13 @@ internal fun DownloadFileCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val fileIcon = when (category) {
-                    DownloadCategory.VIDEO -> Icons.Filled.Movie
-                    DownloadCategory.AUDIO -> Icons.Filled.MusicNote
-                    DownloadCategory.IMAGE -> Icons.Filled.Image
-                    DownloadCategory.DOCUMENT -> Icons.Filled.Description
-                    DownloadCategory.ARCHIVE -> Icons.Filled.FolderZip
-                    DownloadCategory.APP -> Icons.Filled.Android
-                    DownloadCategory.OTHER -> Icons.Filled.InsertDriveFile
+                    DownloadCategory.VIDEO -> Icons.Rounded.Movie
+                    DownloadCategory.AUDIO -> Icons.Rounded.MusicNote
+                    DownloadCategory.IMAGE -> Icons.Rounded.Image
+                    DownloadCategory.DOCUMENT -> Icons.Rounded.Description
+                    DownloadCategory.ARCHIVE -> Icons.Rounded.FolderZip
+                    DownloadCategory.APP -> Icons.Rounded.Android
+                    DownloadCategory.OTHER -> Icons.Rounded.InsertDriveFile
                 }
                 if (preview != null) {
                     preview()
@@ -84,7 +84,7 @@ internal fun DownloadFileCard(
                         Icon(fileIcon, contentDescription = "Abrir fila de downloads", tint = colors.onSurfaceVariant)
                     }
                 } else {
-                    Icon(fileIcon, contentDescription = null, modifier = Modifier.padding(horizontal = 8.dp).size(22.dp),
+                    Icon(fileIcon, contentDescription = null, modifier = Modifier.padding(horizontal = 8.dp).size(24.dp),
                         tint = colors.onSurfaceVariant)
                 }
                 Text(

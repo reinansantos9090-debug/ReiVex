@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -95,7 +96,7 @@ internal fun MediaSubtitleExportScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Text("Exporte uma faixa de texto UTF-8 de um arquivo Matroska (MKV) local para SRT. Faixas de imagem, ASS e outros formatos não são compatíveis.")
+                VexSectionLabel("Arquivo de origem", "Exporte uma faixa de texto UTF-8 de um MKV local para SRT. Faixas de imagem, ASS e outros formatos não são compatíveis.")
             }
             item {
                 Button(enabled = !working && !pendingPicker, onClick = {
@@ -119,9 +120,10 @@ internal fun MediaSubtitleExportScreen(onBack: () -> Unit) {
             val details = inspection
             val selectedFile = source
             if (details != null && selectedFile != null) {
+                item { VexSectionLabel("Faixas disponíveis") }
                 if (details.tracks.isEmpty()) item { Text("Este arquivo não tem uma faixa de texto compatível.") }
                 items(details.tracks, key = { it.number }) { track ->
-                    OutlinedButton(enabled = !working && !pendingPicker, onClick = {
+                    FilledTonalButton(enabled = !working && !pendingPicker, onClick = {
                         runWork {
                             val staged = LocalSubtitleExport.prepare(context, selectedFile, details, track)
                             prepared = staged

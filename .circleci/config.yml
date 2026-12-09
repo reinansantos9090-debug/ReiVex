@@ -1,0 +1,102 @@
+version: 2.1
+
+jobs:
+  android-debug:
+    docker:
+      # Ubuntu 24.04 (glibc 2.39) supports the JVM tests' Linux jlibtorrent.
+      - image: cimg/base:2026.11-24.04@sha256:4e57f523172e8f5bbf9cb57393b80c964ac0e6c75ee70ebd8c980d11bb503c01
+    # 8 GiB leaves room for R8, the test JVM and native tooling in one job.
+    resource_class: large
+    steps:
+      - checkout
+      - run:
+          name: Fingerprint the build dependencies
+          command: |
+            git ls-files -z -- ':(glob)android/**/*.gradle.kts' ':(glob)android/**/*.gradle' \
+                ':(glob)android/**/*.toml' ':(glob)android/**/gradle.properties' \
+                ':(glob)android/**/gradle-wrapper.properties' |
+              xargs -0 -r sha256sum > /tmp/reivex-gradle-inputs
+            test -s /tmp/reivex-gradle-inputs
+      - restore_cache:
+          keys:
+            - reivex-circle-sdk36-build35-36-cmake3221-tools15859902-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-ndk28.0.13004108-linux-amd64-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-gradle8111-v1
+      - restore_cache:
+          keys:
+            - reivex-circle-deps-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+            - reivex-circle-deps-v1-
+      - restore_cache:
+          keys:
+            - reivex-circle-robolectric-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+            - reivex-circle-robolectric-v1-
+      - run:
+          name: Install JDK 17 and verified Node 22
+          command: |
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless
+            tmp="$(mktemp -d)"
+            trap 'rm -rf -- "$tmp"' EXIT
+            mkdir -p "$HOME/.local/reivex-node"
+            curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+              https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz -o "$tmp/node.tar.xz"
+            printf '%s  %s\n' cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 "$tmp/node.tar.xz" | sha256sum -c -
+            tar -xJf "$tmp/node.tar.xz" -C "$HOME/.local/reivex-node" --strip-components=1
+            printf 'export PATH=%q:$PATH\n' "$HOME/.local/reivex-node/bin" >> "$BASH_ENV"
+            java -version
+            "$HOME/.local/reivex-node/bin/node" --version
+            getconf GNU_LIBC_VERSION
+      - run:
+          name: Test, build and verify the arm64 ReiVex APK
+          no_output_timeout: 12m
+          command: |
+            export CI_PROJECT_DIR="$PWD" CI_COMMIT_SHA="$CIRCLE_SHA1"
+            export ANDROID_HOME="$PWD/.ci/android-sdk"
+            export GRADLE_USER_HOME="$PWD/.ci/gradle-home"
+            export REIVEX_CI_TEST=1
+            bash ci/gitlab/build-debug.sh
+            find "$GRADLE_USER_HOME/caches/modules-2" -maxdepth 1 -type f \( -name '*.lock' -o -name gc.properties \) -delete
+      - save_cache:
+          key: reivex-circle-sdk36-build35-36-cmake3221-tools15859902-v1
+          paths:
+            - .ci/android-sdk/cmdline-tools
+            - .ci/android-sdk/licenses
+            - .ci/android-sdk/platform-tools
+            - .ci/android-sdk/platforms
+            - .ci/android-sdk/build-tools
+            - .ci/android-sdk/cmake
+      - save_cache:
+          key: reivex-circle-ndk28.0.13004108-linux-amd64-v1
+          paths:
+            - .ci/android-sdk/ndk/28.0.13004108
+      - save_cache:
+          key: reivex-circle-gradle8111-v1
+          paths:
+            - .ci/tools/gradle-8.11.1
+      - save_cache:
+          key: reivex-circle-deps-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+          paths:
+            - .ci/gradle-home/caches/modules-2
+      - save_cache:
+          key: reivex-circle-robolectric-v1-{{ checksum "/tmp/reivex-gradle-inputs" }}
+          paths:
+            - ~/.m2/repository/org/robolectric/android-all-instrumented
+      - store_test_results:
+          path: android/app/build/test-results/testDebugUnitTest
+      - store_artifacts:
+          path: ci-output
+          destination: ReiVex
+
+workflows:
+  build-reivex:
+    # GitLab CI is the only builder. Fail closed even if a legacy webhook delivers an event.
+    when: false
+    jobs:
+      - android-debug:
+          filters:
+            branches:
+              only: feat/approved-interface-redesign

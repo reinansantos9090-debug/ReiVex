@@ -108,7 +108,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound)
             try {
-                require(c.responseCode==if(span==null)200 else 206) {
+                val status = c.responseCode
+                throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
+                require(status==if(span==null)200 else 206) {
                     "Resposta HTTP não corresponde à faixa HLS solicitada"
                 }
                 if(span!=null) {
@@ -123,9 +125,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     while(true) { currentCoroutineContext().ensureActive(); if(store.get(id)?.state !in DownloadState.pending) throw Paused()
                         val n=input.read(buffer,0,limiter.readSize(buffer.size)); if(n<0)break; limiter.consume(n); require(out.size().toLong()+n<=max) {"Parte da playlist excede o limite seguro"}; out.write(buffer,0,n) }
                     val result=out.toByteArray()
-                    require(span==null || result.size.toLong()==span.length) {
-                        "Faixa HLS incompleta"
-                    }
+                    checkHlsResponseBody(result.size.toLong(), c.contentLengthLong, span?.length)
                     onEffectiveUrl?.invoke(c.url.toString())
                     result
                 }
@@ -188,9 +188,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                            browserProfileBound=browserProfileBound)
+                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp)
                         try {
-                            require(c.responseCode==if(span==null)200 else 206) {
+                            val status = c.responseCode
+                            throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
+                            require(status==if(span==null)200 else 206) {
                                 "O servidor não forneceu o intervalo do segmento HLS"
                             }
                             if(span!=null) {
@@ -217,9 +219,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                     out.write(buffer,0,n)
                                 }
                             }
+                            checkHlsResponseBody(received, c.contentLengthLong, span?.length)
                             tsIntegrity?.finishSegment()
-                            require(received>0 && (c.contentLengthLong<0 || received==c.contentLengthLong) &&
-                                (span==null || received==span.length)) {"Segmento incompleto"}
                             out.sync()
                             count=out.filePointer
                             index++

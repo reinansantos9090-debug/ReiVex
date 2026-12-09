@@ -1,5 +1,7 @@
 package com.reivex.browser.credentials
 
+import com.reivex.browser.ui.components.VexAlertDialog
+import com.reivex.browser.ui.components.VexSectionLabel
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -233,7 +234,7 @@ internal fun CredentialVaultScreen(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.background,
-            shape = MaterialTheme.shapes.large,
+            shape = MaterialTheme.shapes.extraLarge,
         ) {
             SettingsNavLayout("Credenciais do perfil atual", onBack = onDismiss) {
                 Column(
@@ -248,6 +249,7 @@ internal fun CredentialVaultScreen(
                         "Requer Android 11 ou mais recente e bloqueio de tela seguro. Sem esses requisitos, o cofre permanece indisponível.",
                         color = MaterialTheme.colorScheme.error,
                     )
+                    VexSectionLabel("Site e perfil")
                     OutlinedTextField(
                         value = site,
                         onValueChange = {
@@ -337,7 +339,7 @@ internal fun CredentialVaultScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Remover acesso salvo") }
                     } else {
-                        Text("Salvar novo acesso", style = MaterialTheme.typography.titleSmall)
+                        VexSectionLabel("Salvar novo acesso")
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it.take(CredentialVaultPolicy.MAX_FIELD_BYTES) },
@@ -398,7 +400,7 @@ internal fun CredentialVaultScreen(
     }
 
     if (confirmRemoval) {
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { confirmRemoval = false },
             title = { Text("Remover este acesso?") },
             text = {

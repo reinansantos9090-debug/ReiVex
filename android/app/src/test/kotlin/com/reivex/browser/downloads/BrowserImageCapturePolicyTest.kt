@@ -2,8 +2,10 @@ package com.reivex.browser.downloads
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,6 +38,210 @@ class BrowserImageCapturePolicyTest {
         assertNull(result.candidates[0].mimeType)
         assertEquals(null, result.candidates[1].width)
         assertNull(result.candidates[1].mimeType)
+    }
+
+    private fun css(url: String) = JSONObject().put("url", url).put("source", "css-background")
+
+    @Test fun cssBackgroundUsesOnlyTheUrlAndRequiresManualReview() {
+        val url = "https://cdn.example.test/hero.WEBP?sig=a%2Bb"
+        val rows = org.json.JSONArray()
+            .put(css(url).put("width", 1600).put("height", 900).put("mime", "image/webp")
+                .put("preview", "a".repeat(20)).put("label", "Not known").put("responsive", true)
+                .put("imageToken", "img:0").put("variantGroup", "img:0:set")
+                .put("descriptorType", "w").put("descriptorValue", 1600))
+            .put(JSONObject().put("url", "https://cdn.example.test/current.jpg").put("imageToken", "img:0"))
+        val payload = JSONObject().put("page", page).put("images", rows)
+
+        val parsed = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!
+        val backdrop = parsed.candidates.first()
+        assertEquals(url, backdrop.url)
+        assertTrue(backdrop.cssBackground)
+        assertFalse(backdrop.responsiveVariant)
+        assertEquals("", backdrop.label)
+        assertNull(backdrop.width)
+        assertNull(backdrop.height)
+        assertNull(backdrop.mimeType)
+        assertNull(backdrop.thumbnail)
+        assertNull(backdrop.variantGroup)
+        assertNull(backdrop.descriptorType)
+        assertNull(backdrop.descriptorValue)
+        assertEquals(listOf("https://cdn.example.test/current.jpg"),
+            BrowserImageCapture.bestDeclaredPerImage(parsed.candidates).map { it.url })
+        assertEquals(emptyList<BrowserImageCapture.Candidate>(), BrowserImageCapture.bestDeclaredPerImage(listOf(backdrop)))
+    }
+
+    @Test fun cssBackgroundRejectsNonRasterSchemesCredentialsFragmentsAndOversizeUrls() {
+        val valid = "http://cdn.example.test/visible.jpeg?query=exact"
+        val rows = org.json.JSONArray()
+            .put(css("https://cdn.example.test/extless?type=.png"))
+            .put(css("https://cdn.example.test/vector.svg"))
+            .put(css("https://user:pass@cdn.example.test/private.png"))
+            .put(css("https://cdn.example.test/fragment.png#section"))
+            .put(css("blob:https://cdn.example.test/synthetic.png"))
+            .put(css("file:///example.png"))
+            .put(css("https://cdn.example.test/a.png?long=" + "1".repeat(4096)))
+            .put(css(valid))
+        val payload = JSONObject().put("page", page).put("images", rows)
+
+        val parsed = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!
+        assertEquals(listOf(valid), parsed.candidates.map { it.url })
+    }
+
+    @Test fun cssBackgroundCapAndExactUrlDedupKeepRealImgEvidence() {
+        val url = "https://cdn.example.test/same.jpg?sig=1"
+        val otherSignature = "https://cdn.example.test/same.jpg?sig=2"
+        val rows = org.json.JSONArray().put(css(url))
+            .put(JSONObject().put("url", url).put("width", 1200).put("height", 800))
+            .put(css(url))
+            .put(css(otherSignature))
+        repeat(40) { rows.put(css("https://cdn.example.test/css-$it.gif")) }
+        rows.put(JSONObject().put("url", "https://cdn.example.test/also-img.jpg"))
+        val payload = JSONObject().put("page", page).put("images", rows)
+
+        val parsed = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!
+        assertEquals(1, parsed.candidates.count { it.url == url })
+        val img = parsed.candidates.single { it.url == url }
+        assertFalse(img.cssBackground)
+        assertEquals(1200, img.width)
+        assertEquals(800, img.height)
+        assertTrue(parsed.candidates.single { it.url == otherSignature }.cssBackground)
+        assertEquals(24, parsed.candidates.count { it.cssBackground })
+        assertEquals(2, parsed.candidates.count { !it.cssBackground })
+    }
+
+    private fun candidate(width: Int?, height: Int?) = BrowserImageCapture.Candidate(
+        "https://cdn.example.test/image.png", "", false, null, width, height,
+    )
+
+    @Test fun dimensionRangesAreInclusiveOnBothAxesAndKeepOriginalListOrder() {
+        val range = BrowserImageCapture.parseDimensionFilter(
+            "1000", " 1920 ", "600", "1080", BrowserImageCapture.Aspect.ANY,
+        ).filter!!
+        val input = listOf(candidate(1920, 1080), candidate(999, 600), candidate(1000, 600),
+            candidate(1921, 600), candidate(1000, 599), candidate(1200, 1081))
+        assertEquals(listOf(input[0], input[2]), input.filter(range::accepts))
+        assertTrue(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[0]))
+        assertTrue(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[2]))
+        assertFalse(BrowserImageCapture.DimensionFilter.LARGE.accepts(input[4]))
+    }
+
+    @Test fun aspectPresetsUseExactIntegerRatiosAndCanCombineWithPixelBounds() {
+        fun aspect(value: BrowserImageCapture.Aspect) =
+            BrowserImageCapture.parseDimensionFilter("", "", "", "", value).filter!!
+        val wide = BrowserImageCapture.parseDimensionFilter(
+            "1000", "", "", "1080", BrowserImageCapture.Aspect.WIDE,
+        ).filter!!
+        assertTrue(wide.accepts(candidate(1920, 1080)))
+        assertFalse(wide.accepts(candidate(1919, 1080)))
+        assertFalse(wide.accepts(candidate(960, 540)))
+        assertFalse(wide.accepts(candidate(3840, 2160)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.STANDARD).accepts(candidate(1600, 1200)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.TALL).accepts(candidate(1080, 1920)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.LANDSCAPE).accepts(candidate(500, 400)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.PORTRAIT).accepts(candidate(400, 500)))
+        assertTrue(aspect(BrowserImageCapture.Aspect.SQUARE).accepts(candidate(400, 400)))
+        assertFalse(aspect(BrowserImageCapture.Aspect.LANDSCAPE).accepts(candidate(400, 400)))
+        assertFalse(aspect(BrowserImageCapture.Aspect.PORTRAIT).accepts(candidate(400, 400)))
+    }
+
+    @Test fun dimensionFilteringExcludesUnknownOrUntrustedMeasurementsOnlyWhenActive() {
+        val uncertain = listOf(
+            candidate(null, null),
+            candidate(1200, null),
+            candidate(1200, 800).copy(cssBackground = true),
+            candidate(1200, 800).copy(responsiveVariant = true, descriptorType = "w", descriptorValue = 1200.0),
+            candidate(1200, 0),
+            candidate(1200, 100_001),
+        )
+        assertTrue(uncertain.all(BrowserImageCapture.DimensionFilter.ALL::accepts))
+        val widthOnly = BrowserImageCapture.parseDimensionFilter(
+            "1000", "", "", "", BrowserImageCapture.Aspect.ANY,
+        ).filter!!
+        val square = BrowserImageCapture.parseDimensionFilter(
+            "", "", "", "", BrowserImageCapture.Aspect.SQUARE,
+        ).filter!!
+        assertFalse(uncertain.any(widthOnly::accepts))
+        assertFalse(uncertain.any(square::accepts))
+        assertTrue(widthOnly.accepts(candidate(1200, 1200)))
+        assertTrue(square.accepts(candidate(1200, 1200)))
+    }
+
+    @Test fun rejectsInvalidRangeInputsAndIgnoresNonIntegralAndOverflowingSnapshotMeasurements() {
+        val any = BrowserImageCapture.Aspect.ANY
+        for (invalid in listOf("Infinity", "-Infinity", "NaN", "1e3", "10,5", "0", "-1", "100001",
+            "4294967297")) {
+            val parsed = BrowserImageCapture.parseDimensionFilter(invalid, "", "", "", any)
+            assertNull(invalid, parsed.filter)
+            assertNotNull(invalid, parsed.error)
+        }
+        assertNull(BrowserImageCapture.parseDimensionFilter("901", "900", "", "", any).filter)
+        assertNull(BrowserImageCapture.parseDimensionFilter("", "", "11", "10", any).filter)
+        assertNotNull(BrowserImageCapture.parseDimensionFilter("1", "100000", "1", "100000", any).filter)
+
+        val rows = org.json.JSONArray()
+            .put(JSONObject().put("url", "https://cdn.example.test/fractional.jpg")
+                .put("width", 1200.5).put("height", 800))
+            .put(JSONObject().put("url", "https://cdn.example.test/overflow.jpg")
+                .put("width", 4_294_967_297L).put("height", 800))
+            .put(JSONObject().put("url", "https://cdn.example.test/non-number.jpg")
+                .put("width", "Infinity").put("height", "800"))
+        val payload = JSONObject().put("page", page).put("images", rows)
+        val parsed = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!
+        assertEquals(3, parsed.candidates.size)
+        assertTrue(parsed.candidates.all { it.width == null })
+        assertNull(parsed.candidates.last().height)
+        assertFalse(parsed.candidates.any(BrowserImageCapture.DimensionFilter.LARGE::accepts))
+    }
+
+    @Test fun decorativeHintsAreOptionalAndAContradictoryUseKeepsTheExactUrlVisible() {
+        fun img(file: String) = JSONObject().put("url", "https://example.test/$file")
+        val rows = org.json.JSONArray()
+            .put(img("explicit.png").put("declaredDecorative", true))
+            .put(img("claimed.png").put("declaredDecorative", "true"))
+            .put(img("named.png").put("declaredDecorative", true).put("label", "Mapa"))
+            .put(img("unknown.png"))
+            .put(img("shared.png?a=1").put("declaredDecorative", true))
+            .put(img("shared.png?a=1").put("responsive", true))
+            .put(img("shared.png?a=2").put("declaredDecorative", true))
+            .put(css("https://example.test/css.png").put("declaredDecorative", true))
+            .put(img("css-dup.png").put("declaredDecorative", true))
+            .put(css("https://example.test/css-dup.png"))
+            .put(css("https://example.test/css-first.png"))
+            .put(img("css-first.png").put("declaredDecorative", true))
+        val payload = JSONObject().put("page", page).put("images", rows)
+        val items = BrowserImageCapture.parseResult(JSONObject.quote(payload.toString()), page)!!.candidates
+
+        assertTrue(items.all { BrowserImageCapture.visibleWithDecorationsFilter(it, hideDecorative = false) })
+        assertEquals(setOf("https://example.test/explicit.png", "https://example.test/shared.png?a=2"),
+            items.filterNot { BrowserImageCapture.visibleWithDecorationsFilter(it, hideDecorative = true) }.map { it.url }.toSet())
+        assertFalse(items.single { it.url.endsWith("css-first.png") }.cssBackground)
+        assertFalse(items.single { it.url.endsWith("css-dup.png") }.cssBackground)
+        assertTrue(items.single { it.url.endsWith("/css.png") }.cssBackground)
+    }
+
+    @Test fun largestShortcutKeepsExplicitlySelectedHiddenItemsAndDoesNotAddOtherDecorations() {
+        fun item(file: String, token: String, width: Double, decorative: Boolean) =
+            candidate(null, null).copy(
+                url = "https://example.test/$file", responsiveVariant = true,
+                imageToken = token, variantGroup = "$token:set",
+                descriptorType = "w", descriptorValue = width, declaredDecorative = decorative,
+            )
+        val chosenDecoration = item("ornament-1.png", "ornament", 640.0, true)
+        val largerDecoration = item("ornament-2.png", "ornament", 1200.0, true)
+        val low = item("main-1.png", "main", 600.0, false)
+        val high = item("main-2.png", "main", 1600.0, false)
+        val input = listOf(chosenDecoration, largerDecoration, low, high)
+        val preselected = setOf(chosenDecoration.url)
+        assertEquals(setOf(chosenDecoration.url, high.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = true, limit = 2,
+        ))
+        assertEquals(setOf(chosenDecoration.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = true, limit = 1,
+        ))
+        assertEquals(setOf(high.url), BrowserImageCapture.bestDeclaredSelection(input, emptySet(), hideDecorative = true))
+        assertEquals(setOf(largerDecoration.url, high.url), BrowserImageCapture.bestDeclaredSelection(
+            input, preselected, hideDecorative = false,
+        ))
     }
 
     @Test fun rejectsSnapshotFromChangedPage() {
@@ -128,9 +334,9 @@ class BrowserImageCapturePolicyTest {
 
     @Test fun rejectsStaleReviewAndPrivateOrDifferentProfile() {
         val request = BrowserReaderRequest("normal", page, 2)
-        org.junit.Assert.assertTrue(BrowserImageCapture.canReview(request, "normal", page, 2, true, false, true))
-        org.junit.Assert.assertFalse(BrowserImageCapture.canReview(request, "normal", page, 3, true, false, true))
-        org.junit.Assert.assertFalse(BrowserImageCapture.canReview(request, "normal", page, 2, true, true, true))
-        org.junit.Assert.assertFalse(BrowserImageCapture.canReview(request, "normal", page, 2, true, false, false))
+        assertTrue(BrowserImageCapture.canReview(request, "normal", page, 2, true, false, true))
+        assertFalse(BrowserImageCapture.canReview(request, "normal", page, 3, true, false, true))
+        assertFalse(BrowserImageCapture.canReview(request, "normal", page, 2, true, true, true))
+        assertFalse(BrowserImageCapture.canReview(request, "normal", page, 2, true, false, false))
     }
 }

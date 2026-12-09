@@ -1,5 +1,6 @@
 package com.reivex.browser.portability
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.downloads.BROWSER_FAVORITE_LIMIT
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -163,7 +163,7 @@ fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
     }
 
     pending?.let { preview ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pending = null },
             title = { Text("Prévia de importação JSON") },
             text = {
@@ -193,7 +193,7 @@ fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
         )
     }
 
-    if (confirmHtmlExport) AlertDialog(
+    if (confirmHtmlExport) VexAlertDialog(
         onDismissRequest = { confirmHtmlExport = false },
         title = { Text("Exportar favoritos em HTML?") },
         text = { Text("O arquivo não é criptografado e pode conter títulos ou caminhos pessoais. Confira onde vai salvá-lo e compartilhe só com quem deve receber esses links.") },
@@ -204,7 +204,7 @@ fun BrowserFavoritesBackupScreen(onBack: () -> Unit) {
         dismissButton = { TextButton(onClick = { confirmHtmlExport = false }) { Text("Cancelar") } },
     )
     pendingHtml?.let { preview ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pendingHtml = null },
             title = { Text("Prévia de importação HTML") },
             text = {

@@ -1,11 +1,11 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +40,8 @@ internal fun TorrentPieceAvailabilityDialog(
     }
     val review = current?.takeIf { it.lease.torrentId == job.id && it.lease.includePieceAvailability }
     val snapshot = review?.availability
-    AlertDialog(
+    VexAlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("Disponibilidade das peças") },
         text = {

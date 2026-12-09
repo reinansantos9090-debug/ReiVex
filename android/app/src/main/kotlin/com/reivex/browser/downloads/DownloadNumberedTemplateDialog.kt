@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,7 +24,7 @@ internal fun DownloadNumberedTemplateDialog(
     var width by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val numberKeyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Gerar links numerados") },
         text = {

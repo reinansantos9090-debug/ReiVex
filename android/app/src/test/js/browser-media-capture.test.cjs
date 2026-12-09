@@ -32,9 +32,19 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
     const configured=fixture.responses?.[url]||{},headers=configured.headers||responseHeaders,text=configured.body??fixture.body??body;
     return {url:configured.url||url,status:configured.status??fixture.status??200,
       headers:{get:k=>headers[k.toLowerCase()]??(k==='content-type'?'image/jpeg':k==='content-length'?String(text.length):null)},
-      clone:()=>({body:{getReader:()=>{
-        let read=false;return {read:async()=>read?{done:true}:(read=true,{done:false,value:new TextEncoder().encode(text)}),releaseLock(){}};
-      }}})};
+      clone:()=>{
+        fixture.onClone?.(url);
+        return {body:{getReader:()=>{
+          let read=false,cancelled=false,resolveCancel;
+          const cancellation=new Promise(resolve=>{resolveCancel=resolve});
+          return {read:async()=>{
+            if(read||cancelled)return {done:true};
+            read=true;
+            if(fixture.waitForRead)await Promise.race([fixture.waitForRead(url),cancellation]);
+            return cancelled?{done:true}:{done:false,value:new TextEncoder().encode(text)};
+          },cancel(){cancelled=true;resolveCancel();fixture.onCancel?.(url);},releaseLock(){}};
+        }}};
+      }};
   };
   const response=responseFor(responseUrl);
   const win={addEventListener(){},ReiVexMedia:{postMessage:s=>messages.push(JSON.parse(s))},fetch:async(input)=>{calls++;return responseFor(typeof input==='string'?input:input?.url||responseUrl)}};
@@ -54,6 +64,45 @@ test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['360p','720p']);
 });
+test('Smart Download bounds concurrent response copies while preserving manifest slots',async()=>{
+  const json='https://site.example/api/player';
+  const manifest='https://cdn.example/variant.m3u8';
+  const clones=[];
+  let release;
+  const hold=new Promise(resolve=>{release=resolve});
+  const p=page(json,{},null,{
+    noVideo:true, onClone:url=>clones.push(url), waitForRead:()=>hold,
+    responses:{
+      [json]:{headers:{'content-type':'application/json'},body:'{}'},
+      [manifest]:{headers:{'content-type':'application/vnd.apple.mpegurl'},body},
+    },
+  });
+  await Promise.all(Array.from({length:10},()=>p.win.fetch(json)));
+  assert.equal(clones.filter(url=>url===json).length,2);
+  await Promise.all(Array.from({length:10},()=>p.win.fetch(manifest)));
+  assert.equal(clones.filter(url=>url===manifest).length,3);
+  release();
+  await new Promise(setImmediate);
+  await p.win.fetch(json);
+  assert.equal(clones.filter(url=>url===json).length,3);
+});
+
+test('a stalled optional response copy is cancelled and releases its slot',async()=>{
+  const json='https://site.example/api/player';
+  let clones=0,cancelled=0;
+  const p=page(json,{'content-type':'application/json'},null,{
+    noVideo:true, body:'{}', onClone:()=>clones++, onCancel:()=>cancelled++,
+    waitForRead:()=>new Promise(()=>{}),
+  });
+  await Promise.all([p.win.fetch(json),p.win.fetch(json),p.win.fetch(json)]);
+  assert.equal(clones,2);
+  p.flush();
+  await new Promise(setImmediate);
+  assert.equal(cancelled,2);
+  await p.win.fetch(json);
+  assert.equal(clones,3);
+});
+
 test('trusted Vidstack download selection opens a native offer with the selected quality',()=>{
   const p=page();let prevented=false;
   for(const listener of p.listeners.click??[])listener({isTrusted:true,target:p.control,preventDefault(){prevented=true},stopImmediatePropagation(){}});

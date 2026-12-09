@@ -57,6 +57,44 @@ class NearbyTransferStoreTest {
     }
 
     @Test
+    fun aLateTransferDoesNotRestoreClearedSessionText() {
+        val store = NearbyTransferStore(context)
+        val oldEpoch = store.sessionTextEpoch()
+        store.clearSessionText()
+        store.recordText("late transfer", "Phone", oldEpoch)
+        val old = store.snapshot().first.single()
+        assertNull(store.textForExplicitUserAction(old.id))
+
+        store.recordText("new transfer", "Phone")
+        assertEquals("new transfer", store.textForExplicitUserAction(store.history().first().id))
+    }
+
+    @Test
+    fun aStoppedHostStartCannotInstallOnReturnToScreen() {
+        val gate = NearbyHostStartEpoch()
+        val previous = gate.begin()
+        gate.invalidate()
+        assertFalse(gate.isCurrent(previous))
+        val newStart = gate.begin()
+        assertFalse(gate.isCurrent(previous))
+        assertTrue(gate.isCurrent(newStart))
+    }
+
+    @Test
+    fun unreadableExistingSnapshotIsNotOverwrittenByTransferOrRecovery() {
+        val store = NearbyTransferStore(context)
+        val snapshot = File(nearbyDirectory, "history.json").apply { writeText("unreadable snapshot") }
+        val candidate = File(nearbyDirectory, "incoming/0123456789abcdef0123456789abcdef.blob")
+            .apply { writeText("bytes from an existing transfer") }
+
+        store.recordOutgoing("clip.mp4", 20, "Phone")
+
+        assertNull(store.reserveUpload("other.mp4", 20, "Phone"))
+        assertTrue(candidate.isFile)
+        assertEquals("unreadable snapshot", snapshot.readText())
+    }
+
+    @Test
     fun migrationDropsLegacyTextAndClearsTheOldPreference() {
         val secret = "https://legacy.example/?token=do-not-keep"
         val legacy = """[{"id":"0123456789abcdef0123456789abcdef","direction":"incoming","kind":"text","name":"Texto recebido","device":"Phone","bytes":4,"time":123,"text":"$secret"}]"""
@@ -120,5 +158,27 @@ class NearbyTransferStoreTest {
         assertTrue(NearbyTransferStore(context).deleteReceivedFile(recovered.id))
         assertFalse(blob.exists())
         assertTrue(NearbyTransferStore(context).receivedFiles().isEmpty())
+    }
+
+    @Test fun historyRolloverDoesNotDiscardMetadataOfAFileStillOnDisk() {
+        val store = NearbyTransferStore(context)
+        val reservation = requireNotNull(store.reserveUpload("report.pdf", 3, "Phone"))
+        reservation.temporaryFile.writeBytes(byteArrayOf(1, 2, 3))
+        val saved = requireNotNull(store.commitUpload(reservation))
+        val snapshot = File(nearbyDirectory, "history.json")
+        val savedRow = org.json.JSONArray(snapshot.readText()).getJSONObject(0)
+        val seeded = org.json.JSONArray()
+        repeat(499) {
+            seeded.put(org.json.JSONObject().put("id", java.util.UUID.randomUUID().toString())
+                .put("direction", "outgoing").put("kind", "file").put("name", "old.bin"))
+        }
+        snapshot.writeText(seeded.put(savedRow).toString())
+        store.recordOutgoing("latest.bin", 3, "Phone")
+
+        val restarted = NearbyTransferStore(context)
+        assertEquals(500, restarted.history().size)
+        assertEquals(saved.id, restarted.receivedFiles().single().id)
+        assertEquals("report.pdf", restarted.receivedFiles().single().name)
+        assertEquals("Phone", restarted.history().single { it.id == saved.id }.device)
     }
 }

@@ -23,16 +23,21 @@ segundo. Fechar o diálogo descarta as amostras.
 ### Espelhos Metalink
 
 Na importação de um manifesto confiável, revise as fontes antes de entrar
-na fila. O ReiVex pode tentar outra origem confirmada após falha de conexão
-ou uma resposta elegível, apenas antes de gravar bytes. Ao mudar de fonte,
-recomeça o arquivo e respeita o limite de tentativas e a espera do servidor.
-Não reutiliza cookies, senhas ou cabeçalhos do navegador. Partes de origens
-diferentes nunca são combinadas e o SHA-256 completo do manifesto continua
-obrigatório antes da publicação.
+na fila. O ReiVex pode tentar outra origem confirmada após uma falha de
+conexão ou uma resposta elegível. O limite de tentativas e a espera do
+servidor continuam valendo. O app não encaminha cookies, senhas ou
+cabeçalhos do navegador aos espelhos.
 
-Uma falha depois dos primeiros bytes não troca de origem automaticamente:
-isso preserva a parte disponível para retomar com a mesma fonte. Também
-não há troca automática após divergência de SHA-256. Referências:
-[RFC 5854](https://www.rfc-editor.org/rfc/rfc5854.html),
+Se um Metalink v4 aprovado contém uma tabela completa de SHA-256 ou
+SHA-512 por parte, uma interrupção pode levar ao próximo espelho
+confirmado. O app relê a parte salva, confere seus hashes e reaproveita
+somente a sequência de partes completas e válidas desde o início. O
+espelho precisa devolver a faixa restante e confirmar o tamanho declarado.
+Se devolver o arquivo inteiro, o app reinicia a gravação no byte zero.
+Sem a tabela de partes, a troca automática continua limitada a tentativas
+sem bytes gravados. Divergência do hash completo continua impedindo a
+conclusão e não aciona outra troca de fonte.
+
+Referências [RFC 5854](https://www.rfc-editor.org/rfc/rfc5854.html),
 [RFC 6249](https://www.rfc-editor.org/rfc/rfc6249.html) e
 [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).

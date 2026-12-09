@@ -12,8 +12,10 @@ object FeedParser {
     private const val MAX_TEXT_CHARS = 1_500_000
     private const val MAX_ITEMS = 500
 
-    fun parse(xml: String): ParsedFeed {
-        val bytes = xml.toByteArray(StandardCharsets.UTF_8)
+    fun parse(xml: String): ParsedFeed = parse(xml.toByteArray(StandardCharsets.UTF_8))
+
+    /** Keep the byte order mark and XML encoding declaration intact. */
+    internal fun parse(bytes: ByteArray): ParsedFeed {
         require(bytes.size <= MAX_FEED_RESPONSE_BYTES) { "Feed excede 1 MiB." }
         val handler = Handler()
         parseBoundedXml(bytes, handler)

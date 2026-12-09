@@ -10,6 +10,8 @@ import com.frostwire.jlibtorrent.TorrentHandle
 import com.frostwire.jlibtorrent.Priority
 import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.TorrentStatus
+import com.frostwire.jlibtorrent.Entry
+import com.frostwire.jlibtorrent.swig.entry
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.file_storage
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,7 @@ internal data class TorrentManifest(
     val files: List<TorrentMember>,
     val identities: Set<TorrentIdentity>,
     val descriptorRevision: String,
+    val verifiedV1PreviewDescriptor: ByteArray? = null,
 )
 internal data class TorrentTrackerMetadata(
     val identities: Set<TorrentIdentity>,
@@ -59,6 +62,39 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /**
+     * Copy only the info dictionary of already verified public v1 metadata. Do not
+     * mutate the live handle or carry trackers, web seeds, bootstrap nodes or comments.
+     * BEP 9 does not deliver the outer v2 piece layers.
+     */
+    internal fun verifiedV1PreviewDescriptor(
+        info: TorrentInfo,
+        identities: Set<TorrentIdentity>,
+        files: List<TorrentMember>,
+    ): ByteArray? {
+        if (info.isPrivate || identities.size != 1 || identities.single().algorithm != "btih") return null
+        return try {
+            val original = info.toEntry().swig()
+            try {
+                val clean = entry(entry.data_type.dictionary_t)
+                try {
+                    val section = original.get("info")
+                    try {
+                        clean.set("info", section)
+                        Entry(clean).bencode().takeIf { it.size in 1..MAX_TORRENT_METADATA_BYTES }?.also { bytes ->
+                            val decoded = descriptorManifest(bytes)
+                            check(decoded.identities == identities && decoded.files == files)
+                        }
+                    } finally { section.delete() }
+                } finally { clean.delete() }
+            } finally { original.delete() }
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null // Retaining a valid preview must not depend on serialization.
+        }
+    }
+
     /** Privacy and embedded tracker metadata from the verified local .torrent info dictionary. */
     fun descriptorTrackerMetadata(bytes: ByteArray): TorrentTrackerMetadata {
         val info = readTorrentInfo(bytes)
@@ -71,6 +107,126 @@ internal object TorrentNativeRunner {
         }
     }
 
+    /** Parses local metadata only. Never creates or resumes a native network session. */
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
+    suspend fun verifyLocalV1(
+        bytes: ByteArray,
+        expected: Set<TorrentIdentity>,
+        selectedFiles: Set<Int>?,
+        staging: File,
+        onProgress: suspend (Int, Int) -> Unit,
+    ): TorrentLocalReport {
+        val info = readTorrentInfo(bytes)
+        try {
+            val members = validatedFiles(info)
+            val identities = torrentIdentities(info)
+            TorrentLocalIntegrity.requireIdentity(expected, identities)
+            if (identities.none { it.algorithm == "btih" })
+                throw TorrentLocalCheckUnavailable("Esta verificação é apenas para peças v1. O torrent é v2.")
+            val byIndex = members.associateBy { it.index }
+            if (selectedFiles != null &&
+                (!byIndex.keys.containsAll(selectedFiles) || selectedFiles.none { (byIndex[it]?.length ?: 0L) > 0L })
+            ) throw TorrentLocalCheckUnavailable("A seleção de arquivos não corresponde aos metadados deste torrent.")
+            val storage = info.files()
+            val parts = (0 until info.numFiles()).map { index ->
+                if (storage.padFileAt(index)) TorrentLocalPart(null, storage.fileOffset(index), storage.fileSize(index))
+                else {
+                    val member = byIndex.getValue(index)
+                    TorrentLocalPart(member.path, member.fileOffset, member.length,
+                        selected = selectedFiles == null || member.index in selectedFiles)
+                }
+            }
+            return TorrentLocalIntegrity.verify(staging.toPath(), parts, info.totalSize(), info.pieceLength(),
+                info.numPieces(), hashAt = { index ->
+                    val hash = info.hashForPiece(index)
+                    try { hash.toHex() } finally { hash.swig().delete() }
+                }, onProgress = onProgress)
+        } finally {
+            info.swigParams().delete()
+        }
+    }
+
+    /**
+     * Connect only to obtain BEP 9 metadata. Never clear UPLOAD_MODE / STOP_WHEN_READY
+     * in this session, and do not turn potentially incomplete v2 metadata into a descriptor.
+     */
+    suspend fun inspectMagnet(
+        magnet: TorrentMagnetInput,
+        staging: File,
+        options: TorrentOptions,
+        startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
+        onPoll: suspend () -> Unit = {},
+        latency: TorrentMetadataLatency? = null,
+    ): TorrentManifest = withContext(Dispatchers.IO) {
+        require(staging.isDirectory)
+        val pool = TorrentSessionPool()
+        val connectionLimit = options.magnetPreviewConnectionLimit()
+        val limited = options.copy(
+            globalConnections = connectionLimit,
+            perTorrentConnections = connectionLimit,
+            incoming = false, randomPort = true, upnp = false, natPmp = false, lsd = false,
+        )
+        onPoll()
+        latency?.beginSession()
+        val listener = latency?.let(::TorrentMetadataAlerts)
+        val session = try {
+            pool.acquire(limited) { manager, params ->
+                // Register before start so the initial socket events can be captured.
+                listener?.let(manager::addListener)
+                // The isolated preview can race already-provided trackers. The normal
+                // download/seed pool still follows the original tracker-tier policy.
+                configureMagnetPreviewTrackerRace(params.getSettings(), magnet, limited)
+                startSession(manager, params)
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: LinkageError) {
+            latency?.observe(TorrentMetadataSignal.JNI_ERROR)
+            throw error
+        } catch (error: Exception) {
+            latency?.observe(TorrentMetadataSignal.SESSION_START_ERROR)
+            throw error
+        }
+        latency?.sessionReady()
+        var added: TorrentHandle? = null
+        try {
+            val handle = fetchMagnetMetadata(
+                session, magnet, staging, onPoll, latency,
+                awaitDhtStartup = limited.waitForDhtBeforeTrackerlessPreview(magnet),
+            ) { added = it }
+            latency?.observe(TorrentMetadataSignal.METADATA_RECEIVED)
+            val info = handle.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
+            try {
+                val files = validatedFiles(info)
+                val identities = torrentIdentities(info)
+                if (!identities.containsAll(magnet.identities))
+                    throw IOException("O identificador do torrent não confere.")
+                latency?.metadataVerified()
+                val revision = torrentMagnetRevision(identities, files)
+                val descriptor = verifiedV1PreviewDescriptor(info, identities, files)
+                TorrentManifest(info.name().filterNot(Char::isISOControl).trim().take(120).ifBlank { "Torrent" },
+                    files, identities, revision, descriptor)
+            } finally {
+                info.swigParams().delete()
+            }
+        } catch (error: LinkageError) {
+            latency?.observe(TorrentMetadataSignal.JNI_ERROR)
+            throw error
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                latency?.cleanupStarted()
+                try { added?.let { session.remove(it) } } finally {
+                    try {
+                        pool.release(session)
+                        latency?.cleanupCompleted()
+                    } finally {
+                        listener?.let(session::removeListener)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun run(
         source: File,
         mode: String,
@@ -79,6 +235,7 @@ internal object TorrentNativeRunner {
         options: TorrentOptions,
         selectedFiles: Set<Int>? = null,
         highPriorityFiles: Set<Int> = emptySet(),
+        expectedMagnetRevision: String? = null,
         userTrackerOverrideId: String? = null,
         userTrackerOverrides: List<String> = emptyList(),
         userTrackerOverridesFor: suspend (Set<TorrentIdentity>) -> List<String> = { emptyList() },
@@ -96,8 +253,13 @@ internal object TorrentNativeRunner {
         check(staging.isDirectory || staging.mkdirs())
         val magnet = if (mode == "magnet") torrentMagnetInput(source.readText())
             ?: throw IOException("Link magnet inválido") else null
+        if (magnet != null &&
+            ((selectedFiles == null) != (expectedMagnetRevision == null) ||
+                (expectedMagnetRevision != null && !isTorrentMagnetRevision(expectedMagnetRevision)))
+        ) throw TorrentMagnetSelectionChanged()
         val session = pool.acquire(options, startSession)
         var added: TorrentHandle? = null
+        var ownedDescriptor: TorrentInfo? = null
         try {
             val pendingMagnet = if (magnet != null && !metadataCache.isFile) {
                 fetchMagnetMetadata(session, magnet, staging) { added = it }
@@ -105,14 +267,16 @@ internal object TorrentNativeRunner {
             val info = if (pendingMagnet != null) {
                 pendingMagnet.torrentFile() ?: throw IOException("Metadados do torrent indisponíveis.")
             } else {
-                readTorrentInfo((if (magnet == null) source else metadataCache).readBytes())
+                readTorrentInfo((if (magnet == null) source else metadataCache).readBytes()).also { ownedDescriptor = it }
             }
             val allFiles = validatedFiles(info)
-            val exported = selectTorrentMembers(allFiles, selectedFiles)
             val pieceLength = info.pieceLength().toLong()
             val identities = torrentIdentities(info)
             if (magnet != null && !identities.containsAll(magnet.identities))
                 throw IOException("O identificador do torrent não confere.")
+            if (magnet != null && selectedFiles != null)
+                verifyTorrentMagnetSelection(magnet, identities, allFiles, expectedMagnetRevision)
+            val exported = selectTorrentMembers(allFiles, selectedFiles)
             // Use actual peers, not extra URLs embedded as HTTP web seeds.
             info.setWebSeeds(emptyList())
             val parent = staging.canonicalFile
@@ -126,7 +290,8 @@ internal object TorrentNativeRunner {
                     torrentInfo(info)
                     if (magnet != null && magnet.trackers.isNotEmpty()) trackers(magnet.trackers)
                     savePath(parent.absolutePath)
-                    val initial = flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
+                    val initial = flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED)
+                        .or_(TorrentFlags.DUPLICATE_IS_ERROR).or_(TorrentFlags.APPLY_IP_FILTER)
                     flags(if (seed != null) initial.or_(TorrentFlags.UPLOAD_MODE) else initial)
                 }
                 addHandle(session, params).also { added = it }
@@ -137,6 +302,17 @@ internal object TorrentNativeRunner {
                 // but unselected files are never included in the returned/exported manifest.
                 val priorities = nativeTorrentFilePriorities(info.numFiles(), allFiles, selectedFiles, highPriorityFiles)
                 job.prioritizeFiles(priorities)
+                if (magnet != null) {
+                    val applied = withTimeoutOrNull(5_000L) {
+                        while (true) {
+                            val current = job.filePriorities()
+                            if (allFiles.all { current.getOrNull(it.index) == priorities[it.index] }) break
+                            delay(50)
+                        }
+                        true
+                    } ?: false
+                    if (!applied) throw IOException("Não foi possível aplicar a seleção de arquivos do torrent.")
+                }
             }
             if (info.isPrivate) job.setFlags(TorrentFlags.DISABLE_DHT.or_(TorrentFlags.DISABLE_LSD))
             else {
@@ -245,7 +421,13 @@ internal object TorrentNativeRunner {
         } finally {
             pieceInspection?.finish()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                try { added?.let { session.remove(it) } } finally { pool.release(session) }
+                try {
+                    added?.let { session.remove(it) }
+                } finally {
+                    // Descriptor constructors own a bdecoded add_torrent_params.
+                    // A handle's torrentFile() is session metadata, not ours to delete.
+                    try { ownedDescriptor?.swigParams()?.delete() } finally { pool.release(session) }
+                }
             }
         }
     }
@@ -319,24 +501,47 @@ internal object TorrentNativeRunner {
         session: SessionManager,
         magnet: TorrentMagnetInput,
         staging: File,
+        onPoll: suspend () -> Unit = {},
+        latency: TorrentMetadataLatency? = null,
+        awaitDhtStartup: Boolean = false,
         onAdded: (TorrentHandle) -> Unit,
     ): TorrentHandle {
         val params = AddTorrentParams.parseMagnetUri(magnet.source).apply {
             savePath(staging.absolutePath)
             flags(flags().and_(TorrentFlags.AUTO_MANAGED.inv()).or_(TorrentFlags.PAUSED).or_(TorrentFlags.DUPLICATE_IS_ERROR)
-                .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY))
+                .or_(TorrentFlags.UPLOAD_MODE).or_(TorrentFlags.STOP_WHEN_READY).or_(TorrentFlags.APPLY_IP_FILTER))
         }
-        val handle = addHandle(session, params).also(onAdded)
-        handle.resume()
+        val handle = try {
+            addHandle(session, params).also(onAdded)
+        } catch (error: IOException) {
+            latency?.observe(TorrentMetadataSignal.NATIVE_ADD_ERROR)
+            throw error
+        }
         // A hybrid torrent can switch its preferred hash when metadata arrives.
         // Keep its handle so v2 piece layers can come from the peer during transfer.
         return withTimeoutOrNull(45_000) {
+            resumeTorrentPreview(
+                awaitDhtStartup = awaitDhtStartup,
+                isDhtRunning = session::isDhtRunning,
+                checkAllowed = onPoll,
+                wait = { delay(250) },
+                onWaiting = { latency?.observe(TorrentMetadataSignal.DHT_STARTUP_WAIT) },
+                resume = handle::resume,
+            )
+            latency?.discoveryStarted()
             var status = handle.status()
+            latency?.observeConnectedPeers(status.numPeers())
             while (!status.hasMetadata()) {
-                if (status.errorCode().isError) throw IOException("Não foi possível obter os metadados.")
+                onPoll()
+                if (status.errorCode().isError) {
+                    latency?.observe(TorrentMetadataSignal.NATIVE_STATUS_ERROR)
+                    throw IOException("Não foi possível obter os metadados.")
+                }
                 delay(500)
                 status = handle.status()
+                latency?.observeConnectedPeers(status.numPeers())
             }
+            onPoll()
             handle
         } ?: throw IOException("Metadados do torrent indisponíveis.")
     }

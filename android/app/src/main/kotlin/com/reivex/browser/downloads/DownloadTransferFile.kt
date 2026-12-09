@@ -159,15 +159,28 @@ internal class DownloadTransferFile(private val context: Context, private val st
     fun readUri(): Uri = uri ?: Uri.fromFile(legacyFile)
 
     /** Positional reader over the same partial file; never exposes bytes by file length alone. */
-    fun openReader(): DownloadRandomFile = withDownloadStorageAccess {
+    fun openReader(requireExplicitSeekability: Boolean = false): DownloadRandomFile = withDownloadStorageAccess {
         val transfer = uri
         if (transfer == null) {
             DownloadRandomFile.openLegacy(legacyFile, write = false)
         } else {
             val descriptor = context.contentResolver.openFileDescriptor(transfer, "r")
                 ?: throw IOException("Destino não permite leitura posicionada")
-            try { DownloadRandomFile.openDescriptor(descriptor, write = false) }
-            catch (error: Exception) { runCatching { descriptor.close() }; throw error }
+            try {
+                // SEEK_CUR at offset zero checks a provider's descriptor without moving it or reading data.
+                if (requireExplicitSeekability) {
+                    try { android.system.Os.lseek(descriptor.fileDescriptor, 0L, android.system.OsConstants.SEEK_CUR) }
+                    catch (error: android.system.ErrnoException) {
+                        if (error.errno == android.system.OsConstants.ESPIPE)
+                            throw ProgressiveReaderNotSeekableException(error)
+                        throw IOException("Não foi possível abrir a leitura posicionada", error)
+                    }
+                }
+                DownloadRandomFile.openDescriptor(descriptor, write = false)
+            } catch (error: Exception) {
+                runCatching { descriptor.close() }
+                throw error
+            }
         }
     }
     fun inputStream(): InputStream = withDownloadStorageAccess {

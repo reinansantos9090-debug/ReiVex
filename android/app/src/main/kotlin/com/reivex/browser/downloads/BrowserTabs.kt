@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
@@ -14,8 +15,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
@@ -55,6 +61,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     var preview by mutableStateOf<Bitmap?>(null)
     var favicon by mutableStateOf<Bitmap?>(null)
     var permissionRevision by mutableIntStateOf(0)
+    var homeRendererRevision by mutableIntStateOf(0)
+    var rendererRecoveryRequired by mutableStateOf(false)
     var saved=Bundle()
     var scrollX=0;var scrollY=0
 }
@@ -69,13 +77,14 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     onCloseBatch: ((BrowserTabBatchPlan) -> Unit)? = null,
     onSavedSessions: (() -> Unit)? = null,
     onSaveOfflineBatch: (() -> Unit)? = null,
-    onReorder: ((expectedOrderIds: List<String>, reorderedOrderIds: List<String>) -> Unit)? = null,
+    onReorder: ((BrowserTabReorderPolicy.Overview, movingId: String, targetId: String) -> Unit)? = null,
     treeEnabled: Boolean = false,
     onToggleTree: (() -> Unit)? = null,
     overviewLayout: BrowserTabOverviewLayout = BrowserTabOverviewLayout.GRID,
     onOverviewLayoutChange: ((BrowserTabOverviewLayout) -> Unit)? = null,
     profileScope: String = "normal",
     onCloseSelected: ((BrowserTabBatchPolicy.MultiClosePlan) -> Unit)? = null,
+    onReviewCollectedLinks: (() -> Unit)? = null,
 ) {
     val organized = !privateMode && onPlacement != null
     val compactLayout = !privateMode && overviewLayout == BrowserTabOverviewLayout.COMPACT
@@ -114,21 +123,26 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     LaunchedEffect(allVisible, selectingTabs) {
         if (selectingTabs) selectedTabIds.retainAll(allVisible) else selectedTabIds.clear()
     }
-    val reorderAvailable = treeLayout == null && organized && onReorder != null && BrowserTabReorderPolicy.isAvailable(
+    val reorderOverview = if (treeLayout == null && organized && !selectingTabs && onReorder != null &&
+        (filter == null || activeGroup != null)) BrowserTabReorderPolicy.capture(
         tabs.map { BrowserTabReorderItem(it.id, it.placement.pinned, it.placement.groupId) },
+        profileId = profileScope,
         privateMode = privateMode,
         query = query,
-        groupFilter = filter,
-    )
+        groupFilter = activeGroup?.id,
+    ) else null
+    val movableTabIds = reorderOverview?.movableIds?.toSet().orEmpty()
+    val reorderOverviewState = rememberUpdatedState(reorderOverview)
     val reorderBounds = remember { mutableStateMapOf<String, Rect>() }
     var reorderGridBounds by remember { mutableStateOf<Rect?>(null) }
     var draggingTabId by remember { mutableStateOf<String?>(null) }
     var reorderDragDelta by remember { mutableStateOf(Offset.Zero) }
     var reorderPointerRoot by remember { mutableStateOf(Offset.Zero) }
     var reorderDropTargetId by remember { mutableStateOf<String?>(null) }
-    val currentOrderState = rememberUpdatedState(tabs.map(BrowserTab::id))
-    val reorderAvailableState = rememberUpdatedState(reorderAvailable)
     val reorderCallbackState = rememberUpdatedState(onReorder)
+    fun reorderContextMatches(expected: BrowserTabReorderPolicy.Overview): Boolean =
+        !selectingTabs && query.isBlank() && filter == expected.groupId &&
+            expected == reorderOverviewState.value
     var menu by remember { mutableStateOf(false) }
     var confirmCloseAll by remember { mutableStateOf(false) }
     var pendingBatch by remember { mutableStateOf<BrowserTabBatchPlan?>(null) }
@@ -144,8 +158,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     fun requestBatch(plan: BrowserTabBatchPlan) {
         if (plan.requiresConfirmation) pendingBatch = plan else onCloseBatch?.invoke(plan)
     }
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    if (confirmCloseAll) AlertDialog(
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+    if (confirmCloseAll) VexAlertDialog(
         onDismissRequest = { confirmCloseAll = false },
         title = { Text(if (hasPins) "Fechar guias não fixadas?" else "Fechar todas as guias?") },
         text = { Text(if (hasPins) "As guias fixadas continuarão abertas." else "O conteúdo e os formulários das páginas abertas serão descartados.") },
@@ -154,7 +168,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
     )
     pendingBatch?.takeUnless { privateMode }?.let { plan ->
         val count = plan.closeTabIds.size
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { pendingBatch = null },
             title = { Text(if (count == 1) "Fechar a guia ativa?" else "Fechar $count guias?") },
             text = { Text("Guias fixadas e a guia escolhida serão mantidas. Conteúdo não salvo pode ser perdido.") },
@@ -168,7 +182,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         )
     }
     pendingSelectedClose?.takeIf { selectingTabs && !privateMode }?.let { plan ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = ::cancelSelection,
             title = { Text(if (plan.selectedIds.size == 1) "Fechar a guia selecionada?" else "Fechar ${plan.selectedIds.size} guias selecionadas?") },
             text = { Text("As guias fixadas não serão fechadas. Conteúdo e formulários não salvos podem ser perdidos.") },
@@ -199,8 +213,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
             VexScreenHeader(title = if (privateMode) "Guias privadas" else "Guias", subtitle = "${tabs.size} em navegação", onBack = onBack) {
                 Box {
-                    IconButton(onClick={menu=true}) { Icon(Icons.Filled.MoreVert, "Opções das guias") }
-                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                    IconButton(onClick={menu=true}) { Icon(Icons.Outlined.MoreVert, "Opções das guias") }
+                    BrowserAuxiliaryMenu(expanded=menu,onDismissRequest={menu=false}) {
                         if (!privateMode && onCloseSelected != null) DropdownMenuItem(
                             text = { Text(if (selectingTabs) "Cancelar seleção" else "Selecionar guias") },
                             onClick = {
@@ -214,6 +228,10 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                         if (!privateMode && !selectingTabs && onSavedSessions != null) DropdownMenuItem(
                             text = { Text("Sessões de guias") },
                             onClick = { menu = false; onSavedSessions() },
+                        )
+                        if (!privateMode && !selectingTabs && onReviewCollectedLinks != null) DropdownMenuItem(
+                            text = { Text("Links coletados") },
+                            onClick = { menu = false; onReviewCollectedLinks() },
                         )
                         if (!privateMode && !selectingTabs && onSaveOfflineBatch != null) DropdownMenuItem(
                             text = { Text("Salvar guias offline") },
@@ -248,7 +266,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     }
                 }
                 if (onNew != null && !selectingTabs) IconButton(onClick=onNew,modifier=Modifier.size(56.dp)){
-                    Icon(Icons.Filled.Add,"Nova guia",modifier=Modifier.size(28.dp))
+                    Icon(Icons.Outlined.Add,"Nova guia",modifier=Modifier.size(28.dp))
                 }
             }
             if (selectingTabs) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -271,9 +289,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     onValueChange = { query = it.take(120) },
                     label = { Text("Buscar guias") },
                     singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
                     trailingIcon = if (query.isBlank()) null else {
-                        { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Limpar busca") } }
+                        { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Limpar busca") } }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -281,9 +299,9 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     TextButton(onClick = { filterOpen = true }, colors = actionColors) {
                         activeGroup?.let { BrowserTabGroupDot(it.color); Spacer(Modifier.width(8.dp)) }
                         Text(activeGroup?.label ?: "Todos os grupos", maxLines = 1)
-                        Icon(Icons.Filled.ArrowDropDown, null)
+                        Icon(Icons.Outlined.ArrowDropDown, null)
                     }
-                    DropdownMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
+                    BrowserAuxiliaryMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
                         DropdownMenuItem(text = { Text("Todos os grupos") }, onClick = { filter = null; filterOpen = false })
                         organizationGroups.forEach { group ->
                             DropdownMenuItem(
@@ -319,7 +337,8 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     val group = organizationGroups.firstOrNull { it.id == tab.placement.groupId }
                     var dragOffset by remember(tab.id) { mutableFloatStateOf(0f) }
                     var handleCoordinates by remember(tab.id) { mutableStateOf<LayoutCoordinates?>(null) }
-                    var expectedOrderAtDragStart by remember(tab.id) { mutableStateOf<List<String>?>(null) }
+                    val canMoveTab = tab.id in movableTabIds
+                    var expectedOrderAtDragStart by remember(tab.id) { mutableStateOf<BrowserTabReorderPolicy.Overview?>(null) }
                     DisposableEffect(tab.id) {
                         onDispose {
                             reorderBounds.remove(tab.id)
@@ -368,12 +387,12 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 val bounds = coordinates.boundsInRoot()
                                 if (reorderBounds[tab.id] != bounds) reorderBounds[tab.id] = bounds
                             }
-                            .then(if (selectingTabs || reorderAvailable) Modifier else closeSwipe),
-                        shape=RoundedCornerShape(12.dp),
+                            .then(if (selectingTabs || canMoveTab) Modifier else closeSwipe),
+                        shape=MaterialTheme.shapes.medium,
                         border=when {
                             draggingTabId != null && tab.id == reorderDropTargetId ->
                                 BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                            tab.id == selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface)
+                            tab.id == selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
                             else -> null
                         },
                         colors=CardDefaults.cardColors(
@@ -382,7 +401,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                     ) {
                         Column(
                             (if (treeLayout == null && !compactLayout) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                                .then(if (compactLayout && reorderAvailable && !selectingTabs) closeSwipe else Modifier)
+                                .then(if (compactLayout && canMoveTab && !selectingTabs) closeSwipe else Modifier)
                                 .padding(10.dp),
                         ) {
                             Row(
@@ -406,7 +425,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     if(tab.home)Icons.Outlined.Home else Icons.Outlined.Language,
                                     contentDescription=null,
                                     modifier=Modifier.size(16.dp),
-                                    tint=MaterialTheme.colorScheme.onSurface,
+                                    tint=MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
@@ -416,14 +435,14 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                     maxLines=1,
                                     overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
-                                if (reorderAvailable && !selectingTabs) {
+                                if (canMoveTab && !selectingTabs) {
                                     Box(
                                         Modifier.size(if (compactLayout) 48.dp else 36.dp)
                                             .onGloballyPositioned { handleCoordinates = it }
-                                            .pointerInput(tab.id, reorderAvailable) {
+                                            .pointerInput(tab.id, canMoveTab) {
                                                 detectDragGesturesAfterLongPress(
                                                     onDragStart = { start ->
-                                                        expectedOrderAtDragStart = currentOrderState.value.toList()
+                                                        expectedOrderAtDragStart = reorderOverviewState.value
                                                         draggingTabId = tab.id
                                                         reorderDragDelta = Offset.Zero
                                                         reorderPointerRoot = handleCoordinates?.localToRoot(start)
@@ -437,21 +456,19 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                                         val viewport = reorderGridBounds
                                                         // The dragged card follows the pointer; its updated bounds
                                                         // must never win over the stationary card below it.
-                                                        reorderDropTargetId = currentOrderState.value.firstOrNull { id ->
+                                                        reorderDropTargetId = reorderOverviewState.value?.movableIds?.firstOrNull { id ->
                                                             id != tab.id && viewport?.contains(reorderPointerRoot) == true &&
                                                                 reorderBounds[id]?.contains(reorderPointerRoot) == true
                                                         }
                                                     },
                                                     onDragEnd = {
                                                         val expected = expectedOrderAtDragStart
-                                                        val current = currentOrderState.value
                                                         val source = draggingTabId
                                                         val target = reorderDropTargetId
-                                                        val moved = if (expected != null && source != null && target != null &&
-                                                            reorderAvailableState.value &&
+                                                        if (expected != null && reorderContextMatches(expected) &&
+                                                            source != null && target != null && source != target &&
                                                             reorderGridBounds?.contains(reorderPointerRoot) == true
-                                                        ) BrowserTabReorderPolicy.move(expected, current, source, target) else null
-                                                        if (moved != null && expected != null) reorderCallbackState.value?.invoke(expected, moved)
+                                                        ) reorderCallbackState.value?.invoke(expected, source, target)
                                                         expectedOrderAtDragStart = null
                                                         draggingTabId = null
                                                         reorderDragDelta = Offset.Zero
@@ -472,22 +489,23 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                 if (organized && !selectingTabs) {
                                     Box {
                                         IconButton(onClick = { actions = true }, modifier = Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
-                                            Icon(if (tab.placement.pinned) Icons.Filled.PushPin else Icons.Filled.MoreVert,
+                                            Icon(if (tab.placement.pinned) Icons.Outlined.PushPin else Icons.Outlined.MoreVert,
                                                 "Opções de ${tab.title}", modifier = Modifier.size(18.dp))
                                         }
-                                        DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
-                                            if (reorderAvailable) {
-                                                val expectedOrder = tabs.map(BrowserTab::id)
-                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, -1)?.let { moved ->
+                                        BrowserAuxiliaryMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                                            reorderOverview?.takeIf { canMoveTab }?.let { expected ->
+                                                BrowserTabReorderPolicy.adjacentTarget(expected, tab.id, -1)?.let { target ->
                                                     DropdownMenuItem(text = { Text("Mover para cima") }, onClick = {
                                                         actions = false
-                                                        onReorder?.invoke(expectedOrder, moved)
+                                                        if (reorderContextMatches(expected))
+                                                            reorderCallbackState.value?.invoke(expected, tab.id, target)
                                                     })
                                                 }
-                                                BrowserTabReorderPolicy.moveBy(expectedOrder, expectedOrder, tab.id, 1)?.let { moved ->
+                                                BrowserTabReorderPolicy.adjacentTarget(expected, tab.id, 1)?.let { target ->
                                                     DropdownMenuItem(text = { Text("Mover para baixo") }, onClick = {
                                                         actions = false
-                                                        onReorder?.invoke(expectedOrder, moved)
+                                                        if (reorderContextMatches(expected))
+                                                            reorderCallbackState.value?.invoke(expected, tab.id, target)
                                                     })
                                                 }
                                             }
@@ -518,13 +536,13 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                                         }
                                     }
                                 } else if (!selectingTabs) IconButton(onClick={onClose(tab)}, modifier=Modifier.size(if (compactLayout) 48.dp else 36.dp)) {
-                                    Icon(Icons.Filled.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
+                                    Icon(Icons.Outlined.Close, "Fechar guia ${tab.title}", modifier=Modifier.size(18.dp))
                                 }
                             }
                             if (treeLayout == null && !compactLayout) Box(
-                                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.small)
                                     .background(MaterialTheme.colorScheme.background)
-                                    .then(if (reorderAvailable && !selectingTabs) closeSwipe else Modifier),
+                                    .then(if (canMoveTab && !selectingTabs) closeSwipe else Modifier),
                                 contentAlignment=Alignment.Center,
                             ) {
                                 val bitmap=tab.preview
@@ -555,7 +573,7 @@ internal class BrowserTab(val initialUrl:String="",val headers:Map<String,String
                             }
                         }
                     }
-                    if (chooseGroup) AlertDialog(
+                    if (chooseGroup) VexAlertDialog(
                         onDismissRequest = { chooseGroup = false },
                         title = { Text("Mover guia para grupo") },
                         text = {
@@ -601,8 +619,8 @@ private val browserTabGroupColorNames = listOf("Azul", "Verde", "Laranja", "Roxo
 ) {
     var label by remember(group.id) { mutableStateOf(group.label) }
     var color by remember(group.id) { mutableIntStateOf(group.color) }
-    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    AlertDialog(
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (exists) "Editar grupo" else "Novo grupo") },
         text = {

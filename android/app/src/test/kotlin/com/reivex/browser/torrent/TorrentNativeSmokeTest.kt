@@ -2,6 +2,7 @@ package com.reivex.browser.torrent
 
 import com.frostwire.jlibtorrent.SessionManager
 import com.frostwire.jlibtorrent.TorrentBuilder
+import com.frostwire.jlibtorrent.TorrentInfo
 import com.frostwire.jlibtorrent.swig.settings_pack
 import java.io.File
 import java.nio.file.Files
@@ -92,6 +93,88 @@ class TorrentNativeSmokeTest {
             assertEquals(listOf("https://tracker.example/announce?key=source-secret"), public.trackers)
             assertEquals(listOf("udp://private.example:6969/announce"), private.trackers)
             assertEquals(public.identities, TorrentNativeRunner.descriptorIdentities(publicBytes))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun metadataPreviewRacesOnlyExplicitTrackersWithoutChangingDhtOrAnonymousMode() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val topic = "magnet:?xt=urn:btih:" + "a".repeat(40)
+        val first = "&tr=https%3A%2F%2Ffirst.invalid%2Fannounce"
+        val second = "&tr=udp%3A%2F%2Fsecond.invalid%3A6969%2Fannounce"
+        for (anonymous in listOf(false, true)) for (suffix in listOf("", first, first + second)) {
+            val input = checkNotNull(torrentMagnetInput(topic + suffix))
+            val options = TorrentOptions(dht = false, anonymous = anonymous)
+            val settings = options.networkSettings()
+            configureMagnetPreviewTrackerRace(settings, input, options)
+            val expected = !anonymous && input.trackers.size > 1
+            assertEquals(expected, settings.getBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue()))
+            assertEquals(expected, settings.getBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue()))
+            assertFalse(settings.isEnableDht)
+            assertEquals(anonymous, settings.anonymousMode())
+        }
+    }
+
+    @Test fun v1PreviewDescriptorHasExactlyOneOuterKeyAndPreservesVerifiedIdentity() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-v1-preview-descriptor").toFile()
+        try {
+            val file = File(root, "source.bin").apply { writeBytes(ByteArray(809) { it.toByte() }) }
+            for (variant in listOf("public-v1", "private-v1", "hybrid")) {
+                val builder = TorrentBuilder().path(file)
+                    .addTracker("https://tracker.invalid/announce?credential=fixture")
+                    .setPrivate(variant == "private-v1")
+                if (variant != "hybrid") builder.flags(TorrentBuilder.V1_ONLY)
+                val source = builder.generate().entry().bencode()
+                val manifest = TorrentNativeRunner.descriptorManifest(source)
+                val info = TorrentInfo(source)
+                try {
+                    val preview = TorrentNativeRunner.verifiedV1PreviewDescriptor(info, manifest.identities, manifest.files)
+                    if (variant != "public-v1") assertNull(variant, preview)
+                    else {
+                        val bytes = checkNotNull(preview)
+                        val sanitized = TorrentNativeRunner.descriptorManifest(bytes)
+                        assertEquals(manifest.identities, sanitized.identities)
+                        assertEquals(manifest.files, sanitized.files)
+                        assertTrue(TorrentNativeRunner.descriptorTrackerMetadata(bytes).trackers.isEmpty())
+                        val rootEntry = com.frostwire.jlibtorrent.Entry.bdecode(bytes)
+                        try {
+                            assertEquals(listOf("info"), rootEntry.dictionaryKeys().map { it.toString(Charsets.UTF_8) })
+                        } finally { rootEntry.swig().delete() }
+                    }
+                } finally { info.swigParams().delete() }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun manualV1VerificationUsesNativeDescriptorHashesWithoutSessions() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-local-torrent-check").toFile()
+        try {
+            val count = TorrentCreateMetainfo.PIECE_LENGTH_BYTES + 9
+            val content = ByteArray(count) { (it * 29 + 13).toByte() }
+            val staged = File(root, "movie.bin").apply { writeBytes(content) }
+            val output = java.io.ByteArrayOutputStream()
+            val built = TorrentCreateMetainfo.create(content.inputStream(), count.toLong(), staged.name, output)
+            val identity = checkNotNull(TorrentIdentity.parse("btih:${built.infoHashHex}"))
+            runBlocking {
+                suspend fun scan() = TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(identity), setOf(0),
+                    root) { _, _ -> }
+                assertEquals(TorrentLocalReport(2, 0, 0), scan())
+                assertArrayEquals(content, staged.readBytes())
+                val changed = content.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 0xff).toByte() }
+                staged.writeBytes(changed)
+                assertEquals(TorrentLocalReport(1, 1, 0), scan())
+                assertArrayEquals(changed, staged.readBytes())
+                val wrongIdentity = checkNotNull(TorrentIdentity.parse("btih:" + "1".repeat(40)))
+                assertTrue(runCatching {
+                    TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(wrongIdentity), null, root) { _, _ -> }
+                }.exceptionOrNull() is TorrentLocalCheckUnavailable)
+                assertTrue(runCatching {
+                    TorrentNativeRunner.verifyLocalV1(output.toByteArray(), setOf(identity), emptySet(), root) { _, _ -> }
+                }.exceptionOrNull() is TorrentLocalCheckUnavailable)
+            }
         } finally {
             root.deleteRecursively()
         }

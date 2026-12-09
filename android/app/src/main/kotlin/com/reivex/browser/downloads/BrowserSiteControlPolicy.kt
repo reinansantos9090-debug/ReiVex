@@ -79,6 +79,9 @@ internal class BrowserSiteControlPolicy {
         }
 
     /** Use this for a user's change to the profile-wide setting in the normal browser. */
+    fun popupCookieAcceptance(profileBlocksThirdPartyCookies: Boolean, namedProfile: Boolean): Boolean? =
+        BrowserThirdPartyCookies.popupAcceptance(!acceptsThirdPartyCookies(profileBlocksThirdPartyCookies), namedProfile)
+
     fun acceptsThirdPartyCookies(profileBlocksThirdPartyCookies: Boolean): Boolean =
         BrowserThirdPartyCookies.pageAcceptance(profileBlocksThirdPartyCookies || siteRestrictions.blockThirdPartyCookies)
 }

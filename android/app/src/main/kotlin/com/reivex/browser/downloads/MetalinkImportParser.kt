@@ -28,6 +28,7 @@ internal object MetalinkImportParser {
         val size: Long,
         val digest: Digest?,
         val sources: List<Source>,
+        val pieces: MetalinkPieces? = null,
     )
     data class Plan(
         val files: List<File>,
@@ -118,7 +119,20 @@ internal object MetalinkImportParser {
                 if (ordered.size > 1) warnings +=
                     "File '$name': extra mirrors were skipped because no trusted SHA-256/SHA-512 digest can prove identity."
             }
-            parsed += File(name, size, digest, safeSources)
+            // V4 piece hashes are ordered by file position. Keep the download
+            // usable with whole-file verification if no complete table is present.
+            val tables = if (!legacy && digest != null && safeSources.size > 1) children(element, "pieces") else emptyList()
+            val pieces = tables.mapNotNull { table ->
+                val hashesInTable = children(table, "hash")
+                if (hashesInTable.any { it.hasAttribute("type") }) return@mapNotNull null
+                MetalinkPieces.create(size, table.getAttribute("length").toLongOrNull() ?: 0L,
+                    table.getAttribute("type"), hashesInTable.map { it.textContent })
+            }.groupBy { it.algorithm }.values.mapNotNull { it.distinct().singleOrNull() }
+                .maxByOrNull { it.algorithm == "SHA-512" }
+            if (tables.isNotEmpty() && pieces == null) {
+                warnings += "As somas por parte de '$name' não são válidas para retomar em outro espelho."
+            }
+            parsed += File(name, size, digest, safeSources, pieces)
         }
         return Outcome.Accepted(Plan(parsed, warnings.distinct()))
     }

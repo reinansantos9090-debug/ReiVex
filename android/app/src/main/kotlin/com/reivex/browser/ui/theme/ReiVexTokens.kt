@@ -16,9 +16,8 @@ import androidx.compose.ui.unit.sp
  */
 object ReiVexTokens {
     object Colors {
-        // ReiVex visual language: true AMOLED black canvas, minimal near-black surfaces,
-        // with blue reserved for semantic section labels and active switches.
-        // Widely inherited Material interaction roles stay neutral.
+        // Legacy values retained for the isolated browser and player, not an
+        // app theme or a selectable mode. Other screens use ReiVexTonalPalette.
         val background = Color(0xFF000000)
         val backgroundSecondary = Color(0xFF030303)
         val surface = Color(0xFF0B0B0D)

@@ -9,11 +9,13 @@ internal data class MetalinkImportRow(
     val enabled: Boolean get() = disabledReason == null
 }
 
+internal data class MetalinkSourceSelection(val urls: List<String>, val pieces: MetalinkPieces? = null)
+
 internal data class MetalinkQueueCandidate(
     val index: Int,
     val name: String,
     val url: String,
-    val sourceUrls: List<String>,
+    val sourceUrls: MetalinkSourceSelection,
     val declaredSize: Long,
     val expectedHash: String,
     val hashType: String,
@@ -51,10 +53,10 @@ internal data class MetalinkImportReview(
                 index = row.index,
                 name = file.name,
                 url = sources.first(),
-                sourceUrls = sources,
+                sourceUrls = MetalinkSourceSelection(sources, file.pieces?.takeIf { sources.size > 1 }),
                 declaredSize = file.size,
                 expectedHash = requireNotNull(normalizeExpectedDownloadDigest(digest.hex, digest.algorithm)),
-                hashType = "SHA-256",
+                hashType = requireNotNull(canonicalDownloadHashAlgorithm(digest.algorithm)),
             )
         }
 
@@ -72,10 +74,9 @@ internal data class MetalinkImportReview(
                     runCatching { DownloadHttp.validateUrl(file.sources.first().exactUrl) }.isFailure ->
                         "O endereço primário não é um link HTTP/HTTPS válido."
                     file.digest == null -> "Sem hash completo compatível; não é possível verificar o arquivo."
-                    canonicalDownloadHashAlgorithm(file.digest.algorithm) != "SHA-256" ->
-                        "SHA-512 não é aceito pelo verificador atual da fila."
+                    !strongMetalinkHash(file.digest.algorithm) -> "O manifesto precisa de SHA-256 ou SHA-512."
                     normalizeExpectedDownloadDigest(file.digest.hex, file.digest.algorithm) == null ->
-                        "O hash SHA-256 é inválido."
+                        "O hash de referência é inválido."
                     else -> null
                 }
                 MetalinkImportRow(index, file, reason)

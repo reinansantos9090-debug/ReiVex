@@ -13,6 +13,8 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Scans only immediate .torrent files in the user-granted tree. Downloads retain their own network constraints. */
@@ -33,10 +35,18 @@ internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED)
             val history = applicationContext.getSharedPreferences("reivex.torrent-watch", Context.MODE_PRIVATE)
             val signatures = LinkedHashSet(history.getStringSet(tree.toString(), emptySet()).orEmpty())
-            var inspected = 0
-            var inserted = 0
+            val nextRowKey = "next-row:$tree"
+            val previousRow = history.getInt(nextRowKey, 0).coerceAtLeast(0)
+            val window = TorrentWatchScanWindow(previousRow)
             resolver.query(children, cols, null, null, null)?.use { rows ->
-                while (rows.moveToNext() && inspected++ < 2048 && inserted < 24) {
+                if (previousRow > 0) rows.moveToPosition(previousRow - 1)
+                while (window.canInspect) {
+                    currentCoroutineContext().ensureActive()
+                    if (!rows.moveToNext()) {
+                        window.endOfDirectory()
+                        break
+                    }
+                    window.inspected(rows.position)
                     val name = rows.getString(1).orEmpty()
                     if (!name.endsWith(".torrent", true) || rows.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR ||
                         rows.getLong(3) > MAX_TORRENT_METADATA_BYTES) continue
@@ -50,9 +60,9 @@ internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters
                     } else null
                     if (signature != null && signature in signatures) continue
                     val document = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    window.attemptedImport()
                     try {
                         val added = queue.enqueueDocument(document, expectedWatchTree = tree.toString())
-                        inserted++
                         signature?.let(signatures::add)
                         val after = queue.readOptions()
                         if (after.mayWatch && after.watchTree == options.watchTree && after.removeImported &&
@@ -75,7 +85,10 @@ internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters
                     }
                 }
             }
-            history.edit().putStringSet(tree.toString(), signatures.toList().takeLast(512).toSet()).apply()
+            history.edit()
+                .putStringSet(tree.toString(), signatures.toList().takeLast(512).toSet())
+                .putInt(nextRowKey, window.nextRow)
+                .apply()
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (_: SecurityException) { Result.success() }
@@ -92,4 +105,22 @@ internal class TorrentWatchWorker(context: Context, parameters: WorkerParameters
             } else manager.cancelUniqueWork(UNIQUE)
         }
     }
+}
+
+
+/** Rotates the bounded scan so large folders cannot starve later entries. */
+internal class TorrentWatchScanWindow(startRow: Int) {
+    var nextRow = startRow
+        private set
+    private var seen = 0
+    private var attempted = 0
+    val canInspect: Boolean get() = seen < 2048 && attempted < 24
+
+    fun inspected(position: Int) {
+        seen++
+        nextRow = position + 1
+    }
+
+    fun attemptedImport() { attempted++ }
+    fun endOfDirectory() { nextRow = 0 }
 }

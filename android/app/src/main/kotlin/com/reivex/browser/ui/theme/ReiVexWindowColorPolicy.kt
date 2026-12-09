@@ -8,6 +8,6 @@ internal fun resolveReiVexDarkTheme(themeMode: String?, systemDark: Boolean): Bo
         else -> true
     }
 
-/** Matches the opaque canvases used by the app's light and AMOLED palettes. */
+/** Fallback canvas for native windows when Android wallpaper tones are unavailable. */
 internal fun resolveReiVexWindowBackgroundColor(themeMode: String?, systemDark: Boolean): Int =
-    if (resolveReiVexDarkTheme(themeMode, systemDark)) 0xFF000000.toInt() else 0xFFF7F7F7.toInt()
+    if (resolveReiVexDarkTheme(themeMode, systemDark)) TONAL_DARK_BACKGROUND else TONAL_LIGHT_BACKGROUND

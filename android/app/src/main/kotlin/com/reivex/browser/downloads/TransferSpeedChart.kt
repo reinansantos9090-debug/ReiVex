@@ -31,6 +31,7 @@ import java.util.Locale
 @Composable
 internal fun TransferSpeedChart(
     transferId: String,
+    generation: Long,
     measuredBytesPerSecond: Long?,
     downloadedBytes: Long?,
     paused: Boolean,
@@ -40,9 +41,10 @@ internal fun TransferSpeedChart(
     val history = remember(transferId) { TransferSpeedHistoryState() }
     var revision by remember { mutableStateOf(0) }
 
-    LaunchedEffect(transferId, measuredBytesPerSecond, downloadedBytes, paused) {
+    LaunchedEffect(transferId, generation, measuredBytesPerSecond, downloadedBytes, paused) {
         val observed = history.observe(
             transferId = transferId,
+            generation = generation,
             elapsedRealtimeMs = SystemClock.elapsedRealtime(),
             measuredBytesPerSecond = measuredBytesPerSecond,
             paused = paused,
@@ -55,8 +57,9 @@ internal fun TransferSpeedChart(
 
     // Reading revision subscribes this composable to the bounded history updates.
     @Suppress("UNUSED_VARIABLE") val stateRevision = revision
-    val points = if (history.transferId == transferId) history.snapshot() else emptyList()
+    val points = history.snapshot(transferId, generation)
     val latest = points.lastOrNull()
+    val summary = remember(points) { summarizeTransferSpeed(points) }
     val accent = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -69,17 +72,18 @@ internal fun TransferSpeedChart(
     }
     val chartDescription = buildString {
         append(title).append(". ").append(status)
-        val known = points.mapNotNull { it.bytesPerSecond }
-        if (known.isNotEmpty()) {
-            append(". Menor: ").append(formatTransferRate(known.minOrNull()!!, bitsPerSecond))
-            append("; maior: ").append(formatTransferRate(known.maxOrNull()!!, bitsPerSecond))
-            append(". Janela de cinco minutos.")
-        }
+        if (summary != null) append(". Série de medições desta tela.")
     }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         Text(status, style = MaterialTheme.typography.bodySmall, color = muted)
+        if (summary != null) Text(
+            "Nas medições desta tela: média ${formatTransferRate(summary.averageBytesPerSecond, bitsPerSecond)} · " +
+                "pico ${formatTransferRate(summary.peakBytesPerSecond, bitsPerSecond)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
         Canvas(
             Modifier.fillMaxWidth().height(112.dp)
                 .semantics { contentDescription = chartDescription },

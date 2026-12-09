@@ -1,5 +1,6 @@
 package com.reivex.browser.medialibrary.viewers
 
+import androidx.compose.foundation.background
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -35,7 +36,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.zip.ZipInputStream
 
-private data class Reading(val bitmap: Bitmap? = null, val pages: Int = 0, val text: String? = null,
+private data class Reading(val bitmap: Bitmap? = null, val pages: Int = 0, val renderedPage: Int = 0, val text: String? = null,
                            val truncated: Boolean = false, val error: String? = null)
 
 internal enum class DocumentPreviewKind { PDF, EPUB, TEXT }
@@ -74,41 +75,44 @@ internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () ->
     var page by rememberSaveable(selected) { mutableIntStateOf(0) }
     var query by rememberSaveable(selected) { mutableStateOf("") }
     val present = selected?.takeIf { it in files && it.scheme == "content" }
-    val reading by produceState<Reading?>(null, present, page) {
-        if (present == null) {
-            value = Reading(error = "Documento indisponível.")
-            return@produceState
-        }
-        val info = withContext(Dispatchers.IO) {
-            libraryFileName(context, present) to runCatching { context.contentResolver.getType(present) }.getOrNull()
-        }
-        title = info.first
-        val format = documentPreviewKind(title, info.second)
-        value = withContext(Dispatchers.IO) {
-            try {
-                when (format) {
-                    DocumentPreviewKind.PDF -> readPdf(context, present, page)
-                    DocumentPreviewKind.EPUB -> {
-                        val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
-                        val active = coroutineContext
-                        stream.use { readEpubText(it) { active.ensureActive() } }
-                    }
-                    DocumentPreviewKind.TEXT -> {
-                        val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
-                        stream.use { input ->
-                            val bytes = readBounded(input, MAX_DISPLAY + 1, truncate = true)
-                            Reading(text = bytes.take(MAX_DISPLAY).toByteArray().toString(Charsets.UTF_8).removePrefix("\uFEFF"),
-                                truncated = bytes.size > MAX_DISPLAY)
+    val requestedPage = page
+    val reading by key(present, requestedPage) {
+        produceState<Reading?>(null) {
+            if (present == null) {
+                value = Reading(error = "Documento indisponível.")
+                return@produceState
+            }
+            val info = withContext(Dispatchers.IO) {
+                libraryFileName(context, present) to runCatching { context.contentResolver.getType(present) }.getOrNull()
+            }
+            title = info.first
+            val format = documentPreviewKind(info.first, info.second)
+            value = withContext(Dispatchers.IO) {
+                try {
+                    when (format) {
+                        DocumentPreviewKind.PDF -> readPdf(context, present, requestedPage)
+                        DocumentPreviewKind.EPUB -> {
+                            val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
+                            val active = coroutineContext
+                            stream.use { readEpubText(it) { active.ensureActive() } }
                         }
+                        DocumentPreviewKind.TEXT -> {
+                            val stream = context.contentResolver.openInputStream(present) ?: error("Sem acesso.")
+                            stream.use { input ->
+                                val bytes = readBounded(input, MAX_DISPLAY + 1, truncate = true)
+                                Reading(text = bytes.take(MAX_DISPLAY).toByteArray().toString(Charsets.UTF_8).removePrefix("\uFEFF"),
+                                    truncated = bytes.size > MAX_DISPLAY)
+                            }
+                        }
+                        null -> Reading(error = "Formato sem leitor interno. Use “Abrir em outro app” na lista.")
                     }
-                    null -> Reading(error = "Formato sem leitor interno. Use “Abrir em outro app” na lista.")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: SecurityException) {
+                    Reading(error = "O ReiVex perdeu acesso a este arquivo.")
+                } catch (_: Exception) {
+                    Reading(error = "Arquivo inválido, protegido ou acima do limite de leitura.")
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: SecurityException) {
-                Reading(error = "O ReiVex perdeu acesso a este arquivo.")
-            } catch (_: Exception) {
-                Reading(error = "Arquivo inválido, protegido ou acima do limite de leitura.")
             }
         }
     }
@@ -119,20 +123,21 @@ internal fun DocumentLibraryPane(selected: Uri?, files: List<Uri>, onBack: () ->
             result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             result.error != null -> VexEmptyState("Não foi possível ler", result.error)
             result.bitmap != null -> {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
-                    Text("${page + 1} / ${result.pages}")
-                    TextButton(enabled = page + 1 < result.pages, onClick = { page++ }) { Text("Próxima") }
+                    TextButton(enabled = result.renderedPage > 0, onClick = { page = result.renderedPage - 1 }) { Text("Anterior") }
+                    Text("${result.renderedPage + 1} / ${result.pages}", style = MaterialTheme.typography.labelLarge)
+                    TextButton(enabled = result.renderedPage + 1 < result.pages, onClick = { page = result.renderedPage + 1 }) { Text("Próxima") }
                 }
-                Image(result.bitmap.asImageBitmap(), "Página ${page + 1}", Modifier.weight(1f).fillMaxWidth().padding(8.dp))
+                Image(result.bitmap.asImageBitmap(), "Página ${result.renderedPage + 1}", Modifier.weight(1f).fillMaxWidth().padding(8.dp))
             }
             else -> {
                 OutlinedTextField(query, { query = it.take(120) }, label = { Text("Buscar neste documento") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
                 if (result.truncated) Text("Prévia limitada aos primeiros 512 mil caracteres.", Modifier.padding(horizontal = 16.dp))
                 val chunks = remember(result.text, query) {
-                    result.text.orEmpty().chunked(1800).filter { query.isBlank() || it.contains(query, true) }
+                    documentSearchChunks(result.text.orEmpty(), query)
                 }
                 if (chunks.isEmpty()) VexEmptyState("Nenhum texto encontrado", "Tente outro termo ou confira o arquivo.")
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
@@ -149,13 +154,14 @@ private fun readPdf(context: Context, uri: Uri, index: Int): Reading {
     val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
     return renderer.use { pdf ->
         if (pdf.pageCount == 0) return@use Reading(error = "O PDF está vazio.")
-        pdf.openPage(index.coerceIn(0, pdf.pageCount - 1)).use { page ->
+        val renderedPage = index.coerceIn(0, pdf.pageCount - 1)
+        pdf.openPage(renderedPage).use { page ->
             val scale = minOf(1f, 1700f / page.width, 1700f / page.height)
             val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1),
                 (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            Reading(bitmap = bitmap, pages = pdf.pageCount)
+            Reading(bitmap = bitmap, pages = pdf.pageCount, renderedPage = renderedPage)
         }
     }
 }

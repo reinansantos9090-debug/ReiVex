@@ -1,0 +1,73 @@
+ReiVex Local
+
+Copyright © 2026 Reinan Santos.
+
+This project is licensed under the Apache License, Version 2.0 (Apache-2.0).
+The full license text is provided in the LICENSE file.
+
+Third-party dependencies and components may be distributed under their own
+licenses. Their respective license and attribution requirements remain
+applicable to those components.
+
+Browser filtering additions:
+- Edsuns/AdblockAndroid (a585487eb19328f635a5b7b983fa38d4c97f2bc8), LGPL-2.1.
+- Brave/ad-block C++ and retained dependencies: MPL-2.0 and MIT notices in each source file.
+- DuckDuckGo Android JNI/Kotlin origins: Apache-2.0 notices retained in source.
+- AdGuard ExtendedCss 1.3.10 and Scriptlets 1.4.0, LGPL-3.0; source references and full licenses in android/browser-filter/.
+- EasyList/EasyPrivacy and EasyList Portuguese authors, filter sources listed in assets/browser-filter/sources.json. Distributed filter data retains its original GPL-3.0 / CC BY-SA terms, separate from app code.
+- AdGuard Mobile Ads and Annoyances filters: AdGuard Software Ltd., GPL-3.0. Original snapshots are gzip-compressed without changing filter text.
+See docs/BROWSER_FILTERING.md and android/browser-filter/UPSTREAM.md for provenance and modifications.
+
+Native MP4 remux (optional post-download fast path):
+- FFmpeg and FFmpegKit community-maintained Android build:
+  dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9, LGPL-3.0.
+  Upstream source: https://github.com/FFmpeg/FFmpeg
+  Android integration source: https://github.com/ffmpegkit-maintained/ffmpeg
+  License text: android/browser-filter/LICENSE-LGPL-3.0.txt
+  FFmpeg native libraries are redistributed dynamically through the AAR.
+  Distributors must comply with the LGPL-3.0's notice, corresponding-source,
+  library-modification and relinking requirements. The app's own Apache-2.0
+  license does not supersede the third-party LGPL terms.
+- ReiVex's extra NDK sendfile bridge: authored here and distributed under
+  the app's Apache-2.0 license; it does not contain FFmpeg code.
+
+BitTorrent downloads:
+- FrostWire jlibtorrent Android 2.1.3.0 (MIT) and libtorrent (BSD-3-Clause).
+  Sources: https://github.com/frostwire/frostwire-jlibtorrent
+           https://github.com/arvidn/libtorrent
+  License texts are packaged under assets/licenses in the Android builds.
+  Pinned corresponding source and bundled native component licenses:
+  android/app/src/main/assets/licenses/TORRENT-SOURCES.txt
+
+Local ZIP container preview:
+- Apache Commons Compress 1.28.0 and its Java dependencies Apache Commons
+  Codec 1.19.0, Apache Commons IO 2.20.0 and Apache Commons Lang 3.18.0.
+  Copyright The Apache Software Foundation; Apache License 2.0.
+  Official sources: https://commons.apache.org/
+  Upstream LICENSE and NOTICE files from the published Maven artifacts
+  are packaged under assets/licenses/apache-commons/ without modifications.
+
+Local transfer pairing QR:
+- ZXing Core 3.5.4, Apache License 2.0.
+  Source: https://github.com/zxing/zxing/tree/zxing-3.5.4
+  License: android/app/src/main/assets/licenses/ZXing-Apache-2.0.txt
+  Used only for generating the QR shown locally. No camera SDK, native code
+  or network service is included by this dependency.
+
+Local transfer TLS:
+- OkHttp TLS 4.12.0 (Square), Apache License 2.0, the certificate tooling module
+  matching the version of OkHttp already used in ReiVex.
+  Source: https://github.com/square/okhttp/tree/parent-4.12.0/okhttp-tls
+  Apache License 2.0: LICENSE
+
+Adaptive downloads and local media playback:
+- AndroidX Media3 ExoPlayer, UI, Session, DASH, HLS and Transformer 1.11.1
+  (Android Open Source Project), Apache License 2.0. The app uses the same
+  version for the media library and the existing download/remux pipeline.
+  Source: https://github.com/androidx/media
+
+Read-only SFTP:
+- JSch maintained fork, com.github.mwiede:jsch:2.28.9.
+  Source: https://github.com/mwiede/jsch/tree/jsch-2.28.9
+  Upstream license and copyright from the published artifact:
+  android/app/src/main/assets/licenses/jsch/LICENSE.txt

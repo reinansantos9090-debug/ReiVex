@@ -32,6 +32,10 @@ interface FileManagerDownloadCatalog {
 interface SafFileManagerRepository {
     fun list(directory: Uri): List<SafFileEntry>
     fun resolveFileForOpen(uri: Uri, parentDirectory: Uri): SafFileEntry
+    /** Fail closed for implementations that do not support non-mutating rename preflight. */
+    fun preflightRename(uri: Uri, parentDirectory: Uri, newName: String) {
+        throw UnsupportedOperationException("Este provedor não permite validar a renomeação em lote.")
+    }
     fun rename(uri: Uri, parentDirectory: Uri, newName: String): Uri
     fun delete(uri: Uri, parentDirectory: Uri)
 }
@@ -66,6 +70,18 @@ class AndroidSafFileManagerRepository internal constructor(
         return gateway.readFile(normalizedFile)
             ?.takeIf { it.uri == normalizedFile && !it.isDirectory }
             ?: throw IllegalStateException("O arquivo não está mais disponível nesta pasta.")
+    }
+
+    override fun preflightRename(uri: Uri, parentDirectory: Uri, newName: String) {
+        ensureGrant()
+        val (normalizedFile, normalizedParent) = requireFileMember(uri, parentDirectory)
+        val name = validateName(newName)
+        check(list(normalizedParent).none { it.uri != normalizedFile && it.name.equals(name, ignoreCase = true) }) {
+            "Já existe um arquivo com esse nome."
+        }
+        // Recheck grant, membership and active/pending ownership after listing the provider.
+        ensureGrant()
+        requireFileMember(normalizedFile, normalizedParent)
     }
 
     override fun rename(uri: Uri, parentDirectory: Uri, newName: String): Uri {

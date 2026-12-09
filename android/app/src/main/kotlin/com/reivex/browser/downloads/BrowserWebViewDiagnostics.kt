@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.layout.Column
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,7 +70,7 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
 internal fun BrowserWebViewDiagnosticsDialog(onClose: () -> Unit) {
     val context = LocalContext.current
     val snapshot = remember(context) { BrowserWebViewDiagnosticsSnapshot.collect(context) }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Compatibilidade do WebView") },
         text = {

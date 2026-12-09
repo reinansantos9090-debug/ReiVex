@@ -100,12 +100,22 @@ internal object DownloadAdvancedHttp {
                     val code=c.responseCode
                     if(code==304 && saved!=null)
                         return DownloadSizeProbe.Result(saved.size,true,"http-etag",metadataName)
-                    val newName=DownloadResourceIdentity.bestName(c.getHeaderField("Content-Disposition"),
-                        c.url.toString(),c.contentType)
-                    if(newName!=null)metadataName=newName
-                    if(!looksLikeVideo(c))break
-                    val vendor=vendorLength(snapshot(c))
+                    if (code == 401 || code == 403) return null
+                    if (code in setOf(408,429,500,502,503,504)) {
+                        if (retries < 2) Thread.sleep(120L*retries)
+                        continue
+                    }
+                    // A 416 may expose a range total, but its filename and
+                    // vendor headers describe an error, not the file.
+                    val fileResponse = code == 200 || code == 206
                     var length=unsatisfiedLength(code,c.getHeaderField("Content-Range"))
+                    if (!fileResponse && length == null) break
+                    if(!looksLikeVideo(c))break
+                    if (fileResponse) {
+                        val newName=DownloadResourceIdentity.bestName(null,c.url.toString(),c.contentType)
+                        if(newName!=null)metadataName=newName
+                    }
+                    val vendor=if (fileResponse) vendorLength(snapshot(c)) else null
                     if(code==206 && length==null)
                         length=DownloadHttp.range(c.getHeaderField("Content-Range"))?.total
                     if(code==200 && !c.getHeaderField("Content-Encoding").orEmpty()

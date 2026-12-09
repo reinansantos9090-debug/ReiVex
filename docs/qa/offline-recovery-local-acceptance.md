@@ -34,3 +34,13 @@ Este é o roteiro de aceitação. Uma etapa só deve ser marcada como verificada
 - O ReiVex prepara uma pasta autorizada como ZIP, preservando nomes compatíveis e subpastas, com até 300 entradas, 12 níveis, 256 MiB de conteúdo bruto e 256 MiB de saída. A preparação é temporária. Arquivos recebidos ficam no espaço privado do app até a exportação explícita; textos e links são mantidos só em memória enquanto a sessão está aberta e não são abertos automaticamente.
 - Do aparelho que hospeda o ReiVex, uma pasta sai como ZIP. Na página web do aparelho conectado, uma seleção de pasta pode enviar os arquivos individualmente; para preservar a estrutura nesse sentido, envie um ZIP já criado.
 - Em falha de armazenamento confirmada, o motor faz até 12 retentativas automáticas com espera. Ao esgotar, pede liberar espaço ou reautorizar o destino e conserva o parcial. Eventos de rede continuam usando a política de retentativas configurada.
+
+## Revisões no backup offline
+
+Capture três versões de uma página de teste em um perfil normal. Exporte e
+reimporte a coleção e confira se as três versões importadas continuam juntas
+sem serem ligadas aos originais. Repita a importação e confira que a segunda
+cópia tem seu próprio histórico. Ao exportar um subconjunto, as versões
+sobreviventes ficam agrupadas, sem inventar um vínculo para uma versão ausente.
+Pacotes antigos (v1/v2) continuam sendo aceitos. A v3 preserva o vínculo entre
+versões, não transporta os destaques de texto.

@@ -104,6 +104,7 @@ internal class NearbyNetworkHost private constructor(
             onTransferChanged: () -> Unit,
             onStopped: (String) -> Unit,
             queueStatusSnapshot: () -> NearbyQueueStatus = { NearbyQueueStatusPolicy.snapshot(emptyList()) },
+            textEpoch: Long = store.sessionTextEpoch(),
         ): NearbyNetworkHost {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             require(NearbySecurityPolicy.isPrivateLanAddress(choice.address)) { "Escolha um endereço Wi‑Fi privado." }
@@ -113,7 +114,7 @@ internal class NearbyNetworkHost private constructor(
             val server = NearbyHttpServer(choice.address, choice.prefixLength, catalog = catalog, store = store, webPage = webPage,
                 tlsIdentity = tlsIdentity,
                 onSessionsChanged = onSessionsChanged, onTransferChanged = onTransferChanged,
-                queueStatusSnapshot = queueStatusSnapshot)
+                queueStatusSnapshot = queueStatusSnapshot, textEpoch = textEpoch)
             return try {
                 NearbyNetworkHost(manager, choice, server, onStopped)
             } catch (error: Throwable) {

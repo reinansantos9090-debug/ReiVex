@@ -24,6 +24,31 @@ class DownloadSegmentGeometryTest {
         assertEquals(8,count("4"))
     }
 
+    @Test fun optInTailSpreadsRemainingBytesWithoutChangingOffsetsOrExceedingLimits() {
+        val start = Long.MAX_VALUE - 3 * mib - 17
+        val total = Long.MAX_VALUE
+        val original = downloadSegmentWave(start, total, 4, "4")
+        assertEquals(1, original.size)
+        val balanced = downloadSegmentWave(start, total, 4, "4", balanceTail = true)
+        assertEquals(4, balanced.size)
+        assertEquals(start, balanced.first().first)
+        assertEquals(total - 1, balanced.last().last)
+        assertTrue(balanced.zipWithNext().all { (a, b) -> a.last + 1 == b.first })
+        val lengths = balanced.map { it.last - it.first + 1 }
+        assertEquals(3 * mib + 17, lengths.sum())
+        assertTrue(lengths.max() - lengths.min() <= 1L)
+        assertTrue(lengths.min() >= 512L * 1024)
+    }
+
+    @Test fun balancingLeavesRateLimitedTransfersAndOrdinaryFullWavesUnchanged() {
+        assertEquals(downloadSegmentWave(0, 3 * mib, 4, "4", rateLimited = true),
+            downloadSegmentWave(0, 3 * mib, 4, "4", rateLimited = true, balanceTail = true))
+        assertEquals(downloadSegmentWave(0, 64 * mib, 4, "4"),
+            downloadSegmentWave(0, 64 * mib, 4, "4", balanceTail = true))
+        assertEquals(downloadSegmentWave(0, 512 * 1024L, 4, "4"),
+            downloadSegmentWave(0, 512 * 1024L, 4, "4", balanceTail = true))
+    }
+
     @Test fun capsWaveMemoryAndCoercesUnknownPreferencesToDefault() {
         for (connections in 1..32) {
             val wave=downloadSegmentWave(0,128*mib,connections,"4")

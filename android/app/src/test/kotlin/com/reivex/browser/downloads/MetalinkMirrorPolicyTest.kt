@@ -39,4 +39,15 @@ class MetalinkMirrorPolicyTest {
         assertEquals(2, next(currentIndex = 1, fallbackAttempts = 1))
         assertNull(next(currentIndex = 2))
     }
+    @Test fun aBodyInterruptionNeedsPieceHashesAndKeepsStatusRestrictions() {
+        fun fallback(hasPieceHashes: Boolean, status: Int? = null, interrupted: Boolean = true) =
+            MetalinkMirrorPolicy.nextSourceIndex(2, 0, 0, status,
+                connectionFailureBeforeHeaders = false, bodyStarted = true,
+                hasPieceHashes = hasPieceHashes, interruptedBody = interrupted)
+        assertEquals(1, fallback(hasPieceHashes = true))
+        assertNull(fallback(hasPieceHashes = false))
+        assertNull(fallback(hasPieceHashes = true, interrupted = false))
+        for (status in listOf(401, 403, 429)) assertNull(fallback(hasPieceHashes = true, status))
+    }
+
 }

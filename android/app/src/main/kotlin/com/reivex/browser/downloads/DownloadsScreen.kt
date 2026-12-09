@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import com.reivex.browser.profiles.BrowserProfileRepository
 import android.Manifest
 import android.content.*
@@ -22,10 +23,37 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack as RoundedArrowBack
+import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.EventBusy
+import androidx.compose.material.icons.rounded.FilePresent
+import androidx.compose.material.icons.rounded.HistoryToggleOff
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Segment
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TableView
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
@@ -64,6 +92,7 @@ import com.reivex.browser.R
 import com.reivex.browser.filehub.LocalFolderFavoritesSection
 import com.reivex.browser.dashboard.downloadHubTotals
 import com.reivex.browser.torrent.TorrentActivity
+import com.reivex.browser.torrent.torrentIncomingIntent
 import com.reivex.browser.torrent.TorrentQueue
 import com.reivex.browser.torrent.ProgressiveTorrentRegistry
 import com.reivex.browser.medialibrary.video.VideoBookmarkStore
@@ -80,6 +109,8 @@ import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
+import com.reivex.browser.ui.components.VexHistoryEmpty
+import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -123,6 +154,8 @@ class DownloadsActivity: ComponentActivity() {
     private val paneMotion = ReiVexPaneMotion(this)
     companion object {
         internal const val EXTRA_OPEN_QUEUE = "com.reivex.browser.extra.OPEN_QUEUE"
+        private val EXPLICIT_SOURCE_KEYS = listOf("url", "downloadUrl", "mediaUrl", "videoUrl",
+            "streamUrl", "fileUrl", "sourceUrl", "download_url", "media_url")
         const val EXTRA_FILES_ONLY = "com.reivex.browser.extra.FILES_ONLY"
     }
 
@@ -136,11 +169,13 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingName by mutableStateOf("")
     private var incomingHeaders by mutableStateOf<Map<String,String>>(emptyMap())
     private var incomingSizeHint by mutableStateOf<Long?>(null)
+    private var incomingExternalReview by mutableStateOf(false)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) { finish(); return }
+        if (routeSharedMagnet(intent)) { finish(); return }
         showIntent(intent)
         setContent { ReiVexComposeTheme {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -151,7 +186,8 @@ class DownloadsActivity: ComponentActivity() {
                         DownloadsScreen(incoming,incomingHeaders,incomingTitle,incomingName,
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
                             initialEstimatedSize=incomingSizeHint,
-                            initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish)
+                            initialCandidates=incomingChoices, workspaceRequest = workspaceRequest,
+                            initialExternalReview = incomingExternalReview, onBack = ::finish)
                     }
                 }
             }
@@ -171,8 +207,22 @@ class DownloadsActivity: ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (!DownloadAdvancedPreferences(this).accepts(intent, browser = false)) return
+        if (routeSharedMagnet(intent)) return
         setIntent(intent); showIntent(intent)
     }
+
+    private fun routeSharedMagnet(intent: Intent): Boolean = runCatching {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return@runCatching false
+        val magnet = torrentIncomingIntent(intent)?.takeIf { it.scheme == "magnet" } ?: return@runCatching false
+        if (DownloadSourceSelection.choose(
+                texts = listOfNotNull(intent.getStringExtra(Intent.EXTRA_SUBJECT)),
+                explicitUrls = EXPLICIT_SOURCE_KEYS.mapNotNull { intent.getStringExtra(it) },
+            ).isNotEmpty()
+        ) return@runCatching false
+        startReiVexPane(this, Intent(this, TorrentActivity::class.java)
+            .setAction(Intent.ACTION_VIEW).setData(magnet))
+        true
+    }.getOrDefault(false)
 
     private fun showIntent(intent: Intent) {
         // Only the plain explicit navigation intent opts into Arquivos. An
@@ -188,6 +238,7 @@ class DownloadsActivity: ComponentActivity() {
             incomingHlsHint = false
             incomingHeaders = emptyMap()
             incomingSizeHint = null
+            incomingExternalReview = false
             incomingChoices = emptyList()
             return
         }
@@ -203,10 +254,10 @@ class DownloadsActivity: ComponentActivity() {
     }
 
     private fun accept(intent: Intent) {
-        val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
+        val suppliedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val raw=if(intent.action==Intent.ACTION_SEND) suppliedText.orEmpty() else intent.dataString.orEmpty()
         val directFields=listOfNotNull(intent.dataString) +
-            listOf("url","downloadUrl","mediaUrl","videoUrl","streamUrl",
-                "fileUrl","sourceUrl","download_url","media_url").mapNotNull { key ->
+            EXPLICIT_SOURCE_KEYS.mapNotNull { key ->
                 intent.getStringExtra(key)
             }
         val copiedItems=buildList {
@@ -217,18 +268,18 @@ class DownloadsActivity: ComponentActivity() {
                 }
             }
         }
-        incomingChoices=DownloadSourceSelection.choose(
-            texts=listOfNotNull(
-                raw,
-                intent.getStringExtra(Intent.EXTRA_TEXT),
-                intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            )+copiedItems,
-            explicitUrls=directFields
+        val exactExternal = externalReviewUrl(intent.action, intent.dataString, suppliedText)
+        incomingChoices=DownloadSourceSelection.incoming(
+            texts=listOfNotNull(raw, suppliedText, intent.getStringExtra(Intent.EXTRA_SUBJECT))+copiedItems,
+            explicitUrls=directFields, exactUrl=exactExternal
         )
         incoming=incomingChoices.firstOrNull()?.url.orEmpty()
+        incomingExternalReview = incoming.isNotBlank() &&
+            intent.action in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND) &&
+            requiresExternalHeaderReview(intent.action == Intent.ACTION_VIEW, incoming)
         // Some sharing apps put the episode label next to the link in EXTRA_TEXT,
         // not EXTRA_TITLE. Keep only the text; do not treat the CDN path as a title.
-        val sharedText=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else ""
+        val sharedText=if(intent.action==Intent.ACTION_SEND) suppliedText.orEmpty() else ""
         val textLabel=DownloadSizeIntelligence.stripSizeAnnotations(
             sharedText.replace(Regex("""https?://[^\s]+""",RegexOption.IGNORE_CASE),"")
         ).trim().trim('-','–',':',' ').take(200)
@@ -259,12 +310,15 @@ class DownloadsActivity: ComponentActivity() {
         intent.removeExtra("hlsHint")
         // Nuvio and several external players send Array<String> headers, not
         // a Bundle. Parse both contracts without exposing values to logs.
-        incomingHeaders=DownloadIncomingHeaders.parse(intent)
+        val parsedHeaders = DownloadIncomingHeaders.parse(intent)
+        incomingHeaders = if (incomingExternalReview)
+            DownloadSourceSelection.scopedExternalHeaders(parsedHeaders, exactExternal ?: incomingChoices.singleOrNull()?.url, incoming)
+        else parsedHeaders
         intent.data=null; intent.removeExtra(Intent.EXTRA_TEXT); intent.removeExtra("headers"); intent.removeExtra("com.android.browser.headers")
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(initialUrl: String = "", suppliedHeaders: Map<String,String> = emptyMap(),initialTitle: String = "",initialName: String = "",playerCapture: String? = null,hlsHint: Boolean = false,
 initialEstimatedSize:Long?=null,
@@ -274,6 +328,7 @@ onWorkspaceRequestConsumed: (() -> Unit)? = null,
 isActive: Boolean = true,
 onImportLinks: (() -> Unit)? = null,
 onOpenSettings: (() -> Unit)? = null,
+initialExternalReview: Boolean = false,
 onBack: (() -> Unit)? = null) {
     val context=LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -344,6 +399,29 @@ onBack: (() -> Unit)? = null) {
                 error = "Não foi possível salvar o CSV."
             } finally {
                 exportingHistory = false
+            }
+        }
+    }
+    var diagnosticPending by remember(isActive) { mutableStateOf<String?>(null) }
+    var exportingDiagnostic by remember { mutableStateOf(false) }
+    val diagnosticDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val report = diagnosticPending
+        diagnosticPending = null
+        if (uri?.scheme != "content" || report == null || !isActive) {
+            exportingDiagnostic = false
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException()
+                    output.use { it.write(report.toByteArray(Charsets.UTF_8)) }
+                }
+                android.widget.Toast.makeText(context, "Diagnóstico salvo.", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível salvar o diagnóstico."
+            } finally {
+                exportingDiagnostic = false
             }
         }
     }
@@ -451,7 +529,7 @@ onBack: (() -> Unit)? = null) {
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
-    if (removeRecord != null) AlertDialog(
+    if (removeRecord != null) VexAlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
         text = { Text("O arquivo concluído será mantido. O registro poderá ser restaurado por 30 segundos neste mesmo perfil.") },
@@ -462,7 +540,7 @@ onBack: (() -> Unit)? = null) {
         dismissButton = { TextButton(onClick = { removeRecord = null }) { Text("Cancelar") } },
     )
     duplicateRecord?.let { item ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { if (!duplicating) duplicateRecord = null },
             title = { Text("Duplicar download?") },
             text = { Text("A cópia de ${item.name} será criada pausada, com outro nome. Senhas, cookies, arquivos parciais e agendamentos não serão copiados.") },
@@ -492,7 +570,7 @@ onBack: (() -> Unit)? = null) {
     }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { rateTarget = null },
             title = { Text("Limite deste download") },
             text = {
@@ -529,7 +607,7 @@ onBack: (() -> Unit)? = null) {
     }
     connectionTarget?.let { item ->
         var choice by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)) }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { connectionTarget = null },
             title = { Text("Conexões deste download") },
             text = {
@@ -620,12 +698,13 @@ onBack: (() -> Unit)? = null) {
     }
     speedChartTarget?.takeIf { isActive }?.let { id ->
         val live = items.firstOrNull { it.id == id }
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { speedChartTarget = null },
             title = { Text(live?.name ?: "Download indisponível", maxLines = 2) },
             text = {
                 if (live != null) TransferSpeedChart(
                     transferId = id,
+                    generation = live.generation,
                     // The queue also writes zero when claiming a job, before measuring traffic.
                     measuredBytesPerSecond = (live.json.opt("speed") as? Number)?.toLong()
                         ?.takeIf { live.state == "DOWNLOADING" && it > 0L },
@@ -701,7 +780,11 @@ onBack: (() -> Unit)? = null) {
         }
         workspaceState.SaveableStateProvider(if (showScheduleCenter) "scheduled" else "queue") {
             TransferCenterScreen(onBack = { showScheduleCenter = false; showQueueCenter = false },
-                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive)
+                scheduledOnly = showScheduleCenter, workspaceSelector = sections, isActive = isActive,
+                onAddDownload = if (showScheduleCenter) null else ({
+                    showQueueCenter = false
+                    newDownload()
+                }))
         }
         return
     }
@@ -732,19 +815,17 @@ onBack: (() -> Unit)? = null) {
             onDismiss = { exportSelection = null },
         )
     }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val useExpandedHeader = maxHeight >= 480.dp
+    Column(Modifier.widthIn(max = 520.dp).fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)) {
+        val title: @Composable () -> Unit = { Text("Downloads", modifier = Modifier.semantics { heading() }) }
+        val back: @Composable () -> Unit = {
             if (onBack != null) IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+                Icon(Icons.AutoMirrored.Rounded.RoundedArrowBack, "Voltar")
             }
-            Text("Downloads",
-                modifier = Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                    .semantics { heading() },
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-            )
+        }
+        val actions: @Composable RowScope.() -> Unit = {
             IconButton(onClick = { startReiVexPane(context, Intent(context, DownloadBrowserActivity::class.java)) }) {
                 Icon(Icons.Filled.Public, "Abrir navegador")
             }
@@ -754,13 +835,13 @@ onBack: (() -> Unit)? = null) {
                 }
                 DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
                     onImportLinks?.let { open ->
-                        DropdownMenuItem(text = { Text("Importar links") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Importar links") }, leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     onOpenSettings?.let { open ->
-                        DropdownMenuItem(text = { Text("Configurações") }, onClick = { queueMenu = false; open() })
+                        DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     DropdownMenuItem(
-                        text = { Text("Exportar downloads em CSV") },
+                        text = { Text("Exportar downloads em CSV") }, leadingIcon = { Icon(Icons.Rounded.TableView, contentDescription = null) },
                         enabled = visible.isNotEmpty() && !exportingHistory,
                         onClick = {
                             queueMenu = false
@@ -775,11 +856,11 @@ onBack: (() -> Unit)? = null) {
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Torrents") },
+                        text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
                     )
                     if (AdvancedDownloadFilter.SCHEDULED in availableFilters) DropdownMenuItem(
-                        text = { Text("Agendador") },
+                        text = { Text("Agendador") }, leadingIcon = { Icon(Icons.Rounded.EventAvailable, contentDescription = null) },
                         onClick = { queueMenu = false; showScheduleCenter = true },
                     )
                     DropdownMenuItem(
@@ -809,7 +890,7 @@ onBack: (() -> Unit)? = null) {
                     }
                 }
                 DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todas as categorias") },
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
                         trailingIcon = { if (category == null) Icon(Icons.Filled.Check, "Selecionada") },
                         onClick = { categoryName = ""; showCategoryMenu = false })
                     DownloadCategory.entries.forEach { entry ->
@@ -820,7 +901,15 @@ onBack: (() -> Unit)? = null) {
                 }
             }
         }
+        if (useExpandedHeader) {
+            LargeTopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0), scrollBehavior = scrollBehavior)
+        } else {
+            TopAppBar(title = title, navigationIcon = back, actions = actions,
+                windowInsets = WindowInsets(0, 0, 0, 0))
+        }
         DownloadsWorkspaceSelector(inQueue = false, enabled = !busy, queueCount = summary.queued.takeIf { showCounts }, onSelect = { showQueueCenter = it })
+        if (initialized) DownloadsSummaryStrip(summary, speedInBits)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -834,7 +923,7 @@ onBack: (() -> Unit)? = null) {
                 Box {
                     FilledTonalButton(
                         onClick = { showStatusMenu = true },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -871,11 +960,6 @@ onBack: (() -> Unit)? = null) {
                 Icon(Icons.Filled.SwapVert, if (newestFirst) "Ordenar: mais antigos primeiro" else "Ordenar: mais recentes primeiro")
             }
         }
-        if (initialized && summary.bytesPerSecond > 0) Text(
-            if (speedInBits) formatBitsPerSecond(summary.bytesPerSecond) else "${Formatter.formatFileSize(context, summary.bytesPerSecond)}/s",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-        )
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
         if (includeCancelled) Text(
             "Cancelados aparecem em Todos.",
@@ -939,19 +1023,12 @@ onBack: (() -> Unit)? = null) {
                     val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
                         (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
                         selectedFilter != AdvancedDownloadFilter.ALL
-                    Column(
-                        Modifier.fillParentMaxHeight().fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(if (filtered) "Nada encontrado" else "Nenhum download",
-                            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                        Text(if (filtered) "Ajuste os filtros ou a busca." else "Seus downloads aparecerão aqui.",
-                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    VexHistoryEmpty(
+                        text = if (filtered) "Nada encontrado. Ajuste os filtros ou a busca."
+                            else "Nenhum download. Seus downloads aparecerão aqui.",
+                        icon = Icons.Outlined.OutlinedFileDownload,
+                        modifier = Modifier.fillParentMaxHeight().fillMaxWidth(),
+                    )
                 }
                 items(visible, key = { it.id }) { item ->
                     var menu by remember(item.id) { mutableStateOf(false) }
@@ -960,7 +1037,9 @@ onBack: (() -> Unit)? = null) {
                     val mime = item.mime
                     val fileCategory = remember(mime, name) { DownloadCategory.from(mime, name) }
                     val httpStatus = item.json.optInt("lastHttpStatus", -1)
+                    val webDavSource = item.json.optBoolean(DOWNLOAD_WEBDAV_SOURCE)
                     val primary = downloadCardAction(state, httpStatus)
+                        .takeUnless { webDavSource && it == DownloadCardAction.RENEW_LINK }
                     val retryDeadline = protectedDownloadRetryUntil(state,item.json.optLong("nextAttempt"),
                         httpStatus,item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL))
                     val retryAllowed = retryDeadline <= System.currentTimeMillis()
@@ -1000,20 +1079,20 @@ onBack: (() -> Unit)? = null) {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opções de $name") }
                                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                                     if (downloadCopyEligibleState(item.json)) DropdownMenuItem(
-                                        text = { Text("Duplicar tarefa") },
+                                        text = { Text("Duplicar tarefa") }, leadingIcon = { Icon(Icons.Rounded.LibraryAdd, contentDescription = null) },
                                         onClick = { menu = false; duplicateRecord = item },
                                     )
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
-                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") },
+                                        DropdownMenuItem(text = { Text("Gráfico de velocidade") }, leadingIcon = { Icon(Icons.Rounded.ShowChart, contentDescription = null) },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") },
+                                        DropdownMenuItem(text = { Text("Partes e conexões") }, leadingIcon = { Icon(Icons.Rounded.Segment, contentDescription = null) },
                                             onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
-                                        DropdownMenuItem(text = { Text("Agendar início") },
+                                        DropdownMenuItem(text = { Text("Agendar início") }, leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
                                             onClick = { menu = false; pickEarliest(item) })
                                         if (item.json.optLong("earliestStart") > System.currentTimeMillis())
-                                            DropdownMenuItem(text = { Text("Remover agendamento") },
+                                            DropdownMenuItem(text = { Text("Remover agendamento") }, leadingIcon = { Icon(Icons.Rounded.EventBusy, contentDescription = null) },
                                                 onClick = { menu = false; updateEarliest(item, 0L) })
                                         val high = item.json.optInt("priority") > 0
                                         DropdownMenuItem(
@@ -1023,25 +1102,25 @@ onBack: (() -> Unit)? = null) {
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
                                         !item.json.optBoolean("hls")) {
-                                        DropdownMenuItem(text = { Text("Conexões deste download") },
+                                        DropdownMenuItem(text = { Text("Conexões deste download") }, leadingIcon = { Icon(Icons.Rounded.Cable, contentDescription = null) },
                                             onClick = { menu = false; connectionTarget = item })
                                     }
                                     if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
-                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") },
+                                        DropdownMenuItem(text = { Text("Limite de velocidade deste download") }, leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                             onClick = { menu = false; rateTarget = item })
                                     }
                                     if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
                                     if (item.state == "COMPLETE") {
-                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, onClick = { menu = false; useCompletedFile(item, true) })
+                                        DropdownMenuItem(text = { Text("Compartilhar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) }, onClick = { menu = false; useCompletedFile(item, true) })
                                         if (canPreviewArchive(item)) DropdownMenuItem(
-                                            text = { Text("Ver conteúdo do arquivo") },
+                                            text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                             onClick = { menu = false; archiveTarget = item },
                                         )
                                         if (fileCategory == DownloadCategory.VIDEO) DropdownMenuItem(
-                                            text = { Text("Adicionar legenda por link") },
+                                            text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                             onClick = { menu = false; subtitleTarget = item },
                                         )
-                                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; removeRecord = item })
+                                        DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = { menu = false; removeRecord = item })
                                     }
                                     if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
                                         text={Text("Copiar diagnóstico")},
@@ -1066,7 +1145,22 @@ onBack: (() -> Unit)? = null) {
                                                 "Diagnóstico ReiVex",snapshot))
                                         }
                                     )
-                                    if(item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")},onClick={menu=false;edit=item;add=true})
+                                    if (item.state in setOf("ERROR", "WAITING", "CORRUPT")) DropdownMenuItem(
+                                        text = { Text("Salvar diagnóstico sem dados sensíveis") }, leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+                                        enabled = !exportingDiagnostic,
+                                        onClick = {
+                                            menu = false
+                                            diagnosticPending = DownloadDiagnosticReport.render(item.json)
+                                            exportingDiagnostic = true
+                                            runCatching { diagnosticDestination.launch("reivex-diagnostico.txt") }
+                                                .onFailure {
+                                                    diagnosticPending = null
+                                                    exportingDiagnostic = false
+                                                    error = "Não foi possível abrir o seletor para salvar o diagnóstico."
+                                                }
+                                        },
+                                    )
+                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")}, leadingIcon = { Icon(Icons.Rounded.Autorenew, contentDescription = null) },onClick={menu=false;edit=item;add=true})
                                 }
                             }
                         }),
@@ -1156,11 +1250,11 @@ onBack: (() -> Unit)? = null) {
                 FloatingActionButton(
                     onClick = ::newDownload,
                     modifier = Modifier.size(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = MaterialTheme.shapes.large,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    Icon(Icons.Filled.Add, "Adicionar download")
+                    Icon(Icons.Outlined.OutlinedFileDownload, "Adicionar download")
                 }
             }
             @Composable
@@ -1187,7 +1281,8 @@ onBack: (() -> Unit)? = null) {
             }
         }
     }
-    if(add && sourcePicker && edit==null) AlertDialog(
+    }
+    if(add && sourcePicker && edit==null) VexAlertDialog(
         onDismissRequest={sourcePicker=false},
         title={Text("Escolher endereço do vídeo")},
         text={
@@ -1214,7 +1309,7 @@ onBack: (() -> Unit)? = null) {
     )
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
-    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id) {
+    if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id, workspaceRequest.takeIf { usingIncoming }) {
         val sameOrigin=runCatching {
             DownloadHttp.sameOrigin(java.net.URL(initialUrl),java.net.URL(selectedSource))
         }.getOrDefault(false)
@@ -1241,7 +1336,9 @@ onBack: (() -> Unit)? = null) {
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
-                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
+                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
+                        externalHeaderReview=usingIncoming && initialExternalReview &&
+                            selectedSource == initialUrl && url.trim() == selectedSource.trim())
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
@@ -1253,7 +1350,8 @@ onBack: (() -> Unit)? = null) {
             finally { busy=false }
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
-        initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl }) }
+        initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl },
+        externalHeaderReview=usingIncoming && edit == null && initialExternalReview && selectedSource == initialUrl) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1306,30 +1404,47 @@ private val FileLibraryCategory.icon: ImageVector
     }
 
 @Composable
-private fun FileLibraryCategoryList(
+private fun FileLibraryCategoryGrid(
+    counts: Map<FileLibraryCategory, Int>,
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FileLibraryCategory.entries.forEach { category ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .heightIn(min = 68.dp)
-                    .clickable(role = Role.Button, onClick = { onSelect(category) })
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(category.icon, contentDescription = null, modifier = Modifier.size(28.dp),
-                    tint = colors.onSurface)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(category.label, style = MaterialTheme.typography.titleMedium)
-                    Text(category.description, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FileLibraryCategory.entries.chunked(2).forEach { categories ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { category ->
+                    val count = counts[category] ?: 0
+                    Surface(
+                        onClick = { onSelect(category) },
+                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.surfaceContainerLow,
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                                tint = colors.primary)
+                            Text(category.label, style = MaterialTheme.typography.titleSmall)
+                            Text(if (count == 1) "1 arquivo" else "$count arquivos",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                    }
                 }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
-                    modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
+        }
+    }
+}
+
+@Composable
+private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
+    val context = LocalContext.current
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer)
+            val used = Formatter.formatFileSize(context, storage.usedBytes)
+            val total = Formatter.formatFileSize(context, storage.totalBytes)
+            Text("$used / $total", style = MaterialTheme.typography.titleLarge)
+            LinearProgressIndicator(progress = { storage.usedFraction }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1361,26 +1476,52 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 }
 
 @Composable
+private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(
+                summary.active.toString() to "Ativos",
+                summary.queued.toString() to "Aguardando",
+                (summary.bytesPerSecond.takeIf { it > 0 }?.let {
+                    if (speedInBits) formatBitsPerSecond(it) else "${Formatter.formatFileSize(context, it)}/s"
+                } ?: "—") to "Velocidade",
+            ).forEach { (value, caption) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(caption, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DownloadsWorkspaceSelector(inQueue: Boolean, enabled: Boolean, queueCount: Int?, onSelect: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        listOf(false to "Downloads", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
+        listOf(false to "Transferências", true to (queueCount?.let { "Fila ($it)" } ?: "Fila")).forEach { (queue, label) ->
             val selected = inQueue == queue
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) colors.primary else colors.surfaceContainerHigh,
-                contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                shape = MaterialTheme.shapes.extraLarge,
+                color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
             ) {
                 Box(
                     Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(queue) })
                         .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -1400,6 +1541,8 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
     var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
+    var filesMenuOpen by remember { mutableStateOf(false) }
+    var internalStorage by remember { mutableStateOf<FileLibraryStorageSummary?>(null) }
     var extension by rememberSaveable { mutableStateOf("") }
     var extensionMenu by remember { mutableStateOf(false) }
     var viewerCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1494,6 +1637,19 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
     val showGrid = category == null && !searchAll
+    LaunchedEffect(showGrid, isActive, refresh) {
+        if (showGrid && isActive) internalStorage = withContext(Dispatchers.IO) {
+            // StatFs reads the filesystem counters; it never scans user folders.
+            runCatching {
+                val stats = StatFs(Environment.getDataDirectory().absolutePath)
+                fileLibraryStorageSummary(stats.totalBytes, stats.availableBytes)
+            }.getOrNull()
+        }
+    }
+    val categoryCounts = remember(entries, showGrid) {
+        if (!showGrid) emptyMap()
+        else entries.groupingBy { FileLibraryCategory.classify(it.item.mime, it.name) }.eachCount()
+    }
     val categoryEntries = remember(entries, category) {
         if (category == null) entries
         else entries.filter { FileLibraryCategory.classify(it.item.mime, it.name) == category }
@@ -1674,27 +1830,21 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (showGrid) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) IconButton(onClick = ::goBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
-                }
-                Text("Arquivos",
-                    modifier = Modifier.weight(1f)
-                        .padding(start = if (onBack == null) 16.dp else 0.dp, top = 8.dp, bottom = 8.dp)
-                        .semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-                )
-                IconButton(onClick = { storageReviewOpen = true }) {
-                    Icon(Icons.Filled.Storage, contentDescription = "Downloads grandes e antigos")
-                }
-                IconButton(onClick = { fileManagerOpen = true }) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = "Gerenciador de arquivos")
-                }
+            VexScreenHeader("Arquivos", onBack = onBack?.let { { goBack() } }) {
                 IconButton(onClick = { searchAll = true }) {
                     Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
+                }
+                Box {
+                    IconButton(onClick = { filesMenuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos")
+                    }
+                    DropdownMenu(expanded = filesMenuOpen, onDismissRequest = { filesMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Downloads grandes e antigos") },
+                            leadingIcon = { Icon(Icons.Filled.Storage, contentDescription = null) },
+                            onClick = { filesMenuOpen = false; storageReviewOpen = true },
+                        )
+                    }
                 }
             }
         } else {
@@ -1712,7 +1862,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             )
         }
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth(),
+            Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1734,7 +1884,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Text(if (extension.isBlank()) "Formato" else extension.uppercase(Locale.ROOT))
                             }
                             DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
-                                DropdownMenuItem(text = { Text("Todos os formatos") }, onClick = { extension = ""; extensionMenu = false })
+                                DropdownMenuItem(text = { Text("Todos os formatos") }, leadingIcon = { Icon(Icons.Rounded.FilePresent, contentDescription = null) }, onClick = { extension = ""; extensionMenu = false })
                                 extensions.forEach { option ->
                                     DropdownMenuItem(text = { Text(option.uppercase(Locale.ROOT)) },
                                         leadingIcon = { if (option == extension) Icon(Icons.Filled.Check, "Selecionado") },
@@ -1808,8 +1958,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     modifier = Modifier.padding(top = 16.dp),
                     action = { TextButton(onClick = { refresh++ }) { Text("Tentar novamente") } },
                 )
-            } else if (initialized && showGrid) item(key = "categories") {
-                FileLibraryCategoryList { categoryName = it.name; nameQuery = "" }
+            } else if (initialized && showGrid) {
+                internalStorage?.let { storage ->
+                    item(key = "internal-storage") { FileLibraryStorageCard(storage) }
+                }
+                item(key = "categories") {
+                    FileLibraryCategoryGrid(categoryCounts) { categoryName = it.name; nameQuery = "" }
+                }
             } else if (initialized && visible.isEmpty() && visibleActiveVideos.isEmpty()) item(key = "empty") {
                 val filtered = nameQuery.isNotBlank() || extension.isNotBlank()
                 VexEmptyState(
@@ -1818,6 +1973,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         else "Os downloads desse tipo aparecem aqui após serem salvos.",
                     modifier = Modifier.padding(top = 16.dp),
                 )
+            }
+            if (showGrid) item(key = "file-manager") {
+                VexNavigationRow(Icons.Filled.FolderOpen, "Gerenciador de arquivos") { fileManagerOpen = true }
             }
             if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
                 val progress = row.progress
@@ -1880,7 +2038,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Opções de ${file.name}")
                             }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Abrir em outro app") }, onClick = {
+                                DropdownMenuItem(text = { Text("Abrir em outro app") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = {
                                     menu = false
                                     perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, false) }
                                 })
@@ -1891,14 +2049,14 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                                         perform(file, COMPLETED_FILE_UNAVAILABLE) { launchCompletedFile(context, file.item, true) }
                                     })
                                 if (canPreviewArchive(file.item)) DropdownMenuItem(
-                                    text = { Text("Ver conteúdo do arquivo") },
+                                    text = { Text("Ver conteúdo do arquivo") }, leadingIcon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
                                     onClick = { menu = false; archiveTarget = file.item },
                                 )
                                 if (file.category == DownloadCategory.VIDEO) DropdownMenuItem(
-                                    text = { Text("Adicionar legenda por link") },
+                                    text = { Text("Adicionar legenda por link") }, leadingIcon = { Icon(Icons.Rounded.Subtitles, contentDescription = null) },
                                     onClick = { menu = false; subtitleTarget = file.item },
                                 )
-                                DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = {
+                                DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = {
                                     menu = false
                                     confirmRemovalId = file.item.id
                                 })
@@ -1920,7 +2078,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
     entries.firstOrNull { it.item.id == confirmRemovalId }?.let { file ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { confirmRemovalId = null },
             title = { Text("Remover do histórico?") },
             text = { Text("O arquivo continuará na pasta onde foi salvo. Você poderá restaurar o registro por 30 segundos, desde que permaneça no mesmo perfil e não surja outro registro para o mesmo arquivo.") },
@@ -1955,6 +2113,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     replaceWithInitialSource: Boolean = false,
     onChooseExisting: (() -> Unit)? = null,
     sessionWorkspaceId: String? = null,
+    externalHeaderReview: Boolean = false,
 ) {
     val context=LocalContext.current
     var activeSessionWorkspaceId by remember(editing?.id,sessionWorkspaceId) { mutableStateOf(sessionWorkspaceId) }
@@ -1970,6 +2129,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     // Content-Disposition to correct it when the server responds.
     var nameTouched by remember {
         mutableStateOf(editing!=null || (initialName.isNotBlank() && !DownloadIdentity.isGenericMediaName(initialName)))
+    }
+    var directNameReview by remember { mutableStateOf<DirectDownloadReviewName?>(null) }
+    var directReviewInputRevision by remember { mutableIntStateOf(0) }
+    fun restoreDirectReviewName() {
+        directNameReview?.let { name = it.restore(name, nameTouched) }
+        directNameReview = null
     }
     var renameRuleOriginal by remember(editing?.id) { mutableStateOf<String?>(null) }
     var reviewedName by remember(editing?.id) { mutableStateOf(false) }
@@ -2000,7 +2165,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
-    var destinationName by remember { mutableStateOf("") }
+    var destinationLookupRetry by remember { mutableIntStateOf(0) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) pickerScope.launch {
             destinationChecking = true
@@ -2009,6 +2174,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 destination = uri.toString()
                 destinationManual = true
                 destinationError = ""
+                destinationLookupRetry++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2060,17 +2226,53 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var sizeProbeUrl by remember(initialUrl,initialKnownSize,initialEstimatedSize) {
         mutableStateOf(if(providedSize!=null)initialUrl.trim() else "")
     }
-    val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == url.trim() }?.bytes
-    val suggestedFolder = remember(folderRules, destinationManual, editing?.id, url, name, ruleSize) {
-        if (editing == null && !destinationManual) folderRules?.suggest(url.trim(), name.trim(), ruleSize) else null
-    }
-    val effectiveDestination = suggestedFolder ?: destination
-    LaunchedEffect(effectiveDestination) {
-        destinationName = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }.orEmpty()
-    }
     var resolvedMediaUrl by remember(initialUrl) {mutableStateOf<String?>(null)}
+    fun invalidateReviewMetadata() {
+        directReviewInputRevision++
+        sizeProbeUrl = ""
+        sizeResult = null
+        resolvedMediaUrl = null
+        restoreDirectReviewName()
+    }
+    fun currentSuggestedFolder(): String? {
+        if (editing != null || destinationManual) return null
+        val source = url.trim()
+        val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == source }?.bytes
+        return folderRules?.suggest(source, name.trim(), ruleSize)
+    }
+    val suggestedFolder = currentSuggestedFolder()
+    val effectiveDestination = suggestedFolder ?: destination
+    var destinationLabel by remember(effectiveDestination, destinationLookupRetry) {
+        mutableStateOf<DownloadReviewFolderLabel?>(null)
+    }
+    LaunchedEffect(effectiveDestination, destinationLookupRetry) {
+        if (effectiveDestination.isNotBlank()) {
+            val label = withContext(Dispatchers.IO) { downloadTreeName(context, effectiveDestination) }
+            destinationLabel = DownloadReviewFolderLabel(effectiveDestination, label)
+        }
+    }
+    val displayedReview = DisplayedDownloadReview(name, effectiveDestination, destinationLabel,
+        suggestedByRule = suggestedFolder != null)
     var sizeLoading by remember { mutableStateOf(true) }
     var sizeRetry by remember { mutableIntStateOf(0) }
+    val probeInputRevision = directReviewInputRevision
+    // Discard HLS preview evidence on any source/session edit or new attempt.
+    // The evidence itself does not retain headers, URLs or credentials.
+    val hlsReviewAttempt = remember(
+        probeInputRevision,
+        url, initialUrl, originalHeaders, cookie, referer, user, password, hlsHint,
+        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser, externalHeaderReview,
+        activeSessionWorkspaceId, browserProfileBound, sourceLoading, sourceSessionFailed,
+        editing?.id, replaceWithInitialSource, initialHeaders, sessionWorkspaceId,
+    ) { Any() }
+    var hlsReviewEvidence by remember(hlsReviewAttempt) { mutableStateOf<BrowserHlsReviewEvidence?>(null) }
+    val hlsReviewIssue = hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())
+    LaunchedEffect(hlsReviewEvidence) {
+        if (hlsReviewEvidence != null) {
+            delay(BrowserHlsReviewEvidence.LIFETIME_MS)
+            hlsReviewEvidence = null
+        }
+    }
     var storageBytes by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) {
         storageBytes=withContext(Dispatchers.IO) {
@@ -2079,17 +2281,20 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     }
     // Debounce edits and inspect metadata automatically without enqueuing a transfer.
     // The exact same authenticated redirect policy applies as in downloads.
-    LaunchedEffect(url,originalHeaders,cookie,referer,user,password,hlsHint,initialKnownSize,initialEstimatedSize,sizeRetry,fromBrowser,activeSessionWorkspaceId,browserProfileBound,sourceLoading,sourceSessionFailed) {
+    LaunchedEffect(hlsReviewAttempt) {
+        if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
+        restoreDirectReviewName()
         sizeLoading=true
         try {
             if(sourceLoading || sourceSessionFailed) return@LaunchedEffect
-            if(initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
+            val providedForAttempt = initialDownloadReviewSize(providedSize, probeInputRevision)
+            if(providedForAttempt?.exact == true && initialKnownSize!=null && initialKnownSize>0 && url.trim()==initialUrl.trim() &&
                 !hlsHint && editing==null) {
                 sizeResult=DownloadSizeProbe.Result(initialKnownSize,true,"webview-content-length")
                 sizeProbeUrl=url.trim()
                 return@LaunchedEffect
             }
-            sizeResult=providedSize?.takeIf {url.trim()==initialUrl.trim()}
+            sizeResult=providedForAttempt?.takeIf {url.trim()==initialUrl.trim()}
             sizeProbeUrl=if(sizeResult!=null)url.trim() else ""
             // The browser already saw this VOD's master bitrate and duration.
             // Keep the estimate explicitly approximate, without another fragment
@@ -2097,10 +2302,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             if(hlsHint && sizeRetry==0 && sizeResult?.bytes?.let {it>0L}==true &&
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
-            val initialHls = hlsHint && url.trim() == initialUrl.trim()
-            val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls) ?: return@LaunchedEffect
+            val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
+            val externalTarget = externalHeaderReview && url.trim() == initialUrl.trim()
+            val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls, externalReview = externalTarget)
+                ?: return@LaunchedEffect
             val target = plan.url
-            delay(200)
+            if (!externalTarget) delay(200)
             val probeHeaders=if(browserProfileBound) {
                 downloadHeadersForStorage(originalHeaders,true).toMutableMap()
             } else originalHeaders.filterKeys {
@@ -2114,23 +2321,41 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             }
             // Browser HLS has its own short, cancellable preview. Keep the
             // extended metadata fallbacks for other sources.
-            val inspected=withTimeoutOrNull(20_000) {
+            val preview=withTimeoutOrNull(20_000) {
                 val workspace=activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
-                val cookieProvider=DownloadSessionHeaders.cookieProvider(context,workspace,browserProfileBound)
+                val cookieProvider: DownloadCookieProvider = if (externalTarget) ({ _ -> null })
+                    else DownloadSessionHeaders.cookieProvider(context,workspace,browserProfileBound)
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
                     cookieProvider,browserProfileBound)
                 when {
+                    externalTarget -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectExternalReviewHeaders(
+                        target, sessionHeaders, cookieProvider))
                     fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
-                    plan.headersOnly -> DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
-                        cookieProvider,browserProfileBound)
-                    else -> DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
-                        cookieProvider,browserProfileBound)
+                    plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
+                        cookieProvider,browserProfileBound))
+                    else -> BrowserHlsSize.Preview(DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
+                        cookieProvider,browserProfileBound))
                 }
-            } ?: DownloadSizeProbe.Result.Unknown
+            } ?: BrowserHlsSize.Preview(if (externalTarget)
+                DownloadSizeProbe.Result(null, false, "head-review-unavailable") else DownloadSizeProbe.Result.Unknown)
+            currentCoroutineContext().ensureActive()
+            if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
+            val inspected = preview.size
+            // Do not reconcile a URL estimate as if it described a playlist we
+            // just verified is incompatible. An unverified failure is only size evidence.
+            // An existing transfer might only need to publish assembled bytes.
+            preview.issue?.takeIf { editing == null }?.let { issue ->
+                hlsReviewEvidence = BrowserHlsReviewEvidence(
+                    hlsReviewAttempt, android.os.SystemClock.elapsedRealtime(), issue,
+                )
+                sizeResult = inspected
+                sizeProbeUrl = target
+                return@LaunchedEffect
+            }
             // The probe may fail even though the source app supplied an estimated
             // size. Keep useful evidence; never turn an estimate into Content-Length.
-            val fallback=providedSize?.takeIf{target==initialUrl.trim()}
+            val fallback=providedForAttempt?.takeIf{target==initialUrl.trim()}
                 ?: DownloadSizeIntelligence.fromUrlMetadata(target)?.let {
                     DownloadSizeProbe.Result(it.bytes,it.exact,it.source)
                 }
@@ -2145,23 +2370,24 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             sizeResult=combined?.let {
                 DownloadSizeProbe.Result(it.bytes,it.exact,it.source,
                     inspected.name ?: fallback?.name,inspected.mime ?: fallback?.mime,
-                    inspected.resolvedUrl)
+                    inspected.resolvedUrl, directDispositionName = inspected.directDispositionName,
+                    responsePage = inspected.responsePage)
             } ?: inspected
             sizeProbeUrl=target
             resolvedMediaUrl=inspected.resolvedUrl?.takeIf {
                 it!=target && runCatching{DownloadHttp.validateUrl(it)}.isSuccess
             }
-            if(!nameTouched && editing==null) {
-                val suggested=sizeResult?.name
-                if(!suggested.isNullOrBlank() && !DownloadIdentity.isGenericMediaName(suggested)) {
-                    val currentStem=name.substringBeforeLast('.',name)
-                    val suggestedStem=suggested.substringBeforeLast('.',suggested)
-                    val episodeContext=Regex("""(?i)(?:epis[oó]dio|episode|ep)[\s._-]*\d+""")
-                        .containsMatchIn(name)
-                    if(!episodeContext && (DownloadIdentity.isGenericMediaName(name) ||
-                        currentStem.equals(suggestedStem,true))) name=suggested
-                }
-            }
+            val declaredName = inspected.directDispositionName
+                .takeIf { initialName.isBlank() && !initialHls && !replaceWithInitialSource }
+            val suggestedName = suggestedDownloadReviewName(
+                current = name,
+                metadataName = sizeResult?.name,
+                directDispositionName = declaredName,
+                canSuggestName = !nameTouched && editing == null && url.trim() == target,
+            )
+            if (suggestedName == inspected.directDispositionName && suggestedName != name)
+                directNameReview = DirectDownloadReviewName(name, suggestedName)
+            name = suggestedName
         } finally { sizeLoading=false }
     }
     LaunchedEffect(editing?.id) {
@@ -2195,9 +2421,26 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
     fun begin() {
+        if (destinationChecking ||
+            hlsReviewEvidence?.issueFor(hlsReviewAttempt, android.os.SystemClock.elapsedRealtime())?.preventsStart == true) return
         try {
             DownloadHttp.validateUrl(url)
             require(name.isNotBlank()) { "Informe o nome do arquivo" }
+            val currentRuleFolder = currentSuggestedFolder()
+            val target = currentRuleFolder ?: destination
+            val reviewError = when (displayedReview.confirm(name, target, currentSuggestedByRule = currentRuleFolder != null)) {
+                DisplayedDownloadReview.Confirmation.READY -> null
+                DisplayedDownloadReview.Confirmation.DESTINATION_CHANGED ->
+                    "O destino mudou. Confira a nova pasta antes de continuar."
+                DisplayedDownloadReview.Confirmation.NAME_CHANGED ->
+                    "O nome do arquivo mudou. Confira o nome antes de continuar."
+                DisplayedDownloadReview.Confirmation.FOLDER_UNIDENTIFIED ->
+                    "Aguarde a identificação da pasta ou escolha outro destino."
+            }
+            if (reviewError != null) {
+                error = reviewError
+                return
+            }
             val headers=if(browserProfileBound) downloadHeadersForStorage(originalHeaders,true).toMutableMap()
                 else originalHeaders.filterKeys { it.lowercase() !in setOf("cookie","referer") }.toMutableMap().apply {
                     if(cookie.isNotBlank())this["Cookie"]=cookie.trim()
@@ -2209,10 +2452,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     "$user:$password".toByteArray(),android.util.Base64.NO_WRAP,
                 )
             }
-            val target = effectiveDestination
             val targetAuthorized = target.isBlank() || selectedDownloadTree(context, target) != null
-            if (!targetAuthorized && suggestedFolder != null) {
-                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - suggestedFolder) }
+            if (!targetAuthorized && currentRuleFolder != null) {
+                folderRules = folderRules?.let { it.copy(writeGrants = it.writeGrants - currentRuleFolder) }
                 error = "A pasta da regra perdeu acesso. Confira o destino antes de continuar."
                 return
             }
@@ -2220,7 +2462,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 "A pasta não está mais autorizada. Escolha-a de novo ou use a pasta padrão."
             }
             val measured=sizeResult?.takeIf { sizeProbeUrl==url.trim() && (it.bytes ?: 0L)>0L }
-            onSubmit(url.trim(),name.trim(),target,hash.trim(),hashType,headers,!nameTouched,measured)
+            onSubmit(url.trim(),displayedReview.name.trim(),displayedReview.destination,
+                hash.trim(),hashType,headers,!nameTouched,measured)
         } catch(e: Exception) { error=e.message ?: "Confira o link e os dados informados" }
     }
     renameRuleOriginal?.let { original ->
@@ -2240,27 +2483,27 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         Surface(
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(if (editing == null) "Novo download" else "Atualizar download", style = MaterialTheme.typography.titleLarge, color = ink,
-                        modifier=Modifier.weight(1f))
+                        modifier=Modifier.weight(1f).semantics { heading() })
                     Box {
                         IconButton(onClick={menuExpanded=true},enabled=!sourceSessionFailed) {
                             Icon(Icons.Filled.MoreVert,"Opções do download",tint=muted)
                         }
                         DropdownMenu(expanded=menuExpanded,onDismissRequest={menuExpanded=false}) {
                             if (editing == null) DropdownMenuItem(
-                                text = { Text("Ajustar nome com uma regra") },
+                                text = { Text("Ajustar nome com uma regra") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
                                 enabled = canEdit && name.isNotBlank(),
                                 onClick = { menuExpanded = false; renameRuleOriginal = name },
                             )
-                            DropdownMenuItem(text={Text("Sessão e autenticação")},
+                            DropdownMenuItem(text={Text("Sessão e autenticação")}, leadingIcon = { Icon(Icons.Rounded.VpnKey, contentDescription = null) },
                                 onClick={menuExpanded=false;showSession=!showSession})
-                            DropdownMenuItem(text={Text("Copiar link")},
+                            DropdownMenuItem(text={Text("Copiar link")}, leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                                 onClick={
                                     menuExpanded=false
                                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
@@ -2271,7 +2514,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 }
                 Spacer(Modifier.height(6.dp))
                 Column(Modifier.weight(1f, fill=false).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     if(onChooseExisting!=null) TextButton(onClick=onChooseExisting,enabled=canEdit) {
                         Text("Usar link em um download existente")
                     }
@@ -2283,6 +2526,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextField(
                         value=url,
                         onValueChange={ next ->
+                            if (next != url) invalidateReviewMetadata()
                             val nextOrigin=runCatching {
                                 java.net.URL(DownloadHttp.validateUrl(next).toASCIIString())
                             }.getOrNull()
@@ -2322,8 +2566,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             }) {Text("Copiar endereço final")}
                         }
                     }
-                    if(url.isNotBlank() &&
-                        DownloadSourceSelection.kind(url)==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY) {
+                    if (reviewShouldShowPageWarning(url,
+                            externalHeaderReview && url.trim() == initialUrl.trim(),
+                            sizeResult?.takeIf { sizeProbeUrl == url.trim() })) {
                         Text(
                             "Este endereço parece uma página ou intermediário. " +
                                 "O link real do vídeo pode ser diferente.",
@@ -2353,8 +2598,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
-                        } else if(confirmed==null) {
-                            IconButton(onClick={sizeRetry++},modifier=Modifier.size(48.dp)) {
+                        } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
+                            IconButton(onClick={ invalidateReviewMetadata(); sizeRetry++ },modifier=Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Refresh,"Consultar tamanho novamente",
                                     tint=muted,modifier=Modifier.size(20.dp))
                             }
@@ -2378,7 +2623,18 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             color = muted, style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    if(!sizeLoading && (sizeResult?.bytes ?: 0L)<=0L && url.isNotBlank()) {
+                    if (hlsReviewIssue != null) {
+                        val message = when (hlsReviewIssue) {
+                            BrowserHlsReviewIssue.DECLARED_DRM ->
+                                "Esta versão do vídeo declara proteção DRM e não pode ser baixada pelo ReiVex."
+                            BrowserHlsReviewIssue.UNSUPPORTED_ENCRYPTION ->
+                                "O ReiVex não oferece suporte à criptografia desta versão do vídeo."
+                            BrowserHlsReviewIssue.INVALID_KEY_DECLARATION ->
+                                "Não foi possível validar a declaração de criptografia da playlist."
+                        }
+                        Text(message, color = if (hlsReviewIssue.preventsStart) MaterialTheme.colorScheme.error else muted,
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if(!sizeLoading && (sizeResult?.bytes ?: 0L)<=0L && url.isNotBlank()) {
                         val sizeMessage=when(sizeResult?.source) {
                             "signed-http-401" -> "O servidor exige autenticação. Abra novamente o vídeo e capture o link."
                             "signed-http-403" -> "O servidor recusou o link; ele pode ter expirado. Gere um link novo na página."
@@ -2387,13 +2643,18 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "hls-preview-missing" -> "O link do vídeo não está mais disponível."
                             "hls-preview-unavailable" -> "Não foi possível estimar o tamanho deste vídeo."
                             "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
+                            "head-metadata-missing" -> "O servidor não informou o tamanho na consulta. Você ainda pode iniciar."
+                            "head-review-forbidden" -> "O servidor recusou a consulta de tamanho. Tente iniciar ou gere um link novo."
+                            "head-review-gone" -> "O endereço não respondeu à consulta. Se o download falhar, gere um link novo."
+                            "head-review-delayed" -> "O servidor pediu para aguardar. Você pode atualizar mais tarde."
+                            "head-review-unavailable" -> "Não foi possível confirmar o tamanho. Você ainda pode iniciar o download."
                             else -> "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,
                             color=muted,style=MaterialTheme.typography.bodySmall)
                     }
                     TextField(
-                        value=name,
+                        value=displayedReview.name,
                         onValueChange={name=it;nameTouched=true;reviewedName=true},
                         modifier=Modifier.fillMaxWidth(),
                         enabled=canEdit && editing==null,
@@ -2428,9 +2689,14 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             }) { Text("Manter meu nome") }
                         }
                     }
+                    val folderDisplay = when {
+                        displayedReview.destination.isBlank() -> "Downloads/ReiVex"
+                        displayedReview.usesUnlabeledDestination -> "Pasta já definida (nome indisponível)"
+                        displayedReview.folderLookupFailed -> "Não foi possível identificar a pasta"
+                        else -> displayedReview.resolvedLabel ?: "Identificando pasta…"
+                    }
                     Text(
-                        if (effectiveDestination.isBlank()) "Destino: Downloads/ReiVex"
-                        else "Destino: ${destinationName.ifBlank { "Pasta selecionada" }}${if (suggestedFolder != null) " (regra)" else ""}",
+                        "Destino: $folderDisplay${if (displayedReview.suggestedByRule) " (regra)" else ""}",
                         style = MaterialTheme.typography.bodySmall, color = muted,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2441,6 +2707,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         if (effectiveDestination.isNotBlank()) TextButton(enabled = canEdit, onClick = {
                             destination = ""; destinationManual = true; destinationError = ""
                         }) { Text("Usar padrão") }
+                        if (displayedReview.folderLookupFailed) TextButton(enabled = canEdit, onClick = {
+                            destinationLookupRetry++
+                        }) { Text("Tentar identificar pasta") }
                     }
                     if (editing != null && destination != editing.json.optString("destination")) Text(
                         "Ao mudar de pasta, esta transferência começa do zero.",
@@ -2452,7 +2721,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = canEdit)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            listOf("SHA-256", "SHA-1", "MD5").forEach { algorithm ->
+                            downloadReferenceHashChoices.forEach { algorithm ->
                                 TextButton(enabled = canEdit, onClick = { hashType = algorithm }) {
                                     Text(if (hashType == algorithm) "✓ $algorithm" else algorithm)
                                 }
@@ -2462,13 +2731,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "Este download usa a sessão do perfil de navegador que o iniciou.",
                             color=muted,style=MaterialTheme.typography.bodySmall,
                         ) else {
-                            TextField(referer,{referer=it},label={Text("Referer")},
+                            TextField(referer,{ if (it != referer) { invalidateReviewMetadata(); referer=it } },label={Text("Referer")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(cookie,{cookie=it},label={Text("Cookie")},
+                            TextField(cookie,{ if (it != cookie) { invalidateReviewMetadata(); cookie=it } },label={Text("Cookie")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(user,{user=it},label={Text("Usuário (opcional)")},
+                            TextField(user,{ if (it != user) { invalidateReviewMetadata(); user=it } },label={Text("Usuário (opcional)")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,colors=lines)
-                            TextField(password,{password=it},label={Text("Senha (opcional)")},
+                            TextField(password,{ if (it != password) { invalidateReviewMetadata(); password=it } },label={Text("Senha (opcional)")},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canEdit,
                                 visualTransformation=PasswordVisualTransformation(),colors=lines)
                         }
@@ -2482,9 +2751,16 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     TextButton(onClick=onDismiss,enabled=!busy) {
                         Text("Cancelar")
                     }
-                    Button(onClick=::begin,enabled=canEdit && (fromBrowser || !sizeLoading ||
+                    Button(onClick=::begin,enabled=canEdit && displayedReview.canConfirm &&
+                        hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
                         (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
-                        Text(if(busy) "Iniciando…" else if(editing==null)"Iniciar" else "Retomar")
+                        Text(when {
+                            busy -> "Iniciando…"
+                            displayedReview.usesUnlabeledDestination && editing == null -> "Iniciar na pasta definida"
+                            displayedReview.usesUnlabeledDestination -> "Retomar na pasta definida"
+                            editing == null -> "Iniciar"
+                            else -> "Retomar"
+                        })
                     }
                 }
             }
@@ -2560,7 +2836,7 @@ private fun FilesManagerRoute(store: DownloadStore, onBack: () -> Unit) {
             FileManagerScreen(tree, catalog, onChooseFolder = { chooseFolder.launch(tree) }, modifier = Modifier.weight(1f))
         }
     }
-    if (showFavoriteFolders) AlertDialog(
+    if (showFavoriteFolders) VexAlertDialog(
         onDismissRequest = { showFavoriteFolders = false },
         title = { Text("Pastas favoritas") },
         text = {

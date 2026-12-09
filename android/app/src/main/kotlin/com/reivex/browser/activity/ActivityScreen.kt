@@ -1,5 +1,6 @@
 package com.reivex.browser.activity
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -173,17 +177,17 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Opções de atividades")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Preferências de registro") }, onClick = {
+                    DropdownMenuItem(text = { Text("Preferências de registro") }, leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) }, onClick = {
                         menuOpen = false
                         pendingKinds = ArrayList(enabledKinds.map { it.name })
                         message = null
                         page = ActivityPage.RECORDING
                     })
-                    if (!downloadsOnly) DropdownMenuItem(text = { Text("Acompanhar GitHub público") }, onClick = {
+                    if (!downloadsOnly) DropdownMenuItem(text = { Text("Acompanhar GitHub público") }, leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null) }, onClick = {
                         menuOpen = false
                         page = ActivityPage.MONITOR
                     })
-                    DropdownMenuItem(text = { Text("Limpar histórico") }, enabled = events.isNotEmpty(), onClick = {
+                    DropdownMenuItem(text = { Text("Limpar histórico") }, leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) }, enabled = events.isNotEmpty(), onClick = {
                         menuOpen = false
                         confirmClear = true
                     })
@@ -247,13 +251,13 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                             page = ActivityPage.EVENT
                             if (!event.isRead) execute("Não foi possível marcar como lida.") { repository.markRead(event.key) }
                         },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     )
                 }
             }
         }
     }
-    if (confirmClear) AlertDialog(
+    if (confirmClear) VexAlertDialog(
         onDismissRequest = { confirmClear = false }, title = { Text("Limpar atividades?") },
         text = { Text(if (downloadsOnly) "Serão apagados apenas os eventos de downloads e do navegador. Nenhum arquivo será apagado."
             else "O histórico local será apagado. Seus downloads e projetos não serão alterados.") },

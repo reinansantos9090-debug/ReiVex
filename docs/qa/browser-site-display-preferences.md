@@ -5,8 +5,15 @@ Normal browser profiles can save a mobile or desktop display mode for one exact 
 The existing per-tab mobile/desktop switch remains an explicit override. It takes precedence over a site's saved rule until the user chooses **Usar preferência do site nesta guia**. The override is stored separately from the profile rule and survives tab restoration; older saved `0`/`1` tab modes remain explicit.
 
 Apply the destination rule before explicit loads, reloads and back/forward handled by
-ReiVex, and use the saved current URL for WebView restoration. WebView's renderer
-can follow links, redirects, forms, and history without an app-controlled load;
+ReiVex, and use the saved current URL for WebView restoration. In a normal tab,
+**Controles deste site → Recarregar esta página** uses the current WebView URL
+to resolve the tab override, site rule and profile default before a single native
+WebView reload. The existing site restrictions still apply, including image
+blocking retained for the life of the WebView. Form resubmission stays under
+WebView control.
+
+WebView's renderer can follow links, redirects, forms, and history without an
+app-controlled load;
 these cases may retain the current user agent until the next explicit load or
 reload. ReiVex deliberately does not modify the agent during a commit or redirect
 callback: [Android documents that changing it while loading can restart the
@@ -34,8 +41,10 @@ and never reads or saves site text rules.
    separate preference, including after restart. Confirm another normal
    profile and the private session do not reuse the preference.
 3. Test browser back/forward and a redirect chain; the browser must not
-   loop or restart on page commit. For a destination reached through an
-   unsupported renderer navigation, explicitly reload to apply its setting.
+   loop or restart on page commit. In a normal tab, follow a page link to an
+   origin with a different display preference. Use **Recarregar esta página**
+   and check that the destination's mode applies. Repeat with a tab override
+   and an image block already active in the same WebView.
 4. Set a global text size, choose **Usar padrão do perfil** and each supported
    override on an HTTPS origin. Change origins by address bar and redirect,
    then use back/forward; only the final committed exact origin should receive
@@ -58,3 +67,23 @@ essa ação.
 No Galaxy A15, conferir leitura por TalkBack, URLs com porta não padrão,
 retorno ao menu e atualização após reload; não inferir segurança do conteúdo
 apenas por haver HTTPS.
+
+### Identificação do navegador por perfil
+
+Em **Visualização de sites → User-Agent do navegador**, salve uma identificação
+ASCII de até 512 caracteres ou restaure o padrão. O valor é salvo para o perfil
+normal indicado na tela, não como regra por site: ele pode ser enviado tanto ao
+endereço aberto quanto a redirecionamentos e recursos incorporados. Não configure
+senhas, cookies ou tokens. O modo desktop/móvel continua controlando a apresentação;
+o valor personalizado substitui somente a identificação. Aplique com uma nova guia
+ou com o botão de recarregar, sem interromper uma página que ainda está carregando.
+
+Repetir com dois perfis e a sessão privada; a troca ou a restauração não deve
+alterar o outro perfil. Conferir a identificação enviada nas duas áreas da tela
+dividida. O gerenciador não repassa o User-Agent personalizado, mesmo após
+trocar ou remover a preferência. Depois que um WebView usa uma identificação
+personalizada, o processo pode ignorar o User-Agent observado em capturas de
+Service Workers, pois o Android não informa de qual guia partiu a requisição;
+nesse caso vale a identificação normal do gerenciador. Conferir que os links
+externos que já trazem cabeçalhos preservam
+a identificação original e que um reload de formulário permanece sob controle do WebView.

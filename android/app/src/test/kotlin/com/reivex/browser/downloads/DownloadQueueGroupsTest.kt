@@ -40,6 +40,133 @@ class DownloadQueueGroupsTest {
         return id
     }
 
+    @Test fun expandedQueueCapacityKeepsExistingIdsAndObservesWritesAcrossStores() {
+        val first = DownloadQueueGroups(app)
+        val second = DownloadQueueGroups(app)
+        val existing = first.create("Original", held = true)
+        assertTrue(second.all().single { it.id == existing.id }.held)
+        repeat(98) { first.create("Fila ${it + 1}") }
+        assertEquals(100, second.all().size)
+        assertThrows(IllegalArgumentException::class.java) { first.create("Excedente") }
+        second.setHeld(existing.id, false)
+        assertEquals("Original", first.all().single { it.id == existing.id }.name)
+        assertFalse(first.all().single { it.id == existing.id }.held)
+    }
+
+    @Test fun batchMovePreservesManualPauseAndRetryAndCannotPartiallyMoveWhenOneStarts() {
+        val store = DownloadStore(app)
+        val paused = seed("PAUSED", retryAt = 700L)
+        val waiting = seed("WAITING", retryAt = 900L)
+        val started = seed()
+        val destination = store.createDownloadQueue("Destinos", held = true)
+        store.claimPending(started, 100L)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.assignDownloadQueues(linkedSetOf(paused, waiting, started), destination.id)
+        }
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.get(paused)?.queueGroupId)
+        assertEquals(DEFAULT_DOWNLOAD_QUEUE_GROUP_ID, store.get(waiting)?.queueGroupId)
+        assertEquals(2, store.assignDownloadQueues(setOf(paused, waiting), destination.id))
+        assertEquals(0, store.assignDownloadQueues(setOf(paused, waiting), destination.id))
+        assertEquals("PAUSED", store.get(paused)?.state)
+        assertEquals("WAITING", store.get(waiting)?.state)
+        assertEquals(700L, store.get(paused)?.json?.optLong("nextAttempt"))
+        assertEquals(900L, store.get(waiting)?.json?.optLong("nextAttempt"))
+        assertEquals(211L, store.get(paused)?.bytes)
+        assertNull(store.claimPending(waiting, Long.MAX_VALUE))
+    }
+
+    @Test fun queueLimitAndPriorityPersistAndStaleAdmissionsCannotBypassUpdatedSettings() {
+        val store = DownloadStore(app)
+        val high = store.createDownloadQueue("Prioridade")
+        val low = store.createDownloadQueue("Regular")
+        val held = store.createDownloadQueue("Retida", held = true)
+        val high1 = seed()
+        val high2 = seed()
+        val low1 = seed()
+        val held1 = seed()
+        store.assignDownloadQueue(high1, high.id)
+        store.assignDownloadQueue(high2, high.id)
+        store.assignDownloadQueue(low1, low.id)
+        store.assignDownloadQueue(held1, held.id)
+        store.setDownloadQueueScheduling(high.id, 1, highPriority = true, rateKiB = 1024)
+
+        val refreshed = DownloadStore(app)
+        val groups = refreshed.downloadQueues()
+        assertEquals(1, groups.single { it.id == high.id }.parallelLimit)
+        assertTrue(groups.single { it.id == high.id }.highPriority)
+        assertEquals(1024, groups.single { it.id == high.id }.rateKiB)
+        val candidates = chooseDownloadQueueAdmissions(
+            listOf(low1, held1, high1, high2).map { checkNotNull(refreshed.get(it)) },
+            groups, emptyMap(), 2, 10L,
+        )
+        assertEquals(listOf(high1, low1), candidates.map { it.id })
+        assertEquals("DOWNLOADING", refreshed.claimPending(high1, 10L, candidates.first())?.state)
+        assertNull(refreshed.claimPending(high2, 10L, DownloadQueueAdmission(high2, high.id, activeBefore = 1)))
+        refreshed.assignDownloadQueue(low1, high.id)
+        assertNull(refreshed.claimPending(low1, 10L, candidates.last()))
+        val whileActive = chooseDownloadQueueAdmissions(
+            listOf(high1, high2, low1, held1).map { checkNotNull(refreshed.get(it)) },
+            groups, mapOf(high1 to high.id), 3, 12L,
+        )
+        assertTrue(whileActive.isEmpty())
+        assertEquals("QUEUED", refreshed.get(high2)?.state)
+    }
+
+    @Test fun admitsAndClaimsFiveButLeavesSixthQueued() {
+        val store = DownloadStore(app)
+        val group = store.createDownloadQueue("Transferências")
+        val ids = List(6) { seed() }
+        ids.forEach { store.assignDownloadQueue(it, group.id) }
+        store.setDownloadQueueScheduling(group.id, 5, highPriority = false)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.setDownloadQueueScheduling(group.id, 6, highPriority = false)
+        }
+
+        val reopened = DownloadStore(app)
+        val groups = reopened.downloadQueues()
+        val all = reopened.all()
+        assertEquals(5, groups.single { it.id == group.id }.parallelLimit)
+        assertEquals(2, chooseDownloadQueueAdmissions(all, groups, emptyMap(), 2, 10L).size)
+        val planned = chooseDownloadQueueAdmissions(all, groups, emptyMap(), MAX_QUEUE_SIMULTANEOUS, 10L)
+        assertEquals(listOf(0, 1, 2, 3, 4), planned.map { it.activeBefore })
+        for (admission in planned) {
+            assertEquals("DOWNLOADING", reopened.claimPending(admission.id, 10L, admission)?.state)
+        }
+
+        val active = planned.associate { it.id to it.groupId }
+        val remaining = ids.single { it !in active }
+        assertTrue(chooseDownloadQueueAdmissions(reopened.all(), groups, active, MAX_QUEUE_SIMULTANEOUS, 10L).isEmpty())
+        assertNull(reopened.claimPending(remaining, 10L, DownloadQueueAdmission(remaining, group.id, activeBefore = 5)))
+        assertEquals("QUEUED", reopened.get(remaining)?.state)
+    }
+
+    @Test fun weeklyWindowPersistsAndBlocksOnlyNewClaims() {
+        fun monday(hour: Int): Long = java.util.Calendar.getInstance().apply {
+            clear()
+            set(2026, java.util.Calendar.DECEMBER, 7, hour, 0)
+        }.timeInMillis
+        val before = monday(7)
+        val inside = monday(9)
+        val after = monday(13)
+        val store = DownloadStore(app)
+        val group = store.createDownloadQueue("Agendados")
+        val window = DownloadQueueWindow(1, 480, 720)
+        val first = seed()
+        val second = seed()
+        store.assignDownloadQueue(first, group.id)
+        store.assignDownloadQueue(second, group.id)
+        store.setDownloadQueueWindow(group.id, window)
+        val refreshed = DownloadStore(app)
+        assertEquals(window, refreshed.downloadQueues().single { it.id == group.id }.window)
+        assertNull(refreshed.claimPending(first, before))
+        assertEquals("DOWNLOADING", refreshed.claimPending(first, inside)?.state)
+        assertNull(refreshed.claimPending(second, inside, liveClock = { after }))
+        assertNull(refreshed.claimPending(second, after))
+        assertEquals("DOWNLOADING", refreshed.get(first)?.state)
+        refreshed.setDownloadQueueWindow(group.id, null)
+        assertEquals("DOWNLOADING", refreshed.claimPending(second, after)?.state)
+    }
+
     @Test fun oldRowsUseDefaultAndItsHoldPersistsForNewStore() {
         val store = DownloadStore(app)
         val oldId = seed()

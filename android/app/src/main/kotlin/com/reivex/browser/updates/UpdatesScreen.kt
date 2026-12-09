@@ -15,6 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -137,7 +140,7 @@ fun UpdatesScreen(onBack: () -> Unit) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Opções de atualizações")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text("Preferências de verificação") },
+                            DropdownMenuItem(text = { Text("Preferências de verificação") }, leadingIcon = { Icon(Icons.Rounded.ManageSearch, contentDescription = null) },
                                 onClick = { open(UpdatePage.PREFERENCES) })
                         }
                     }
@@ -208,8 +211,8 @@ fun UpdatesScreen(onBack: () -> Unit) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Opções da origem")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text("Editar origem") }, onClick = { open(UpdatePage.EDITOR) })
-                            DropdownMenuItem(text = { Text("Remover origem") }, onClick = {
+                            DropdownMenuItem(text = { Text("Editar origem") }, leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) }, onClick = { open(UpdatePage.EDITOR) })
+                            DropdownMenuItem(text = { Text("Remover origem") }, leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null) }, onClick = {
                                 menuOpen = false
                                 removing = true
                             })

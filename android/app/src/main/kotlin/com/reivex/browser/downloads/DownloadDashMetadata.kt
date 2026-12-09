@@ -78,7 +78,7 @@ internal object DownloadDashMetadata {
         return (b-a+1).takeIf{a>=0 && b>=a && it>0}
     }
 
-    fun parse(xml:String,url:String):Plan? {
+    fun parse(xml:String,url:String,segmentBudget:Int=MAX_SEGMENTS):Plan? {
         if(xml.length>MAX_XML || !xml.contains("<") || !xml.contains("MPD"))return null
         return runCatching {
             val factory=DocumentBuilderFactory.newInstance()
@@ -101,6 +101,8 @@ internal object DownloadDashMetadata {
             var totalEstimated=0
             var weightedSize=0.0
             var allComplete=true
+            var attempted=0
+            fun reserve(): Boolean = ++attempted <= segmentBudget
             val periods=children(root,"Period")
             if(periods.isEmpty())return null
             for(period in periods) {
@@ -127,8 +129,11 @@ internal object DownloadDashMetadata {
                     if(template!=null) {
                         val media=att(template,"media")
                         val init=att(template,"initialization")
-                        resolve(repBase,expand(init,0,0,id,bandwidth))
-                            ?.takeIf{init.isNotBlank()}?.let{own.add(Segment(it))}
+                        if(init.isNotBlank()) {
+                            if(!reserve()) return null
+                            val ref = resolve(repBase,expand(init,0,0,id,bandwidth))
+                            if(ref != null) own.add(Segment(ref)) else allComplete=false
+                        }
                         val start=att(template,"startNumber","1").toLongOrNull() ?: 1L
                         val ticks=att(template,"timescale","1").toLongOrNull()?.takeIf{it>0} ?: 1L
                         var serial=0L
@@ -138,11 +143,14 @@ internal object DownloadDashMetadata {
                             for(S in children(timeline,"S")) {
                                 val duration=att(S,"d").toLongOrNull()?.takeIf{it>0} ?: continue
                                 tick=att(S,"t").toLongOrNull() ?: tick
-                                val repeats=att(S,"r","0").toIntOrNull()?.coerceIn(0,MAX_SEGMENTS) ?: 0
-                                for(k in 0..repeats) {
-                                    if(own.size>MAX_SEGMENTS)break
-                                    resolve(repBase,expand(media,start+serial,tick,id,bandwidth))
-                                        ?.let{own.add(Segment(it))}
+                                val repeats=att(S,"r","0").toLongOrNull() ?: return null
+                                // The lightweight inspector does not infer negative repeat counts.
+                                if(repeats<0) allComplete=false
+                                if(repeats>=segmentBudget) return null
+                                for(k in 0L..repeats.coerceAtLeast(0)) {
+                                    if(!reserve()) return null
+                                    val ref = resolve(repBase,expand(media,start+serial,tick,id,bandwidth))
+                                    if(ref != null) own.add(Segment(ref)) else allComplete=false
                                     serial++;tick+=duration
                                 }
                             }
@@ -150,36 +158,43 @@ internal object DownloadDashMetadata {
                             val segmentTicks=att(template,"duration").toLongOrNull()?.takeIf{it>0}
                             if(segmentTicks!=null && periodDuration>0) {
                                 val count=ceil(periodDuration*ticks/segmentTicks).toInt()
-                                    .coerceIn(0,MAX_SEGMENTS)
+                                if(count>segmentBudget-attempted) return null
                                 for(i in 0 until count) {
-                                    resolve(repBase,expand(media,start+i.toLong(),i*segmentTicks,
-                                        id,bandwidth))?.let{own.add(Segment(it))}
+                                    if(!reserve()) return null
+                                    val ref = resolve(repBase,expand(media,start+i.toLong(),i*segmentTicks,id,bandwidth))
+                                    if(ref != null) own.add(Segment(ref)) else allComplete=false
                                 }
                             }
                         }
                     } else if(list!=null) {
                         one(list,"Initialization")?.let {
+                            if(!reserve()) return null
                             val ref=att(it,"sourceURL").takeIf(String::isNotBlank)
                                 ?.let{relative->resolve(repBase,relative)} ?: repBase
                             own.add(Segment(ref,byteLength(att(it,"range"))))
                         }
-                        for(item in children(list,"SegmentURL").take(MAX_SEGMENTS)) {
-                            val ref=resolve(repBase,att(item,"media")) ?: continue
+                        for(item in children(list,"SegmentURL")) {
+                            if(!reserve()) return null
+                            val ref=resolve(repBase,att(item,"media"))
+                            if(ref==null) { allComplete=false; continue }
                             own.add(Segment(ref,byteLength(att(item,"mediaRange"))))
                         }
                     } else if(segmentBase!=null) {
+                        if(!reserve()) return null
                         val indexRange=att(segmentBase,"indexRange")
                         own.add(Segment(repBase,null,indexRange.takeIf(String::isNotBlank)))
                         one(segmentBase,"Initialization")?.let {
+                            if(!reserve()) return null
                             own.add(Segment(repBase,byteLength(att(it,"range"))))
                         }
                     } else {
                         // Single-file representation, can use ordinary HTTP size.
+                        if(!reserve()) return null
                         own.add(Segment(repBase))
                     }
                     allComplete=allComplete && own.isNotEmpty() &&
                         own.size<=MAX_SEGMENTS && (template==null || own.size>1)
-                    chosen.addAll(own.take(MAX_SEGMENTS))
+                    chosen.addAll(own)
                     totalEstimated+=own.size
                     weightedSize+=(bandwidth.toDouble()*periodDuration)/8.0
                 }
@@ -257,7 +272,7 @@ internal object DownloadDashMetadata {
                     }
                     out.toString("UTF-8")
                 }
-                val plan=parse(xml,url) ?: return@withContext DownloadSizeProbe.Result.Unknown
+                val plan=parse(xml,c.url.toString()) ?: return@withContext DownloadSizeProbe.Result.Unknown
                 val known=plan.manifestBytes
                 if(known!=null)return@withContext DownloadSizeProbe.Result(
                     known,false,"dash-range-bytes")
@@ -306,7 +321,7 @@ internal object DownloadDashMetadata {
 
                 // Bounded: for short lists only, inspect the initial media segment
                 // headers. Complete MPD can refer to thousands of segments.
-                if(plan.segments.size in 1..20) {
+                if(plan.isComplete && plan.segments.size in 1..20) {
                     var sum=0L
                     var complete=true
                     for(segment in plan.segments) {

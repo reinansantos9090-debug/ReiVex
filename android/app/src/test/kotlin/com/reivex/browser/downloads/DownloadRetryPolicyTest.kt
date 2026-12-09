@@ -53,4 +53,24 @@ class DownloadRetryPolicyTest {
         assertTrue(DownloadFailureMessage.storageExhausted().contains("arquivo parcial foi preservado"))
         assertTrue(DownloadFailureMessage.storageExhausted().contains("reautorize a pasta"))
     }
+
+    @org.junit.Test fun adaptiveTransportKeepsServerRetryAfterForTransientHttpStatus() {
+        listOf(408, 425, 429, 500, 503, 504, 599).forEach { status ->
+            val failure = org.junit.Assert.assertThrows(DownloadRetryableHttpFailure::class.java) {
+                throwIfRetryableDownloadHttpStatus(status) { "45" }
+            }
+            org.junit.Assert.assertEquals(status, failure.status)
+            org.junit.Assert.assertEquals("45", failure.retryAfter)
+        }
+        listOf(200, 206, 404, 416).forEach { status ->
+            throwIfRetryableDownloadHttpStatus(status) { error("No retry header needed for HTTP $status") }
+        }
+    }
+
+    @org.junit.Test fun incompleteHlsBodyRemainsRetryableBeforeCheckpoint() {
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { checkHlsResponseBody(3, 4, null) }
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { checkHlsResponseBody(3, -1, 4) }
+        checkHlsResponseBody(4, -1, 4)
+        checkHlsResponseBody(4, 4, null)
+    }
 }
