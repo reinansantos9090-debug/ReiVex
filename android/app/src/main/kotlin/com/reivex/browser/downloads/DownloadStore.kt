@@ -1205,6 +1205,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
                 it.remove(DOWNLOAD_EXTERNAL_INITIAL_GET)
                 it.remove(DOWNLOAD_LAST_DNS_STAGE)
+                it.remove(EXTERNAL_TRANSFER_TRACE)
                 it.remove("effectiveHost")
                 if (holdPrefix) {
                     // Only the durable contiguous prefix is eligible. Session-specific sparse

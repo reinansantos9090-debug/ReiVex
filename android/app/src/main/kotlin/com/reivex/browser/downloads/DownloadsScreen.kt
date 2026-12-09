@@ -177,6 +177,7 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingName by mutableStateOf("")
     private var incomingHeaders by mutableStateOf<Map<String,String>>(emptyMap())
     private var incomingSizeHint by mutableStateOf<Long?>(null)
+    private var incomingExternalSession by mutableStateOf(false)
     private var incomingExternalView by mutableStateOf(false)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
     private var drainClosable = false
@@ -196,6 +197,7 @@ class DownloadsActivity: ComponentActivity() {
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
                             initialEstimatedSize=incomingSizeHint,
                             initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish,
+                            initialExternalSession = incomingExternalSession,
                             initialExternalView = incomingExternalView,
                             onQueueDrainCloseEligible = { drainClosable = it })
                     }
@@ -263,6 +265,7 @@ class DownloadsActivity: ComponentActivity() {
             incomingHlsHint = false
             incomingHeaders = emptyMap()
             incomingSizeHint = null
+            incomingExternalSession = false
             incomingExternalView = false
             incomingChoices = emptyList()
             return
@@ -279,7 +282,8 @@ class DownloadsActivity: ComponentActivity() {
     }
 
     private fun accept(intent: Intent) {
-        val raw=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else intent.dataString.orEmpty()
+        val suppliedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val raw = if (intent.action == Intent.ACTION_SEND) suppliedText.orEmpty() else intent.dataString.orEmpty()
         val directFields=listOfNotNull(intent.dataString) +
             EXPLICIT_SOURCE_KEYS.mapNotNull { key ->
                 intent.getStringExtra(key)
@@ -292,24 +296,22 @@ class DownloadsActivity: ComponentActivity() {
                 }
             }
         }
-        val viewData = intent.dataString.takeIf { intent.action == Intent.ACTION_VIEW }
+        val external = ExternalDownloadOfferInput.read(intent.action, intent.dataString, suppliedText)
         incomingChoices=DownloadSourceSelection.incoming(
-            texts=listOfNotNull(
-                raw,
-                intent.getStringExtra(Intent.EXTRA_TEXT),
-                intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            )+copiedItems,
-            explicitUrls=directFields, viewData=viewData
+            texts=(listOfNotNull(raw, suppliedText, intent.getStringExtra(Intent.EXTRA_SUBJECT)) + copiedItems)
+                .filterNot { it.trim() == external.exactUrl },
+            explicitUrls=directFields, viewData=external.exactUrl
         )
         incoming=incomingChoices.firstOrNull()?.url.orEmpty()
-        incomingExternalView = viewData?.trim() == incoming && incoming.isNotBlank()
+        incomingExternalSession = external.isolated && incoming.isNotBlank()
+        incomingExternalView = intent.action == Intent.ACTION_VIEW && incomingExternalSession
         // Some sharing apps put the episode label next to the link in EXTRA_TEXT,
         // not EXTRA_TITLE. Keep only the text; do not treat the CDN path as a title.
-        val sharedText=if(intent.action==Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty() else ""
+        val sharedText=if(intent.action==Intent.ACTION_SEND) suppliedText.orEmpty() else ""
         val textLabel=DownloadSizeIntelligence.stripSizeAnnotations(
             sharedText.replace(Regex("""https?://[^\s]+""",RegexOption.IGNORE_CASE),"")
         ).trim().trim('-','–',':',' ').take(200)
-        incomingTitle=sequenceOf(Intent.EXTRA_TITLE,Intent.EXTRA_SUBJECT,"title","name")
+        incomingTitle=sequenceOf(Intent.EXTRA_TITLE,Intent.EXTRA_SUBJECT,"title","name","forcename")
             .mapNotNull { intent.getStringExtra(it) }
             .firstOrNull { it.isNotBlank() }
             .orEmpty().ifBlank { textLabel }
@@ -357,6 +359,7 @@ isActive: Boolean = true,
 onImportLinks: (() -> Unit)? = null,
 onOpenSettings: (() -> Unit)? = null,
 onBack: (() -> Unit)? = null,
+initialExternalSession: Boolean = false,
 initialExternalView: Boolean = false,
 onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     val context=LocalContext.current
@@ -1528,7 +1531,8 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     subtitleTarget?.let { SubtitleSidecarDialog(it) { subtitleTarget = null } }
     archiveTarget?.let { ArchivePreviewDialog(it) { archiveTarget = null } }
     if(add && !sourcePicker) key(selectedSource,initialTitle,initialName,edit?.id, workspaceRequest.takeIf { usingIncoming }) {
-        val exactExternalOffer = usingIncoming && edit == null && initialExternalView && selectedSource == initialUrl
+        val externalOffer = usingIncoming && edit == null && initialExternalSession
+        val protectFirstGet = externalOffer && protectFirstExternalDownloadGet(initialExternalView, selectedSource)
         val chosenHeaders = if (!usingIncoming || edit != null) emptyMap() else
             DownloadSourceSelection.scopedIncomingHeaders(suppliedHeaders, initialUrl, selectedSource)
         DownloadDialog(
@@ -1552,8 +1556,8 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
-                        externalInitialGet=exactExternalOffer && url.trim() == initialUrl.trim(),
-                        externalSessionIsolated=exactExternalOffer)
+                        externalInitialGet=protectFirstGet && url.trim() == selectedSource.trim(),
+                        externalSessionIsolated=externalOffer)
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
@@ -1566,7 +1570,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
         }
     },hlsHint=usingIncoming && edit == null && hlsHint && initialUrl.isNotBlank() && selectedSource==initialUrl,
         initialEstimatedSize=initialEstimatedSize?.takeIf { usingIncoming && edit == null && selectedSource==initialUrl },
-        externalOffer=exactExternalOffer) }
+        externalOffer=externalOffer, protectFirstExternalGet=protectFirstGet) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2366,6 +2370,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     onChooseExisting: (() -> Unit)? = null,
     sessionWorkspaceId: String? = null,
     externalOffer: Boolean = false,
+    protectFirstExternalGet: Boolean = externalOffer,
 ) {
     val context=LocalContext.current
     var activeSessionWorkspaceId by remember(editing?.id,sessionWorkspaceId) { mutableStateOf(sessionWorkspaceId) }
@@ -2376,8 +2381,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     val externalSessionIsolated = !browserProfileBound && (externalOffer || savedExternalSession)
     var url by remember { mutableStateOf(initialUrl) }
     val initialReferer=initialHeaders.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty()
-    var name by remember { mutableStateOf(editing?.name ?: DownloadIdentity.suggestedName(
-        initialTitle,initialUrl,initialName,initialReferer)) }
+    var name by remember { mutableStateOf(editing?.name ?: if (externalOffer)
+        externalDownloadSuggestedName(initialTitle, initialUrl, initialName, initialReferer)
+    else DownloadIdentity.suggestedName(initialTitle, initialUrl, initialName, initialReferer)) }
     // Names passed by the ReiVex browser are deliberate; a CDN header must not replace them.
     // A fallback CDN name is not a deliberate user choice. Allow a meaningful
     // Content-Disposition to correct it when the server responds.
@@ -2536,12 +2542,13 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var sizeRetry by remember { mutableIntStateOf(0) }
     var explicitRefreshRevision by remember { mutableStateOf<Int?>(null) }
     val probeInputRevision = directReviewInputRevision
+    val externalTarget = protectFirstExternalGet && url.trim() == initialUrl.trim()
     // Discard HLS preview evidence on any source/session edit or new attempt.
     // The evidence itself does not retain headers, URLs or credentials.
     val hlsReviewAttempt = remember(
         probeInputRevision,
         url, initialUrl, originalHeaders, cookie, referer, user, password, hlsHint,
-        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser, externalOffer,
+        initialKnownSize, initialEstimatedSize, sizeRetry, fromBrowser, externalOffer, protectFirstExternalGet,
         activeSessionWorkspaceId, browserProfileBound, externalSessionIsolated, sourceLoading, sourceSessionFailed,
         editing?.id, replaceWithInitialSource, initialHeaders, sessionWorkspaceId,
     ) { Any() }
@@ -2583,11 +2590,11 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
             val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
-            val externalTarget = externalOffer && url.trim() == initialUrl.trim()
             val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls, externalTarget,
-                explicitRefresh = explicitRefreshRevision == probeInputRevision) ?: return@LaunchedEffect
+                explicitRefresh = explicitRefreshRevision == probeInputRevision,
+                inputRevision = probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
-            delay(200)
+            if (!externalTarget) delay(200)
             val workspaceAtProbe = activeSessionWorkspaceId
             val siteRule = try {
                 if (browserProfileBound && workspaceAtProbe != null) withContext(Dispatchers.IO) {
@@ -2646,14 +2653,17 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
                     cookieProvider,browserProfileBound)
                 when {
-                    fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
+                    !externalTarget && fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
+                    externalTarget -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectExternalReviewHeaders(
+                        target,sessionHeaders,cookieProvider,browserProfileBound))
                     plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
-                        cookieProvider,browserProfileBound, allowBoundedS3Range = !externalTarget))
+                        cookieProvider,browserProfileBound))
                     else -> BrowserHlsSize.Preview(DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
                         cookieProvider,browserProfileBound))
                 }
-            } ?: BrowserHlsSize.Preview(DownloadSizeProbe.Result.Unknown)
+            } ?: BrowserHlsSize.Preview(if (externalTarget)
+                DownloadSizeProbe.Result(null, false, "head-review-unavailable") else DownloadSizeProbe.Result.Unknown)
             currentCoroutineContext().ensureActive()
             if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
             val inspected = preview.size
@@ -2685,7 +2695,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             sizeResult=combined?.let {
                 DownloadSizeProbe.Result(it.bytes,it.exact,it.source,
                     inspected.name ?: fallback?.name,inspected.mime ?: fallback?.mime,
-                    inspected.resolvedUrl, resumeEvidence = inspected.resumeEvidence)
+                    inspected.resolvedUrl, resumeEvidence = inspected.resumeEvidence,
+                    responsePage = inspected.responsePage)
             } ?: inspected
             sizeProbeUrl=target
             resolvedMediaUrl=inspected.resolvedUrl?.takeIf {
@@ -2881,8 +2892,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             }) {Text("Copiar endereço final")}
                         }
                     }
-                    if(url.isNotBlank() &&
-                        DownloadSourceSelection.kind(url)==DownloadSourceSelection.Kind.PAGE_OR_GATEWAY) {
+                    if (reviewShouldShowPageWarning(url,
+                            externalOffer && url.trim() == initialUrl.trim(),
+                            sizeResult?.takeIf { sizeProbeUrl == url.trim() })) {
                         Text(
                             "Este endereço parece uma página ou intermediário. " +
                                 "O link real do vídeo pode ser diferente.",
@@ -2912,8 +2924,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
-                        } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
-                            IconButton(onClick={
+                        } else if((confirmed==null || externalTarget) && hlsReviewIssue?.preventsStart != true) {
+                            IconButton(enabled=!externalTarget || canEdit, onClick={
                                 invalidateReviewMetadata()
                                 explicitRefreshRevision = directReviewInputRevision
                                 sizeRetry++
@@ -2966,7 +2978,15 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "proxy-deferred" -> "Com proxy ativo, o ReiVex verifica o tamanho após iniciar o download."
                             "site-rules-unavailable" -> "A regra deste site não pôde ser lida. O ReiVex não consultou o link fora da rota definida."
                             "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
-                            else -> "Tamanho não informado pelo servidor."
+                            "head-metadata-missing" ->
+                                "O servidor não informou o tamanho na consulta. O ReiVex pode verificá-lo ao iniciar."
+                            "head-review-forbidden" -> "O servidor recusou a consulta de tamanho. Tente iniciar ou gere um link novo."
+                            "head-review-gone" -> "O endereço não respondeu à consulta. Se o download falhar, gere um link novo."
+                            "head-review-delayed" -> "O servidor pediu para aguardar. Você pode atualizar mais tarde."
+                            "head-review-unavailable" -> "Não foi possível confirmar o tamanho. Você ainda pode iniciar o download."
+                            else -> if (protectFirstExternalGet && url.trim() == initialUrl.trim())
+                                "O ReiVex verifica o tamanho ao iniciar o download."
+                            else "Tamanho não informado pelo servidor."
                         }
                         Text(sizeMessage,
                             color=muted,style=MaterialTheme.typography.bodySmall)
@@ -3073,7 +3093,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         Text("Cancelar")
                     }
                     Button(onClick=::begin,enabled=canEdit && displayedReview.canConfirm &&
-                        hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
+                        hlsReviewIssue?.preventsStart != true && (!externalTarget || !sizeLoading) &&
+                        (fromBrowser || !sizeLoading ||
                         (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
                         Text(when {
                             busy -> "Iniciando…"

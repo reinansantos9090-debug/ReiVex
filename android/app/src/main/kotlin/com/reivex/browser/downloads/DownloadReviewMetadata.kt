@@ -5,18 +5,30 @@ import java.util.Locale
 
 internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boolean)
 
+/** An opaque external link may hand over a video only when the confirmed GET runs. */
+internal fun reviewShouldShowPageWarning(
+    url: String, externalOffer: Boolean, metadata: DownloadSizeProbe.Result?,
+): Boolean {
+    if (url.isBlank()) return false
+    if (metadata?.responsePage == true) return true
+    if (metadata?.directDispositionName != null || (metadata?.exact == true &&
+            DownloadResourceIdentity.externalResponseExtension(metadata.mime) != null)) return false
+    return !externalOffer && DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
+}
+
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
 
 internal fun planDownloadReviewMetadata(
     raw: String, fromBrowser: Boolean, hlsHint: Boolean,
-    externalOffer: Boolean = false, explicitRefresh: Boolean = false,
+    externalOffer: Boolean = false, explicitRefresh: Boolean = false, inputRevision: Int = 0,
 ): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
-    // A handoff may be valid for one request even when its URL has no obvious token.
-    // Only an explicit metadata refresh may send HEAD, and never fetch the media body.
-    if (externalOffer) return if (explicitRefresh) DownloadReviewMetadata(url, headersOnly = true) else null
+    // Review the incoming handoff once with HEAD. Do not run another probe for
+    // field edits, or use GET/Range to inspect an offer that may allow only one GET.
+    if (externalOffer) return DownloadReviewMetadata(url, headersOnly = true)
+        .takeIf { inputRevision == 0 || explicitRefresh }
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)

@@ -44,4 +44,62 @@ class DownloadDiagnosticReportTest {
         assertTrue(report.contains("Último HTTP confirmado: Não informado"))
         assertTrue(report.contains("Total conhecido: Não informado"))
     }
+
+    @Test fun distinguishesPreviewSizeFromFinalResponseAndConfirmedWrites() {
+        val report = DownloadDiagnosticReport.render(JSONObject()
+            .put("detectedSize", 900L).put("detectedSizeExact", true)
+            .put("bytes", 0L).put("total", -1L)
+            .put(EXTERNAL_TRANSFER_TRACE, JSONObject()
+                .put("stage", "RESPONSE").put("request", "GET").put("transport", "PLATFORM")
+                .put("status", 206).put("redirects", 2).put("responseHeaders", 14)
+                .put("privateHeader", "DO-NOT-LOG")))
+        assertTrue(report.contains("Tamanho detectado antes de baixar: 900 bytes (informado)"))
+        assertTrue(report.contains("Bytes confirmados: 0"))
+        assertTrue(report.contains("Forma da requisição: GET sem Range"))
+        assertTrue(report.contains("Resposta final desta tentativa: 206"))
+        assertTrue(report.contains("Redirecionamentos seguidos: 2"))
+        assertTrue(report.contains("Content-Length, Content-Range, Content-Disposition"))
+        assertFalse(report.contains("Content-Type"))
+        assertFalse(report.contains("DO-NOT-LOG"))
+    }
+
+    @Test fun partialDiagnosticsDoNotReuseAResponseFromPreviousAttempt() {
+        val trace = DownloadExternalTransferTrace()
+        trace.opening(whole = true, range = false, okHttp = true, proxied = false)
+        trace.redirected()
+        val row = JSONObject().put("lastHttpStatus", -1)
+        trace.save(row)
+        val report = DownloadDiagnosticReport.render(row)
+        assertTrue(report.contains("Abrindo a conexão, sem resposta final"))
+        assertTrue(report.contains("Resposta final desta tentativa: Não informado"))
+        assertTrue(report.contains("Redirecionamentos seguidos: 1"))
+        assertFalse(report.contains("Gravação sincronizada"))
+    }
+
+    @Test fun distinguishesReadWriteAndSyncWithoutPersistingHeaderValues() {
+        val connection = object : java.net.HttpURLConnection(java.net.URL("https://private.invalid/path?signed=hidden")) {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override fun usingProxy() = false
+            override fun getHeaderField(name: String?) =
+                "private-filename.mp4".takeIf { name == "Content-Disposition" }
+        }
+        val trace = DownloadExternalTransferTrace()
+        val row = JSONObject()
+        fun report() = DownloadDiagnosticReport.render(row.also(trace::save))
+        trace.opening(whole = true, range = false, okHttp = true, proxied = true)
+        trace.received(200, connection)
+        trace.bodyRead()
+        assertTrue(report().contains("Primeiros bytes lidos"))
+        trace.bodyWritten()
+        assertTrue(report().contains("Primeiros bytes gravados, sem confirmação de sincronização"))
+        trace.bodySynced()
+        val synced = report()
+        assertTrue(synced.contains("Gravação sincronizada"))
+        assertTrue(synced.contains("Proxy configurado"))
+        assertTrue(synced.contains("Content-Disposition"))
+        assertFalse(synced.contains("private"))
+        assertFalse(row.toString().contains("private"))
+        assertFalse(row.toString().contains("signed"))
+    }
 }
