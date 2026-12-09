@@ -964,7 +964,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         newHlsHint: Boolean = false, selectedTask: DownloadItem? = null,
         sessionWorkspaceId: String? = null,
     ) {
-        DownloadHttp.validateUrl(url)
+        val sourceHost = DownloadHttp.validateUrl(url).host.orEmpty().take(255)
         val item=get(id) ?: error("Download não encontrado")
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
         require(hashType in downloadReferenceHashChoices)
@@ -1026,6 +1026,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             it.remove(METALINK_RECHECK_PREFIX)
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
+            // Keep the domain-only diagnostic aligned with the current sealed source.
+            it.put("sourceHost",sourceHost)
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)
                 .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
                 .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)

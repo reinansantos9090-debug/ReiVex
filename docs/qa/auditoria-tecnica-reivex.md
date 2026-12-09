@@ -93,3 +93,9 @@ Registro incremental da auditoria, iniciado na revisão `f5360c5`, incluindo o v
 
 - Uma linha local ilegível abortava a exportação de todas as tarefas. Agora ela é ignorada somente no arquivo exportado e contabilizada separadamente na interface. A fila original permanece intacta. Não foram alterados os critérios de privacidade, a criptografia ou o limite de mil registros candidatos; linhas ilegíveis também consomem esse limite.
 - Compilação local e 13 testes aprovados. Os novos testes verificam exportação e reabertura de um backup protegido, exclusão de tarefas autenticadas e linhas ilegíveis, preservação byte a byte da linha local e aplicação do limite mesmo quando os registros não podem ser exportados. O seletor físico do Android não foi validado nesta rodada.
+
+## Diagnóstico da origem e histórico ao retomar Arquivos
+
+- Ao editar a URL, o host mostrado na cópia local acompanha a mesma atualização da origem criptografada. O host que já respondeu é rotulado como histórico, sem confundi-lo com o destino de uma falha de DNS. A exportação sem dados sensíveis não expõe endereços nem credenciais. Nenhum resolvedor foi alterado.
+- A leitura opcional do histórico de remoções ao voltar para Arquivos recebe a mesma proteção de Downloads. A indisponibilidade da consulta ou de uma preferência de perfil gera aviso, não fechamento; o trabalho de leitura pode ser cancelado ao sair, e um novo desfazer não é substituído por uma leitura antiga.
+- Compilação local e 13 testes passaram sem falhas ou ignorados. Exercitaram troca da URL, privacidade da exportação, erros de leitura, cancelamento e corrida com um novo desfazer. A validação do erro original no Galaxy A15 ainda depende de diagnóstico e teste no aparelho.

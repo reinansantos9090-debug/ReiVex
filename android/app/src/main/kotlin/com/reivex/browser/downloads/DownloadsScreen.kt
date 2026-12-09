@@ -439,23 +439,19 @@ initialExternalView: Boolean = false) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 preferenceRevision++
                 scope.launch {
-                    try {
-                        val currentScope = withContext(Dispatchers.IO) {
-                            BrowserProfileRepository(context.applicationContext).selectedId()
-                        }
-                        val currentUndo = recordUndo
-                        if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
-                            recordUndo = null
-                        } else if (currentUndo == null) {
-                            recordUndo = withContext(Dispatchers.IO) {
-                                store.latestCompletedRecordUndo(currentScope)
+                    loadCompletedHistoryOnResume(
+                        readScope = {
+                            withContext(Dispatchers.IO) {
+                                BrowserProfileRepository(context.applicationContext).selectedId()
                             }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        error = "Não foi possível verificar o histórico removido. Os arquivos foram preservados."
-                    }
+                        },
+                        readCurrentUndo = { recordUndo },
+                        readLatestUndo = { profileId ->
+                            withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(profileId) }
+                        },
+                        showUndo = { recordUndo = it },
+                        reportFailure = { error = it },
+                    )
                 }
             }
         }
@@ -1149,7 +1145,7 @@ initialExternalView: Boolean = false) {
                                             val snapshot=listOf(
                                                 "Estado: "+item.state,
                                                 "Fonte: "+item.json.optString("sourceHost","não registrada"),
-                                                "Servidor final: "+item.json.optString("effectiveHost","não confirmado"),
+                                                "Último servidor que respondeu: "+item.json.optString("effectiveHost","não confirmado"),
                                                 "Etapa: "+item.json.optString("lastFailurePhase","unknown"),
                                                 "Falha: "+item.json.optString("lastFailureKind","unknown"),
                                                 "DNS: "+downloadDnsStageLabel(item.json.optString(DOWNLOAD_LAST_DNS_STAGE)),
@@ -1580,22 +1576,41 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, isActive) {
+        if (!isActive) return@DisposableEffect onDispose {}
+        var historyLoad: Job? = null
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
-                val currentScope = withContext(Dispatchers.IO) {
-                    BrowserProfileRepository(context.applicationContext).selectedId()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    historyLoad?.cancel()
+                    historyLoad = scope.launch {
+                        loadCompletedHistoryOnResume(
+                            readScope = {
+                                withContext(Dispatchers.IO) {
+                                    BrowserProfileRepository(context.applicationContext).selectedId()
+                                }
+                            },
+                            readCurrentUndo = { recordUndo },
+                            readLatestUndo = { profileId ->
+                                withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(profileId) }
+                            },
+                            showUndo = { recordUndo = it },
+                            reportFailure = {
+                                message = it
+                                isError = true
+                            },
+                        )
+                    }
                 }
-                val currentUndo = recordUndo
-                if (currentUndo != null && currentUndo.scopeProfileId != currentScope) {
-                    recordUndo = null
-                } else if (currentUndo == null) {
-                    recordUndo = withContext(Dispatchers.IO) { store.latestCompletedRecordUndo(currentScope) }
-                }
+                Lifecycle.Event.ON_PAUSE -> historyLoad?.cancel()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            historyLoad?.cancel()
+        }
     }
     val category = FileLibraryCategory.entries.firstOrNull { it.name == categoryName }
     val currentSort = if (category == FileLibraryCategory.VIDEOS) {
