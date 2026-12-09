@@ -123,6 +123,7 @@ internal fun BrowserAppearanceSettings(
                 },
                 colors = colors,
             )
+            BrowserMaintenanceAppearanceSettings()
             SettingsSectionLabel("Tamanho do texto", "Ajusta o texto nas guias normais sem mudar os menus do ReiVex.")
             Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 BROWSER_TEXT_SCALE_CHOICES.forEach { scale ->

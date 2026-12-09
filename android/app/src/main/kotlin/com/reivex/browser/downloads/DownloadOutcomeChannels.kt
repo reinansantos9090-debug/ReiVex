@@ -60,6 +60,7 @@ internal object DownloadOutcomeChannels {
         if (Build.VERSION.SDK_INT < 26) {
             if (legacyAlert(context, event, sound = true)) setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             if (legacyAlert(context, event, sound = false)) setVibrate(longArrayOf(0, 180))
+            DownloadAlertCustomization.applyLegacy(this, context, event)
         }
     }
 

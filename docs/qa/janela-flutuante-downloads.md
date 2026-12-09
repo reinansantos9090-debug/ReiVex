@@ -43,3 +43,29 @@ permissões nem transferências.
    e não solicita permissão automaticamente.
 6. Testar as telas que ocultam overlays, incluindo permissões do Android.
    Não deve haver ação de transferência por tocar na área da janela.
+
+## Ajustes de dados e posicionamento
+
+- **Modo de progresso:** agregado calcula o percentual pelo total de
+  bytes de todos os downloads ativos quando todos os totais são conhecidos.
+  O modo individual fixa um download ativo até ele terminar ou ser pausado;
+  só então mostra o próximo. O indicador de quantidade, se escolhido, segue
+  refletindo toda a fila ativa em ambos os modos.
+- **Dados exibidos:** quantidade ativa, percentual, estado, tamanho
+  recebido/total, velocidade medida e quantidade em espera, além da barra
+  opcional. Tamanho e taxa não aparecem por padrão. Valores não medidos não
+  viram zeros ou estimativas. Nenhum modo identifica nomes de arquivos,
+  caminhos, links, perfis ou histórico.
+- **Aparência:** cor e tamanho de texto independentes, altura mínima de
+  linha, altura mínima da janela, cores da barra e fundo e opacidade.
+  A altura real pode se adaptar ao tamanho de fonte do aparelho e limitar
+  as últimas linhas quando a área em paisagem não comportar tudo.
+- **Âncoras e deslocamento:** topo/base e esquerda/centro/direita, com dois
+  deslocamentos em dp. Nos cantos, o deslocamento aproxima a janela do centro
+  a partir da borda escolhida. No meio, horizontal negativo move à esquerda
+  e positivo à direita. Os limites são recalculados ao girar ou redimensionar
+  a janela, deixando todo o retângulo dentro da área segura do display.
+- **Teste adicional no aparelho:** usar dois arquivos próprios com tamanhos
+  distintos; trocar entre os modos e terminar/pausar o selecionado; ligar e
+  desligar cada tipo de informação; testar os quatro cantos com deslocamentos
+  altos e combinar fonte ampliada, retrato/paisagem e navegação por gestos.

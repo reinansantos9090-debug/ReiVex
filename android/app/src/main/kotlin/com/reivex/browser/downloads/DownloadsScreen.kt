@@ -32,6 +32,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack as Rounded
 import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -177,6 +179,7 @@ class DownloadsActivity: ComponentActivity() {
     private var incomingSizeHint by mutableStateOf<Long?>(null)
     private var incomingExternalView by mutableStateOf(false)
     private var incomingChoices by mutableStateOf<List<DownloadSourceSelection.Candidate>>(emptyList())
+    private var drainClosable = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         paneMotion.onCreate(intent, savedInstanceState)
@@ -193,12 +196,28 @@ class DownloadsActivity: ComponentActivity() {
                             playerCapture=incomingCapture,hlsHint=incomingHlsHint,
                             initialEstimatedSize=incomingSizeHint,
                             initialCandidates=incomingChoices, workspaceRequest = workspaceRequest, onBack = ::finish,
-                            initialExternalView = incomingExternalView)
+                            initialExternalView = incomingExternalView,
+                            onQueueDrainCloseEligible = { drainClosable = it })
                     }
                 }
             }
         } }
     }
+    override fun onResume() {
+        super.onResume()
+        DownloadQueueDrainActions.started(this)
+    }
+
+    override fun onPause() {
+        DownloadQueueDrainActions.stopped(this)
+        super.onPause()
+    }
+
+    internal fun finishDownloadsAfterDrain() {
+        if (!filesOnly && drainClosable && !isFinishing && hasWindowFocus() &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) finish()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         paneMotion.onSaveInstanceState(outState)
@@ -338,7 +357,8 @@ isActive: Boolean = true,
 onImportLinks: (() -> Unit)? = null,
 onOpenSettings: (() -> Unit)? = null,
 onBack: (() -> Unit)? = null,
-initialExternalView: Boolean = false) {
+initialExternalView: Boolean = false,
+onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     val context=LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val store=remember(context) { DownloadStore(context) }
@@ -360,13 +380,23 @@ initialExternalView: Boolean = false) {
     var newestFirst by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
     val category = DownloadCategory.entries.firstOrNull { it.name == categoryName }
+    val categoryStore = remember(context) { DownloadCustomCategoryStore(context) }
+    var customCategories by remember { mutableStateOf<List<DownloadCustomCategory>>(emptyList()) }
+    val selectedCustomCategory = customCategories.firstOrNull { "custom:" + it.id == categoryName }
+    val chosenCategoryLabel = selectedCustomCategory?.title ?: category?.label
     var showCategoryMenu by remember { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var nameQuery by rememberSaveable { mutableStateOf("") }
     var includeCancelled by rememberSaveable { mutableStateOf(false) }
     var selectedAgeName by rememberSaveable { mutableStateOf(DownloadAgeFilter.ANY.name) }
     var showAgeMenu by remember { mutableStateOf(false) }
+    var showCustomHistoryPeriod by remember { mutableStateOf(false) }
+    var customHistoryFrom by rememberSaveable { mutableIntStateOf(0) }
+    var customHistoryTo by rememberSaveable { mutableIntStateOf(0) }
     var preferenceRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(categoryStore, preferenceRevision, isActive) {
+        if (isActive) customCategories = withContext(Dispatchers.IO) { categoryStore.read().orEmpty() }
+    }
     var initialized by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var add by remember { mutableStateOf(false) }
@@ -386,11 +416,20 @@ initialExternalView: Boolean = false) {
     var speedChartTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var segmentDetailsTarget by remember(isActive) { mutableStateOf<String?>(null) }
     var rateTarget by remember { mutableStateOf<DownloadItem?>(null) }
+    var priorityTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var connectionTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     var exportSelection by remember(isActive) { mutableStateOf<List<DownloadRecordExportCandidate>?>(null) }
     var exportPending by remember(isActive) { mutableStateOf<DownloadRecordExportPreview?>(null) }
     var exportingHistory by remember { mutableStateOf(false) }
+    SideEffect {
+        onQueueDrainCloseEligible?.invoke(isActive && initialized && initialUrl.isBlank() && initialCandidates.isEmpty() &&
+            !add && !busy && !sourcePicker && !queueMenu && !showSearch && !showScheduleCenter && !showQueueCenter &&
+            !showCustomHistoryPeriod && !showStatusMenu && !showCategoryMenu && !showAgeMenu && !exportingHistory &&
+            exportSelection == null && edit == null && removeRecord == null && duplicateRecord == null && !recordUndoBusy &&
+            subtitleTarget == null && archiveTarget == null && speedChartTarget == null && segmentDetailsTarget == null &&
+            rateTarget == null && priorityTarget == null && connectionTarget == null)
+    }
     val historyDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         val pending = exportPending
         exportPending = null
@@ -527,10 +566,12 @@ initialExternalView: Boolean = false) {
                         "forget" -> if (item.state == "COMPLETE") {
                             undo = store.hideCompletedRecord(item, BrowserProfileRepository(app).selectedId())
                         } else store.forget(item.id).also { DownloadScheduling.clear(app,item.id) }
-                        "priority_high", "priority_normal" -> store.setQueuePriority(item.id, command == "priority_high")
-                        else -> store.control(item.id,command)
+                        "prefer_next" -> store.preferNextEligibleDownload(item.id)
+                        else -> if (command.startsWith("priority:")) {
+                            store.setQueuePriority(item.id, DownloadQueuePriority.fromRank(command.substringAfter(':').toInt()))
+                        } else store.control(item.id,command)
                     }
-                    if (command == "resume" || command == "restart") DownloadScheduling.schedule(app)
+                    if (command in setOf("resume", "restart", "prefer_next")) DownloadScheduling.schedule(app)
                     DownloadSnapshots.refresh(app)
                 }
                 if (command == "forget") recordUndo = undo
@@ -604,6 +645,24 @@ initialExternalView: Boolean = false) {
             },
         )
     }
+    priorityTarget?.let { item ->
+        val current = DownloadQueuePriority.fromRank(item.json.optInt("priority"))
+        VexAlertDialog(
+            onDismissRequest = { priorityTarget = null },
+            title = { Text("Prioridade na fila") },
+            text = {
+                Column {
+                    DownloadQueuePriority.entries.forEach { priority ->
+                        TextButton(onClick = {
+                            priorityTarget = null
+                            action(item, "priority:${priority.rank}")
+                        }) { Text(if (priority == current) "${priority.label} · atual" else priority.label) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { priorityTarget = null }) { Text("Fechar") } },
+        )
+    }
     rateTarget?.let { item ->
         var rate by remember(item.id) { mutableIntStateOf(item.json.optInt(DOWNLOAD_ITEM_RATE)) }
         VexAlertDialog(
@@ -611,7 +670,7 @@ initialExternalView: Boolean = false) {
             title = { Text("Limite deste download") },
             text = {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text("Vale a partir da próxima transferência HTTP ou HLS. O limite global continua valendo. Não se aplica a DASH.")
+                    Text("Aplica à transferência HTTP, HLS ou DASH, inclusive em andamento. O limite global continua valendo.")
                     downloadableItemRates.forEach { value ->
                         Row(verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clickable { rate = value }) {
@@ -648,7 +707,7 @@ initialExternalView: Boolean = false) {
             title = { Text("Conexões deste download") },
             text = {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text("Vale no próximo início ou retomada de arquivo HTTP. O servidor precisa aceitar a divisão. A opção 1 começa sem pedir uma faixa e ainda permite retomar quando o servidor confirmar a mesma versão.")
+                    Text("Em HTTP direto já segmentado, Clássico, Inteligente e Turbo aplicam a mudança nas novas partes compatíveis. Reprodução progressiva ou sem divisão usa a escolha na próxima retomada.")
                     (listOf(0) + downloadConnectionChoices).forEach { value ->
                         Row(verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clickable { choice = value }) {
@@ -765,6 +824,7 @@ initialExternalView: Boolean = false) {
     val rowPalette = remember(colorScheme, rowTones) { downloadRowPalette(colorScheme, rowTones) }
     val showSize = remember(presentation, preferenceRevision) { presentation.showSize }
     val showSpeed = remember(presentation, preferenceRevision) { presentation.showSpeed }
+    val speedDisplay = remember(presentation, preferenceRevision) { presentation.speedDisplay }
     val groupMenu = remember(presentation, preferenceRevision) { presentation.groupMenu }
     val combineQueueAndCompleted = remember(presentation, preferenceRevision) { presentation.combineQueueAndCompleted }
     val showEta = remember(presentation, preferenceRevision) { presentation.showEstimatedTime }
@@ -781,15 +841,54 @@ initialExternalView: Boolean = false) {
         downloadFloatingActions(showFloatingBrowser, swapFloatingButtons)
     }
     var refreshing by remember { mutableStateOf(false) }
-    val selectedAgeFilter = DownloadAgeFilter.entries.firstOrNull { it.name == selectedAgeName } ?: DownloadAgeFilter.ANY
-    val allDownloads = remember(items, category, nameQuery, includeCancelled, showCategoryFilter, showAgeFilter, selectedAgeFilter) {
+    val customFrom = remember(customHistoryFrom) { DownloadHistoryDay.unpack(customHistoryFrom) }
+    val customTo = remember(customHistoryTo) { DownloadHistoryDay.unpack(customHistoryTo) }
+    val selectedAgeFilter = DownloadAgeFilter.entries.firstOrNull { it.name == selectedAgeName }
+        ?.takeUnless { it == DownloadAgeFilter.CUSTOM && (customFrom == null || customTo == null ||
+            customFrom.packed > customTo.packed) } ?: DownloadAgeFilter.ANY
+    var historyClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isActive, showAgeFilter, selectedAgeFilter) {
+        if (!isActive || !showAgeFilter || selectedAgeFilter == DownloadAgeFilter.ANY) return@LaunchedEffect
+        while (true) {
+            historyClock = System.currentTimeMillis()
+            // This does not reread SQLite. Visible tabs refresh time/date after
+            // a date rollover, time adjustment, or a resume from background.
+            kotlinx.coroutines.delay(60_000L - Math.floorMod(historyClock, 60_000L))
+        }
+    }
+    val zone = java.util.TimeZone.getDefault()
+    val locale = context.resources.configuration.locales[0] ?: java.util.Locale.getDefault()
+    val historyBounds = remember(selectedAgeFilter, historyClock, zone, locale, customFrom, customTo) {
+        if (selectedAgeFilter.isCalendar) downloadHistoryRange(selectedAgeFilter, historyClock, zone, locale,
+            customFrom, customTo)
+        else null
+    }
+    if (showCustomHistoryPeriod && isActive && showAgeFilter) {
+        val today = downloadHistoryDayAt(System.currentTimeMillis(), zone)
+        DownloadHistoryPeriodDialog(customFrom ?: today, customTo ?: today, onApply = { from, to ->
+            customHistoryFrom = from.packed
+            customHistoryTo = to.packed
+            selectedAgeName = DownloadAgeFilter.CUSTOM.name
+            showCustomHistoryPeriod = false
+        }, onClose = { showCustomHistoryPeriod = false })
+    }
+    val rollingClock = if (showAgeFilter && !selectedAgeFilter.isCalendar) historyClock else 0L
+    val allDownloads = remember(items, category, selectedCustomCategory, nameQuery, includeCancelled, showCategoryFilter, showAgeFilter,
+        selectedAgeFilter, historyBounds, rollingClock) {
         val now = System.currentTimeMillis()
         items.filter { item ->
-            val categoryMatch = !showCategoryFilter || category == null ||
-                downloadLibraryMatches(item.state, item.mime, item.name, category, "", includeCancelled)
+            val categoryMatch = when {
+                !showCategoryFilter -> true
+                selectedCustomCategory != null -> DownloadFileKind.extension(item.name.trim()) in selectedCustomCategory.extensions
+                category == null -> true
+                else -> downloadLibraryMatches(item.state, item.mime, item.name, category, "", includeCancelled)
+            }
             val queryMatch = nameQuery.isBlank() || item.name.contains(nameQuery, ignoreCase = true)
             val cancellationMatch = includeCancelled || item.state != "CANCELLED"
-            val ageMatch = !showAgeFilter || downloadAgeMatches(item.json.optLong("created"), selectedAgeFilter, now)
+            val ageMatch = !showAgeFilter || if (selectedAgeFilter.isCalendar) {
+                historyBounds?.matches(downloadHistoryDate(selectedAgeFilter, item.state == "COMPLETE",
+                    item.completedAtEpochMillis, item.json.optLong("created"))) == true
+            } else downloadAgeMatches(item.json.optLong("created"), selectedAgeFilter, now)
             categoryMatch && queryMatch && cancellationMatch && ageMatch
         }
     }
@@ -936,7 +1035,7 @@ initialExternalView: Boolean = false) {
                         onClick = { queueMenu = false; includeCancelled = !includeCancelled; if (includeCancelled) selectedTab = 0 },
                     )
                     if (showCategoryFilter) DropdownMenuItem(
-                        text = { Text(if (category == null) "Categorias" else "Categorias: ${category.label}") },
+                        text = { Text(chosenCategoryLabel?.let { "Categorias: $it" } ?: "Categorias") },
                         leadingIcon = { Icon(Icons.Filled.Folder, null) },
                         trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
                         onClick = { queueMenu = false; showCategoryMenu = true },
@@ -959,12 +1058,21 @@ initialExternalView: Boolean = false) {
                 }
                 DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
                     DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
-                        trailingIcon = { if (category == null) Icon(Icons.Filled.Check, "Selecionada") },
+                        trailingIcon = { if (chosenCategoryLabel == null) Icon(Icons.Filled.Check, "Selecionada") },
                         onClick = { categoryName = ""; showCategoryMenu = false })
                     DownloadCategory.entries.forEach { entry ->
                         DropdownMenuItem(text = { Text(entry.label) },
                             trailingIcon = { if (category == entry) Icon(Icons.Filled.Check, "Selecionada") },
                             onClick = { categoryName = entry.name; showCategoryMenu = false })
+                    }
+                    if (customCategories.isNotEmpty()) {
+                        HorizontalDivider()
+                        customCategories.forEach { entry ->
+                            DropdownMenuItem(text = { Text(entry.title) },
+                                leadingIcon = { Icon(entry.icon.glyph, contentDescription = null) },
+                                trailingIcon = { if (selectedCustomCategory?.id == entry.id) Icon(Icons.Filled.Check, "Selecionada") },
+                                onClick = { categoryName = "custom:" + entry.id; showCategoryMenu = false })
+                        }
                     }
                 }
             }
@@ -1011,14 +1119,16 @@ initialExternalView: Boolean = false) {
                 }
                 if (showAgeFilter) Box {
                     TextButton(onClick = { showAgeMenu = true }) {
-                        Text(selectedAgeFilter.label)
+                        Text(if (selectedAgeFilter == DownloadAgeFilter.CUSTOM && customFrom != null && customTo != null)
+                            "${customFrom.label()} a ${customTo.label()}" else selectedAgeFilter.label)
                         Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded = showAgeMenu, onDismissRequest = { showAgeMenu = false }) {
                         DownloadAgeFilter.entries.forEach { filter ->
                             DropdownMenuItem(text = { Text(filter.label) }, onClick = {
-                                selectedAgeName = filter.name
                                 showAgeMenu = false
+                                if (filter == DownloadAgeFilter.CUSTOM) showCustomHistoryPeriod = true
+                                else selectedAgeName = filter.name
                             })
                         }
                     }
@@ -1045,6 +1155,9 @@ initialExternalView: Boolean = false) {
                 }
             },
         )
+        if (!remember(context, preferenceRevision, isActive) { DownloadManualService.admits(context) })
+            Text("Serviço de downloads HTTP parado. Use Iniciar serviço em Fila e transferências.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (snapshotReadFailed) Text("Não foi possível atualizar a lista. Mostrando a última leitura disponível.",
             color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         if (unreadableRows > 0) Text("Alguns registros não puderam ser lidos e foram preservados.",
@@ -1092,7 +1205,7 @@ initialExternalView: Boolean = false) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                 if (initialized && visible.isEmpty()) item {
-                    val filtered = (showCategoryFilter && category != null) || nameQuery.isNotBlank() ||
+                    val filtered = (showCategoryFilter && chosenCategoryLabel != null) || nameQuery.isNotBlank() ||
                         (showAgeFilter && selectedAgeFilter != DownloadAgeFilter.ANY) ||
                         selectedFilter != AdvancedDownloadFilter.ALL
                     VexHistoryEmpty(
@@ -1176,18 +1289,23 @@ initialExternalView: Boolean = false) {
                                         if (item.json.optLong("earliestStart") > System.currentTimeMillis())
                                             DropdownMenuItem(text = { Text("Remover agendamento") }, leadingIcon = { Icon(Icons.Rounded.EventBusy, contentDescription = null) },
                                                 onClick = { menu = false; updateEarliest(item, 0L) })
-                                        val high = item.json.optInt("priority") > 0
-                                        DropdownMenuItem(
-                                            text = { Text(if (high) "Voltar à prioridade normal" else "Dar prioridade alta") },
-                                            onClick = { menu = false; action(item, if (high) "priority_normal" else "priority_high") },
-                                        )
                                     }
-                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash") &&
+                                    if (item.state in editableItemRateStates || item.state == "DOWNLOADING") {
+                                        DropdownMenuItem(text = { Text("Prioridade na fila") },
+                                            leadingIcon = { Icon(Icons.Rounded.Flag, contentDescription = null) },
+                                            onClick = { menu = false; priorityTarget = item })
+                                    }
+                                    if (item.state in setOf("QUEUED", "WAITING")) {
+                                        DropdownMenuItem(text = { Text("Forçar download quando permitido") },
+                                            leadingIcon = { Icon(Icons.Rounded.FastForward, contentDescription = null) },
+                                            onClick = { menu = false; action(item, "prefer_next") })
+                                    }
+                                    if ((item.state in editableItemRateStates || item.state == "DOWNLOADING") && !item.json.optBoolean("adaptiveDash") &&
                                         !item.json.optBoolean("hls")) {
                                         DropdownMenuItem(text = { Text("Conexões deste download") }, leadingIcon = { Icon(Icons.Rounded.Cable, contentDescription = null) },
                                             onClick = { menu = false; connectionTarget = item })
                                     }
-                                    if (item.state in editableItemRateStates && !item.json.optBoolean("adaptiveDash")) {
+                                    if (item.state in editableItemRateStates || item.state == "DOWNLOADING") {
                                         DropdownMenuItem(text = { Text("Limite de velocidade deste download") }, leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                             onClick = { menu = false; rateTarget = item })
                                     }
@@ -1286,8 +1404,9 @@ initialExternalView: Boolean = false) {
                         val eta = rate?.takeIf { etaTotal != null }?.let { speed ->
                             android.text.format.DateUtils.formatElapsedTime((etaTotal!! - item.bytes) / speed)
                         }
-                        val speedLabel = rate?.takeIf { showSpeed }?.let {
-                            if (speedInBits) formatBitsPerSecond(it) else "${Formatter.formatFileSize(context, it)}/s"
+                        val speedLabel = (if (showSpeed) item.downloadRate(speedDisplay) else null)?.let {
+                            val formatted = if (speedInBits) formatBitsPerSecond(it) else "${Formatter.formatFileSize(context, it)}/s"
+                            if (speedDisplay == DownloadSpeedDisplay.AVERAGE) "Média: $formatted" else formatted
                         }.orEmpty()
                         val metrics = downloadCardMetricLabel(progressDisplay, metadata, speedLabel)
                         if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.bodyMedium, color = rowPalette.info)
@@ -1306,8 +1425,11 @@ initialExternalView: Boolean = false) {
                             Text("Não antes de ${android.text.format.DateFormat.getMediumDateFormat(context).format(date)} às ${android.text.format.DateFormat.getTimeFormat(context).format(date)}",
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        if (item.json.optInt("priority") > 0 && canSchedule)
-                            Text("Prioridade alta", style = MaterialTheme.typography.bodySmall)
+                        val priority = DownloadQueuePriority.fromRank(item.json.optInt("priority"))
+                        if (priority != DownloadQueuePriority.STANDARD && canSchedule)
+                            Text("Prioridade: ${priority.label}", style = MaterialTheme.typography.bodySmall)
+                        if (item.json.optBoolean(DOWNLOAD_PREFER_NEXT) && state in DownloadState.pending)
+                            Text("Preferência assim que a fila permitir", style = MaterialTheme.typography.bodySmall)
                         if (eta != null && showEta) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
                             color = rowPalette.info)
                         if (state == "COMPLETE") {
@@ -1644,6 +1766,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var searchAll by rememberSaveable { mutableStateOf(false) }
     var fileManagerOpen by rememberSaveable { mutableStateOf(false) }
     var storageReviewOpen by rememberSaveable { mutableStateOf(false) }
+    var storageReviewStartsWithHealth by rememberSaveable { mutableStateOf(false) }
     var filesMenuOpen by remember { mutableStateOf(false) }
     var internalStorage by remember { mutableStateOf<FileLibraryStorageSummary?>(null) }
     var extension by rememberSaveable { mutableStateOf("") }
@@ -1929,7 +2052,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     }
 
     if (storageReviewOpen && isActive) {
-        StorageDownloadReviewScreen(entries.map { it.item }, onBack = ::goBack)
+        StorageDownloadReviewScreen(entries.map { it.item }, onBack = ::goBack, startWithHealth = storageReviewStartsWithHealth)
         return
     }
 
@@ -1967,7 +2090,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         DropdownMenuItem(
                             text = { Text("Downloads grandes e antigos") },
                             leadingIcon = { Icon(Icons.Filled.Storage, contentDescription = null) },
-                            onClick = { filesMenuOpen = false; storageReviewOpen = true },
+                            onClick = { filesMenuOpen = false; storageReviewStartsWithHealth = false; storageReviewOpen = true },
                         )
                     }
                 }
@@ -2037,6 +2160,10 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                         }
                     }
                     if (!initialized && !loadFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    CompletedFileHealthSummary(entries.map { it.item }, isActive && initialized) {
+                        storageReviewStartsWithHealth = true
+                        storageReviewOpen = true
+                    }
                     message?.let { text ->
                         Text(text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2289,6 +2416,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var destination by remember { mutableStateOf(editing?.json?.optString("destination").orEmpty()) }
     var destinationManual by remember(editing?.id) { mutableStateOf(false) }
     var folderRules by remember(editing?.id) { mutableStateOf<DownloadFolderRules.Snapshot?>(null) }
+    val dialogCategoryStore = remember(context) { DownloadCustomCategoryStore(context) }
+    val dialogSiteRules = remember(context) { BrowserSiteDownloadRulesStore(context) }
+    var dialogCategories by remember(editing?.id) { mutableStateOf<DownloadCustomCategorySnapshot?>(null) }
     val pickerScope = rememberCoroutineScope()
     var destinationChecking by remember { mutableStateOf(editing == null) }
     var destinationError by remember { mutableStateOf("") }
@@ -2317,6 +2447,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 if (!destinationManual) destination = ReiVexPreferences(context)
                     .getPreference(DOWNLOAD_DEFAULT_DESTINATION, "").orEmpty()
                 folderRules = DownloadFolderRules.read(context)
+                dialogCategories = try { dialogCategoryStore.snapshot() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2361,11 +2494,30 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         resolvedMediaUrl = null
         restoreDirectReviewName()
     }
-    fun currentSuggestedFolder(): String? {
+    val dialogCategory = DownloadCustomCategoryPolicy.match(dialogCategories?.entries.orEmpty(), name)
+        .takeIf { editing == null }
+    val dialogSiteOrigin = siteTransferOrigin(url.trim()).takeIf { browserProfileBound }
+    var siteFolderResult by remember(dialogSiteOrigin, activeSessionWorkspaceId, editing?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(dialogSiteOrigin, activeSessionWorkspaceId, editing?.id) {
+        val origin = dialogSiteOrigin
+        val workspace = activeSessionWorkspaceId
+        if (origin != null && workspace != null && editing == null) siteFolderResult = withContext(Dispatchers.IO) {
+            runCatching {
+                dialogSiteRules.read(workspace, origin)?.destination?.takeIf { selectedDownloadTree(context, it) != null }
+            }.getOrNull()
+        }
+    }
+    fun currentSuggestedFolder(verifyCategoryGrant: Boolean = false): String? {
         if (editing != null || destinationManual) return null
         val source = url.trim()
         val ruleSize = sizeResult?.takeIf { it.exact && sizeProbeUrl == source }?.bytes
-        return folderRules?.suggest(source, name.trim(), ruleSize)
+        val grants = if (verifyCategoryGrant && dialogCategory?.destination != null)
+            dialogCategoryStore.writableDestinations(listOf(dialogCategory))
+        else dialogCategories?.writableDestinations.orEmpty()
+        val siteFolder = siteFolderResult?.takeIf { !verifyCategoryGrant ||
+            runCatching { selectedDownloadTree(context, it) != null }.getOrDefault(false) }
+        return suggestedCustomCategoryDestination(destinationManual, editing != null,
+            folderRules?.suggest(source, name.trim(), ruleSize) ?: siteFolder, dialogCategory, grants)
     }
     val suggestedFolder = currentSuggestedFolder()
     val effectiveDestination = suggestedFolder ?: destination
@@ -2436,14 +2588,32 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 explicitRefresh = explicitRefreshRevision == probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
-            val manifestPath = runCatching { java.net.URI(target).path.orEmpty() }.getOrDefault("")
-            if (!browserProfileBound && !initialHls &&
-                !manifestPath.endsWith(".m3u8", true) && !manifestPath.endsWith(".mpd", true) &&
-                withContext(Dispatchers.IO) {
-                    // An unreadable setting is not permission to contact the origin directly.
-                    runCatching { DownloadProxySettingsStore(context).enabled() }.getOrDefault(true)
-                }
-            ) {
+            val workspaceAtProbe = activeSessionWorkspaceId
+            val siteRule = try {
+                if (browserProfileBound && workspaceAtProbe != null) withContext(Dispatchers.IO) {
+                    dialogSiteRules.read(workspaceAtProbe, target)
+                } else null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (sizeResult?.bytes == null) sizeResult = DownloadSizeProbe.Result(null, false, "site-rules-unavailable")
+                return@LaunchedEffect
+            }
+            if (siteRule?.proxy != null) {
+                if (sizeResult?.bytes == null) sizeResult = DownloadSizeProbe.Result(null, false, "proxy-deferred")
+                return@LaunchedEffect
+            }
+            if (withContext(Dispatchers.IO) {
+                    // If the route is selected (or unreadable), optional inspection
+                    // must not query the origin on a direct connection.
+                    val proxyPrefs = DownloadProxySettingsStore(context)
+                    val profile = (activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID)
+                        .takeIf { browserProfileBound }
+                    runCatching {
+                        proxyPrefs.enabled() || (profile != null && (proxyPrefs.enabled(profile) ||
+                            BrowserSiteDownloadRulesStore(context).read(profile, target)?.proxy != null))
+                    }.getOrDefault(true)
+                }) {
                 if (sizeResult?.bytes == null) sizeResult = DownloadSizeProbe.Result(null, false, "proxy-deferred")
                 return@LaunchedEffect
             }
@@ -2462,9 +2632,17 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             // extended metadata fallbacks for other sources.
             val preview=withTimeoutOrNull(20_000) {
                 val workspace=activeSessionWorkspaceId ?: com.reivex.browser.profiles.DEFAULT_BROWSER_PROFILE_ID
-                val cookieProvider = isolatedDownloadCookieProvider(externalSessionIsolated) {
+                val scopedCookies = isolatedDownloadCookieProvider(externalSessionIsolated) {
                     DownloadSessionHeaders.cookieProvider(context, workspace, browserProfileBound)
                 }
+                val cookieProvider: DownloadCookieProvider = if (siteRule?.omitProfileCookies == true) {
+                    val sourceOrigin = siteTransferOrigin(target)
+                    val restrictedCookies: DownloadCookieProvider = { candidate ->
+                        if (sourceOrigin != null && siteTransferOrigin(candidate) == sourceOrigin) null
+                        else scopedCookies(candidate)
+                    }
+                    restrictedCookies
+                } else scopedCookies
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
                     cookieProvider,browserProfileBound)
                 when {
@@ -2507,7 +2685,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
             sizeResult=combined?.let {
                 DownloadSizeProbe.Result(it.bytes,it.exact,it.source,
                     inspected.name ?: fallback?.name,inspected.mime ?: fallback?.mime,
-                    inspected.resolvedUrl)
+                    inspected.resolvedUrl, resumeEvidence = inspected.resumeEvidence)
             } ?: inspected
             sizeProbeUrl=target
             resolvedMediaUrl=inspected.resolvedUrl?.takeIf {
@@ -2563,7 +2741,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
         try {
             DownloadHttp.validateUrl(url)
             require(name.isNotBlank()) { "Informe o nome do arquivo" }
-            val currentRuleFolder = currentSuggestedFolder()
+            val currentRuleFolder = currentSuggestedFolder(verifyCategoryGrant = true)
             val target = currentRuleFolder ?: destination
             val reviewError = when (displayedReview.confirm(name, target, currentSuggestedByRule = currentRuleFolder != null)) {
                 DisplayedDownloadReview.Confirmation.READY -> null
@@ -2656,7 +2834,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         Text("Usar link em um download existente")
                     }
                     if(replaceWithInitialSource) Text(
-                        "Confirme que é o mesmo arquivo. Se o endereço mudou, o download recomeça para não misturar dados dos dois links.",
+                        "Confirme que é o mesmo arquivo. O ReiVex só reaproveita progresso quando o servidor comprova a mesma versão; caso contrário, começa novamente.",
                         color=muted,style=MaterialTheme.typography.bodySmall,
                     )
                     Text("Link",color=ink,style=MaterialTheme.typography.bodyMedium)
@@ -2763,6 +2941,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             color = muted, style = MaterialTheme.typography.bodyMedium,
                         )
                     }
+                    sizeResult?.takeIf { sizeProbeUrl == url.trim() }?.resumeEvidence?.label?.let { label ->
+                        Text(label, color = muted, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (hlsReviewIssue != null) {
                         val message = when (hlsReviewIssue) {
                             BrowserHlsReviewIssue.DECLARED_DRM ->
@@ -2783,6 +2964,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "hls-preview-missing" -> "O link do vídeo não está mais disponível."
                             "hls-preview-unavailable" -> "Não foi possível estimar o tamanho deste vídeo."
                             "proxy-deferred" -> "Com proxy ativo, o ReiVex verifica o tamanho após iniciar o download."
+                            "site-rules-unavailable" -> "A regra deste site não pôde ser lida. O ReiVex não consultou o link fora da rota definida."
                             "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
                             else -> "Tamanho não informado pelo servidor."
                         }
@@ -2798,6 +2980,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         textStyle=MaterialTheme.typography.bodyMedium,
                         colors=lines,
                     )
+                    dialogCategory?.let {
+                        Text("Categoria: ${it.title}", color = muted, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (namingRulesUnavailable) Text(
                         "Não foi possível carregar as regras de nome.",
                         color = muted, style = MaterialTheme.typography.bodySmall,

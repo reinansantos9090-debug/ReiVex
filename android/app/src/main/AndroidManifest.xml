@@ -71,6 +71,16 @@
         android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     <activity android:name=".offline.OfflinePagesActivity" android:exported="false" />
     <provider
+        android:name=".downloads.DownloadAlertSoundProvider"
+        android:authorities="${applicationId}.notification_sounds"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/reivex_notification_sound_paths" />
+    </provider>
+
+    <provider
         android:name=".offline.OfflinePageProvider"
         android:authorities="${applicationId}.offline-pages"
         android:exported="false"

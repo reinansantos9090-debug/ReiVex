@@ -54,6 +54,7 @@ internal fun BrowserSiteManagerDialog(
     onProfileDisplay: () -> Unit,
     onBrowserCredentials: () -> Unit,
     onDownloadAuthentication: () -> Unit,
+    onTransferRules: (String) -> Unit,
     onCookies: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -101,6 +102,9 @@ internal fun BrowserSiteManagerDialog(
                     item {
                         TextButton(onClick = { onChoose(null) }) { Text("Voltar aos sites") }
                         Text(selectedOrigin, style = MaterialTheme.typography.titleSmall)
+                        TextButton(enabled = detectionAvailable, onClick = { onTransferRules(selectedOrigin) }) {
+                            Text("Conexões, velocidade, proxy e pasta dos downloads")
+                        }
                         Text("As regras valem para este endereço e porta. Reabra ou recarregue a guia para aplicar; um WebView já restrito pode exigir nova guia.")
                     }
                     item {

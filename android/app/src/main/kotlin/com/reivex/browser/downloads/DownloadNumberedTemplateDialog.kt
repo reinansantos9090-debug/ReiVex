@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun DownloadNumberedTemplateDialog(
     replacesDraft: Boolean,
-    onReview: (NumberedDownloadResult.Ready) -> Unit,
+    onReview: (DownloadTemplatePlan) -> Unit,
     onClose: () -> Unit,
 ) {
     var template by remember { mutableStateOf("") }
@@ -66,9 +66,9 @@ internal fun DownloadNumberedTemplateDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                when (val result = DownloadNumberedTemplate.generate(template, markers.associateWith { ranges[it] ?: DownloadTemplateRange() })) {
-                    is NumberedDownloadResult.Ready -> onReview(result)
-                    is NumberedDownloadResult.Invalid -> error = result.message
+                when (val result = DownloadNumberedTemplate.prepare(template, markers.associateWith { ranges[it] ?: DownloadTemplateRange() })) {
+                    is DownloadTemplatePreparation.Ready -> onReview(result.plan)
+                    is DownloadTemplatePreparation.Invalid -> error = result.message
                 }
             }) { Text("Gerar e revisar") }
         },

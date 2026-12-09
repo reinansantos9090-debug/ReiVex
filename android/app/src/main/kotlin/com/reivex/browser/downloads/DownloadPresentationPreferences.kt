@@ -17,6 +17,14 @@ internal enum class DownloadAgeFilter(val label: String, val windowMillis: Long)
     DAY("Últimas 24 horas", 24L * 60 * 60 * 1000),
     WEEK("Últimos 7 dias", 7L * 24 * 60 * 60 * 1000),
     MONTH("Últimos 30 dias", 30L * 24 * 60 * 60 * 1000),
+    TODAY("Hoje", 0L),
+    YESTERDAY("Ontem", 0L),
+    THIS_WEEK("Esta semana", 0L),
+    THIS_MONTH("Este mês", 0L),
+    THIS_YEAR("Este ano", 0L),
+    CUSTOM("Período personalizado", 0L);
+
+    val isCalendar: Boolean get() = this != ANY && windowMillis == 0L
 }
 
 internal enum class DownloadRowDensity(val label: String, val verticalPaddingDp: Int) {
@@ -120,6 +128,10 @@ internal class DownloadPresentationPreferences(context: Context) {
         get() = store.readDownloadBoolean("row_show_size", true)
         set(value) { store.edit().putBoolean("row_show_size", value).apply() }
 
+    var speedDisplay: DownloadSpeedDisplay
+        get() = DownloadSpeedDisplay.fromStored(store.readDownloadString("row_speed_display", null))
+        set(value) { store.edit().putString("row_speed_display", value.name).apply() }
+
     var showSpeed: Boolean
         get() = store.readDownloadBoolean("row_show_speed", true)
         set(value) { store.edit().putBoolean("row_show_speed", value).apply() }
@@ -157,7 +169,7 @@ internal class DownloadPresentationPreferences(context: Context) {
 
 internal fun downloadAgeMatches(createdAt: Long, filter: DownloadAgeFilter, now: Long): Boolean =
     filter == DownloadAgeFilter.ANY ||
-        (createdAt > 0L && createdAt <= now && now - createdAt <= filter.windowMillis)
+        (!filter.isCalendar && createdAt > 0L && createdAt <= now && now - createdAt <= filter.windowMillis)
 
 // Restored or legacy values may not have the type this version expects.
 private inline fun <T> readDownloadPreference(fallback: T, read: () -> T): T =

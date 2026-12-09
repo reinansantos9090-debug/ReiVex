@@ -88,3 +88,40 @@ internal class MobileFileSizeGuard(
         if (lastRestricted) throw MobileFileSizeDeferred(verifiedSize)
     }
 }
+
+
+/** Only declared finite byte ranges count as evidence. No bitrate estimates or extra requests. */
+internal fun knownAdaptivePayloadBytes(lengths: Sequence<Long?>): Long? {
+    var total = 0L
+    for (length in lengths) {
+        if (length == null || length <= 0L || total > Long.MAX_VALUE - length) return null
+        total += length
+    }
+    return total.takeIf { it > 0 }
+}
+
+
+/** If the server sends bytes beyond the verified HTTP span, read at most one extra byte. */
+internal class BoundedAdaptiveWireBody(
+    input: java.io.InputStream,
+    private val expected: Long?,
+) : java.io.FilterInputStream(input) {
+    var received: Long = 0
+        private set
+
+    override fun read(): Int = super.read().also { if (it >= 0) bump(1) }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val cap = expected?.let {
+            val remaining = (it - received).coerceAtLeast(0)
+            if (remaining >= length) length else (remaining + 1).toInt()
+        } ?: length
+        return super.read(buffer, offset, cap).also { if (it > 0) bump(it) }
+    }
+
+    private fun bump(count: Int) {
+        received += count
+        if (expected != null && received > expected)
+            throw java.io.IOException("O corpo excedeu a faixa confirmada da transmissão")
+    }
+}

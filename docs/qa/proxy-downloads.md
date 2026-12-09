@@ -1,48 +1,64 @@
-# Proxy explícito de downloads HTTP(S)
+# Proxy explícito de transferências
 
-Em Configurações → Downloads e torrents → Rede e limites → Proxy dos
-downloads, informe servidor/IP e porta. Ative e salve. A opção está
-desativada por padrão. Aceita proxy HTTP, sem autenticação para
-arquivos HTTP(S) ou com usuário/senha **Basic** somente para o túnel
-`CONNECT` de um arquivo HTTPS. O trânsito entre o app e o servidor
-proxy HTTP não é TLS durante o estabelecimento do túnel: use somente
-um proxy confiável. Não se trata de VPN ou anonimato.
+Configurações → Downloads e torrents → Rede e limites → Proxy dos
+downloads. Escolha Geral ou um perfil, protocolo, endereço e porta,
+ative e salve. Desativado por padrão. Precedência na fila: regra
+explícita do site no perfil correspondente, configuração própria
+do perfil, depois ajuste geral. Desligar regra de perfil volta à
+herança geral. Configuração ilegível de rota exigida falha fechada.
 
-| Abrangência | Comportamento |
-|---|---|
-| Arquivo direto HTTP(S), sem vínculo com perfil de navegação | Usa o proxy explícito; todas as faixas e todos os redirecionamentos aceitos usam a mesma rota durante a tentativa. |
-| Proxy autenticado + URL HTTP ou redirecionamento para HTTP | Falha antes de enviar a requisição desse destino; não envia credenciais de proxy num GET e não abre uma conexão direta. |
-| HLS/DASH, Metalink, WebDAV, torrent, tarefas vinculadas ao perfil, navegador, Checar link | Conservam o fluxo e a rota próprios; não recebem os dados do proxy. |
-| Link que era oferecido como arquivo direto, mas devolve um manifesto | Faz a primeira requisição pela rota escolhida e para com explicação ao identificar o manifesto; não segue os segmentos direto. |
-| Sondagem opcional no editor de arquivo compatível | Fica adiada até o início da transferência, sem tentar obter metadados fora da rota selecionada. Dados já informados podem aparecer. |
+- **HTTP:** encaminha arquivos HTTP(S) sem credenciais de proxy. Se
+  configurado com Basic, só usa a senha após desafio real em CONNECT
+  de HTTPS. A comunicação inicial com um proxy HTTP não usa TLS.
+- **HTTPS:** conexão TLS até o proxy, com cadeia e nome verificados,
+  seguida de CONNECT. Basic opcional após desafio real. A camada TLS
+  da origem HTTPS continua separada e validada. Proxies HTTPS que
+  não aceitam CONNECT ou requerem outro método de autenticação não
+  são suportados.
+- **SOCKS4/4a:** IPv4 ou nomes resolvidos pelo proxy. Identificador
+  opcional, sem senha; não aceita IPv6 literal.
+- **SOCKS5:** IPv4/IPv6 e nomes resolvidos pelo proxy; sem autenticação
+  ou usuário/senha RFC 1929. SOCKS4/5 não cifram sua negociação e
+  usuário/senha SOCKS5 só deve ser usado em rede e proxy confiáveis.
 
-A rota é imutável por tentativa. Novas configurações só valem na
-próxima tentativa, incluindo retomadas; editar durante uma transferência
-não redireciona as conexões dela. Recusa de autenticação é registrada
-diferentemente de erro DNS do proxy e não aciona saída direta. A mesma
-validação TLS do motor continua obrigatória. A origem nunca recebe
-`Proxy-Authorization`: o cliente só o acrescenta no CONNECT após uma
-resposta real do proxy configurado. Não instala um autenticador global
-nem altera a configuração de rede de outros aplicativos.
+O teste em Configurações usa a rota salva, solicita um endereço HTTPS
+sem credenciais, consulta HEAD uma vez, não lê corpo, não segue
+redirecionamentos e não usa a sessão de navegação. Não é teste de
+WebView ou P2P nem garantia de velocidade.
 
-Configuração e credenciais são cifradas no armazenamento privado com o
-Keystore. Não entram em arquivos portáteis, fila, relatórios ou segredos
-da origem. Salvar um novo servidor ou usuário autenticado exige a senha
-dele; campo vazio só conserva a senha do mesmo servidor/porta/usuário.
-Limpar dados desliga a rota e apaga sua configuração no ReiVex. Não há
-SOCKS, autenticação Digest/NTLM nem conexão TLS *até o proxy* nesta
-implementação.
+A rota da tentativa é fixa para conexão inicial, redirecionamentos e
+faixas, inclusive manifestos, faixas, chaves compatíveis e segmentos
+de HLS/DASH. O Metalink usa a mesma política por tentativa e ao
+trocar de espelho. WebDAV usa a configuração geral para navegação,
+cópia direta e fila, sem afrouxar a região autorizada e sem permitir
+redirecionamentos. A inspeção opcional no editor aguarda o início da
+transferência quando uma política de proxy for aplicável; não consulta
+a origem diretamente sob uma regra escolhida.
 
-## Verificação física pendente
+A configuração não altera o WebView, sessão privada, SFTP/FTPS,
+Checar link ou outros utilitários. O ProxyController do AndroidX
+é global ao processo, não permite separar perfis. Não se aplica
+um proxy global para simular isolamento. A exigência opcional de
+proxy do P2P **bloqueia sessões diretas**, mas não é transporte
+BitTorrent por proxy. O proxy não é VPN nem ferramenta de anonimato.
 
-1. Em rede de teste, configure seu proxy HTTP autorizado sem login.
-   Baixe arquivo próprio, inclusive um que aceite faixas e outro com
-   redirecionamento aprovado. Confirme bytes/hash e observe o proxy.
-2. Em proxy autorizado que exige Basic para HTTPS, teste senha correta,
-   recusa, URL HTTP e redirecionamento HTTPS→HTTP. Compare os cabeçalhos
-   de CONNECT e da requisição de origem. Confirme que não há conexão
-   direta após erro e que os bytes parciais permanecem.
-3. Teste DNS do proxy indisponível e retomada após restabelecer, trocar
-   configuração no meio de uma tarefa e limpar a configuração.
-4. Abra um perfil isolado do navegador, WebDAV, torrent e manifesto
-   conhecido: a configuração dos arquivos diretos não deve ser reutilizada.
+Senha e rota ficam cifradas no aparelho e não entram em relatórios,
+Fila, backups portáveis ou logs. Senha omitida em edição só pode
+ser preservada se protocolo, endereço, porta e usuário coincidirem.
+Excluir um perfil também limpa sua configuração privada de proxy.
+
+## Verificações
+
+- JVM/loopback: SOCKS5 em transferência HTTP real com nome entregue
+  ao proxy; HTTPS de origem em túnel TLS ao proxy com certificados
+  distintos e verificação de nome; Basic HTTP somente no CONNECT,
+  recusa de HTTP autenticado, autonomia das origens em redirecionamento
+  e negociação SOCKS4a/SOCKS5. Não equivale a certificar o Conscrypt
+  do dispositivo Android.
+- No Android: repetir com destinos e proxy autorizados, conferir
+  certificados/autenticação, HTTP com e sem faixas, HLS/DASH incluindo
+  segmentos em outro host permitido, WebDAV PROPFIND e download,
+  Metalink com espelhos, e a falha sem caminho direto se o proxy cair.
+- Conferir que origens nunca recebem `Proxy-Authorization`. Mudar
+  protocolo/usuário exige nova senha. Testar perfis distintos e
+  sessão privada via configuração de rede própria do Android.

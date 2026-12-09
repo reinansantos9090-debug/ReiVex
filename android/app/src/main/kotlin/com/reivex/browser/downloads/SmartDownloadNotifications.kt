@@ -20,7 +20,6 @@ import com.reivex.browser.dashboard.ReiVexHomeActivity
 internal object SmartDownloadNotifications {
     const val ACTION_CHECK_CLIPBOARD = "com.reivex.browser.action.CHECK_CLIPBOARD"
     private const val SHORTCUT_CHANNEL = "reivex_clipboard_shortcut"
-    private const val OFFER_CHANNEL = DownloadOutcomeNotificationPolicy.INTERCEPT_CHANNEL_ID
     const val SHORTCUT_ID = 7314
     private const val OFFER_ID = 7315
     private const val OPEN_SHORTCUT = 7316
@@ -74,18 +73,16 @@ internal object SmartDownloadNotifications {
         val smart = SmartDownloadClipboard(context)
         val manager = NotificationManagerCompat.from(context)
         if (!smart.showsNotification() || !manager.areNotificationsEnabled()) return
-        val channelReady = runCatching {
+        val offerChannel = runCatching {
             DownloadOutcomeChannels.ensureEvent(context, DownloadAlertEvent.INTERCEPTION)
-            Build.VERSION.SDK_INT < 26 ||
-                (manager.getNotificationChannel(OFFER_CHANNEL)?.importance ?: NotificationManager.IMPORTANCE_NONE) >
-                    NotificationManager.IMPORTANCE_NONE
-        }.getOrDefault(false)
-        if (!channelReady || !smart.freshlyAnnounced(url)) return
+            DownloadAlertCustomization.resolveChannel(context, DownloadAlertEvent.INTERCEPTION)
+        }.getOrNull() ?: return
+        if (!smart.freshlyAnnounced(url)) return
         val editor = Intent(context, DownloadsActivity::class.java)
             .putExtra("downloadUrl", url)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val open = PendingIntent.getActivity(context, OPEN_OFFER, editor, FLAGS)
-        val builder = NotificationCompat.Builder(context, OFFER_CHANNEL)
+        val builder = NotificationCompat.Builder(context, offerChannel)
             .setSmallIcon(R.drawable.ic_reivex_download_active)
             .setContentTitle("Link de download detectado")
             .setContentText("Abra o editor para revisar e confirmar.")

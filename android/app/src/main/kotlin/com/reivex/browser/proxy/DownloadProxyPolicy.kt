@@ -8,8 +8,13 @@ import java.net.URL
 import okhttp3.Credentials
 import java.util.Locale
 
+internal enum class DownloadProxyProtocol(val label: String) {
+    HTTP("HTTP"), HTTPS("HTTPS (TLS ao proxy)"), SOCKS4("SOCKS4/4a"), SOCKS5("SOCKS5"),
+}
+
 internal class DownloadProxyConfig(
     val host: String, val port: Int, val username: String, val password: String,
+    val protocol: DownloadProxyProtocol = DownloadProxyProtocol.HTTP,
 ) {
     val authenticated get() = username.isNotEmpty()
     val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, port))
@@ -23,7 +28,10 @@ internal object DownloadProxyPolicy {
     private const val BAD_PORT = "Informe uma porta entre 1 e 65535."
     private const val BAD_AUTH = "Informe usuário e senha válidos; o usuário não pode conter dois-pontos."
 
-    fun parse(rawHost: String, rawPort: String, username: String, password: String): DownloadProxyConfig {
+    fun parse(
+        rawHost: String, rawPort: String, username: String, password: String,
+        protocol: DownloadProxyProtocol = DownloadProxyProtocol.HTTP,
+    ): DownloadProxyConfig {
         val value = rawHost.trim()
         require(value.length in 1..253 && value.none { it.isWhitespace() || it.code !in 33..126 || it in "/?#@%\\" }) { BAD_ADDRESS }
         val authority = when {
@@ -40,19 +48,20 @@ internal object DownloadProxyPolicy {
         val port = rawPort.trim().takeIf { it.length in 1..5 && it.all { c -> c in '0'..'9' } }
             ?.toIntOrNull()?.takeIf { it in 1..65535 }
         require(port != null) { BAD_PORT }
-        require(username.length <= 128 && password.length <= 256 &&
+        require(username.length <= 128 && password.length <= (if (protocol == DownloadProxyProtocol.SOCKS5) 255 else 256) &&
             username.all { it.code in 32..126 && it != ':' } && password.all { it.code in 32..126 } &&
-            (username.isEmpty() && password.isEmpty() ||
-                username.isNotBlank() && password.isNotEmpty())
-        ) { BAD_AUTH }
-        return DownloadProxyConfig(host, port, username, password)
+            (if (protocol == DownloadProxyProtocol.SOCKS4) password.isEmpty() &&
+                (username.isEmpty() || username.isNotBlank()) else (username.isEmpty() && password.isEmpty() ||
+                username.isNotBlank() && password.isNotEmpty()))
+        ) { if (protocol == DownloadProxyProtocol.SOCKS4) "SOCKS4 não aceita senha; o identificador é opcional." else BAD_AUTH }
+        return DownloadProxyConfig(host, port, username, password, protocol)
     }
 
     fun applies(profileBound: Boolean, webDav: Boolean, metalink: Boolean, adaptive: Boolean) =
         !profileBound && !webDav && !metalink && !adaptive
 
     fun canSendRequest(config: DownloadProxyConfig, url: URL) =
-        !config.authenticated || url.protocol.equals("https", ignoreCase = true)
+        config.protocol != DownloadProxyProtocol.HTTP || !config.authenticated || url.protocol.equals("https", ignoreCase = true)
 
     /**
      * A plain HTTP proxy can forward arbitrary request headers. Do not place
@@ -66,7 +75,7 @@ internal object DownloadProxyPolicy {
         basicChallenge: Boolean,
         alreadyTried: Boolean,
     ): String? {
-        if (!config.authenticated || routeProxy != config.proxy || status != 407 ||
+        if (config.protocol != DownloadProxyProtocol.HTTP || !config.authenticated || routeProxy != config.proxy || status != 407 ||
             method != "CONNECT" || !basicChallenge || alreadyTried) return null
         return Credentials.basic(config.username, config.password, Charsets.US_ASCII)
     }

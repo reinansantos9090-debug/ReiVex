@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,7 +94,7 @@ internal fun DownloadProgressOverlaySettings(onBack: () -> Unit) {
             }
             SettingsSectionLabel(
                 "Sobre outros aplicativos",
-                "Mostra somente o progresso agregado dos downloads, sem nomes nem links. Só aparece fora do ReiVex enquanto houver download ativo. Não recebe toques.",
+                "Mostra números e estados dos downloads, sem nomes nem links. Só aparece fora do ReiVex enquanto houver download ativo. Não recebe toques.",
             )
             SettingsToggleRow(
                 "Mostrar janela de progresso",
@@ -120,6 +125,19 @@ internal fun DownloadProgressOverlaySettings(onBack: () -> Unit) {
                 "O Android não abriu a janela",
                 "O progresso continua nas notificações. Confira a permissão de sobreposição e desligue e ligue a opção para tentar novamente.",
             )
+            SettingsSectionLabel("Dados exibidos", "Não mostra nomes de arquivos, links, perfis, caminhos nem histórico.")
+            OverlayChoice(
+                Icons.Rounded.Layers, "Modo de progresso", current.mode,
+                DownloadOverlayMode.entries, DownloadOverlayMode::label,
+            ) { save(current.copy(mode = it)) }
+            DownloadOverlayField.entries.forEach { field ->
+                SettingsToggleRow(field.label, "", field in current.fields) { shown ->
+                    save(current.copy(fields = if (shown) current.fields + field else current.fields - field))
+                }
+            }
+            SettingsToggleRow("Barra de progresso", "Só aparece quando o total é conhecido.", current.showBar) {
+                save(current.copy(showBar = it))
+            }
             SettingsSectionLabel("Aparência", "Prévia local; esta amostra não representa uma transferência.")
             Box(
                 Modifier.fillMaxWidth().padding(12.dp),
@@ -127,14 +145,18 @@ internal fun DownloadProgressOverlaySettings(onBack: () -> Unit) {
             ) {
                 val bg = DownloadOverlayPolicy.backgroundColors.first { it.id == current.background }.rgb
                 val fill = DownloadOverlayPolicy.progressColors.first { it.id == current.foreground }.rgb
+                val title = DownloadOverlayPolicy.progressColors.first { it.id == current.textColor }.rgb
                 Column(
                     Modifier.fillMaxWidth(current.widthPercent / 100f)
                         .graphicsLayer { alpha = current.opacityPercent / 100f }
                         .background(Color(bg.toInt()), MaterialTheme.shapes.medium)
                         .padding(horizontal = 10.dp, vertical = ((current.heightDp - 26) / 2).coerceAtLeast(3).dp),
                 ) {
-                    Text("Prévia do progresso", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    Box(Modifier.fillMaxWidth().height(4.dp).background(Color.DarkGray, MaterialTheme.shapes.small)) {
+                    Box(Modifier.heightIn(min = current.rowHeightDp.dp), contentAlignment = Alignment.CenterStart) {
+                        Text("Prévia do progresso", color = Color(title.toInt()), fontSize = current.textSizeSp.sp,
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (current.showBar) Box(Modifier.fillMaxWidth().height(4.dp).background(Color.DarkGray, MaterialTheme.shapes.small)) {
                         Box(Modifier.fillMaxWidth(.5f).height(4.dp).background(Color(fill.toInt()), MaterialTheme.shapes.small))
                     }
                 }
@@ -143,6 +165,17 @@ internal fun DownloadProgressOverlaySettings(onBack: () -> Unit) {
                 Icons.Rounded.Room, "Posição", current.placement,
                 DownloadOverlayPlacement.entries, DownloadOverlayPlacement::label,
             ) { save(current.copy(placement = it)) }
+            OverlayOffset(
+                "Deslocamento horizontal", current.horizontalOffsetDp,
+                if (DownloadOverlayPolicy.centered(current.placement)) DownloadOverlayPolicy.horizontalOffsets
+                else 0..DownloadOverlayPolicy.horizontalOffsets.last,
+                if (DownloadOverlayPolicy.centered(current.placement))
+                    "Negativo para a esquerda; positivo para a direita." else "Distância da borda selecionada.",
+            ) { save(current.copy(horizontalOffsetDp = it)) }
+            OverlayOffset(
+                "Deslocamento vertical", current.verticalOffsetDp, DownloadOverlayPolicy.verticalOffsets,
+                "Distância da borda do topo ou da base, conforme a posição.",
+            ) { save(current.copy(verticalOffsetDp = it)) }
             OverlayChoice(
                 Icons.Rounded.AspectRatio, "Largura", current.widthPercent, listOf(30, 45, 55, 70, 80, 90), { "$it%" },
             ) { save(current.copy(widthPercent = it)) }
@@ -158,12 +191,58 @@ internal fun DownloadProgressOverlaySettings(onBack: () -> Unit) {
             OverlayPalette("Cor do fundo", current.background, DownloadOverlayPolicy.backgroundColors) {
                 save(current.copy(background = it))
             }
+            OverlayPalette("Cor do texto", current.textColor, DownloadOverlayPolicy.progressColors) {
+                save(current.copy(textColor = it))
+            }
+            OverlayChoice(
+                Icons.Rounded.AspectRatio, "Tamanho do texto", current.textSizeSp, listOf(10, 12, 14, 16, 18, 20), { "$it sp" },
+            ) { save(current.copy(textSizeSp = it)) }
+            OverlayChoice(
+                Icons.Rounded.RoundedCorner, "Altura mínima das linhas", current.rowHeightDp,
+                listOf(16, 20, 24, 28, 32, 36, 40), { "$it dp" },
+            ) { save(current.copy(rowHeightDp = it)) }
             SettingsActionRow(
                 "Restaurar aparência padrão",
-                "Mantém o estado ligado ou desligado.",
+                "Mantém o estado ativado e os dados escolhidos.",
                 icon = Icons.Rounded.Restore,
-            ) { save(DownloadOverlayConfig(enabled = current.enabled)) }
+            ) { save(DownloadOverlayConfig(enabled = current.enabled, mode = current.mode, fields = current.fields, showBar = current.showBar)) }
         }
+    }
+}
+
+@Composable
+private fun OverlayOffset(title: String, current: Int, range: IntRange, description: String, onValue: (Int) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var entered by rememberSaveable { mutableStateOf("") }
+    val adjusted = current.coerceIn(range)
+    SettingsFlatRow(Icons.Rounded.Room, title, "$adjusted dp") {
+        entered = adjusted.toString()
+        open = true
+    }
+    if (open) {
+        val value = entered.toIntOrNull()?.takeIf { it in range }
+        VexAlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = {
+                OutlinedTextField(
+                    value = entered,
+                    onValueChange = { entered = it.take(4) },
+                    label = { Text("Unidades de tela (dp)") },
+                    supportingText = { Text("$description Faixa: ${range.first} a ${range.last} dp.") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = value != null, onClick = {
+                    value?.let(onValue)
+                    open = false
+                }) { Text("Aplicar") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancelar") } },
+        )
     }
 }
 

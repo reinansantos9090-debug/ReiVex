@@ -11,12 +11,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.reivex.browser.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -40,6 +44,8 @@ internal fun BrowserLibraryScreen(
     onFavoritesChanged: () -> Unit = {},
 ) {
     val history = section == BrowserLibrarySection.HISTORY
+    val app = LocalContext.current.applicationContext
+    val foldersFirst = remember(app) { BrowserMaintenancePreferences(app).favoriteFoldersFirst() }
     var query by rememberSaveable(section) { mutableStateOf("") }
     var clear by remember { mutableStateOf(false) }
     var lastDayOnly by remember { mutableStateOf(false) }
@@ -63,6 +69,9 @@ internal fun BrowserLibraryScreen(
             categoryMatches && (term.isEmpty() || entry.title.contains(term, true) ||
                 entry.url.contains(term, true) || folderNames[folder]?.contains(term, true) == true)
         }
+    }
+    val leadingFolders = remember(folders, folderFilter, history, foldersFirst, query) {
+        BrowserFavoriteRows.leadingFolders(folders, foldersFirst, history, folderFilter, query)
     }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     val historyGroups = remember(displayed, history) {
@@ -115,7 +124,7 @@ internal fun BrowserLibraryScreen(
                     ) { Text("Pastas") }
                 }
             }
-            if (displayed.isEmpty()) {
+            if (displayed.isEmpty() && leadingFolders.isEmpty()) {
                 VexEmptyState(
                     title = if (query.isNotBlank()) "Nenhum resultado" else if (history) "Histórico vazio" else "Sem favoritos nesta pasta",
                     message = if (query.isNotBlank()) "Tente outro nome ou endereço." else if (history) "Nenhuma página foi registrada."
@@ -137,7 +146,28 @@ internal fun BrowserLibraryScreen(
                         }
                     }
                 } else {
-                    item(key = "favorite-heading") {
+                    if (leadingFolders.isNotEmpty()) {
+                        item(key = "favorite-folders-heading") {
+                            VexSectionLabel(
+                                stringResource(R.string.browser35_favorites_folders),
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(leadingFolders, key = { "favorite-folder:${it.id}" }) { folder ->
+                            ListItem(
+                                headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingContent = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                                modifier = Modifier.clickable {
+                                    // A folder matched by a name search should open its
+                                    // full contents, including pages with different names.
+                                    query = ""
+                                    folderFilter = folder.id
+                                },
+                            )
+                        }
+                    }
+                    if (displayed.isNotEmpty()) item(key = "favorite-heading") {
                         VexSectionLabel("Páginas salvas", modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
                     }
                     items(displayed, key = { "favorite:${it.url}" }) { link ->

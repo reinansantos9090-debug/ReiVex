@@ -140,6 +140,43 @@ class DownloadQueueGroupsTest {
         assertEquals("QUEUED", reopened.get(remaining)?.state)
     }
 
+    @Test fun forceIsOneEligibleAdmissionNotAnOverrideOfRetryOrHold() {
+        val store = DownloadStore(app)
+        val ordinary = seed()
+        val maximum = seed()
+        val forced = seed("WAITING", retryAt = 900L)
+        val held = seed()
+        val heldGroup = store.createDownloadQueue("Retida", held = true)
+        store.assignDownloadQueue(held, heldGroup.id)
+        store.setQueuePriority(ordinary, DownloadQueuePriority.LOW)
+        store.setQueuePriority(maximum, DownloadQueuePriority.MAXIMUM)
+        store.preferNextEligibleDownload(forced)
+        store.preferNextEligibleDownload(held)
+        fun order(now: Long) =
+            chooseDownloadQueueAdmissions(store.all(), store.downloadQueues(), emptyMap(), 5, now).map { it.id }
+
+        assertEquals(listOf(maximum, ordinary), order(899L))
+        assertEquals(listOf(forced, maximum, ordinary), order(900L))
+        assertNull(store.claimPending(held, 900L))
+        assertEquals("DOWNLOADING", store.claimPending(forced, 900L)?.state)
+        assertFalse(checkNotNull(store.get(forced)).json.optBoolean(DOWNLOAD_PREFER_NEXT))
+        assertThrows(IllegalArgumentException::class.java) { store.preferNextEligibleDownload(forced) }
+    }
+
+    @Test fun topPlacementReordersNewTasksOnlyWithinTheirPriority() {
+        val store = DownloadStore(app)
+        val standard = seed()
+        val top = seed()
+        val priority = seed()
+        store.mutate(standard) { it.put("created", 100L) }
+        store.mutate(top) { it.put("created", 200L)
+            .put(DOWNLOAD_QUEUE_ADDED_AT, downloadQueuePlacementAt(200L, "TOP")) }
+        store.setQueuePriority(priority, DownloadQueuePriority.HIGH)
+
+        val ordered = chooseDownloadQueueAdmissions(store.all(), store.downloadQueues(), emptyMap(), 5, 200L)
+        assertEquals(listOf(priority, top, standard), ordered.map { it.id })
+    }
+
     @Test fun weeklyWindowPersistsAndBlocksOnlyNewClaims() {
         fun monday(hour: Int): Long = java.util.Calendar.getInstance().apply {
             clear()

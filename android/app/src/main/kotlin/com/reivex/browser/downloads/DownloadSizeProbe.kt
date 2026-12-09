@@ -25,7 +25,8 @@ import java.util.Locale
 internal object DownloadSizeProbe {
     data class Result(val bytes: Long?, val exact: Boolean, val source: String,
         val name: String? = null, val mime: String? = null,
-        val resolvedUrl: String? = null, val directDispositionName: String? = null) {
+        val resolvedUrl: String? = null, val directDispositionName: String? = null,
+        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN) {
         companion object { val Unknown = Result(null, false, "unknown") }
     }
     internal data class HlsPlan(val segments: List<String>, val init: String?, val durationSeconds: Double,
@@ -172,7 +173,7 @@ internal object DownloadSizeProbe {
                     .copy(name=response.name ?: hint, mime=response.mime)
                 if(response.length!=null)
                     return@withContext Result(response.length,true,response.source,
-                        response.name ?: hint,response.mime,response.resolvedUrl,response.directDispositionName)
+                        response.name ?: hint,response.mime,response.resolvedUrl,response.directDispositionName, response.resumeEvidence)
                 if(response.page) DownloadSpecialMetadata.inspectPage(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
@@ -223,14 +224,15 @@ internal object DownloadSizeProbe {
                 val c=connection
                 directHeadersResult(url,c.url.toString(),c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
                     c.getHeaderField("Content-Range"),c.contentType,c.getHeaderField("Content-Disposition"),
-                    c.contentEncoding,boundedS3Range)
+                    c.contentEncoding,boundedS3Range,c.getHeaderField("Accept-Ranges"))
             } catch(c: kotlinx.coroutines.CancellationException) { throw c }
             catch(_: Exception) { Result.Unknown }
             finally { connection?.disconnect() }
         }
 
     internal fun directHeadersResult(url: String, endpoint: String, status: Int, length: Long, range: String?,
-        mime: String?, disposition: String?, encoding: String?, boundedS3Range: Boolean): Result {
+        mime: String?, disposition: String?, encoding: String?, boundedS3Range: Boolean,
+        acceptRanges: String? = null): Result {
         val bytes=directLength(status,length,range,encoding,mime)
         val source=when {
             !boundedS3Range && status in setOf(405,501) -> "head-not-supported"
@@ -239,13 +241,17 @@ internal object DownloadSizeProbe {
         }
         val declared=directReviewDispositionName(status,length,range,mime,disposition,url,endpoint,encoding)
         return Result(bytes,bytes!=null,source,DownloadResourceIdentity.resolvedName(null,endpoint,url,mime),
-            mime,directDispositionName=declared)
+            mime,directDispositionName=declared,resumeEvidence=downloadResumeEvidence(
+                if (boundedS3Range) "GET" else "HEAD", 0L.takeIf { boundedS3Range }, status,
+                range, length, encoding, mime, acceptRanges, 0L.takeIf { boundedS3Range },
+            ))
     }
 
     private data class Headers(
         val length: Long?, val manifest: Boolean, val name: String?, val mime: String?, val source: String,
         val dash:Boolean = false, val page:Boolean = false, val resolvedUrl:String? = null,
         val directDispositionName:String? = null, val accessDenied:Boolean = false,
+        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN,
     )
 
     /**
@@ -326,7 +332,13 @@ internal object DownloadSizeProbe {
                     dispositionName=declared
                 val size=directLength(code,length,range,encoding,c.contentType)
                 if(size!=null)return Headers(size,false,bestName,bestMime,
-                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName)
+                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName,
+                    resumeEvidence=downloadResumeEvidence(
+                        if (phase == "HEAD") "HEAD" else "GET",
+                        0L.takeIf { phase in setOf("GET_OPEN_RANGE", "GET_RANGE") },
+                        code, range, length, encoding, mime, c.getHeaderField("Accept-Ranges"),
+                        0L.takeIf { phase == "GET_RANGE" },
+                    ))
                 if (directReview && phase == "GET_OPEN_RANGE" && code == 200) validOpenRange=true
                 // Some CDNs reject ranges but permit GET. A missing Content-Length
                 // in a 200 chunked response cannot be treated as an exact size.

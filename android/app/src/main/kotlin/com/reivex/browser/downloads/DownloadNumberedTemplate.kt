@@ -7,6 +7,23 @@ internal sealed interface NumberedDownloadResult {
     data class Invalid(val message: String) : NumberedDownloadResult
 }
 
+internal sealed interface DownloadTemplatePreparation {
+    data class Ready(val plan: DownloadTemplatePlan) : DownloadTemplatePreparation
+    data class Invalid(val message: String) : DownloadTemplatePreparation
+}
+
+/** URLs are produced by index, not retained. The model is only an in-memory review draft. */
+internal class DownloadTemplatePlan(
+    val count: Long,
+    val host: String,
+    private val urlAtIndex: (Long) -> String,
+) {
+    fun urlAt(index: Long): String {
+        require(index in 0 until count)
+        return urlAtIndex(index)
+    }
+}
+
 internal data class DownloadTemplateRange(
     val start: String = "1",
     val end: String = "",
@@ -29,8 +46,33 @@ internal object DownloadNumberedTemplate {
         generate(raw, mapOf("n" to DownloadTemplateRange(start, end, step, padding)))
 
     fun generate(raw: String, ranges: Map<String, DownloadTemplateRange>): NumberedDownloadResult {
+        val model = when (val result = prepare(raw, ranges)) {
+            is DownloadTemplatePreparation.Invalid -> return NumberedDownloadResult.Invalid(result.message)
+            is DownloadTemplatePreparation.Ready -> result.plan
+        }
+        return previewAsManualBatch(model)
+            ?: NumberedDownloadResult.Invalid("O lote não cabe na revisão de texto. Use a revisão em páginas.")
+    }
+
+    /** Preserve the older small-list review when it fits, without bounding the actual model. */
+    fun previewAsManualBatch(model: DownloadTemplatePlan): NumberedDownloadResult.Ready? {
+        if (model.count > DOWNLOAD_BATCH_MAX_LINKS) return null
+        val links = StringBuilder()
+        repeat(model.count.toInt()) { row ->
+            val link = model.urlAt(row.toLong())
+            val separator = if (row > 0) 1 else 0
+            if (links.length + link.length + separator > DOWNLOAD_BATCH_MAX_TEXT) return null
+            if (row > 0) links.append('\n')
+            links.append(link)
+        }
+        val text = links.toString()
+        val review = reviewDownloadBatch(text)
+        return NumberedDownloadResult.Ready(text, review).takeIf { !review.overLimit }
+    }
+
+    fun prepare(raw: String, ranges: Map<String, DownloadTemplateRange>): DownloadTemplatePreparation {
         val template = raw.trim()
-        val badTemplate = NumberedDownloadResult.Invalid(
+        val badTemplate = DownloadTemplatePreparation.Invalid(
             "Use {n} ou {n1} a {n8} no caminho de um endereço HTTPS, sem usuário, senha, parâmetros ou fragmento.",
         )
         if (template.length !in 1..MAX_TEMPLATE_CHARS || template.any { it.isWhitespace() || it.isISOControl() } ||
@@ -45,46 +87,36 @@ internal object DownloadNumberedTemplate {
             reference.port != -1 && reference.port !in 1..65535 ||
             reference.rawPath?.windowedMarkerCount() != matches.size
         ) return badTemplate
-        if (ranges.keys != keys.toSet()) return NumberedDownloadResult.Invalid("Preencha o intervalo de cada marcador.")
+        if (ranges.keys != keys.toSet()) return DownloadTemplatePreparation.Invalid("Preencha o intervalo de cada marcador.")
 
         val sequences = keys.associateWith { key ->
-            parseRange(ranges.getValue(key)) ?: return NumberedDownloadResult.Invalid(
+            parseRange(ranges.getValue(key)) ?: return DownloadTemplatePreparation.Invalid(
                 "Revise {$key}: informe números de até 9 dígitos ou letras de A a Z do mesmo tipo (maiúsculas " +
                     "ou minúsculas), em ordem crescente e com passo positivo. Zeros à esquerda só valem para números.",
             )
         }
-        var count = 1
+        var count = 1L
         for (sequence in sequences.values) {
-            if (sequence.count > DOWNLOAD_BATCH_MAX_LINKS / count)
-                return NumberedDownloadResult.Invalid(
-                    "Os intervalos combinados geram mais de $DOWNLOAD_BATCH_MAX_LINKS links. Reduza o intervalo.",
+            if (sequence.count > Long.MAX_VALUE / count)
+                return DownloadTemplatePreparation.Invalid(
+                    "O número de combinações excede o que o gerenciador consegue contar. Reduza os intervalos.",
                 )
-            count *= sequence.count.toInt()
+            count *= sequence.count
         }
 
-        // Expand only after validating the whole Cartesian product. Earlier markers vary slowest.
         val indexByKey = keys.mapIndexed { index, key -> key to index }.toMap()
-        val values = Array(keys.size) { "" }
-        val links = StringBuilder()
-        repeat(count) { row ->
+        val dimensions = keys.map(sequences::getValue)
+        return DownloadTemplatePreparation.Ready(DownloadTemplatePlan(count, reference.host) { row ->
+            // Mixed-radix indexing permits a jump to any page without traversing prior links.
             var rest = row
-            for (i in keys.indices.reversed()) {
-                val sequence = sequences.getValue(keys[i])
+            val values = Array(dimensions.size) { "" }
+            for (i in dimensions.indices.reversed()) {
+                val sequence = dimensions[i]
                 values[i] = sequence.value(rest % sequence.count)
-                rest = (rest / sequence.count).toInt()
+                rest /= sequence.count
             }
-            val link = placeholder.replace(template) { values[indexByKey.getValue(it.groupValues[1])] }
-            if (links.length + link.length + (if (row > 0) 1 else 0) > DOWNLOAD_BATCH_MAX_TEXT)
-                return NumberedDownloadResult.Invalid("A lista de links gerados excede o limite do lote.")
-            if (row > 0) links.append('\n')
-            links.append(link)
-        }
-
-        val text = links.toString()
-        val review = reviewDownloadBatch(text)
-        if (review.overLimit) return NumberedDownloadResult.Invalid("A lista de links gerados excede o limite do lote.")
-        if (review.issues.isNotEmpty() || review.links.size != count) return badTemplate
-        return NumberedDownloadResult.Ready(text, review)
+            placeholder.replace(template) { values[indexByKey.getValue(it.groupValues[1])] }
+        })
     }
 
     private fun String.windowedMarkerCount(): Int {
