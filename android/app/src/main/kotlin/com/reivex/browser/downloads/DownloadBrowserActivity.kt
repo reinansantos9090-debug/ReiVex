@@ -1037,6 +1037,9 @@ class DownloadBrowserActivity: ComponentActivity() {
         var siteManagerError by remember(activeProfileId, tab.id) { mutableStateOf<String?>(null) }
         var showManagerCookies by remember(activeProfileId, tab.id) { mutableStateOf(false) }
         var showManagerLinkAuth by remember(activeProfileId, tab.id) { mutableStateOf(false) }
+        var siteTransferRuleOrigin by remember(activeProfileId, tab.id) { mutableStateOf<String?>(null) }
+        var siteTransferRevision by remember(activeProfileId) { mutableIntStateOf(0) }
+        val siteDownloadRules = remember(activeProfileId) { BrowserSiteDownloadRulesStore(applicationContext) }
         LaunchedEffect(siteManagerRequested) {
             if (siteManagerRequested) {
                 showSiteManager = !privateOpen && profileAvailable
@@ -1822,6 +1825,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
                         if (request.url.scheme.equals("magnet", true)) {
                             if (request.isForMainFrame && request.hasGesture() && !BrowserAdBlock.blocked(request, tab.url)) {
+                                if (profileAvailable && !privateOpen && currentBrowserWebView === view &&
+                                    activeTabId == tab.id && siteDownloadRules.blocksMagnet(activeProfileId, view.url.orEmpty())) {
+                                    Toast.makeText(this@DownloadBrowserActivity, "Links magnet bloqueados para este site.", Toast.LENGTH_SHORT).show()
+                                    return true
+                                }
                                 startActivity(Intent(this@DownloadBrowserActivity, TorrentActivity::class.java).apply {
                                     action = Intent.ACTION_VIEW
                                     data = request.url
@@ -3331,7 +3339,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onDismissRequest = { showManagerCookies = false; siteManagerError = null },
             )
         }
-        if (showSiteManager && !showManagerCookies && !privateOpen && profileAvailable) {
+        siteTransferRuleOrigin?.takeIf { !privateOpen && profileAvailable }?.let { editingOrigin ->
+            BrowserSiteDownloadRulesEditor(activeProfileId, editingOrigin,
+                canEdit = { managerSessionCurrent() && siteTransferRuleOrigin == editingOrigin },
+                onSaved = { siteTransferRevision++; siteTransferRuleOrigin = null },
+                onClose = { siteTransferRuleOrigin = null },
+            )
+        }
+        if (showSiteManager && !showManagerCookies && siteTransferRuleOrigin == null && !privateOpen && profileAvailable) {
             val origin = siteManagerOrigin
             fun editSite(edit: (String) -> Boolean) {
                 if (!managerSessionCurrent() || origin == null || origin != siteManagerOrigin) return
@@ -3341,10 +3356,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                 profile = currentProfile.label,
                 currentOrigin = eligibleSiteAdOrigin(),
                 savedOrigins = remember(siteDisplayPreferences, siteTextScalePreferences, siteJavaScriptOrigins,
-                    siteImagePreferences, siteThirdPartyCookieOrigins, popupSites, siteAdExceptions, disabledDetectionOrigins) {
+                    siteImagePreferences, siteThirdPartyCookieOrigins, popupSites, siteAdExceptions, disabledDetectionOrigins,
+                    activeProfileId, siteTransferRevision) {
                     BrowserSiteManagerPolicy.savedOrigins(siteDisplayPreferences, siteTextScalePreferences,
                         siteJavaScriptOrigins, siteImagePreferences, siteThirdPartyCookieOrigins, popupSites,
-                        siteAdExceptions, disabledDetectionOrigins)
+                        siteAdExceptions, disabledDetectionOrigins, siteDownloadRules.savedOrigins(activeProfileId))
                 },
                 selectedOrigin = origin,
                 selected = origin?.let {
@@ -3386,6 +3402,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                 onProfileDisplay = { if (managerSessionCurrent()) { showSiteManager = false; showAppearance = true } },
                 onBrowserCredentials = { if (managerSessionCurrent()) { showSiteManager = false; showCredentialVault = true } },
                 onDownloadAuthentication = { if (managerSessionCurrent()) { showSiteManager = false; showManagerLinkAuth = true } },
+                onTransferRules = { site ->
+                    if (managerSessionCurrent() && browserDownloadsEnabled && site == siteManagerOrigin)
+                        siteTransferRuleOrigin = site
+                },
                 onCookies = { if (managerSessionCurrent()) { siteManagerError = null; showManagerCookies = true } },
                 onClose = { showSiteManager = false; siteManagerOrigin = null; siteManagerError = null },
             )

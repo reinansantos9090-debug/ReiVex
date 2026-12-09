@@ -49,16 +49,23 @@ internal object DownloadBootAutomation {
 class DownloadBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED || !DownloadBootAutomation.isEnabled(context)) return
+        val admission = DownloadManualService.read(context)
+        if (!admission.enabled) return
         val pending = goAsync()
         val app = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeout(8_000L) {
-                    WorkManager.getInstance(app).enqueueUniqueWork(
-                        DownloadBootAutomation.WORK,
-                        ExistingWorkPolicy.KEEP,
-                        OneTimeWorkRequestBuilder<DownloadBootReconcileWorker>().build(),
-                    ).await()
+                    DownloadManualService.register(app, admission.revision) {
+                        WorkManager.getInstance(app).enqueueUniqueWork(
+                            DownloadBootAutomation.WORK,
+                            ExistingWorkPolicy.KEEP,
+                            OneTimeWorkRequestBuilder<DownloadBootReconcileWorker>()
+                                .addTag(DownloadManualService.WAKE_TAG)
+                                .setInputData(androidx.work.workDataOf(DownloadManualService.JOB_EPOCH to admission.revision))
+                                .build(),
+                        ).await()
+                    }
                 }
             } catch (_: TimeoutCancellationException) {
                 Log.w("ReiVexDownloads", "Android adiou a reconciliação da fila ao ligar.")
@@ -77,7 +84,9 @@ class DownloadBootReceiver : BroadcastReceiver() {
 class DownloadBootReconcileWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            if (!DownloadBootAutomation.isEnabled(applicationContext)) return@withContext Result.success()
+            val revision = inputData.getLong(DownloadManualService.JOB_EPOCH, -1L).takeIf { it >= 0 }
+            if (!DownloadBootAutomation.isEnabled(applicationContext) ||
+                !DownloadManualService.admits(applicationContext, revision)) return@withContext Result.success()
             val store = DownloadStore(applicationContext)
             store.ready()
             val held = store.heldDownloadQueueIds()
@@ -85,7 +94,7 @@ class DownloadBootReconcileWorker(context: Context, parameters: WorkerParameters
                 DownloadBootAutomation.isEnabled(applicationContext)) {
                 // Same persisted constraints, delayed wakes and unique worker as
                 // normal startup. UIDT requires an explicit foreground user action.
-                DownloadScheduling.schedule(applicationContext, userInitiated = false)
+                DownloadScheduling.schedule(applicationContext, userInitiated = false, expectedServiceRevision = revision)
             }
             Result.success()
         } catch (cancelled: CancellationException) {

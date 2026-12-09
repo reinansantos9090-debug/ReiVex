@@ -25,7 +25,7 @@ object DownloadHttp {
     }
     fun sameOrigin(a: URL,b: URL): Boolean = a.protocol.equals(b.protocol,true) && a.host.equals(b.host,true) &&
         (if(a.port<0) a.defaultPort else a.port)==(if(b.port<0)b.defaultPort else b.port)
-    fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
+    internal fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
         method: String = "GET", connectTimeoutMs: Int = 20_000, readTimeoutMs: Int = 25_000,
         probeRange: String? = null, conditionalEtag: String? = null,
         preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
@@ -33,11 +33,12 @@ object DownloadHttp {
         allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false,
-        onRedirectHost: ((String) -> Unit)? = null): HttpURLConnection =
+        onRedirectHost: ((String) -> Unit)? = null,
+        transferProxy: DownloadTransferProxy? = null): HttpURLConnection =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, true, null, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, transferProxy, null, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -45,13 +46,13 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false, allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
-        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
+        hostConnections: DownloadHostAdmission? = null, credentialOrigin: String = url,
         followRedirects: Boolean = true, stillActive: () -> Boolean,
-        transferProxy: DownloadTransferProxy? = null,
+        transferProxy: DownloadTransferProxy? = null, originUserAgent: String? = null,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
-            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy, originUserAgent,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -60,7 +61,7 @@ object DownloadHttp {
         probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
-        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?,
+        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?, originUserAgent: String?,
         acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
@@ -94,6 +95,9 @@ object DownloadHttp {
                 if(closeAfterResponse)connection.setRequestProperty("Connection","close")
                 applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
                     browserProfileBound=browserProfileBound)
+                if (sameOrigin(origin, target)) originUserAgent?.takeIf {
+                    it.isNotBlank() && it.length <= 1024 && it.none { char -> char.isISOControl() }
+                }?.let { connection.setRequestProperty("User-Agent", it) }
                 // Navi's metadata discovery retries some HTML landing responses
                 // with the original source as Referer. Only the original same
                 // origin receives the full referer; never resend a signed query to

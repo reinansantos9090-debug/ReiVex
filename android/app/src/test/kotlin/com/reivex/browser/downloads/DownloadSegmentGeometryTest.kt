@@ -49,6 +49,22 @@ class DownloadSegmentGeometryTest {
             downloadSegmentWave(0, 512 * 1024L, 4, "4", balanceTail = true))
     }
 
+    @Test fun explicitPartMinimumReducesWorkersBeforeExhaustingWaveBudget() {
+        val wave = downloadSegmentWave(0, 128*mib, 32, "1", minimumPartBytes = 4*mib)
+        assertEquals(4, wave.size)
+        assertEquals(List(4) { 4*mib }, wave.map { it.last - it.first + 1 })
+        assertEquals(16*mib - 1, wave.last().last)
+        assertEquals(4, downloadHttpPartWorkerCeiling(32, 4*mib, rateLimited = false))
+        assertEquals(16, downloadHttpPartWorkerCeiling(32, 4*mib, rateLimited = true))
+    }
+
+    @Test fun explicitPartMinimumKeepsTailContiguousWithoutTinyBalancedParts() {
+        val wave = downloadSegmentWave(0, 9*mib, 32, "1", balanceTail = true, minimumPartBytes = 4*mib)
+        assertEquals(listOf(0L until 4*mib, 4*mib until 8*mib, 8*mib until 9*mib), wave)
+        assertEquals(0L, downloadHttpMinPartBytes("999"))
+        assertEquals(512*1024L, downloadHttpMinPartBytes("512"))
+    }
+
     @Test fun capsWaveMemoryAndCoercesUnknownPreferencesToDefault() {
         for (connections in 1..32) {
             val wave=downloadSegmentWave(0,128*mib,connections,"4")

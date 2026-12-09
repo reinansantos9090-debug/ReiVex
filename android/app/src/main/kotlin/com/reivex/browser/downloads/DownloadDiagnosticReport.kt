@@ -29,6 +29,7 @@ internal object DownloadDiagnosticReport {
             "DownloadStorageFailure", "DownloadInsufficientSpace" -> "Armazenamento"
             "SecurityException" -> "Permissão ou segurança"
             "DownloadSessionUnavailableException" -> "Sessão indisponível"
+            "DownloadProxyFailure" -> "Falha na rota do proxy"
             "SocketTimeoutException" -> "Tempo limite da conexão"
             "UnknownHostException" -> "Servidor não localizado"
             "ConnectException", "SocketException", "IOException" -> "Falha de entrada/saída"

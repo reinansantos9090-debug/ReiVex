@@ -46,6 +46,7 @@ import com.reivex.browser.settings.ReiVexSettingsStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class TorrentActivity : ComponentActivity() {
@@ -162,7 +163,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var commandNotice by remember { mutableStateOf<String?>(null) }
     var recheckJob by remember { mutableStateOf<String?>(null) }
     var pendingSeedBatch by remember { mutableStateOf<Set<String>?>(null) }
-    val batchSeedEligible = jobs.filter { canRequestBatchSeed(it, options) }
+    var processingSeedBatch by remember { mutableStateOf(false) }
+    val seedBatchStop = remember { MutableStateFlow(false) }
+    val seedBatchStopRequested by seedBatchStop.collectAsStateWithLifecycle()
+    val seedBatchProgressState = remember { MutableStateFlow<TorrentBatchSeedProgress?>(null) }
+    val seedBatchProgress by seedBatchProgressState.collectAsStateWithLifecycle()
+    val batchSeedEligible = remember(jobs, options) { jobs.filter { canRequestBatchSeed(it, options) } }
     val referenceDraft = rememberTorrentReferenceDraft(enabled = !busy && options.mayDownload) { draft ->
         magnet = draft
         error = null
@@ -175,6 +181,35 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             catch (e:CancellationException) { throw e }
             catch (_:Exception) { error=failure }
             finally { busy=false }
+        }
+    }
+    fun startSeedBatch(ids: Set<String>) {
+        if (busy) return
+        busy = true
+        error = null
+        commandNotice = null
+        seedBatchStop.value = false
+        seedBatchProgressState.value = TorrentBatchSeedProgress(ids.size, 0, 0)
+        processingSeedBatch = true
+        scope.launch {
+            try {
+                val result = queue.seedReadyBatch(ids,
+                    stopRequested = { seedBatchStop.value },
+                    onProgress = { seedBatchProgressState.value = it })
+                commandNotice = buildString {
+                    if (result.notChecked > 0) append("Lote interrompido. ")
+                    append("${result.queued} na fila de semeadura; ${result.unavailable} indisponível(is).")
+                    if (result.notChecked > 0) append(" ${result.notChecked} não verificado(s).")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Não foi possível terminar a revisão do lote. As semeaduras já agendadas continuam."
+            } finally {
+                seedBatchProgressState.value = null
+                processingSeedBatch = false
+                busy = false
+            }
         }
     }
     fun submitEngineCommand(id: String, command: TorrentEngineCommand) {
@@ -257,11 +292,20 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
         }
         item(key = "torrent-engine-actions") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!options.seeding) Text("Ative a semeadura nas configurações para semear em lote.",
+                if (processingSeedBatch) {
+                    seedBatchProgress?.let { progress ->
+                        Text("Verificados: ${progress.checked} de ${progress.total} • ${progress.queued} agendados",
+                            style = MaterialTheme.typography.bodySmall)
+                        VexTransferProgress(progress.checked.toFloat() / progress.total.coerceAtLeast(1))
+                    }
+                    TextButton(enabled = !seedBatchStopRequested, onClick = { seedBatchStop.value = true }) {
+                        Text(if (seedBatchStopRequested) "Parando após o item atual…" else "Parar revisão do lote")
+                    }
+                } else if (!options.seeding) Text("Ative a semeadura nas configurações para semear em lote.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else {
                     TextButton(enabled = !busy && batchSeedEligible.isNotEmpty(), onClick = {
-                        pendingSeedBatch = batchSeedEligible.take(MAX_TORRENT_BATCH_SEED).map { it.id }.toSet()
+                        pendingSeedBatch = batchSeedEligible.mapTo(linkedSetOf()) { it.id }
                     }) {
                         Icon(Icons.Rounded.Upload, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -327,7 +371,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             VexTransferCard {
                 Text(job.title,style=MaterialTheme.typography.titleSmall)
                 Text(when(job.phase) {
-                    TorrentPhase.QUEUED -> "Na fila"
+                    TorrentPhase.QUEUED -> job.mobilePayloadHold?.message ?: "Na fila"
                     TorrentPhase.DOWNLOADING -> "Baixando"
                     TorrentPhase.PAUSED -> "Pausado"
                     TorrentPhase.READY -> "Concluído, pronto para salvar"
@@ -434,13 +478,11 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
             onDismissRequest = { pendingSeedBatch = null },
             title = { Text("Semear em lote?") },
             text = { Text("${ids.size} torrent(s) concluído(s) serão revisados. O motor verifica as peças antes do envio, " +
-                "respeita os limites de semeadura e usa só os dados temporários locais. Seu IP pode aparecer aos pares.") },
+                "respeita os limites de semeadura e usa só os dados temporários locais. Seu IP pode aparecer aos pares. " +
+                "Parar a revisão mantém as semeaduras que já foram agendadas.") },
             confirmButton = { TextButton(onClick = {
                 pendingSeedBatch = null
-                perform("Não foi possível agendar a semeadura em lote.") {
-                    val result = queue.seedReadyBatch(ids)
-                    commandNotice = "${result.queued} na fila de semeadura; ${result.unavailable} indisponível(is)."
-                }
+                startSeedBatch(ids)
             }) { Text("Semear") } },
             dismissButton = { TextButton(onClick = { pendingSeedBatch = null }) { Text("Cancelar") } },
         )

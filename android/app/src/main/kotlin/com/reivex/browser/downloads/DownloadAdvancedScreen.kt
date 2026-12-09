@@ -107,6 +107,9 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { DownloadAdvancedPreferences(context) }
     val historyRetention = remember(context) { DownloadHistoryRetention(context) }
+    val execution by produceState(DownloadHttpExecution.EXISTING, context) {
+        value = DownloadHttpExecution.from(ReiVexPreferences(context).getPreference(DOWNLOAD_HTTP_EXECUTION, ""))
+    }
     var retentionSelection by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
@@ -228,6 +231,11 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     }
                 }
                 controls.filter { it.flag != AdvancedDownloadFlag.DEFER_THERMAL || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
+                    .filter { control ->
+                        (execution == DownloadHttpExecution.EXISTING ||
+                            control.flag !in setOf(AdvancedDownloadFlag.RANGE_WINDOW, AdvancedDownloadFlag.BALANCE_HTTP_TAIL)) &&
+                            (execution != DownloadHttpExecution.TURBO || control.flag != AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS)
+                    }
                     .forEach { item(key = it.flag.key) {
                     val checked = remember(revision) { prefs.enabled(it.flag) }
                     val enabled = it.flag != AdvancedDownloadFlag.KEEP_TS ||

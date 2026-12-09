@@ -76,6 +76,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Shield
@@ -176,6 +177,7 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.FEEDS -> Icons.Rounded.RssFeed
     SettingsTarget.LINK_AUTH -> Icons.Rounded.VpnKey
     SettingsTarget.FOLDER -> Icons.Rounded.FolderOpen
+    SettingsTarget.CUSTOM_CATEGORIES -> Icons.Rounded.FolderSpecial
     SettingsTarget.ADVANCED -> Icons.Rounded.Tune
     SettingsTarget.PROFILES -> Icons.Rounded.ManageAccounts
     SettingsTarget.ADS -> Icons.Rounded.GppGood
@@ -384,6 +386,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
                     SettingsTarget.APPEARANCE -> AppAppearanceSettings(::back)
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
+                    SettingsTarget.CUSTOM_CATEGORIES -> com.reivex.browser.downloads.DownloadCustomCategorySettings(::back)
                     SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
                     SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)

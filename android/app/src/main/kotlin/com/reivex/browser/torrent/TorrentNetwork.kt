@@ -97,12 +97,13 @@ internal fun configureMagnetPreviewTrackerRace(
 }
 
 /** One native network budget (connections and ports) across the download and all seed workers. */
-internal class TorrentSessionPool {
+internal class TorrentSessionPool(private val acquireNetworkPermit: () -> AutoCloseable? = { null }) {
     private val lock = Mutex()
     private var session: SessionManager? = null
     private var users = 0
     private var applied: TorrentOptions? = null
     private var stoppedSafely = true
+    private var networkPermit: AutoCloseable? = null
 
     /** Residual disk I/O may survive handle removal while any lease keeps the session alive. */
     fun canReadDetachedStaging(): Boolean {
@@ -114,8 +115,14 @@ internal class TorrentSessionPool {
         lock.withLock {
             val previous = session
             val active = if (previous == null) {
-                val fresh = SessionManager()
+                if (!stoppedSafely) throw IOException("A sessão anterior de torrent não foi encerrada com segurança.")
+                val permit = acquireNetworkPermit()
+                val fresh = try { SessionManager() } catch (error: Throwable) {
+                    permit?.close()
+                    throw error
+                }
                 stoppedSafely = false
+                networkPermit = permit
                 try {
                     // The app's start callback snapshots the private IP list here. Reusing a session
                     // deliberately keeps its existing filter; saving a list never drops live peers.
@@ -123,6 +130,10 @@ internal class TorrentSessionPool {
                     fresh.resume()
                 } catch (error: Throwable) {
                     stoppedSafely = runCatching { fresh.stop() }.isSuccess
+                    if (stoppedSafely) {
+                        networkPermit?.close()
+                        networkPermit = null
+                    }
                     throw error
                 }
                 session = fresh
@@ -147,6 +158,8 @@ internal class TorrentSessionPool {
                 applied = null
                 active.stop()
                 stoppedSafely = true
+                networkPermit?.close()
+                networkPermit = null
             }
         }
     }

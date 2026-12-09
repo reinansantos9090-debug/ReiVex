@@ -49,10 +49,12 @@ private data class ReviewedDownload(val item: DownloadItem, val health: Download
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun StorageDownloadReviewScreen(records: List<DownloadItem>, onBack: () -> Unit) {
+internal fun StorageDownloadReviewScreen(
+    records: List<DownloadItem>, onBack: () -> Unit, startWithHealth: Boolean = false,
+) {
     var duplicatesOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
-    var category by remember { mutableStateOf(ReviewCategory.LARGE) }
+    var category by remember(startWithHealth) { mutableStateOf(if (startWithHealth) ReviewCategory.HEALTH else ReviewCategory.LARGE) }
     var threshold by remember { mutableStateOf(100) }
     var days by remember { mutableStateOf(30) }
     var revision by remember { mutableIntStateOf(0) }
@@ -165,8 +167,9 @@ internal fun StorageDownloadReviewScreen(records: List<DownloadItem>, onBack: ()
     }
 }
 
-private fun DownloadFileHealth.label(): String = when (this) {
+internal fun DownloadFileHealth.label(): String = when (this) {
     DownloadFileHealth.MISSING_LOCAL -> "Arquivo não encontrado no local original"
+    DownloadFileHealth.MOVED_OR_RENAMED -> "Arquivo movido ou renomeado no armazenamento"
     DownloadFileHealth.ACCESS_DENIED -> "Sem permissão para acessar o arquivo"
     DownloadFileHealth.SIZE_CHANGED -> "Tamanho diferente do registrado na conclusão"
     DownloadFileHealth.INDETERMINATE -> "Não foi possível verificar o acesso ao arquivo"

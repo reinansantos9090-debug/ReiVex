@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
+import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -21,8 +22,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.reivex.browser.downloads.CompletedDownloadRecordUndoPolicy
 import com.reivex.browser.downloads.DownloadSnapshots
-import com.reivex.browser.widgets.DownloadWidgetPolicy
-import com.reivex.browser.widgets.DownloadWidgetSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +93,15 @@ internal object DownloadProgressOverlay {
             opacityPercent = int("opacity", 65),
             foreground = string("foreground", "blue"),
             background = string("background", "slate"),
+            textColor = string("text_color", "white"),
+            textSizeSp = int("text_sp", 12),
+            rowHeightDp = int("row_dp", 20),
+            horizontalOffsetDp = int("x_dp", 0),
+            verticalOffsetDp = int("y_dp", 8),
+            mode = DownloadOverlayMode.entries.firstOrNull { it.name == string("mode", "") } ?: DownloadOverlayMode.TOTAL,
+            fields = string("fields", DownloadOverlayConfig().fields.joinToString(",") { it.name })
+                .split(',').mapNotNull { raw -> DownloadOverlayField.entries.firstOrNull { it.name == raw } }.toSet(),
+            showBar = runCatching { prefs.getBoolean("show_bar", true) }.getOrDefault(true),
         ))
     }
 
@@ -108,6 +116,14 @@ internal object DownloadProgressOverlay {
             .putInt("opacity", safe.opacityPercent)
             .putString("foreground", safe.foreground)
             .putString("background", safe.background)
+            .putString("text_color", safe.textColor)
+            .putInt("text_sp", safe.textSizeSp)
+            .putInt("row_dp", safe.rowHeightDp)
+            .putInt("x_dp", safe.horizontalOffsetDp)
+            .putInt("y_dp", safe.verticalOffsetDp)
+            .putString("mode", safe.mode.name)
+            .putString("fields", safe.fields.joinToString(",") { it.name })
+            .putBoolean("show_bar", safe.showBar)
             .apply()
         windowFailure.value = false
         config.value = safe
@@ -149,7 +165,7 @@ internal object DownloadProgressOverlay {
                     hide()
                     return@windowAvailability
                 }
-                var previous: DownloadWidgetSnapshot? = null
+                var previous: DownloadOverlayReading? = null
                 var previousConfig: DownloadOverlayConfig? = null
                 var publishedAt = 0L
                 combine(DownloadSnapshots.items, config) { rows, current -> rows to current }
@@ -160,16 +176,18 @@ internal object DownloadProgressOverlay {
                             return@progress
                         }
                         val snapshot = withContext(Dispatchers.Default) {
-                            DownloadWidgetPolicy.summarize(rows.asSequence()
+                            DownloadOverlayPolicy.reading(rows.asSequence()
                                 .filterNot { it.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
                                 .map { row ->
-                                    DownloadWidgetPolicy.Transfer(
+                                    DownloadOverlayTransfer(
+                                        row.id,
                                         row.json.optString("state"),
                                         (row.json.opt("bytes") as? Number)?.toLong(),
                                         (row.json.opt("total") as? Number)?.toLong(),
+                                        (row.json.opt("speed") as? Number)?.toLong(),
                                         row.json.optBoolean("hls") || row.json.optBoolean("adaptiveDash"),
                                     )
-                                })
+                                }, current.mode, previous?.selectedId)
                         }
                         if (!DownloadOverlayPolicy.show(current.enabled, permitted.value, outsideApp.value, snapshot)) {
                             hide()
@@ -178,7 +196,7 @@ internal object DownloadProgressOverlay {
                         }
                         val now = SystemClock.elapsedRealtime()
                         if (window == null || current != previousConfig ||
-                            DownloadWidgetPolicy.shouldPublish(previous, snapshot, publishedAt, now)
+                            DownloadOverlayPolicy.shouldPublish(previous, snapshot, now - publishedAt)
                         ) {
                             if (windowFailure.value) return@progress
                             val target = window ?: runCatching { ProgressWindow(application) }.getOrNull()
@@ -219,11 +237,13 @@ private class ProgressWindow(application: Application) {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setPadding(dp(10), dp(3), dp(10), dp(3))
     }
-    private val title = TextView(context).apply {
-        setTextColor(android.graphics.Color.WHITE)
-        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-        setSingleLine()
-        ellipsize = TextUtils.TruncateAt.END
+    private val lines = List(DownloadOverlayField.entries.size + 1) {
+        TextView(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+        }
     }
     private val track = android.widget.FrameLayout(context)
     private val indicator = View(context)
@@ -232,30 +252,46 @@ private class ProgressWindow(application: Application) {
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_SECURE,
         PixelFormat.TRANSLUCENT,
-    ).apply { setTitle("Progresso ReiVex") }
+    ).apply {
+        setTitle("Progresso ReiVex")
+        if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            setFitInsetsTypes(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            setFitInsetsIgnoringVisibility(true)
+        }
+    }
     private var attached = false
     private var previousConfig: DownloadOverlayConfig? = null
-    private var currentSnapshot: DownloadWidgetSnapshot? = null
+    private var currentSnapshot: DownloadOverlayReading? = null
 
     init {
-        wrap.addView(title, LinearLayout.LayoutParams(-1, -2))
+        lines.forEach { wrap.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         wrap.addView(track, LinearLayout.LayoutParams(-1, dp(4)))
         track.addView(indicator, android.widget.FrameLayout.LayoutParams(0, -1, Gravity.LEFT))
     }
 
-    fun render(config: DownloadOverlayConfig, snapshot: DownloadWidgetSnapshot): Boolean = runCatching {
+    fun render(config: DownloadOverlayConfig, snapshot: DownloadOverlayReading): Boolean = runCatching {
         val configChanged = config != previousConfig
         if (configChanged) {
-            updateLayout(config)
+            val textColor = DownloadOverlayPolicy.progressColors.first { it.id == config.textColor }.rgb.toInt()
+            lines.forEach { line ->
+                line.setTextColor(textColor)
+                line.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, config.textSizeSp.toFloat())
+            }
             wrap.background = rounded(DownloadOverlayPolicy.backgroundColors.first { it.id == config.background }.rgb.toInt(), 16)
             track.background = rounded(0xFF575965.toInt(), 4)
             indicator.background = rounded(DownloadOverlayPolicy.progressColors.first { it.id == config.foreground }.rgb.toInt(), 4)
         }
-        updateReading(snapshot)
+        val entries = readingLines(config, snapshot)
+        val showsBar = config.showBar && snapshot.percent != null
+        val geometry = layout(config, entries.size, showsBar)
+        updateReading(entries, geometry.rows, geometry.rowHeight, snapshot.percent.takeIf { showsBar })
         if (!attached) {
             manager.addView(wrap, params)
             attached = true
-        } else if (configChanged) manager.updateViewLayout(wrap, params)
+        } else if (configChanged || geometry.updated) manager.updateViewLayout(wrap, params)
         previousConfig = config
         currentSnapshot = snapshot
     }.isSuccess
@@ -272,30 +308,62 @@ private class ProgressWindow(application: Application) {
         attached = false
     }
 
-    private fun updateReading(snapshot: DownloadWidgetSnapshot) {
-        val percent = snapshot.bytePercent
-        title.text = when {
-            percent != null -> "ReiVex · ${snapshot.active} · $percent%"
-            snapshot.finishing -> "ReiVex · Finalizando"
-            else -> "ReiVex · ${snapshot.active} em andamento"
+    private fun readingLines(config: DownloadOverlayConfig, reading: DownloadOverlayReading): List<String> = buildList {
+        val header = if (config.mode == DownloadOverlayMode.ONE) "ReiVex · 1 download" else "ReiVex"
+        val active = if (DownloadOverlayField.ACTIVE in config.fields) " · ${reading.active} ativos" else ""
+        add(header + active)
+        if (DownloadOverlayField.PERCENT in config.fields && reading.percent != null) add("${reading.percent}%")
+        if (DownloadOverlayField.STATUS in config.fields) {
+            add(if (reading.finishing) "Finalizando" else "Em andamento")
         }
-        track.visibility = if (percent == null) View.GONE else View.VISIBLE
-        indicator.layoutParams = android.widget.FrameLayout.LayoutParams(
-            ((params.width - dp(20)).coerceAtLeast(0) * (percent ?: 0) / 100), -1, Gravity.LEFT,
-        )
+        if (DownloadOverlayField.BYTES in config.fields) reading.bytes?.let { bytes ->
+            val amount = Formatter.formatShortFileSize(context, bytes)
+            add(reading.total?.let { "$amount de ${Formatter.formatShortFileSize(context, it)}" } ?: "$amount recebidos")
+        }
+        if (DownloadOverlayField.SPEED in config.fields) reading.speed?.let { add("${Formatter.formatShortFileSize(context, it)}/s") }
+        if (DownloadOverlayField.WAITING in config.fields) add("${reading.waiting} em espera")
     }
 
-    private fun updateLayout(config: DownloadOverlayConfig) {
-        val displayWidth = if (Build.VERSION.SDK_INT >= 30) {
+    private fun updateReading(entries: List<String>, rows: Int, rowHeight: Int, percent: Int?) {
+        lines.forEachIndexed { index, view ->
+            val label = entries.getOrNull(index).takeIf { index < rows }
+            view.visibility = if (label == null) View.GONE else View.VISIBLE
+            if (label != null) {
+                if (view.text != label) view.text = label
+                if (view.layoutParams.height != rowHeight) view.layoutParams = LinearLayout.LayoutParams(-1, rowHeight)
+            }
+        }
+        track.visibility = if (percent == null) View.GONE else View.VISIBLE
+        val width = ((params.width - dp(20)).coerceAtLeast(0).toLong() * (percent ?: 0) / 100).toInt()
+        if (indicator.layoutParams.width != width) {
+            indicator.layoutParams = android.widget.FrameLayout.LayoutParams(width, -1, Gravity.LEFT)
+        }
+    }
+
+    private data class Layout(val rows: Int, val rowHeight: Int, val updated: Boolean)
+
+    private fun layout(config: DownloadOverlayConfig, entryCount: Int, barShown: Boolean): Layout {
+        val (displayWidth, displayHeight) = if (Build.VERSION.SDK_INT >= 30) {
             val metrics = manager.currentWindowMetrics
             val limits = metrics.windowInsets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
             )
-            metrics.bounds.width() - limits.left - limits.right
-        } else android.util.DisplayMetrics().also(manager.defaultDisplay::getMetrics).widthPixels
-        params.width = DownloadOverlayPolicy.widthPixels(displayWidth, config.widthPercent, dp(116))
-        params.height = config.heightDp.let(::dp).coerceAtLeast(
-            kotlin.math.ceil(title.textSize * 1.3).toInt() + dp(10),
+            (metrics.bounds.width() - limits.left - limits.right) to
+                (metrics.bounds.height() - limits.top - limits.bottom)
+        } else android.util.DisplayMetrics().also(manager.defaultDisplay::getMetrics).let { it.widthPixels to it.heightPixels }
+
+        val rowHeight = dp(config.rowHeightDp).coerceAtLeast(
+            kotlin.math.ceil(lines.first().paint.fontSpacing.toDouble()).toInt(),
+        ).coerceAtLeast(1)
+        val insetHeight = dp(6) + if (barShown) dp(4) else 0
+        // Hold back optional rows before overflowing a short landscape safe area.
+        val maxHeight = (displayHeight / 3).coerceAtLeast(rowHeight + insetHeight)
+        val visibleRows = entryCount.coerceIn(1, ((maxHeight - insetHeight) / rowHeight).coerceAtLeast(1))
+        val preferredHeight = (visibleRows * rowHeight + insetHeight).coerceAtLeast(dp(config.heightDp))
+        val preferredWidth = DownloadOverlayPolicy.widthPixels(displayWidth, config.widthPercent, dp(116))
+        val g = DownloadOverlayPolicy.geometry(
+            displayWidth, displayHeight, preferredWidth, preferredHeight, config.placement,
+            dp(config.horizontalOffsetDp), dp(config.verticalOffsetDp),
         )
         val edge = when (config.placement) {
             DownloadOverlayPlacement.TOP_LEFT, DownloadOverlayPlacement.BOTTOM_LEFT -> Gravity.LEFT
@@ -303,13 +371,20 @@ private class ProgressWindow(application: Application) {
             else -> Gravity.CENTER_HORIZONTAL
         }
         val top = config.placement in DownloadOverlayPlacement.TOP_LEFT..DownloadOverlayPlacement.TOP_RIGHT
-        params.gravity = edge or if (top) Gravity.TOP else Gravity.BOTTOM
-        params.x = if (edge == Gravity.CENTER_HORIZONTAL) 0 else dp(8)
-        params.y = dp(8)
+        val gravity = edge or if (top) Gravity.TOP else Gravity.BOTTOM
         val touchMaximum = if (Build.VERSION.SDK_INT >= 31) {
             context.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: .75f
         } else 1f
-        params.alpha = DownloadOverlayPolicy.opacity(config.opacityPercent, touchMaximum)
+        val alpha = DownloadOverlayPolicy.opacity(config.opacityPercent, touchMaximum)
+        val changed = params.width != g.width || params.height != g.height || params.x != g.x ||
+            params.y != g.y || params.gravity != gravity || params.alpha != alpha
+        params.width = g.width
+        params.height = g.height
+        params.gravity = gravity
+        params.x = g.x
+        params.y = g.y
+        params.alpha = alpha
+        return Layout(visibleRows, rowHeight, changed)
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()

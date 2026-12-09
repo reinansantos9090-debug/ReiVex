@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="browser35_behavior">Comportamento do navegador</string>
+    <string name="browser35_landscape">Vídeos em paisagem na tela cheia</string>
+    <string name="browser35_landscape_scope">Vale apenas para a tela cheia do navegador. Ao sair, volta à orientação anterior. O Android pode limitar a rotação em janelas ou telas grandes.</string>
+    <string name="browser35_folders_first">Mostrar pastas antes dos favoritos</string>
+    <string name="browser35_folders_first_scope">Mostra as pastas acima das páginas salvas na tela Favoritos.</string>
+    <string name="browser35_favorites_folders">Pastas</string>
+    <string name="browser35_update_scheduling">Atualizar listas automaticamente</string>
+    <string name="browser35_update_disabled">Desativado</string>
+    <string name="browser35_update_schedule_summary">%1$s. Atualiza em rede não tarifada, quando o Android permitir.</string>
+    <string name="browser35_update_schedule_error">Não foi possível ajustar o agendamento. Tente novamente.</string>
+    <string name="browser35_update_compatible_only">O motor de compatibilidade usa as listas incluídas no app; a atualização online precisa do motor nativo.</string>
+    <string name="browser35_update_no_success">Nenhuma lista foi atualizada pela rede. Usando as listas incluídas no app.</string>
+    <string name="browser35_update_last">Atualização mais recente: %1$s</string>
+    <string name="browser35_update_stale">Uma ou mais listas estão desatualizadas. As últimas regras válidas continuam ativas.</string>
+    <plurals name="browser35_update_error_count">
+        <item quantity="one">A última tentativa não atualizou %1$d lista. As regras anteriores continuam ativas.</item>
+        <item quantity="other">A última tentativa não atualizou %1$d listas. As regras anteriores continuam ativas.</item>
+    </plurals>
+    <plurals name="browser35_update_interval_days">
+        <item quantity="one">A cada %1$d dia</item>
+        <item quantity="other">A cada %1$d dias</item>
+    </plurals>
+</resources>

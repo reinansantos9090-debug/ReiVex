@@ -62,6 +62,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var showHeight by remember { mutableStateOf(false) }
     var showDensity by remember { mutableStateOf(false) }
+    var showSpeedDisplay by remember { mutableStateOf(false) }
     var colorTarget by remember { mutableStateOf<DownloadRowColorTarget?>(null) }
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -108,7 +109,7 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
         item {
             presentationSwitch(
                 Icons.Rounded.DateRange, "Filtro por período",
-                "Permite limitar a lista aos downloads das últimas 24 horas, 7 ou 30 dias.",
+                "Mostra datas de calendário, período personalizado e as últimas 24 horas, 7 ou 30 dias.",
                 remember(revision) { prefs.showAgeFilter },
             ) { prefs.showAgeFilter = it; revision++ }
         }
@@ -160,6 +161,11 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 "Não muda as estatísticas da fila nem a velocidade de transferência.",
                 remember(revision) { prefs.showSpeed },
             ) { prefs.showSpeed = it; revision++ }
+        }
+        item {
+            SettingsActionRow("Velocidade mostrada", remember(revision) { prefs.speedDisplay.label }, icon = Icons.Rounded.Speed) {
+                showSpeedDisplay = true
+            }
         }
         item { SettingsSectionLabel("Nomes de arquivos") }
         item {
@@ -218,6 +224,26 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { menu = false }) { Text("Fechar") } },
+        )
+    }
+    if (showSpeedDisplay) {
+        VexAlertDialog(
+            onDismissRequest = { showSpeedDisplay = false },
+            title = { Text("Velocidade mostrada") },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    Text("A média conta só os bytes novos da tentativa ativa.",
+                        style = MaterialTheme.typography.bodySmall)
+                    DownloadSpeedDisplay.entries.forEach { mode ->
+                        SettingsRadioRow(mode.label, selected = prefs.speedDisplay == mode) {
+                            prefs.speedDisplay = mode
+                            revision++
+                            showSpeedDisplay = false
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSpeedDisplay = false }) { Text("Fechar") } },
         )
     }
     if (showDensity) {

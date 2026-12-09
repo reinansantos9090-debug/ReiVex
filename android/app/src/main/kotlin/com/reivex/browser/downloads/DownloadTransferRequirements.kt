@@ -19,6 +19,8 @@ internal fun readDownloadBatteryThreshold(raw: String?): Int =
 
 internal enum class DownloadRequirement(val message: String) {
     WIFI("Aguardando conexão Wi-Fi"),
+    CELLULAR("Aguardando conexão por dados móveis"),
+    WIFI_OR_MOBILE("Aguardando Wi-Fi ou dados móveis"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
     LOW_BATTERY("Aguardando o nível mínimo de bateria"),
@@ -39,8 +41,13 @@ internal fun blockedDownloadRequirement(
     requireVpn: Boolean = false,
     vpnActive: Boolean = false,
     lowBatteryThreshold: Int = DOWNLOAD_LOW_BATTERY_PERCENT,
+    cellularOnly: Boolean = false,
+    cellular: Boolean = false,
+    wifiOrCellularOnly: Boolean = false,
 ): DownloadRequirement? = when {
     wifiOnly && !wifi -> DownloadRequirement.WIFI
+    cellularOnly && (!cellular || wifi) -> DownloadRequirement.CELLULAR
+    wifiOrCellularOnly && !wifi && !cellular -> DownloadRequirement.WIFI_OR_MOBILE
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
     // Unknown battery state fails closed when explicitly requested. Charging

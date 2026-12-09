@@ -23,6 +23,8 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     SMART("Download inteligente", "Detecção automática de links", "Download inteligente Detecção de links, episódios, extensões e ação da sugestão. episódios extensões ação da sugestão séries área de transferência links copiados ao tocar"),
     FEEDS("RSS / Atom", "Fontes e atualizações", "Fontes RSS / Atom Atualizações periódicas, regras e itens de mídia. fontes rss atom atualizações periódicas regras itens de mídia rss atom filtros anexos"),
     LINK_AUTH("Autenticação", "Cookies e credenciais", "Autenticação por link URL, usuário, senha, cookies e Referer. autenticação por link url usuário senha referer credenciais endereço"),
+    CUSTOM_CATEGORIES("Categorias personalizadas", "Nome, ícone, extensões e pasta",
+        "downloads arquivos extensão destino classificação organizar editar criar categorias"),
     FOLDER("Pasta padrão", "Destino e regras de nome dos downloads", "Pasta padrão Escolha onde guardar novos downloads. guardar novos downloads diretório destino armazenamento regras de nome do arquivo renomear prefixo sufixo substituir extensão"),
     ADVANCED("Avançado", "Opções adicionais", "Configurações avançadas Arquivos e filtros, energia, vídeos, rede HTTP, guias e links. configurações avançadas arquivos filtros energia vídeos rede HTTP guias links tela cpu wifi wi-fi converter ts para mp4 mkv formato de saída transmissões hls dash legendas divisão agendamento equilibrar últimas partes HTTP segmento final reduzir conexões adaptar 429 503 descompactar ZIP automaticamente extrair descompactação automática extração pasta dos ZIP adiar downloads aparelho aquecer aquecimento meta tráfego diária mensal UTC temperatura proteção térmica energia ligar android inicialização boot reinício recuperação fila limpeza automática do histórico retenção registros antigos concluídos"),
     PROFILES("Perfis", "Sessões e preferências", "Perfis do navegador Separe sessões, histórico e preferências. perfis do navegador histórico perfil cookies isolamento"),
@@ -55,7 +57,7 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     DOWNLOADS("Downloads e torrents", "Conexões, filas, rede e automação", listOf(
         section("Fila e conexões", SettingsTarget.QUEUE, SettingsTarget.STATS),
         section("Rede e limites", SettingsTarget.NETWORK, SettingsTarget.DOWNLOAD_PROXY),
-        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.SMART, SettingsTarget.FEEDS,
+        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.CUSTOM_CATEGORIES, SettingsTarget.SMART, SettingsTarget.FEEDS,
             SettingsTarget.LINK_AUTH, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH, SettingsTarget.ADVANCED),
     )),
     BROWSER("Navegador", "Perfis, sites e privacidade", listOf(

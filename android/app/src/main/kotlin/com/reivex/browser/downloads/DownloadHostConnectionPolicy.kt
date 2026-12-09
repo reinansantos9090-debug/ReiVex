@@ -25,8 +25,30 @@ internal class DownloadHttpResponse(
     }
 }
 
+internal interface DownloadHostAdmission {
+    val limit: Int
+    suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable
+}
+
+/** Site budget is scoped to the download's original origin and profile, not negotiated redirects. */
+internal class DownloadSiteHostAdmission(
+    private val global: DownloadHostAdmission?,
+    private val site: DownloadHostConnections,
+    private val originalHost: String,
+) : DownloadHostAdmission {
+    override val limit: Int = minOf(global?.limit ?: site.limit, site.limit)
+    override suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable {
+        val local = site.acquire(originalHost, stillActive)
+        val shared = try { global?.acquire(host, stillActive) } catch (error: Throwable) {
+            local.close()
+            throw error
+        }
+        return AutoCloseable { try { shared?.close() } finally { local.close() } }
+    }
+}
+
 /** Counts direct response lifetimes, not pooled sockets. Entries disappear when the last user leaves. */
-internal class DownloadHostConnections(val limit: Int) {
+internal class DownloadHostConnections(override val limit: Int) : DownloadHostAdmission {
     init { require(limit in downloadHostConnectionChoices && limit > 0) }
 
     private class Host(val semaphore: Semaphore, var users: Int = 0)
@@ -34,7 +56,7 @@ internal class DownloadHostConnections(val limit: Int) {
 
     internal val activeHosts: Int get() = synchronized(hosts) { hosts.size }
 
-    suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable {
+    override suspend fun acquire(host: String, stillActive: () -> Boolean): AutoCloseable {
         val key = host.trimEnd('.').lowercase(Locale.ROOT)
         val entry = synchronized(hosts) {
             hosts.getOrPut(key) { Host(Semaphore(limit)) }.also { it.users++ }

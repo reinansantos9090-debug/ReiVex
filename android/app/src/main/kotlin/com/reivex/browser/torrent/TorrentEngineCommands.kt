@@ -1,6 +1,9 @@
 package com.reivex.browser.torrent
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
 
 internal enum class TorrentEngineCommand { RECHECK, ANNOUNCE }
 
@@ -73,6 +76,30 @@ internal class TorrentEngineCommandInbox {
     }
 }
 
-internal data class TorrentBatchSeedResult(val queued: Int, val unavailable: Int)
+internal data class TorrentBatchSeedResult(val queued: Int, val unavailable: Int, val notChecked: Int = 0)
+internal data class TorrentBatchSeedProgress(val total: Int, val checked: Int, val queued: Int)
 
-internal const val MAX_TORRENT_BATCH_SEED = 100
+private const val TORRENT_BATCH_SEED_GROUP_SIZE = 16
+
+/** No per-action cap: walk the frozen selection in bounded slices without starting work in parallel. */
+internal suspend fun processTorrentSeedBatch(
+    ids: Set<String>,
+    stopRequested: () -> Boolean = { false },
+    onProgress: (TorrentBatchSeedProgress) -> Unit = {},
+    admit: suspend (String) -> Boolean,
+): TorrentBatchSeedResult {
+    var checked = 0
+    var queued = 0
+    onProgress(TorrentBatchSeedProgress(ids.size, checked, queued))
+    for (group in ids.asSequence().chunked(TORRENT_BATCH_SEED_GROUP_SIZE)) {
+        for (id in group) {
+            currentCoroutineContext().ensureActive()
+            if (stopRequested()) return TorrentBatchSeedResult(queued, checked - queued, ids.size - checked)
+            if (admit(id)) queued++
+            checked++
+            onProgress(TorrentBatchSeedProgress(ids.size, checked, queued))
+        }
+        yield()
+    }
+    return TorrentBatchSeedResult(queued, checked - queued)
+}

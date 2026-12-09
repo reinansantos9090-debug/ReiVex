@@ -128,6 +128,36 @@ class DownloadTerminalNoticeStoreTest {
         assertNull(store.get(seed("COMPLETE"))?.pendingTerminalNotice())
     }
 
+    @Test fun verifiedCompletionProofIsIndependentFromNoticePreferenceForDrainActions() {
+        val store = DownloadStore(app)
+        val id = seed("SAVING")
+        store.complete(id, output)
+        val claim = checkNotNull(store.claimTerminalNotice(checkNotNull(store.get(id)?.pendingTerminalNotice()),
+            postingAllowed = false, queueFinishedEnabledAtMillis = 0L))
+        assertTrue(claim.currentProcessSuccessAfterCommit)
+        assertFalse(claim.queueFinishedAfterCommit)
+        assertFalse(claim.alertAfterCommit)
+    }
+
+    @Test fun combinedQueueSnapshotTreatsPersistedWaitAndPauseAsOutstanding() {
+        val store = DownloadStore(app)
+        val id = seed("WAITING")
+        assertTrue(store.hasOutstandingForCombinedQueueNotice())
+        store.mutate(id) { it.put("state", "CANCELLED") }
+        assertFalse(store.hasOutstandingForCombinedQueueNotice())
+        val prefs = app.getSharedPreferences("reivex.torrents", 0)
+        try {
+            prefs.edit().putString("jobs", """[{"phase":"PAUSED"}]""").commit()
+            assertTrue(com.reivex.browser.torrent.TorrentQueue.hasOutstandingForCombinedQueueNotice(app))
+            prefs.edit().putString("jobs", """[{"phase":"READY","seedPending":true}]""").commit()
+            assertFalse(com.reivex.browser.torrent.TorrentQueue.hasOutstandingForCombinedQueueNotice(app))
+            prefs.edit().putString("jobs", """[null]""").commit()
+            assertTrue(com.reivex.browser.torrent.TorrentQueue.hasOutstandingForCombinedQueueNotice(app))
+        } finally {
+            prefs.edit().remove("jobs").commit()
+        }
+    }
+
     @Test fun failureOrOptOutCannotAuthorizeQueueNotice() {
         val store = DownloadStore(app)
         val errored = seed("DOWNLOADING")

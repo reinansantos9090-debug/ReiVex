@@ -158,9 +158,9 @@ internal object TorrentNativeRunner {
         startSession: (SessionManager, SessionParams) -> Unit = SessionManager::start,
         onPoll: suspend () -> Unit = {},
         latency: TorrentMetadataLatency? = null,
+        pool: TorrentSessionPool = TorrentSessionPool(),
     ): TorrentManifest = withContext(Dispatchers.IO) {
         require(staging.isDirectory)
-        val pool = TorrentSessionPool()
         val connectionLimit = options.magnetPreviewConnectionLimit()
         val limited = options.copy(
             globalConnections = connectionLimit,
@@ -182,6 +182,8 @@ internal object TorrentNativeRunner {
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
+        } catch (error: TorrentProxyUnavailable) {
+            throw TorrentMetadataPreflightFailure(TORRENT_PROXY_BLOCKED)
         } catch (error: LinkageError) {
             latency?.observe(TorrentMetadataSignal.JNI_ERROR)
             throw error
@@ -255,6 +257,7 @@ internal object TorrentNativeRunner {
         commandLease: TorrentEngineCommandInbox.Lease? = null,
         mayRunCommand: (TorrentEngineCommand) -> Boolean = { false },
         beforeRecheck: () -> Unit = {},
+        checkSelectedPayload: suspend (Long, Boolean) -> Unit = { _, _ -> },
         onProgress: suspend (TorrentProgress) -> Unit,
     ): TorrentPayload = withContext(Dispatchers.IO) {
         check(staging.isDirectory || staging.mkdirs())
@@ -286,6 +289,10 @@ internal object TorrentNativeRunner {
             if (magnet != null && selectedFiles != null)
                 verifyTorrentMagnetSelection(magnet, identities, allFiles, expectedMagnetRevision)
             val exported = selectTorrentMembers(allFiles, selectedFiles)
+            val selectedPayloadBytes = if (seed == null) selectedTorrentPayloadBytes(exported) else null
+            // A pending magnet still has UPLOAD_MODE and STOP_WHEN_READY; never publish
+            // members or enable payload requests until the verified selection fits.
+            if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, true)
             // Use actual peers, not extra URLs embedded as HTTP web seeds.
             info.setWebSeeds(emptyList())
             val parent = staging.canonicalFile
@@ -340,9 +347,11 @@ internal object TorrentNativeRunner {
             job.swig().set_max_connections(options.effectivePerTorrentConnections)
             job.swig().set_max_uploads(options.uploadSlots)
             job.setUploadLimit(if (seed == null) options.maxUploadKiB * 1024 else 1)
+            onMembers(exported, pieceLength)
+            if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, true)
+            // No suspension between permission check and enabling requests.
             pendingMagnet?.unsetFlags(if (seed == null) TorrentFlags.UPLOAD_MODE.or_(TorrentFlags.STOP_WHEN_READY)
                 else TorrentFlags.STOP_WHEN_READY)
-            onMembers(exported, pieceLength)
             job.resume()
             val checkStarted = System.nanoTime()
             val deadlinePieces = hashSetOf<Int>()
@@ -350,6 +359,7 @@ internal object TorrentNativeRunner {
             val pieceCount = info.numPieces()
             while (true) {
                 currentCoroutineContext().ensureActive()
+                if (selectedPayloadBytes != null) checkSelectedPayload(selectedPayloadBytes, false)
                 commands?.tick(job, mayRunCommand, beforeRecheck)
                 if (commands?.waitingForRecheck == true) {
                     val status = job.status(true)
@@ -570,7 +580,7 @@ internal object TorrentNativeRunner {
             }
             onPoll()
             handle
-        } ?: throw IOException("Metadados do torrent indisponíveis.")
+        } ?: throw TorrentMetadataNotAvailable()
     }
 }
 
