@@ -17,3 +17,31 @@ For `.ts` resources, the observer suppresses passive media responses only when t
 - `browser-media-capture.test.cjs` adds fetch/XHR cases for valid and invalid range evidence and exact signed HLS segment suppression, alongside explicit download-link review and unsafe-response cases.
 - Tests were added but not started here because the coordinating agent had already launched the shared suite.
 - The Android app was not launched on a device or emulator in this task, so the toolbar badge was not visually verified end to end.
+
+## HLS review: incompatibility from an observed media playlist
+
+The existing size preview in an opened browser download review can now explain
+why a directly requested, finite HLS playlist cannot be downloaded. It shows
+DRM only for an explicit recognized protection format
+([HLS specification §4.3.2.4](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.2.4),
+[Apple](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html),
+[Microsoft](https://learn.microsoft.com/en-us/playready/packaging/mp4-based-formats-supported-by-playready-clients),
+[ExoPlayer source](https://github.com/google/ExoPlayer/blob/release-v2/library/hls/src/main/java/com/google/android/exoplayer2/source/hls/playlist/HlsPlaylistParser.java)).
+An unsupported encryption declaration is reported separately. Ambiguous or
+malformed key attributes cannot confirm DRM and don't disable confirmation.
+Unencrypted media and the existing supported AES-128 mode retain their current
+size and download behavior.
+
+Only the existing successful playlist response is read. The browser doesn't
+open a new connection or fetch segments for an incompatible preview. It doesn't
+treat an HTTP failure, a live playlist, a master, a redirected or picked variant
+with a different URL, or DASH as proof about the reviewed link. The temporary
+result contains just a reason, never the playlist, credentials or key material.
+Changing the link, session or retry invalidates it; it expires after 30 seconds
+without triggering another request. This never disables the continuation of
+an existing download that may only need to publish already assembled bytes.
+The actual transfer engine's existing validation still applies.
+
+Synthetic tests exercise request counts, timeout cancellation, signed URL
+aliases, separate diagnostics, the existing AES-128 path, and stale evidence.
+Physical Android UI validation still needs a device; no emulator is required.

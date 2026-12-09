@@ -1,17 +1,27 @@
 package com.reivex.browser.downloads
 
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import androidx.annotation.RequiresApi
+
 internal const val DOWNLOAD_WIFI_TRANSPORT_ONLY = "downloads.wifi_transport_only"
 
 internal const val DOWNLOAD_CHARGING_ONLY = "downloads.charging_only"
 internal const val DOWNLOAD_PAUSE_LOW_BATTERY = "downloads.pause_low_battery"
 internal const val DOWNLOAD_REQUIRE_VPN = "downloads.require_vpn"
 internal const val DOWNLOAD_LOW_BATTERY_PERCENT = 20
+internal const val DOWNLOAD_BATTERY_THRESHOLD = "downloads.low_battery_threshold_percent"
+internal val downloadBatteryThresholds = listOf(10, 15, 20, 25, 30, 40, 50)
+
+internal fun readDownloadBatteryThreshold(raw: String?): Int =
+    raw?.toIntOrNull()?.takeIf { it in downloadBatteryThresholds } ?: DOWNLOAD_LOW_BATTERY_PERCENT
 
 internal enum class DownloadRequirement(val message: String) {
     WIFI("Aguardando conexão Wi-Fi"),
     UNMETERED("Aguardando rede sem medição"),
     CHARGING("Aguardando o aparelho carregar"),
-    LOW_BATTERY("Aguardando bateria acima de 20%"),
+    LOW_BATTERY("Aguardando o nível mínimo de bateria"),
     VPN("Aguardando uma VPN ativa"),
 }
 
@@ -28,18 +38,47 @@ internal fun blockedDownloadRequirement(
     batteryPercent: Int? = null,
     requireVpn: Boolean = false,
     vpnActive: Boolean = false,
+    lowBatteryThreshold: Int = DOWNLOAD_LOW_BATTERY_PERCENT,
 ): DownloadRequirement? = when {
     wifiOnly && !wifi -> DownloadRequirement.WIFI
     unmeteredOnly && !unmetered -> DownloadRequirement.UNMETERED
     chargingOnly && !charging -> DownloadRequirement.CHARGING
     // Unknown battery state fails closed when explicitly requested. Charging
     // is an exception so an unavailable percentage cannot strand a plugged-in device.
-    pauseOnLowBattery && !charging && (batteryPercent == null || batteryPercent < DOWNLOAD_LOW_BATTERY_PERCENT) ->
+    pauseOnLowBattery && !charging && (batteryPercent == null || batteryPercent < lowBatteryThreshold) ->
         DownloadRequirement.LOW_BATTERY
     // This verifies Android's active network transport only; it cannot establish
     // that a split-tunnel VPN routes this particular app through its tunnel.
     requireVpn && !vpnActive -> DownloadRequirement.VPN
     else -> null
+}
+
+/** Keep a thermal hold separate from requirements that cancel active HTTP work. */
+internal enum class ThermalDownloadAdmission {
+    ALLOW, KEEP_ACTIVE, DEFER_IDLE,
+}
+
+internal fun thermalDownloadAdmission(
+    enabled: Boolean,
+    sdk: Int,
+    hasCandidate: Boolean,
+    hasActive: Boolean,
+    readStatus: () -> Int?,
+): ThermalDownloadAdmission {
+    if (!enabled || sdk < Build.VERSION_CODES.Q || !hasCandidate) return ThermalDownloadAdmission.ALLOW
+    // Android reports ordinal thermal severity, not a hardware temperature.
+    // An absent or unrecognised signal must not strand a user's queue.
+    val status = readStatus() ?: return ThermalDownloadAdmission.ALLOW
+    if (status !in PowerManager.THERMAL_STATUS_SEVERE..PowerManager.THERMAL_STATUS_SHUTDOWN)
+        return ThermalDownloadAdmission.ALLOW
+    return if (hasActive) ThermalDownloadAdmission.KEEP_ACTIVE else ThermalDownloadAdmission.DEFER_IDLE
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+internal fun readDownloadThermalStatus(context: Context): Int? = try {
+    context.getSystemService(PowerManager::class.java)?.currentThermalStatus
+} catch (_: RuntimeException) {
+    null
 }
 
 internal const val DOWNLOAD_ITEM_CONNECTIONS = "itemConnections"
@@ -68,6 +107,6 @@ internal fun serverConfirmsParallelRanges(
                 contentLength == it.end - it.start + 1
         } == true)
 
-/** Explicit per-file compatibility mode begins with a plain GET, not a speculative range. */
-internal fun preferNewDownloadRange(offset: Long, connectionOverride: Int): Boolean =
-    offset == 0L && connectionOverride != 1
+/** Skip speculative ranges in any single-stream or fallback mode. The resume path owns Range at positive offsets. */
+internal fun preferNewDownloadRange(offset: Long, connectionCount: Int, parallelDisabled: Boolean = false): Boolean =
+    offset == 0L && connectionCount > 1 && !parallelDisabled

@@ -84,6 +84,23 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun productionParallelStrategiesCommitVerifiedPrefixBeforeReportingRetry() = runBlocking {
+        for (strategy in listOf(Strategy.WAVES, Strategy.ADVANCED)) {
+            Sink().use { sink ->
+                val data = payload(7 * TEST_PART + 13)
+                Loopback(data, TEST_PART, sink.checkpoint) { index ->
+                    if (index == 1) Response.RETRY else Response.PARTIAL
+                }.use { server ->
+                    val failure = runCatching { sink.receive(server, strategy, CONNECTIONS) }.exceptionOrNull()
+                    assertTrue(failure.toString(), failure is DownloadRetryableHttpFailure)
+                    assertEquals("17", (failure as DownloadRetryableHttpFailure).retryAfter)
+                }
+                sink.assertPrefix(data, TEST_PART)
+                resumeWithProductionWaves(sink, data)
+            }
+        }
+    }
+
     @Test fun cancellingWithAHoleLeavesOnlyTheSyncedPrefix() = runBlocking {
         Sink().use { sink ->
             val data = payload(8 * TEST_PART)
@@ -132,6 +149,25 @@ class DownloadRangeWindowTest {
                 assertTrue(sink.receive(server, Strategy.ADVANCED, CONNECTIONS))
                 assertTrue(server.peakRequests.get() <= CONNECTIONS)
                 sink.assertComplete(server.data)
+            }
+        }
+    }
+
+    @Test fun adaptiveGeometryCutsRequestsUnderSameHardHostCapWithoutChangingBytes() = runBlocking {
+        val mib = 1024 * 1024
+        val data = payload(8 * mib)
+        for ((enabled, expected) in listOf(false to 16, true to 2)) {
+            Sink().use { sink ->
+                Loopback(data, 512 * 1024, sink.checkpoint).use { server ->
+                    val hardCap = DownloadHostConnections(2)
+                    val workers = plannedAdaptiveRangeWorkers(32, hardCap.limit, enabled, 0, true)
+                    assertTrue(sink.receiveProductionGeometry(server, workers, hardCap))
+                    assertEquals(expected, server.requests.size)
+                    assertTrue(server.peakRequests.get() in 1..2)
+                    assertTrue(server.peakReservations.get() <= 16L * mib)
+                    assertTrue(server.requests.all { it.validator == VALIDATOR })
+                    sink.assertComplete(data)
+                }
             }
         }
     }
@@ -240,6 +276,22 @@ class DownloadRangeWindowTest {
                     )
                 }
             }
+
+        suspend fun receiveProductionGeometry(
+            server: Loopback, workers: Int, hardCap: DownloadHostConnections,
+        ): Boolean = RandomAccessFile(file, "rw").use { output ->
+            output.setLength(0)
+            val total = server.data.size.toLong()
+            val transfer = DownloadRanges.Transfer(
+                server.url, emptyMap(), 0, total, VALIDATOR, limiter, server.url,
+                hostConnections = hardCap, isDownloading = { true },
+                write = { output.write(it) }, sync = { output.fd.sync() },
+                publish = { position, _, _ -> checkpoint.set(position) },
+            )
+            DownloadRanges.receive(transfer, ::elapsedMillis) { position ->
+                downloadSegmentWave(position, total, workers, "4", false)
+            }
+        }
 
         fun assertPrefix(data: ByteArray, size: Int) {
             assertEquals(size.toLong(), checkpoint.get())

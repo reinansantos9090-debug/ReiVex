@@ -1,13 +1,16 @@
 package com.reivex.browser.offline
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileUpload
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -81,17 +84,17 @@ internal fun OfflineCollectionTransfer(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (activeCollection == null) "Exportar toda a biblioteca" else "Exportar esta coleção") },
                 enabled = hasPages, onClick = { menu = false; requestedCollection = activeCollection; question = "export" })
-            DropdownMenuItem(text = { Text("Importar pacote") }, onClick = { menu = false; question = "import" })
+            DropdownMenuItem(text = { Text("Importar pacote") }, leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) }, onClick = { menu = false; question = "import" })
         }
     }
     message?.let { Text(it) }
     question?.let { action ->
         val exporting = action == "export"
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { question = null },
             title = { Text(if (exporting) "Exportar cópias offline?" else "Importar cópias offline?") },
             text = { Text(if (exporting) {
-                "O pacote pode conter conteúdo pessoal das páginas e anotações. Não inclui o armazenamento de cookies nem as configurações do perfil."
+                "O pacote pode conter conteúdo pessoal das páginas e suas notas. Os destaques dos artigos ficam neste dispositivo e não entram no pacote. Cookies e configurações do perfil também ficam de fora."
             } else {
                 "Use um pacote de origem confiável. As páginas serão copiadas para este perfil. Cópias repetidas podem ser adicionadas, mas nenhuma página atual será substituída."
             }) },
@@ -110,7 +113,7 @@ private suspend fun exportOfflinePackage(context: Context, store: BrowserOffline
         val temporary = offlineTransferDirectory(context, "export")
         try {
             val file = File(temporary, "library.zip")
-            store.exportCollection(collection, file, temporary)
+            store.exportCollection(collection, file, temporary) { ensureActive() }
             ensureActive()
             val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output")
             stream.use { output ->
@@ -120,6 +123,7 @@ private suspend fun exportOfflinePackage(context: Context, store: BrowserOffline
                         ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
+                        ensureActive()
                         output.write(buffer, 0, count)
                     }
                 }
@@ -151,9 +155,9 @@ private suspend fun importOfflinePackage(context: Context, store: BrowserOffline
                     }
                 }
             }
-            val data = OfflinePackageCodec.decode(file, payloads)
+            val data = OfflinePackageCodec.decode(file, payloads) { ensureActive() }
             ensureActive()
-            store.importPages(data)
+            store.importPages(data) { ensureActive() }
         } finally {
             temporary.deleteRecursively()
         }

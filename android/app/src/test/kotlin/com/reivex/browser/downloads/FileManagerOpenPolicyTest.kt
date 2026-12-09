@@ -78,4 +78,20 @@ class FileManagerOpenPolicyTest {
         assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         assertFalse(intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
     }
+
+    @Test fun genericMimeUsesStrictApkAndZipExtensionsWithoutChangingReadGrants() {
+        val uri = Uri.parse("content://example.provider/tree/root/document/root/file")
+        val apk = fileManagerExternalViewIntent(uri, "App.APK", "application/octet-stream")
+        val zip = fileManagerExternalViewIntent(uri, "Archive.zip", null)
+        val conflicting = fileManagerExternalViewIntent(uri, "App.apk", "application/pdf")
+        val split = fileManagerExternalViewIntent(uri, "Bundle.apks", "*/*")
+        assertEquals("application/vnd.android.package-archive", apk.type)
+        assertEquals("application/zip", zip.type)
+        assertEquals("application/pdf", conflicting.type)
+        assertEquals("application/octet-stream", split.type)
+        for (intent in listOf(apk, zip, conflicting, split)) {
+            assertEquals(uri, intent.data)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+        }
+    }
 }

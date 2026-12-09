@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import com.reivex.browser.ui.components.VexSectionLabel
 import com.reivex.browser.ui.components.VexScreenHeader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
@@ -32,15 +35,19 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
     var manifest by remember { mutableStateOf<Uri?>(null) }
     var folder by remember { mutableStateOf<Uri?>(null) }
     var items by remember { mutableStateOf(emptyList<DownloadIntegritySfv.ItemResult>()) }
+    var report by remember { mutableStateOf<DownloadIntegrityReport?>(null) }
     var progress by remember { mutableStateOf<DownloadIntegritySfv.Progress?>(null) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+    val reportExport = rememberIntegrityReportExport()
 
     val manifestPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) {
             manifest = it.data?.data?.takeIf { uri -> uri.scheme == "content" }
             items = emptyList()
+            report = null
+            reportExport.clearMessage()
             message = if (manifest == null) "O seletor não retornou um arquivo." else ""
         }
     }
@@ -48,10 +55,12 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
         if (it.resultCode == Activity.RESULT_OK) {
             folder = it.data?.data?.takeIf { uri -> uri.scheme == "content" }
             items = emptyList()
+            report = null
+            reportExport.clearMessage()
             message = if (folder == null) "O seletor não retornou uma pasta." else ""
         }
     }
-    val back: () -> Unit = { if (busy) job?.cancel() else onBack() }
+    val back: () -> Unit = { if (busy) job?.cancel() else if (!reportExport.busy) onBack() }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize()) {
         VexScreenHeader(title = "Lista SFV", subtitle = "Verifique vários arquivos locais por CRC32.", onBack = back)
@@ -61,37 +70,40 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Text(DownloadIntegritySfvPresentation.NOTICE)
-                OutlinedButton(enabled = !busy, onClick = {
-                    try {
-                        manifestPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                        })
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        message = "O seletor de arquivos do Android não está disponível."
+                VexTonalPanel(verticalSpacing = 8.dp) {
+                    VexSectionLabel("Lista e pasta", DownloadIntegritySfvPresentation.NOTICE)
+                    OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
+                        try {
+                            manifestPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            })
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            message = "O seletor de arquivos do Android não está disponível."
+                        }
+                    }) { Text(if (manifest == null) "Escolher arquivo SFV" else "Trocar arquivo SFV") }
+                    OutlinedButton(enabled = !busy && !reportExport.busy, onClick = {
+                        try {
+                            folderPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                            })
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            message = "O seletor de pastas do Android não está disponível."
+                        }
+                    }) { Text(if (folder == null) "Escolher pasta dos arquivos" else "Trocar pasta dos arquivos") }
+                    if (busy) {
+                        val current = progress
+                        if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else {
+                            LinearProgressIndicator(progress = { current.completed.toFloat() / current.total }, modifier = Modifier.fillMaxWidth())
+                            Text("${current.completed} de ${current.total} verificados")
+                        }
                     }
-                }) { Text(if (manifest == null) "Escolher arquivo SFV" else "Trocar arquivo SFV") }
-                OutlinedButton(enabled = !busy, onClick = {
-                    try {
-                        folderPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                        })
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        message = "O seletor de pastas do Android não está disponível."
-                    }
-                }) { Text(if (folder == null) "Escolher pasta dos arquivos" else "Trocar pasta dos arquivos") }
-                if (busy) {
-                    val current = progress
-                    if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else {
-                        LinearProgressIndicator(progress = { current.completed.toFloat() / current.total }, modifier = Modifier.fillMaxWidth())
-                        Text("${current.completed} de ${current.total} verificados")
-                    }
+                    if (message.isNotEmpty()) Text(message)
+                    if (items.isNotEmpty()) Text("${items.count { it.status == DownloadIntegritySfv.Status.MATCH }} de ${items.size} correspondem")
+                    IntegrityReportExportControl(reportExport, report, manifest)
                 }
-                if (message.isNotEmpty()) Text(message)
-                if (items.isNotEmpty()) Text("${items.count { it.status == DownloadIntegritySfv.Status.MATCH }} de ${items.size} correspondem")
             }
             items(items, key = { it.entry.path }) { item ->
                 Column {
@@ -102,14 +114,16 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
         }
         Button(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-            enabled = busy || (manifest != null && folder != null),
+            enabled = !reportExport.busy && (busy || (manifest != null && folder != null)),
             onClick = {
                 if (busy) job?.cancel()
-                else {
+                else if (!reportExport.busy) {
                     val selected = manifest ?: return@Button
                     val directory = folder ?: return@Button
                     busy = true
                     items = emptyList()
+                    report = null
+                    reportExport.clearMessage()
                     message = ""
                     job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
@@ -127,6 +141,7 @@ internal fun DownloadIntegritySfvScreen(onBack: () -> Unit) {
                                 return@launch
                             }
                             val result = DownloadIntegritySfv.verify(resolver, selected, tree) { progress = it }
+                            report = withContext(Dispatchers.Default) { DownloadIntegrityReport.sfv(result) }
                             items = result.entries
                             message = result.error?.let(DownloadIntegritySfvPresentation::error).orEmpty()
                         } catch (cancelled: CancellationException) {

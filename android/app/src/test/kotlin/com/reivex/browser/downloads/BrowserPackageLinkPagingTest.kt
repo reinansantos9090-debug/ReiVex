@@ -48,6 +48,47 @@ class BrowserPackageLinkPagingTest {
         return JSONObject.quote(result)
     }
 
+    @Test fun readerAndUiShareAddressAndExecutionLimits() {
+        val prefix = "https://example.test/"
+        val maximum = context.copy(pageUrl = prefix + "x".repeat(4096 - prefix.length))
+        assertNull(paging.readBlock(maximum))
+        assertNotNull(paging.begin(maximum, userGesture = true))
+        val overLimit = maximum.copy(pageUrl = maximum.pageUrl + "x")
+        assertEquals(BrowserPackageLinkPaging.ReadBlock.ADDRESS_LENGTH, paging.readBlock(overLimit))
+        assertNull(paging.begin(overLimit, userGesture = true))
+        val invalidPort = context.copy(pageUrl = "https://example.test:65536/path")
+        assertEquals(BrowserPackageLinkPaging.ReadBlock.HTTPS, paging.readBlock(invalidPort))
+        assertNull(paging.begin(invalidPort, userGesture = true))
+        assertEquals(BrowserPackageLinkPaging.ReadBlock.CUSTOM_HEADERS,
+            paging.readBlock(context, hasCustomHeaders = true))
+        assertEquals(BrowserPackageLinkPaging.ReadBlock.JAVASCRIPT,
+            paging.readBlock(context, javaScriptEnabled = false))
+        assertEquals(BrowserPackageLinkPaging.ReadBlock.CONTEXT,
+            paging.readBlock(context.copy(privateMode = true)))
+    }
+
+    @Test fun claimedCompletionAtEitherBudgetStillHasMoreToRead() {
+        val start = paging.begin(context, userGesture = true)!!
+        val byNodes = paging.decode(context, start, userGesture = true, rawResult = payload(
+            start, emptyList(), scanned = 4096, done = true,
+        ))!!
+        assertFalse(byNodes.finished)
+        assertNotNull(byNodes.next)
+        val next = byNodes.next!!
+        val byLinks = paging.decode(context, next, userGesture = true, rawResult = payload(
+            next, (0 until 48).map { "https://cdn.test/$it.mp4" to "extension" }, done = true,
+        ))!!
+        assertFalse(byLinks.finished)
+        assertNotNull(byLinks.next)
+    }
+
+    @Test fun aBlankFirstBlockIsNotAnExhaustedReread() {
+        assertTrue(paging.completionMessage(replacing = true, finished = false, newCount = 0)
+            .contains("Você pode carregar mais"))
+        assertFalse(paging.completionMessage(replacing = true, finished = true, newCount = 0)
+            .contains("Você pode carregar mais"))
+    }
+
     @Test fun pagesMoreThanTwoHundredAnchorsInBoundedBatchesAndSignalsCompletion() {
         var cursor = paging.begin(context, userGesture = true)!!
         val all = mutableListOf<String>()

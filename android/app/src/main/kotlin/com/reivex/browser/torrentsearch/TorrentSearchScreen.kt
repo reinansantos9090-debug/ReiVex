@@ -1,5 +1,6 @@
 package com.reivex.browser.torrentsearch
 
+import com.reivex.browser.ui.components.VexTonalPanel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
+import com.reivex.browser.ui.components.VexEmptyState
 
 /**
  * Manual, one-shot search against a Torznab endpoint the user entered. Neither endpoint nor API key is
@@ -69,6 +71,7 @@ fun TorrentSearchScreen(
         ) {
             item(key = "search-form") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    VexSectionLabel("Provedor de pesquisa")
                     Text(
                         "Use seu próprio provedor Torznab (por exemplo, Jackett ou Prowlarr). O ReiVex não inclui indexadores padrão.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -92,6 +95,7 @@ fun TorrentSearchScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                     )
+                    VexSectionLabel("Consultar torrents")
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it.take(TorznabSearch.MAX_QUERY_CHARS) },
@@ -125,15 +129,15 @@ fun TorrentSearchScreen(
                 }
             }
             if (searched && !loading && error == null && results.isEmpty()) item(key = "empty") {
-                Text("Nenhum resultado seguro com link magnet foi encontrado.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                VexEmptyState("Nenhum torrent encontrado", "O provedor não retornou um link magnet válido para esta consulta.")
             }
             if (results.isNotEmpty()) {
                 item(key = "results-heading") {
                     VexSectionLabel("Resultados", "${results.size} links magnet validados para revisão")
                 }
                 items(results, key = { it.magnetUri }) { result ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(result.title, style = MaterialTheme.typography.titleMedium)
+                    VexTonalPanel(verticalSpacing = 6.dp) {
+                        Text(result.title, style = MaterialTheme.typography.titleSmall)
                         Text("Link magnet validado", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(enabled = !loading, onClick = { onReviewMagnet(result.magnetUri) }) { Text("Revisar link") }
                     }

@@ -22,6 +22,15 @@ class TransferPreferencesBackupTest {
         assertEquals(TransferPreferencesBackup.settings.map { it.key }.toSet(), decoded.keys)
     }
 
+    @Test fun roundTripsFiveSimultaneousDownloadsWithoutAcceptingSix() {
+        fun roundTrip(limit: String): String? {
+            val encoded = TransferPreferencesBackup.encode(mapOf("downloads.parallel" to limit))
+            return TransferPreferencesBackup.decode(encoded.inputStream())["downloads.parallel"]
+        }
+        assertEquals("5", roundTrip("5"))
+        assertEquals("2", roundTrip("6"))
+    }
+
     @Test fun rejectsBadChecksumUnknownKeysAndOversizeInput() {
         val good = TransferPreferencesBackup.encode(emptyMap()).toString(Charsets.UTF_8)
         fun rejects(obj: JSONObject) {

@@ -1,9 +1,9 @@
 package com.reivex.browser.torrent
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,7 +18,7 @@ internal fun ConfirmTorrentCreation(
     onDismiss: () -> Unit,
 ) {
     val size = Formatter.formatShortFileSize(LocalContext.current, document.size)
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Criar torrent deste arquivo?") },
         text = {
@@ -42,7 +42,7 @@ internal fun TorrentCreationResult(
     onShareMagnet: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = { if (!exporting) onDismiss() },
         title = { Text("Torrent criado") },
         text = {

@@ -6,6 +6,7 @@ import com.reivex.browser.downloads.DOWNLOAD_MINIMUM_SPLIT_MIB
 import com.reivex.browser.downloads.DOWNLOAD_RETRY_LIMIT
 import com.reivex.browser.downloads.DOWNLOAD_RETRY_MINIMUM_SECONDS
 import com.reivex.browser.downloads.DOWNLOAD_RETRY_INTERVALS_SECONDS
+import com.reivex.browser.downloads.MAX_QUEUE_SIMULTANEOUS
 import com.reivex.browser.downloads.downloadConnectionChoices
 import com.reivex.browser.downloads.downloadHttpPartChoices
 import com.reivex.browser.downloads.downloadMinimumSplitChoices
@@ -18,7 +19,8 @@ internal object TransferPreferencesBackup {
     internal data class Setting(val key: String, val label: String, val fallback: String, val options: Set<String>)
     private fun numbers(vararg values: Int) = values.map(Int::toString).toSet()
     val settings = listOf(
-        Setting("downloads.parallel", "Downloads simultâneos", "2", numbers(1, 2, 3, 4)),
+        Setting("downloads.parallel", "Downloads simultâneos", "2",
+            (1..MAX_QUEUE_SIMULTANEOUS).map(Int::toString).toSet()),
         Setting("downloads.connections", "Conexões HTTP por arquivo", "4", downloadConnectionChoices.map(Int::toString).toSet()),
         Setting(DOWNLOAD_HTTP_PART_MIB, "Tamanho das partes (MiB)", "1", downloadHttpPartChoices.toSet()),
         Setting(DOWNLOAD_MINIMUM_SPLIT_MIB, "Tamanho mínimo para dividir (MiB)", "4", downloadMinimumSplitChoices.toSet()),

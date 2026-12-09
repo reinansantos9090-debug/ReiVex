@@ -9,6 +9,28 @@ internal data class TransferSpeedPoint(
     val bytesPerSecond: Long?,
 )
 
+internal data class TransferSpeedSummary(
+    val samples: Int,
+    val averageBytesPerSecond: Long,
+    val peakBytesPerSecond: Long,
+)
+
+internal fun summarizeTransferSpeed(points: List<TransferSpeedPoint>): TransferSpeedSummary? {
+    var count = 0
+    var mean = 0.0
+    var peak = 0L
+    for (point in points) {
+        val rate = point.bytesPerSecond?.takeIf { it >= 0L } ?: continue
+        count++
+        // Incremental arithmetic mean avoids overflowing an integer sum.
+        mean += (rate.toDouble() - mean) / count
+        peak = maxOf(peak, rate)
+    }
+    if (count == 0) return null
+    return TransferSpeedSummary(count, mean.toLong().coerceIn(0L, peak), peak)
+}
+
+/** Keeps measurements for one generation of a transfer during one panel visit. */
 internal class TransferSpeedHistoryState(
     private val capacity: Int = DEFAULT_CAPACITY,
     private val windowMs: Long = DEFAULT_WINDOW_MS,
@@ -19,19 +41,21 @@ internal class TransferSpeedHistoryState(
     }
 
     private val samples = ArrayDeque<TransferSpeedPoint>(capacity)
-    var transferId: String? = null
-        private set
+    private var transferId: String? = null
+    private var generation: Long? = null
 
     fun observe(
         transferId: String,
+        generation: Long,
         elapsedRealtimeMs: Long,
         measuredBytesPerSecond: Long?,
         paused: Boolean,
     ): Boolean {
         require(elapsedRealtimeMs >= 0)
-        if (this.transferId != transferId) {
+        if (this.transferId != transferId || this.generation != generation) {
             clear()
             this.transferId = transferId
+            this.generation = generation
         }
         val lastTime = samples.lastOrNull()?.elapsedRealtimeMs
         if (lastTime != null && elapsedRealtimeMs <= lastTime) return false
@@ -50,7 +74,8 @@ internal class TransferSpeedHistoryState(
         return true
     }
 
-    fun snapshot(nowElapsedRealtimeMs: Long? = null): List<TransferSpeedPoint> {
+    fun snapshot(transferId: String, generation: Long, nowElapsedRealtimeMs: Long? = null): List<TransferSpeedPoint> {
+        if (this.transferId != transferId || this.generation != generation) return emptyList()
         nowElapsedRealtimeMs?.let(::prune)
         return samples.toList()
     }
@@ -58,6 +83,7 @@ internal class TransferSpeedHistoryState(
     fun clear() {
         samples.clear()
         transferId = null
+        generation = null
     }
 
     private fun prune(now: Long) {

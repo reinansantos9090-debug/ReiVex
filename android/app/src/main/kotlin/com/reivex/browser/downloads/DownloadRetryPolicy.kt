@@ -40,6 +40,18 @@ internal class DownloadRetryableHttpFailure(
     val retryAfter:String?
 ):IOException("Servidor respondeu HTTP $status")
 
+internal fun throwIfRetryableDownloadHttpStatus(status: Int, retryAfter: () -> String?) {
+    if (status == 408 || status == 425 || status == 429 || status in 500..599)
+        throw DownloadRetryableHttpFailure(status, retryAfter())
+}
+
+/** A truncated transport body can be downloaded again without changing validated range geometry. */
+internal fun checkHlsResponseBody(received: Long, contentLength: Long, rangeLength: Long?) {
+    if (received <= 0 || (contentLength >= 0 && received != contentLength) ||
+        (rangeLength != null && received != rangeLength)
+    ) throw IOException("Segmento HLS incompleto")
+}
+
 internal object DownloadRetryPolicy {
     private const val MAX_RETRY_MS=24L*60*60*1000
 

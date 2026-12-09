@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.UUID
 
@@ -44,6 +45,8 @@ internal class NearbyTransferStore(context: Context) {
     private var reservedBytes = 0L
     private val reservations = mutableMapOf<String, UploadReservation>()
     private val sessionText = LinkedHashMap<String, String>()
+    private val textLock = Any()
+    private var textEpoch = 0L
 
     internal class UploadReservation internal constructor(
         val id: String,
@@ -65,7 +68,7 @@ internal class NearbyTransferStore(context: Context) {
         if (bytes < 0 || bytes > NearbySecurityPolicy.MAX_FILE_BYTES) return null
         if (!ensureDirectoriesLocked()) return null
         recoverOrphanedBlobsLocked()
-        val entries = readEntriesLocked()
+        val entries = readEntriesLocked() ?: return null
         val incomingCount = entries.count { it.kind == "file" && it.direction == "incoming" }
         val diskFiles = incomingDirectory.listFiles()?.filter { it.isFile } ?: return null
         val diskBytes = diskFiles.filter { it.extension == "blob" }.sumOf { it.length() } +
@@ -106,7 +109,9 @@ internal class NearbyTransferStore(context: Context) {
             bytes = reservation.expectedBytes,
             timeMillis = System.currentTimeMillis(),
         )
-        val entries = readEntriesLocked().toMutableList().apply { add(0, entry) }
+        // Keep the verified blob and original snapshot when storage is temporarily unreadable.
+        val existing = readEntriesLocked() ?: return null
+        val entries = existing.toMutableList().apply { add(0, entry) }
         if (!writeEntriesLocked(entries)) {
             // Keep the bytes. A later store instance will surface this blob as a recovered item.
             return null
@@ -131,38 +136,51 @@ internal class NearbyTransferStore(context: Context) {
     }
 
     /** Records metadata only; call [textForExplicitUserAction] from an explicit show/copy action. */
-    fun recordOutgoingText(text: String, device: String) = synchronized(lock) {
-        recordTextMetadataLocked(text, device, direction = "outgoing")
+    fun recordOutgoingText(text: String, device: String, epoch: Long = sessionTextEpoch()) = synchronized(lock) {
+        recordTextMetadataLocked(text, device, direction = "outgoing", epoch = epoch)
     }
 
     /** Records metadata only; received content stays in memory until the app process ends. */
-    fun recordText(text: String, device: String) = synchronized(lock) {
-        recordTextMetadataLocked(text, device, direction = "incoming")
+    fun recordText(text: String, device: String, epoch: Long = sessionTextEpoch()) = synchronized(lock) {
+        recordTextMetadataLocked(text, device, direction = "incoming", epoch = epoch)
     }
+
+    fun sessionTextEpoch(): Long = synchronized(textLock) { textEpoch }
 
     /**
      * Returns session text only when invoked by an explicit user action such as Show or Copy.
      * The content is never read from disk and disappears when this store/process session ends.
      */
-    fun textForExplicitUserAction(entryId: String): String? = synchronized(lock) {
+    fun textForExplicitUserAction(entryId: String): String? = synchronized(textLock) {
         sessionText[entryId]
     }
 
     /** Availability check for UI controls; does not return or inspect the text value. */
-    fun hasSessionText(entryId: String): Boolean = synchronized(lock) {
+    fun hasSessionText(entryId: String): Boolean = synchronized(textLock) {
         sessionText.containsKey(entryId)
     }
 
     /** Clears all received and outgoing text kept in memory for this LAN session. */
-    fun clearSessionText() = synchronized(lock) {
+    fun clearSessionText() = synchronized(textLock) {
+        textEpoch++
         sessionText.clear()
     }
 
-    fun history(): List<NearbyHistoryEntry> = synchronized(lock) { readEntriesLocked() }
+    fun history(): List<NearbyHistoryEntry> = synchronized(lock) { readEntriesLocked().orEmpty() }
+
+    fun snapshot(): Pair<List<NearbyHistoryEntry>, List<NearbyReceivedFile>> = synchronized(lock) {
+        recoverOrphanedBlobsLocked()
+        val entries = readEntriesLocked() ?: throw IOException("Histórico local indisponível.")
+        entries to receivedFilesLocked(entries)
+    }
 
     fun receivedFiles(): List<NearbyReceivedFile> = synchronized(lock) {
         recoverOrphanedBlobsLocked()
-        readEntriesLocked().asSequence()
+        receivedFilesLocked(readEntriesLocked().orEmpty())
+    }
+
+    private fun receivedFilesLocked(entries: List<NearbyHistoryEntry>): List<NearbyReceivedFile> =
+        entries.asSequence()
             .filter { it.direction == "incoming" && it.kind == "file" }
             .mapNotNull { entry ->
                 val file = receivedBlob(entry.id)
@@ -170,14 +188,13 @@ internal class NearbyTransferStore(context: Context) {
                 else null
             }
             .toList()
-    }
 
     fun findReceivedFile(id: String): NearbyReceivedFile? = receivedFiles().firstOrNull { it.id == id }
 
     /** Removes a received file and its persistent inbox row after the caller confirms deletion. */
     fun deleteReceivedFile(id: String): Boolean = synchronized(lock) {
         if (!isValidId(id)) return false
-        val entries = readEntriesLocked()
+        val entries = readEntriesLocked() ?: return false
         val target = entries.firstOrNull { it.id == id && it.direction == "incoming" && it.kind == "file" }
             ?: return false
         val file = receivedBlob(id)
@@ -191,7 +208,7 @@ internal class NearbyTransferStore(context: Context) {
         cleanupAbandonedPartsLocked(nowMillis)
     }
 
-    private fun recordTextMetadataLocked(text: String, device: String, direction: String) {
+    private fun recordTextMetadataLocked(text: String, device: String, direction: String, epoch: Long) {
         val id = UUID.randomUUID().toString()
         val kind = if (text.trimStart().startsWith("http://", true) || text.trimStart().startsWith("https://", true)) "link" else "text"
         recordLocked(NearbyHistoryEntry(
@@ -201,19 +218,22 @@ internal class NearbyTransferStore(context: Context) {
             timeMillis = System.currentTimeMillis(),
         ))
         // Bound process memory independently from persistent history.
-        if (text.toByteArray(Charsets.UTF_8).size <= NearbySecurityPolicy.MAX_TEXT_BYTES) {
-            sessionText[id] = text
-            while (sessionText.size > SESSION_TEXT_LIMIT) sessionText.remove(sessionText.keys.first())
+        if (text.toByteArray(Charsets.UTF_8).size <= NearbySecurityPolicy.MAX_TEXT_BYTES) synchronized(textLock) {
+            if (epoch == textEpoch) {
+                sessionText[id] = text
+                while (sessionText.size > SESSION_TEXT_LIMIT) sessionText.remove(sessionText.keys.first())
+            }
         }
     }
 
     private fun recordLocked(entry: NearbyHistoryEntry) {
-        val entries = readEntriesLocked().toMutableList().apply { add(0, entry.copy(text = null)) }
-        if (entries.size > HISTORY_LIMIT) entries.subList(HISTORY_LIMIT, entries.size).clear()
+        val existing = readEntriesLocked() ?: return
+        val entries = existing.toMutableList().apply { add(0, entry.copy(text = null)) }
         writeEntriesLocked(entries)
     }
 
-    private fun readEntriesLocked(): List<NearbyHistoryEntry> {
+    /** Empty means missing; null means an existing snapshot could not be decoded. */
+    private fun readEntriesLocked(): List<NearbyHistoryEntry>? {
         if (!hasStoredHistorySnapshotLocked()) return emptyList()
         return runCatching {
             val json = JSONArray(historyFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
@@ -228,14 +248,28 @@ internal class NearbyTransferStore(context: Context) {
                 )
             }.filter { isValidId(it.id) && it.direction in DIRECTIONS && it.kind in KINDS }
                 .take(HISTORY_LIMIT)
-        }.getOrDefault(emptyList())
+        }.getOrNull()
+    }
+
+    private fun retainedHistoryLocked(entries: List<NearbyHistoryEntry>): List<NearbyHistoryEntry> {
+        if (entries.size <= HISTORY_LIMIT) return entries
+        // Keep the label and sender of retained files even when optional history rolls over.
+        val live = entries.asSequence().filter {
+            it.direction == "incoming" && it.kind == "file" && receivedBlob(it.id)?.isFile == true
+        }.map { it.id }.toHashSet()
+        var remaining = (HISTORY_LIMIT - live.size).coerceAtLeast(0)
+        return entries.filter {
+            if (it.id in live) true
+            else if (remaining > 0) { remaining--; true }
+            else false
+        }.take(HISTORY_LIMIT)
     }
 
     /** AtomicFile provides write/rename/rollback semantics for the history snapshot. */
     private fun writeEntriesLocked(entries: List<NearbyHistoryEntry>): Boolean {
         if (!ensureDirectoriesLocked()) return false
         val json = JSONArray()
-        entries.take(HISTORY_LIMIT).forEach { entry ->
+        retainedHistoryLocked(entries).forEach { entry ->
             json.put(JSONObject().apply {
                 put("id", entry.id)
                 put("direction", entry.direction)
@@ -288,7 +322,7 @@ internal class NearbyTransferStore(context: Context) {
     /** Recover visible rows for blobs left after a crash or failed metadata write. */
     private fun recoverOrphanedBlobsLocked() {
         if (!incomingDirectory.isDirectory) return
-        val entries = readEntriesLocked().toMutableList()
+        val entries = readEntriesLocked()?.toMutableList() ?: return
         val knownIds = entries.asSequence().filter { it.direction == "incoming" && it.kind == "file" }.map { it.id }.toHashSet()
         val recovered = incomingDirectory.listFiles()
             ?.filter { it.isFile && it.extension == "blob" && isValidId(it.nameWithoutExtension) && it.nameWithoutExtension !in knownIds }
@@ -303,7 +337,7 @@ internal class NearbyTransferStore(context: Context) {
             }
         if (recovered.isNotEmpty()) {
             entries.addAll(0, recovered)
-            writeEntriesLocked(entries.take(HISTORY_LIMIT))
+            writeEntriesLocked(entries)
         }
     }
 

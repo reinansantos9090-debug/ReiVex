@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
+import com.reivex.browser.ui.theme.ReiVexOriginalPlayerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -32,44 +33,46 @@ class ExternalVideoActivity : ComponentActivity() {
         }
         setContent {
             ReiVexComposeTheme {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    WithVideoPip(this@ExternalVideoActivity) {
-                        val result by produceState<Pair<Boolean, LocalVideo?>>(false to null, uri) {
-                            val video = withContext(Dispatchers.IO) {
-                                uri?.let { candidate ->
-                                    runCatching {
-                                        // Android grants access to the exact document through ACTION_VIEW.
-                                        // Check readability before constructing the existing player request.
-                                        contentResolver.openAssetFileDescriptor(candidate, "r")?.use { true }
-                                            ?: return@runCatching null
-                                        LocalVideoCatalog.from(contentResolver, listOf(candidate)).firstOrNull()
-                                            ?: LocalVideoCatalog.parse(
-                                                candidate.lastPathSegment?.substringAfterLast('/') ?: "Vídeo",
-                                                contentResolver.getType(candidate) ?: incoming.type,
-                                                candidate,
-                                                null,
-                                            )
-                                    }.getOrNull()
+                ReiVexOriginalPlayerTheme {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        WithVideoPip(this@ExternalVideoActivity) {
+                            val result by produceState<Pair<Boolean, LocalVideo?>>(false to null, uri) {
+                                val video = withContext(Dispatchers.IO) {
+                                    uri?.let { candidate ->
+                                        runCatching {
+                                            // Android grants access to the exact document through ACTION_VIEW.
+                                            // Check readability before constructing the existing player request.
+                                            contentResolver.openAssetFileDescriptor(candidate, "r")?.use { true }
+                                                ?: return@runCatching null
+                                            LocalVideoCatalog.from(contentResolver, listOf(candidate)).firstOrNull()
+                                                ?: LocalVideoCatalog.parse(
+                                                    candidate.lastPathSegment?.substringAfterLast('/') ?: "Vídeo",
+                                                    contentResolver.getType(candidate) ?: incoming.type,
+                                                    candidate,
+                                                    null,
+                                                )
+                                        }.getOrNull()
+                                    }
                                 }
+                                value = true to video
                             }
-                            value = true to video
-                        }
-                        val video = result.second
-                        if (video != null) {
-                            val request = remember(video) {
-                                createPlayerContentRequest(video, listOf(video), emptyMap())
-                            }
-                            ReiVexPlayerContent(request, onExit = { finish() })
-                        } else {
-                            Column(
-                                Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                if (!result.first) CircularProgressIndicator()
-                                else {
-                                    Text("Vídeo indisponível ou sem permissão.")
-                                    TextButton(onClick = { finish() }) { Text("Voltar") }
+                            val video = result.second
+                            if (video != null) {
+                                val request = remember(video) {
+                                    createPlayerContentRequest(video, listOf(video), emptyMap())
+                                }
+                                ReiVexPlayerContent(request, onExit = { finish() })
+                            } else {
+                                Column(
+                                    Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    if (!result.first) CircularProgressIndicator()
+                                    else {
+                                        Text("Vídeo indisponível ou sem permissão.")
+                                        TextButton(onClick = { finish() }) { Text("Voltar") }
+                                    }
                                 }
                             }
                         }

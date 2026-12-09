@@ -4,15 +4,36 @@ import android.net.Uri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 class ProgressiveMediaCoreTest {
+    @Test fun completedPlaybackDoesNotRecreateSharedTransferEntries() {
+        val app = RuntimeEnvironment.getApplication()
+        val id = "00000000-0000-0000-0000-000000000007"
+        val complete = DownloadItem(JSONObject().put("id", id).put("state", "COMPLETE").put("name", "clip.mp4")
+            .put("virtualUri", "content://com.reivex.browser.downloads/$id/clip.mp4"))
+        val active = DownloadItem(JSONObject(complete.json.toString()).put("state", "DOWNLOADING"))
+        val session = ProgressiveTransferRegistry.forDownload(app, active)
+        try {
+            assertSame(session, ProgressiveTransferRegistry.forDownload(app, active))
+            val opened = ProgressiveTransferRegistry.forDownload(app, complete)
+            assertNotSame(session, opened)
+            assertNotSame(opened, ProgressiveTransferRegistry.forDownload(app, complete))
+            assertSame(session, ProgressiveTransferRegistry.forDownload(app, active))
+        } finally {
+            ProgressiveTransferRegistry.remove(session)
+        }
+    }
+
     private fun session(
         state: () -> String = { "DOWNLOADING" },
         generation: () -> Long = { 7L },
@@ -37,7 +58,7 @@ class ProgressiveMediaCoreTest {
 
         assertEquals(listOf(ProgressiveByteRange(0L, 32L), ProgressiveByteRange(40L, 48L)), available.ranges)
         assertEquals(32L, available.contiguousPrefix)
-        assertEquals(ProgressiveByteRange(32L, 40L), available.firstGap(32L, 100L, 8L))
+        assertEquals(ProgressiveByteRange(32L, 40L), available.firstGap(32L, 100L, 16L))
         assertEquals(8L, available.availableBytes - available.contiguousPrefix)
         assertFalse(available.isComplete(100L))
         assertNull(available.rangeAt(32L))
@@ -56,6 +77,21 @@ class ProgressiveMediaCoreTest {
         session.publishCommitted(ProgressiveByteRange(50L, 60L), 100L)
         session.requestUrgent(60L, 20)
         assertEquals(ProgressiveByteRange(60L, 70L), session.reserveUrgent(10L))
+    }
+
+    @Test fun sparseSeekAndSequentialRequestsStopAtNextConfirmedOrReservedBytes() {
+        val session = session()
+        session.publishCommitted(ProgressiveByteRange(0L, 15L), 100L)
+        session.publishCommitted(ProgressiveByteRange(35L, 50L), 100L)
+        session.requestUrgent(62L, 10)
+        assertEquals(ProgressiveByteRange(62L, 72L), session.reserveUrgent(30L))
+        session.requestUrgent(51L, 35)
+        assertEquals(ProgressiveByteRange(51L, 62L), session.reserveUrgent(30L))
+        assertEquals(ProgressiveByteRange(15L, 35L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(50L, 51L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(72L, 90L), session.reserveSequential(100L, 40L))
+        assertEquals(ProgressiveByteRange(90L, 100L), session.reserveSequential(100L, 40L))
+        assertNull(session.reserveSequential(100L, 40L))
     }
 
     @Test fun readWaitDistinguishesAvailableBytesGapsSuccessfulEofPauseAndTimeout() {
@@ -136,5 +172,16 @@ class ProgressiveMediaCoreTest {
         val empty = session(state = { "QUEUED" })
         assertEquals(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.NOT_STARTED),
             assessAvailablePrefix(empty).assessment)
+    }
+
+    @Test fun readerRejectsNewInMemoryGenerationEvenIfObservationIsStale() {
+        lateinit var target: ProgressiveDownloadSession
+        target = session(generation = {
+            target.configure(8L, 100L, rangeSafe = true, initialCommittedPrefix = 4L)
+            7L
+        })
+        assertThrows(ProgressiveReadInterruptedException::class.java) {
+            target.awaitWindow(0L, 1, timeoutMillis = 0L, isCancelled = { false }, expectedGeneration = 7L)
+        }
     }
 }

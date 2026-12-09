@@ -76,9 +76,18 @@ internal fun fileManagerOpenRoute(mime: String?, name: String): FileManagerOpenR
 
 /** Grant only read access to the already validated document URI, never to the whole tree. */
 internal fun fileManagerExternalViewIntent(uri: Uri, name: String, mime: String?): Intent {
-    val type = mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+    val declared = mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
         .takeIf { it.matches(Regex("[a-z0-9._+-]+/[a-z0-9._+-]+")) }
-        ?: "application/octet-stream"
+    // Providers often return a generic MIME. Keep explicit specific types
+    // authoritative, and limit fallback to well-known single-file formats.
+    val type = if (declared == null || declared in setOf(
+            "application/octet-stream", "binary/octet-stream", "application/unknown",
+        )
+    ) when (normalizedLibraryExtension(name)) {
+        "apk" -> "application/vnd.android.package-archive"
+        "zip" -> "application/zip"
+        else -> declared ?: "application/octet-stream"
+    } else declared
     return Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).apply {
         clipData = ClipData.newRawUri(name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -3,13 +3,16 @@ package com.reivex.browser.downloads
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
+import org.json.JSONObject
 
 /** Shares the existing 250 ms pause-state polling cadence across active HTTP parts. */
 internal class DownloadStatePoller(
@@ -40,6 +43,22 @@ internal class DownloadStatePoller(
 
 /** Small parallel waves, committed in order: the player's available prefix is always contiguous. */
 internal object DownloadRanges {
+    // Preserve sparse bytes only for failures that did not disprove the negotiated
+    // entity. The next attempt must still check resource, validator and part hashes.
+    fun canRetrySparse(
+        error: IOException, checkpoint: JSONObject, attemptStart: Long, configuredRetryLimit: Int,
+    ): Boolean {
+        if (!SparseHttpCheckpoint.canKeep(checkpoint)) return false
+        if (error is DownloadRetryableHttpFailure || error is SocketTimeoutException) return true
+        if (error !is IncompleteBody) return false
+        val priorFailures = checkpoint.optInt("attempts").coerceAtLeast(0)
+        // Leave room for one single-connection attempt under a finite retry budget.
+        if (configuredRetryLimit > 0 && priorFailures >= configuredRetryLimit - 1) return false
+        // Repeated short 206 responses should not pin a fixed range forever. Use the
+        // durable retry count, but allow retries that actually advanced the verified prefix.
+        return priorFailures < 2 || checkpoint.optLong("bytes") > attemptStart
+    }
+
     suspend fun receive(
         context: android.content.Context,
         store: DownloadStore,
@@ -56,19 +75,56 @@ internal object DownloadRanges {
         partPreference: String = "1",
         preallocate: Boolean = false,
         rolling: Boolean = false,
+        balanceTail: Boolean = false,
         useOkHttp: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
         progressiveSession: ProgressiveDownloadSession? = null,
         progressiveBlockBytes: Long = 4L * 1024L * 1024L,
         allowMediaHttpDowngrade: Boolean = true,
+        followRedirects: Boolean = true,
+        savedSparse: org.json.JSONObject? = null,
+        space: DownloadSpaceGuard? = null,
         inspectionGeneration: Long? = null,
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
+        onBodyBytesRead: ((Int) -> Unit)? = null,
     ): Boolean = target.open().use { out ->
-        out.setLength(start)
-        if (preallocate) runCatching { out.setLength(total) }
+        val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
+            inspectionGeneration != null && SparseHttpCheckpoint.eligibleTag(validator) }
+            ?.let { DownloadStore.digest(ResolvedDownloadResource.key(url, it).toByteArray()) }
+        val restored = if (fingerprint != null && savedSparse != null && inspectionGeneration != null) {
+            // A SAF/MediaStore write descriptor can expose a write-only
+            // FileChannel. Verify from an independently opened reader.
+            target.openReader().use { input ->
+                SparseHttpCheckpoint.restore(savedSparse, total, inspectionGeneration, fingerprint, validator,
+                    start, input.length(), input::readAt)
+            }
+        } else emptyList()
+        val ledger = fingerprint?.let {
+            SparseHttpCheckpoint(total, checkNotNull(inspectionGeneration), it, validator, restored)
+        }
+        val safeLength = restored.lastOrNull()?.range?.endExclusive ?: start
+        out.setLength(safeLength)
+        if (restored.isNotEmpty() && progressiveSession != null) {
+            progressiveSession.replaceVerifiedRanges(buildList {
+                if (start > 0) add(ProgressiveByteRange(0, start))
+                restored.forEach { add(it.range) }
+            }, total)
+        }
+        if (preallocate) try {
+            out.setLength(total)
+        } catch (error: DownloadStorageFailure) {
+            if (isConfirmedStorageCapacityFailure(error)) throw error
+            // Some seekable providers can write but do not support preallocation.
+        }
         out.seek(start)
+        if (savedSparse != null) store.mutate(id) {
+            if (ledger == null) it.remove(SPARSE_HTTP_CHECKPOINT)
+            else if (it.optLong("generation", 0) == ledger.generation &&
+                it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+            ) ledger.store(it)
+        }
         val statePoller = DownloadStatePoller(
             checkState = { store.get(id)?.state == "DOWNLOADING" },
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
@@ -79,25 +135,40 @@ internal object DownloadRanges {
             useOkHttp = useOkHttp,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            followRedirects = followRedirects,
             pacerForHosts = pacerForHosts,
             hostConnections = hostConnections,
+            onBodyBytesRead = onBodyBytesRead,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
             isDownloading = statePoller::isDownloading,
             isDownloadingStrict = { store.get(id)?.state == "DOWNLOADING" },
-            write = { out.write(it) },
+            write = {
+                space?.beforeWrite(it.size)
+                out.write(it)
+            },
             sync = out::sync,
             publish = { position, bytes, time ->
                 val speed = bytes * 1000 / (android.os.SystemClock.elapsedRealtime() - time).coerceAtLeast(1)
                 store.mutate(id) {
                     it.put("bytes", position).put("speed", speed)
                     progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                    if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
+                        it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+                    ) ledger.store(it)
                 }
                 if (progressiveSession == null)
                     DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
             },
-            writeAt = { offset, bytes -> out.seek(offset); out.write(bytes) },
+            writeAt = { offset, bytes ->
+                space?.beforeWrite(bytes.size)
+                out.seek(offset)
+                out.write(bytes)
+            },
+            onSparseCommit = ledger?.let { current -> { part, before, after ->
+                current.record(part.offset, part.bytes, before, after)
+            } },
             afterProgressivePrefix = { prefix ->
                 if (prefix > 0L) DownloadCaptureGuard.probe(context, store, id, target.readUri(), prefix)
             },
@@ -107,7 +178,8 @@ internal object DownloadRanges {
                 android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
         }
         val wave: (Long) -> List<LongRange> = { position ->
-            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited)
+            downloadSegmentWave(position, total, connections, partPreference, limiter.rateLimited,
+                balanceTail = balanceTail && !rolling)
         }
         if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, connections, wave)
         else receive(transfer, android.os.SystemClock::elapsedRealtime, wave)
@@ -117,15 +189,19 @@ internal object DownloadRanges {
         transfer: Transfer,
         elapsedMillis: () -> Long,
         wave: (Long) -> List<LongRange>,
-    ): Boolean = coroutineScope {
+    ): Boolean = supervisorScope {
         while (transfer.position < transfer.total) {
             ensureActive()
-            if (!transfer.isDownloadingNow()) return@coroutineScope false
+            if (!transfer.isDownloadingNow()) return@supervisorScope false
             val time = elapsedMillis()
-            val values = wave(transfer.position).map { range ->
+            val parts = wave(transfer.position).map { range ->
                 async(Dispatchers.IO) { transfer.read(range) }
-            }.awaitAll()
-            if (!transfer.commit(values, time)) return@coroutineScope false
+            }
+            try {
+                if (!commitAvailablePrefix(transfer, parts.iterator(), time)) return@supervisorScope false
+            } finally {
+                parts.forEach { it.cancel() }
+            }
         }
         true
     }
@@ -133,7 +209,7 @@ internal object DownloadRanges {
     /** Starts a queued range as soon as a committed slot is free, without exceeding the wave budget. */
     internal suspend fun receiveRolling(
         transfer: Transfer, elapsedMillis: () -> Long, connections: Int, wave: (Long) -> List<LongRange>,
-    ): Boolean = coroutineScope {
+    ): Boolean = supervisorScope {
         val pending = ArrayDeque<Deferred<Part>>()
         val max = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
         var next = transfer.position
@@ -147,18 +223,37 @@ internal object DownloadRanges {
             return true
         }
         try {
-            if (!fill()) return@coroutineScope false
+            if (!fill()) return@supervisorScope false
             while (pending.isNotEmpty()) {
                 ensureActive()
-                if (!transfer.isDownloading()) return@coroutineScope false
+                if (!transfer.isDownloading()) return@supervisorScope false
                 val began = elapsedMillis()
-                val parts = mutableListOf(pending.removeFirst().await())
-                while (pending.firstOrNull()?.isCompleted == true) parts += pending.removeFirst().await()
-                if (!transfer.commit(parts, began)) return@coroutineScope false
-                if (transfer.position < transfer.total && !fill()) return@coroutineScope false
+                val first = pending.removeFirst()
+                val completedPrefix = sequence {
+                    yield(first)
+                    while (pending.firstOrNull()?.isCompleted == true) yield(pending.removeFirst())
+                }
+                if (!commitAvailablePrefix(transfer, completedPrefix.iterator(), began)) return@supervisorScope false
+                if (transfer.position < transfer.total && !fill()) return@supervisorScope false
             }
             transfer.position == transfer.total
         } finally { pending.forEach { it.cancel() } }
+    }
+
+    /** Persist only successful contiguous parts, then propagate the original server/transport error. */
+    private suspend fun commitAvailablePrefix(
+        transfer: Transfer, requests: Iterator<Deferred<Part>>, startedAt: Long,
+    ): Boolean {
+        val prefix = mutableListOf<Part>()
+        while (requests.hasNext()) {
+            try {
+                prefix += requests.next().await()
+            } catch (failure: IOException) {
+                if (prefix.isNotEmpty() && !transfer.commit(prefix, startedAt)) return false
+                throw failure
+            }
+        }
+        return prefix.isNotEmpty() && transfer.commit(prefix, startedAt)
     }
 
     /**
@@ -243,17 +338,20 @@ internal object DownloadRanges {
         private val useOkHttp: Boolean = false,
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
+        private val onSparseCommit: ((Part, Long, Long) -> Unit)? = null,
         private val afterProgressivePrefix: ((Long) -> Unit)? = null,
         private val allowMediaHttpDowngrade: Boolean = true,
+        private val followRedirects: Boolean = true,
         private val beginInspection: ((Long, Long) -> DownloadRangeInspection.Reading?)? = null,
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         private val hostConnections: DownloadHostConnections? = null,
+        private val onBodyBytesRead: ((Int) -> Unit)? = null,
     ) {
         var position = start
             private set
         private val expectedKey = expectedResource?.let { ResolvedDownloadResource.key(url, it) }
         private val reusableAsset = java.util.concurrent.atomic.AtomicReference(expectedResource?.takeIf {
-            RangeFallbackCheckpoint.strong(validator) && ResolvedDownloadResource.publicGitHubAsset(url, it) != null
+            followRedirects && RangeFallbackCheckpoint.strong(validator) && ResolvedDownloadResource.publicGitHubAsset(url, it) != null
         })
 
         fun isDownloadingNow(): Boolean = isDownloadingStrict()
@@ -271,7 +369,8 @@ internal object DownloadRanges {
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-                    hostConnections = hostConnections, credentialOrigin = url, stillActive = isDownloading,
+                    hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,
+                    stillActive = isDownloading,
                 )
             } catch (_: DownloadHostWaitStopped) { throw Paused() }
             val cachedAsset = reusableAsset.get()
@@ -303,7 +402,7 @@ internal object DownloadRanges {
                 if (connection.getHeaderField("Content-Encoding")?.let { it != "identity" } == true)
                     throw IOException("Representação comprimida")
 
-                if (expectedKey != null && RangeFallbackCheckpoint.strong(validator) &&
+                if (followRedirects && expectedKey != null && RangeFallbackCheckpoint.strong(validator) &&
                     ResolvedDownloadResource.publicGitHubAsset(url, connection.url.toString()) == expectedKey) {
                     reusableAsset.compareAndSet(null, connection.url.toString())
                 }
@@ -315,12 +414,26 @@ internal object DownloadRanges {
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
-                        val count = input.read(bytes, read, bodyPacer.readSize(bytes.size - read))
-                        if (count < 0) throw IOException("Faixa incompleta")
+                        val readSize = bodyPacer.readSize(bytes.size - read)
+                        val count = try {
+                            input.read(bytes, read, readSize)
+                        } catch (failure: EOFException) {
+                            throw IncompleteBody(failure)
+                        } catch (failure: java.net.ProtocolException) {
+                            // Some engines report premature EOF as a protocol error in the
+                            // body. Only classify it here, after matching range and ETag,
+                            // while reading bytes that still won't be committed.
+                            throw IncompleteBody(failure)
+                        }
+                        if (count < 0) throw IncompleteBody()
+                        if (count > 0) onBodyBytesRead?.invoke(count)
                         bodyPacer.consume(count)
                         read += count
                     }
-                    if (input.read() != -1) throw IOException("Faixa maior que o esperado")
+                    if (input.read() != -1) {
+                        onBodyBytesRead?.invoke(1)
+                        throw IOException("Faixa maior que o esperado")
+                    }
                 }
                 return Part(offset, bytes)
             } finally {
@@ -361,6 +474,7 @@ internal object DownloadRanges {
             availability.publishCommitted(range, total)
             val nowPrefix = availability.contiguousBytes()
             position = nowPrefix
+            onSparseCommit?.invoke(part, previousPrefix, nowPrefix)
             publish(nowPrefix, (availability.committedBytes() - previousBytes).coerceAtLeast(0L), time)
             if (nowPrefix > previousPrefix) {
                 // Player capture validation only sees the exact synced prefix, never sparse file length.
@@ -371,6 +485,7 @@ internal object DownloadRanges {
     }
 
     internal class Part(val offset: Long, val bytes: ByteArray)
+    class IncompleteBody(cause: IOException? = null) : IOException("Faixa incompleta", cause)
     class Paused : IOException()
     class Refused(val status: Int) : IOException()
 }

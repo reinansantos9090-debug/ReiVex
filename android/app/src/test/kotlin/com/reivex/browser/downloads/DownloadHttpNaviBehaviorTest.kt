@@ -70,6 +70,28 @@ class DownloadHttpNaviBehaviorTest {
         assertEquals(listOf("GET /media.mp4 HTTP/1.1", "GET /final.mp4 HTTP/1.1"), seen.map { it.line })
     }
 
+    @Test fun restrictedTransferDoesNotSendARedirectRequestEvenWithinTheSameOrigin() = serve(
+        listOf("HTTP/1.1 302 Found\r\nLocation: /unreviewed.txt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    ) { url, seen ->
+        val cap = DownloadHostConnections(1)
+        var redirectTargets = 0
+        val error = runBlocking {
+            runCatching {
+                DownloadHttp.connectTransfer(url, mapOf("Authorization" to "Basic ZGVtbzpkZW1v"),
+                    2, "\"known\"", useOkHttp = true, redirectCookieProvider = { null },
+                    onRedirectHost = { redirectTargets++ }, hostConnections = cap,
+                    followRedirects = false, stillActive = { true }).close()
+            }.exceptionOrNull()
+        }
+        assertTrue(error.toString(), error is RestrictedDownloadRedirect)
+        assertEquals(0, redirectTargets)
+        assertEquals(0, cap.activeHosts)
+        assertEquals("Basic ZGVtbzpkZW1v", seen.single().get("Authorization"))
+        assertEquals("bytes=2-", seen.single().get("Range"))
+        assertEquals("\"known\"", seen.single().get("If-Range"))
+        assertEquals("", seen.single().get("Cookie"))
+    }
+
     @Test fun firstGetRequestsOpenEndedRangeAndAccepts206() = serve(
         listOf("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA")
     ) {url,seen ->
@@ -92,7 +114,9 @@ class DownloadHttpNaviBehaviorTest {
         }
         assertEquals(1,seen.size)
         assertEquals("",seen.single().get("Range"))
-        assertTrue(preferNewDownloadRange(0,0))
+        assertTrue(preferNewDownloadRange(0, downloadConnectionCount("4", 0)))
+        assertFalse(preferNewDownloadRange(0, downloadConnectionCount("1", 0)))
+        assertFalse(preferNewDownloadRange(0, 4, parallelDisabled = true))
     }
 
     @Test fun explicitlySelectingOneConnectionStillResumesWithAValidator() = serve(

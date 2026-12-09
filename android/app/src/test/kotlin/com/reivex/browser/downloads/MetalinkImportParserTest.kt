@@ -163,4 +163,28 @@ class MetalinkImportParserTest {
         assertEquals(listOf("https://one.example.org/file.zip", "https://two.example.org/file.zip"),
             file.sources.map { it.exactUrl })
     }
+    @Test fun completeV4PieceTableReachesTheApprovedQueueSelection() {
+        val bytes = "abcdefghijklmn".toByteArray()
+        val pieceHashes = bytes.toList().chunked(4).map { part ->
+            calculateDownloadDigests(part.toByteArray().inputStream(), setOf("SHA-256")).getValue("SHA-256")
+        }
+        val hashes = pieceHashes.joinToString("") { "<hash>$it</hash>" }
+        val sources = "<url>https://downloads.example.org/a</url><url>https://mirror.example.org/b</url>"
+        val base = "<size>14</size>" + digest() + sources
+        val table = """<pieces length="4" type="sha-256">$hashes</pieces>"""
+        val candidate = MetalinkImportReview.create(accepted(xml(file(base + table))))
+            .selectedQueueCandidates().single()
+        val pieces = requireNotNull(candidate.sourceUrls.pieces)
+        assertEquals(8L, pieces.verifiedPrefix(bytes.inputStream(), 10L) { true })
+        assertEquals(14L, pieces.verifiedPrefix(bytes.inputStream(), 14L) { true })
+        assertNull(pieces.verifiedPrefix(bytes.inputStream(), 14L) { false })
+        val changed = bytes.copyOf().apply { this[5] = 0 }
+        assertEquals(4L, pieces.verifiedPrefix(changed.inputStream(), 14L) { true })
+
+        val incomplete = """<pieces length="4" type="sha-256"><hash>${pieceHashes.first()}</hash></pieces>"""
+        val invalidPlan = accepted(xml(file(base + incomplete)))
+        assertNull(invalidPlan.files.single().pieces)
+        assertEquals(2, invalidPlan.files.single().sources.size)
+    }
+
 }

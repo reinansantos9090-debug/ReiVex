@@ -1,25 +1,22 @@
 package com.reivex.browser.settings
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
@@ -68,12 +65,12 @@ internal fun VideoPlaybackSettings(onBack: () -> Unit) {
         SettingsFlatRow(Icons.Filled.Tune, "Controles e preferências",
             "Gestos, proporção, velocidade, legendas, áudio e miniplayer.") { editor = true }
         SettingsSectionLabel("Biblioteca")
-        VideoSettingsSwitch("Miniaturas de vídeo", "Gerar prévias locais para os vídeos.", thumbnails) {
+        SettingsToggleRow("Miniaturas de vídeo", "Gerar prévias locais para os vídeos.", thumbnails) {
             thumbnails = it
             library.thumbnailsEnabled = it
         }
-        Text("Ordenação padrão", Modifier.padding(start = 60.dp, top = 8.dp), style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
-        FlowRow(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Ordenação padrão", Modifier.padding(start = 16.dp, top = 8.dp), style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             VideoLibrarySortOrder.entries.forEach { candidate ->
                 FilterChip(selected = sortOrder == candidate, onClick = {
                     sortOrder = candidate
@@ -81,13 +78,14 @@ internal fun VideoPlaybackSettings(onBack: () -> Unit) {
                 }, label = { Text(candidate.label) })
             }
         }
-        VideoSettingsSwitch("Continuar assistindo", "Mostrar vídeos com reprodução em andamento.", continueWatching.enabled) {
+        SettingsToggleRow("Continuar assistindo", "Mostrar vídeos com reprodução em andamento.", continueWatching.enabled) {
             continueWatching = continueWatching.copy(enabled = it)
             library.setContinueWatching(continueWatching)
         }
-        Row(Modifier.fillMaxWidth().padding(start = 60.dp, end = 16.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Limite", modifier = Modifier.padding(end = 4.dp), style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+        Text("Limite do Continuar assistindo", modifier = Modifier.padding(horizontal = 16.dp),
+            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(5, 10, 15, 20).forEach { limit ->
                 FilterChip(selected = continueWatching.limit == limit, onClick = {
                     continueWatching = continueWatching.copy(limit = limit)
@@ -145,7 +143,7 @@ internal fun VideoPlaybackSettings(onBack: () -> Unit) {
                 }
             })
     }
-    if (confirmReset) AlertDialog(
+    if (confirmReset) VexAlertDialog(
         onDismissRequest = { confirmReset = false },
         title = { Text("Restaurar padrões do player?") },
         text = { Text("As preferências de reprodução e gestos voltarão aos valores padrão. O progresso, histórico, marcadores e preferências da biblioteca serão mantidos.") },
@@ -162,17 +160,4 @@ internal fun VideoPlaybackSettings(onBack: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancelar") } },
     )
-}
-
-@Composable
-private fun VideoSettingsSwitch(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = androidx.compose.material3.MaterialTheme.typography.bodyLarge)
-            Text(description, style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        SettingsSwitch(checked, onChange)
-    }
 }

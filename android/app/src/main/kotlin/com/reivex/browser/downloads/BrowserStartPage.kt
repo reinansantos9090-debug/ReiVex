@@ -11,23 +11,28 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.R
@@ -333,6 +338,37 @@ private fun BrandMark(modifier: Modifier = Modifier) {
     )
 }
 
+/** The normal home displays the actual address field and no duplicate search box. */
+@Composable
+internal fun BrowserCenteredHome(
+    modifier: Modifier = Modifier,
+    addressBar: @Composable () -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = BiasAlignment(horizontalBias = 0f, verticalBias = -0.20f),
+    ) {
+        val compact = maxHeight < 320.dp
+        Box(Modifier.fillMaxWidth(0.84f), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                BrandMark(Modifier.size(if (compact) 52.dp else 72.dp))
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                Text("ReiVex", color = Color(0xFF3D7CFF), style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("Pesquise e acesse seus sites.", color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(if (compact) 12.dp else 28.dp))
+                addressBar()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun BrowserStartPage(
     search: String,
@@ -371,10 +407,10 @@ internal fun BrowserStartPage(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    cursorColor = MaterialTheme.colorScheme.onSurface,
+                    focusedLabelColor = MaterialTheme.colorScheme.primary,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = {
@@ -396,12 +432,12 @@ internal fun BrowserStartPage(
                 Box {
                     TextButton(
                         onClick = { chooseList = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                     ) {
                         Text("Ver ${if (selectedFavorites) "recentes" else "favoritos"}")
-                        Icon(Icons.Filled.ArrowDropDown, null)
+                        Icon(Icons.Outlined.ArrowDropDown, null)
                     }
-                    DropdownMenu(expanded = chooseList, onDismissRequest = { chooseList = false }) {
+                    BrowserAuxiliaryMenu(expanded = chooseList, onDismissRequest = { chooseList = false }) {
                         DropdownMenuItem(text = { Text("Páginas recentes") },
                             onClick = { selectedFavorites = false; chooseList = false })
                         DropdownMenuItem(text = { Text("Favoritos") },
@@ -506,9 +542,9 @@ private fun BrowserStartPageRow(
             }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.MoreVert, "Opções da página")
+                    Icon(Icons.Outlined.MoreVert, "Opções da página")
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                BrowserAuxiliaryMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text(if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") },
                         onClick = { menuOpen = false; onToggleFavorite() },

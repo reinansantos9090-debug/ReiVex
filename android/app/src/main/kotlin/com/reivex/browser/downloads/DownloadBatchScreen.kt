@@ -75,21 +75,35 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
     var highPriority by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val txtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val batchFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             reading = true
             error = ""
             try {
                 val imported = withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri)?.use(::readDownloadBatchText)
+                    val resolver = app.contentResolver
+                    val name = try {
+                        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    } catch (_: UnsupportedOperationException) {
+                        null
+                    }
+                    val csv = resolver.getType(uri) in setOf("text/csv", "application/csv", "text/comma-separated-values") ||
+                        name.orEmpty().endsWith(".csv", ignoreCase = true)
+                    resolver.openInputStream(uri)?.use { reviewDownloadBatchFile(it, csv) }
                         ?: throw IllegalArgumentException()
                 }
-                text = imported
-                numberedDraft = false
+                if (imported.overLimit) {
+                    error = "O arquivo contém mais de ${DOWNLOAD_BATCH_IMPORT_MAX_LINKS} linhas preenchidas."
+                } else {
+                    excludedLines = emptySet()
+                    numberedDraft = false
+                    review = imported
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                error = "Não foi possível ler o arquivo. Escolha um TXT em UTF-8 de até 96 KiB."
+                error = "Não foi possível ler o arquivo. Escolha um TXT ou CSV em UTF-8 de até 1 MiB."
             } finally {
                 reading = false
             }
@@ -245,7 +259,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
             subtitle = when {
                 finished != null -> "Resultado"
                 reviewed != null -> "Revise antes de adicionar"
-                else -> "Cole links ou importe um TXT"
+                else -> "Cole links ou importe um arquivo"
             },
             onBack = if (submitting || reading) null else ::goBack,
         )
@@ -281,7 +295,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                 }
                 reviewed == null -> {
                     item {
-                        VexSectionLabel("Lista de links", "Um endereço HTTP ou HTTPS por linha. Até 50 linhas preenchidas.")
+                        VexSectionLabel("Lista de links", "Um endereço HTTP ou HTTPS por linha. Até ${DOWNLOAD_BATCH_MAX_LINKS} linhas preenchidas.")
                     }
                     item {
                         OutlinedTextField(
@@ -306,13 +320,13 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                             onClick = {
                                 focus.clearFocus()
                                 try {
-                                    txtPicker.launch(arrayOf("text/plain"))
+                                    batchFilePicker.launch(arrayOf("text/plain", "text/csv", "application/csv", "text/comma-separated-values"))
                                 } catch (_: android.content.ActivityNotFoundException) {
                                     error = "O seletor de arquivos do Android não está disponível."
                                 }
                             },
                             enabled = !reading,
-                        ) { Text("Abrir TXT") }
+                        ) { Text("Abrir TXT ou CSV") }
                     }
                     item {
                         TextButton(onClick = {
@@ -322,7 +336,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                     }
                     item {
                         Text(
-                            "TXT substitui o texto acima; Metalink abre uma revisão separada. Nada será baixado antes da confirmação.",
+                            "TXT ou CSV abre a revisão de até ${DOWNLOAD_BATCH_IMPORT_MAX_LINKS} linhas. Nada será baixado antes da confirmação.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         MetalinkImportControl(
@@ -435,7 +449,10 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         }
                     }
                     if (reviewed.issues.isNotEmpty()) {
-                        item { VexSectionLabel("Linhas rejeitadas") }
+                        item {
+                            VexSectionLabel("Linhas rejeitadas",
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                        }
                         items(reviewed.issues.entries.toList(), key = { "rejected-" + it.key }) { (line, issue) ->
                             val reason = when (issue) {
                                 DownloadBatchIssue.INVALID_LINK -> "Endereço HTTP/HTTPS inválido"
@@ -457,11 +474,19 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                     else -> {
                         focus.clearFocus()
                         error = ""
-                        val candidate = reviewDownloadBatch(text)
-                        if (candidate.overLimit) error = "Divida o lote em até 50 linhas preenchidas."
-                        else {
-                            excludedLines = emptySet()
-                            review = candidate
+                        val draft = text
+                        reading = true
+                        scope.launch {
+                            try {
+                                val candidate = withContext(Dispatchers.Default) { reviewDownloadBatch(draft) }
+                                if (candidate.overLimit) error = "Para colar, use até ${DOWNLOAD_BATCH_MAX_LINKS} linhas. Para lotes maiores, importe um arquivo."
+                                else {
+                                    excludedLines = emptySet()
+                                    review = candidate
+                                }
+                            } finally {
+                                reading = false
+                            }
                         }
                     }
                 }

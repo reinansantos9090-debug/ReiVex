@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -47,6 +48,7 @@ internal data class BrowserSplitPreferences(
     val darkening: BrowserPageDarkening.Mode,
     val siteJavaScriptBlocked: Set<String> = emptySet(),
     val siteThirdPartyBlocked: Set<String> = emptySet(),
+    val customUserAgent: String? = null,
 )
 
 /** Owns only the secondary renderer. Site/profile integrations enter through its scoped preferences. */
@@ -59,7 +61,9 @@ internal class BrowserSplitWebView(
 ) {
     private var preferences = preferences
     private val siteControls = BrowserSiteControlPolicy()
+    private val userAgentBoundary = BrowserUserAgentBoundary()
     private var view: WebView? = null
+    private var cosmeticReplies: BrowserCosmeticReplyLifetime? = null
     private var cookieManager: CookieManager? = null
     private val requestsAllowed = AtomicBoolean(false)
     private val currentPage = AtomicReference("")
@@ -90,7 +94,9 @@ internal class BrowserSplitWebView(
             cookieManager = manager
             configure(browser)
             updatePreferences(preferences)
-            BrowserAdBlock.install(container.context.applicationContext, browser, scope)
+            val replies = BrowserCosmeticReplyLifetime(scope)
+            cosmeticReplies = replies
+            BrowserAdBlock.install(container.context.applicationContext, browser, replies)
             container.addView(browser, FrameLayout.LayoutParams(-1, -1))
             requestsAllowed.set(true)
             ready = true
@@ -178,6 +184,8 @@ internal class BrowserSplitWebView(
     fun close() = release(rendererGone = false)
 
     private fun release(rendererGone: Boolean) {
+        cosmeticReplies?.close()
+        cosmeticReplies = null
         requestsAllowed.set(false)
         val browser = view ?: return
         view = null
@@ -274,6 +282,7 @@ internal class BrowserSplitWebView(
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (active() !== view) return
+                cosmeticReplies?.onPageStarted()
                 val address = BrowserSplitPolicy.httpsAddress(url)
                 if (address == null) {
                     view.stopLoading()
@@ -369,7 +378,8 @@ internal class BrowserSplitWebView(
                 val desktop = p.desktopUserAgent != null && BrowserSitePreferences.resolve(
                     BrowserSitePreferences.forOrigin(p.siteDisplay, url), p.defaultDesktop,
                 )
-                val agent = if (desktop) p.desktopUserAgent ?: p.mobileUserAgent else p.mobileUserAgent
+                val builtIn = if (desktop) p.desktopUserAgent ?: p.mobileUserAgent else p.mobileUserAgent
+                val agent = userAgentBoundary.forNavigation(builtIn, p.customUserAgent)
                 if (userAgentString != agent) userAgentString = agent
                 loadWithOverviewMode = desktop
             }

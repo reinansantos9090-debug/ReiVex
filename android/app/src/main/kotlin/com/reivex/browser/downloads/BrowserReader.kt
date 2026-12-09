@@ -3,7 +3,8 @@ package com.reivex.browser.downloads
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,21 +14,17 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.reivex.browser.ui.components.VexScreenHeader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -148,6 +145,7 @@ internal object BrowserReaderExtractor {
     }.getOrNull()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BrowserReaderDialog(
     document: BrowserReaderDocument,
@@ -165,15 +163,9 @@ internal fun BrowserReaderDialog(
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Modo de leitura", style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(document.title, style = MaterialTheme.typography.titleLarge,
-                            maxLines = 2, fontWeight = FontWeight.SemiBold)
+                VexScreenHeader("Modo de leitura", onBack = onClose)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onSave, enabled = saveEnabled && !saving) {
                             Text(when {
                                 saving -> "Salvando…"
@@ -184,11 +176,8 @@ internal fun BrowserReaderDialog(
                         TextButton(onClick = onExport, enabled = !exporting) {
                             Text(if (exporting) "Exportando…" else "Exportar EPUB")
                         }
-                        BrowserReaderSpeechControls(document)
                     }
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Filled.Close, contentDescription = "Fechar modo de leitura")
-                    }
+                    BrowserReaderSpeechControls(document)
                 }
                 Surface(
                     Modifier.fillMaxSize(),
@@ -199,6 +188,10 @@ internal fun BrowserReaderDialog(
                             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 48.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            item(key = "article-title") {
+                                Text(document.title, style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold)
+                            }
                             itemsIndexed(document.blocks) { _, block ->
                                 if (block.heading) {
                                     Text(block.text, style = MaterialTheme.typography.headlineSmall,

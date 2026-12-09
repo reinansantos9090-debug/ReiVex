@@ -8,6 +8,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadDomainRatePolicyTest {
+    @Test fun twoItemsShareQueueRateWhileOtherQueuesRemainIndependent() {
+        val elapsed = { 1000L }
+        val global = DownloadGlobalLimiter(elapsed)
+        val sharedQueue = DownloadGlobalLimiter(elapsed).apply { setLimit(256L * 1024) }
+        val otherQueue = DownloadGlobalLimiter(elapsed).apply { setLimit(256L * 1024) }
+        fun pacer(queue: DownloadGlobalLimiter) = DownloadDomainRatePacerFactory(
+            global, 0, emptyMap(), java.util.concurrent.ConcurrentHashMap(), elapsed, queue,
+        ).forHost("example.org") as DownloadCombinedPacer
+        val first = pacer(sharedQueue)
+        val second = pacer(sharedQueue)
+        val separate = pacer(otherQueue)
+        assertEquals(125L, first.remaining(first.reserve(32 * 1024)))
+        val secondSlot = second.reserve(32 * 1024)
+        assertEquals(250L, second.remaining(secondSlot))
+        assertEquals(125L, separate.remaining(separate.reserve(32 * 1024)))
+        sharedQueue.setLimit(0)
+        assertEquals(0L, second.remaining(secondSlot))
+    }
+
     @Test fun rulesAreCanonicalExactHostsAndRoundTripInSmallLocalFormat() {
         val rules = mapOf("EXAMPLE.com." to 128, "münich.example" to 512)
         val encoded = DownloadDomainRatePolicy.encode(rules)

@@ -48,6 +48,86 @@ class BrowserOfflineStoreTest {
         assertNull(source.file(imported.id))
     }
 
+    private fun captureVersion(store: BrowserOfflineStore, parent: OfflinePage, title: String): OfflinePage =
+        store.finishTopLevelVersion(
+            store.reserve().apply { writeText(title) }, parent.id, title,
+            "https://example.test/article", false, userConfirmed = true, topLevelCaptureSucceeded = true,
+        )
+
+    private fun captureRoot(store: BrowserOfflineStore): OfflinePage = store.finishLocalNormalPage(
+        store.reserve().apply { writeText("A") }, "A", "example.test", "https://example.test/article",
+    )
+
+    @Test fun versionedCollectionRetainsLinksAndEverySnapshotOnIndependentImports() {
+        val source = BrowserOfflineStore(temp.root, "source")
+        val target = BrowserOfflineStore(temp.root, "target")
+        val a = captureRoot(source)
+        val b = captureVersion(source, a, "B")
+        val c = captureVersion(source, b, "C")
+        assertTrue(source.updateDetails(c.id, "Salvos", emptyList(), "", listOf("Research")))
+        val stage = temp.newFolder("export")
+        val zip = File(stage, "pages.zip")
+        source.exportCollection(null, zip, stage)
+        val bundle = OfflinePackageCodec.decode(zip, temp.newFolder("decoded"))
+
+        val firstIds = mutableSetOf<String>()
+        repeat(2) {
+            assertEquals(3, target.importPages(bundle))
+            val imported = target.list().filter { it.id !in firstIds }.associateBy(OfflinePage::title)
+            assertEquals(setOf("A", "B", "C"), imported.keys)
+            val aa = imported.getValue("A")
+            val bb = imported.getValue("B")
+            val cc = imported.getValue("C")
+            assertNull(aa.parentId)
+            assertEquals(aa.id, bb.parentId)
+            assertEquals(bb.id, cc.parentId)
+            assertEquals(1, imported.values.map(OfflinePage::lineageId).distinct().size)
+            assertTrue(imported.values.any { it.id == cc.lineageId })
+            assertEquals(listOf("Research"), cc.folderComponents)
+            imported.values.forEach { page ->
+                assertFalse(page.id in listOf(a.id, b.id, c.id))
+                assertNull(page.sourceUrl)
+                assertEquals(page.title, target.file(page.id)!!.readText())
+                assertNull(source.file(page.id))
+                assertNull(BrowserOfflineStore(temp.root, "different").file(page.id))
+            }
+            firstIds.addAll(imported.values.map(OfflinePage::id))
+        }
+        assertEquals(6, target.list().size)
+        assertEquals(2, target.list().map(OfflinePage::lineageId).distinct().size)
+    }
+
+    @Test fun partialCollectionKeepsLineageWithoutInventingAnUnexportedParent() {
+        val source = BrowserOfflineStore(temp.root, "source")
+        val a = captureRoot(source)
+        val b = captureVersion(source, a, "B")
+        val c = captureVersion(source, b, "C")
+        assertTrue(source.updateDetails(a.id, "Selected", emptyList(), ""))
+        assertTrue(source.updateDetails(c.id, "Selected", emptyList(), ""))
+        val staging = temp.newFolder("selected")
+        val zip = File(staging, "pages.zip")
+        source.exportCollection("Selected", zip, staging)
+        val target = BrowserOfflineStore(temp.root, "target")
+        assertEquals(2, target.importPages(OfflinePackageCodec.decode(zip, temp.newFolder("decoded"))))
+        val imported = target.list()
+        assertEquals(setOf("A", "C"), imported.map(OfflinePage::title).toSet())
+        assertTrue(imported.all { it.parentId == null })
+        assertNotNull(imported.first().lineageId)
+        assertEquals(imported.first().lineageId, imported.last().lineageId)
+    }
+
+    @Test fun recaptureAfterDeletingRootKeepsTheStableLineage() {
+        val store = BrowserOfflineStore(temp.root, "source")
+        val a = captureRoot(store)
+        val b = captureVersion(store, a, "B")
+        val c = captureVersion(store, b, "C")
+        assertTrue(store.delete(a.id))
+        val d = captureVersion(store, c, "D")
+        assertEquals(c.id, d.parentId)
+        assertEquals(setOf(a.id), store.list().map(OfflinePage::lineageId).toSet())
+        assertEquals(setOf(b.id, c.id, d.id), store.list().map(OfflinePage::id).toSet())
+    }
+
     @Test fun failedImportRollsBackOnlyItsOwnCopies() {
         val store = BrowserOfflineStore(temp.root, "keep")
         val old = store.finish(store.reserve().apply { writeText(article("Keep")) }, "Keep", "example.test")
@@ -132,12 +212,59 @@ class BrowserOfflineStoreTest {
         }, "Second title", "two.example", isArticle = true)
         val full = a.finish(a.reserve().apply { writeText(article(body)) }, "Full page", "three.example")
         b.finish(b.reserve().apply { writeText(article(body)) }, "Other profile", "four.example", isArticle = true)
-        assertEquals(setOf(first.id, second.id, full.id), a.possibleDuplicatePages().single().map { it.id }.toSet())
-        assertTrue(b.possibleDuplicatePages().isEmpty())
+        val inFirstProfile = a.scanDuplicatePages()
+        assertEquals(setOf(first.id, second.id, full.id), inFirstProfile.groups.single().map { it.id }.toSet())
+        assertEquals(3, inFirstProfile.comparableCount)
+        assertEquals(0, inFirstProfile.unavailableCount)
+        val inOtherProfile = b.scanDuplicatePages()
+        assertTrue(inOtherProfile.groups.isEmpty())
+        assertEquals(1, inOtherProfile.comparableCount)
+        assertEquals(0, inOtherProfile.unavailableCount)
         val metadata = File(temp.root, "${profileDir("articles")}/${first.id}.json").readText()
         assertFalse(metadata.contains("fingerprint", ignoreCase = true))
         assertFalse(metadata.contains("https://", ignoreCase = true))
         assertEquals(3, a.usage().pageCount)
+    }
+
+    @Test fun duplicateScanReturnsAllTwentyFiveGroupsAtTheProfileLimitWithoutChangingFiles() {
+        val profile = "full-duplicate-scan"
+        val store = BrowserOfflineStore(temp.root, profile)
+        val expected = (1..25).map { number ->
+            val body = "Page $number has a deliberately distinct lead and enough words to be compared. ".repeat(3)
+            (1..2).map { copy ->
+                store.finish(store.reserve().apply { writeText(article(body)) }, "Page $number, copy $copy", "example.test").id
+            }.toSet()
+        }.toSet()
+        val dir = File(temp.root, profileDir(profile))
+        fun snapshot() = dir.listFiles()!!.associate { it.name to it.readText() }
+        val before = snapshot()
+        var visited = 0
+        val result = store.scanDuplicatePages { visited++ }
+        assertEquals(50, visited)
+        assertEquals(50, result.comparableCount)
+        assertEquals(0, result.unavailableCount)
+        assertEquals(25, result.groups.size)
+        assertEquals(expected, result.groups.map { group -> group.map { it.id }.toSet() }.toSet())
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun duplicateScanDistinguishesShortAndUnextractablePagesFromComparablePagesWithoutMatches() {
+        val store = BrowserOfflineStore(temp.root, "duplicate-scan-coverage")
+        repeat(2) { copy ->
+            store.finish(store.reserve().apply { writeText(article("Too short")) }, "Short $copy", "example.test")
+            store.finish(store.reserve().apply { writeText("Malformed archive, no MIME/HTML") }, "Invalid $copy", "example.test")
+        }
+        val noComparablePages = store.scanDuplicatePages()
+        assertTrue(noComparablePages.groups.isEmpty())
+        assertEquals(0, noComparablePages.comparableCount)
+        assertEquals(4, noComparablePages.unavailableCount)
+
+        val visible = "A readable page with enough text to compare, but without any matching saved copy. ".repeat(2)
+        store.finish(store.reserve().apply { writeText(article(visible)) }, "Comparable", "example.test")
+        val partialCoverage = store.scanDuplicatePages()
+        assertTrue(partialCoverage.groups.isEmpty())
+        assertEquals(1, partialCoverage.comparableCount)
+        assertEquals(4, partialCoverage.unavailableCount)
     }
 
     @Test fun recognizesPreQuotaOfflineArticleArchivesWithoutChangingTheirMetadata() {

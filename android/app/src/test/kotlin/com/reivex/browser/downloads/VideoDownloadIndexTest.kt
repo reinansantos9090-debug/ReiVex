@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import android.net.Uri
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,5 +41,48 @@ class VideoDownloadIndexTest {
             item("CANCELLED", id = "canceled")), { finalUri }, { pendingUri })
         assertEquals("entry", entries.single().downloadId)
         assertNull(entries.single().progress)
+    }
+    private fun queuedWithRanges(total: Long = 400L): DownloadItem = item("QUEUED", bytes = 300L, total = total)
+        .also { it.json.put("generation", 7L).put("progressiveRangesGeneration", 7L)
+            .put("progressiveRanges", JSONArray()
+                .put(JSONObject().put("start", 0L).put("end", 100L))
+                .put(JSONObject().put("start", 200L).put("end", 250L))) }
+
+    @Test fun recoveryKeepsTheSameVideoVisibleWithoutEnablingPlayback() {
+        val queued = queuedWithRanges()
+        val active = DownloadItem(JSONObject(queued.json.toString()).put("state", "DOWNLOADING"))
+        val activeRow = buildVideoDownloadIndex(listOf(active), { finalUri }, { pendingUri }).single()
+        val queuedRow = buildVideoDownloadIndex(listOf(queued), { finalUri }, { pendingUri }).single()
+        assertEquals(activeRow.video.stableId, queuedRow.video.stableId)
+        assertEquals("QUEUED", queuedRow.state)
+        assertEquals(0.375f, queuedRow.progress)
+        assertFalse(queuedRow.canOpen(true))
+        assertFalse(queuedRow.isComplete)
+
+        val unknown = buildVideoDownloadIndex(listOf(queuedWithRanges(total = -1L)), { finalUri }, { pendingUri }).single()
+        assertNull(unknown.progress)
+        assertFalse(unknown.canOpen(true))
+    }
+
+    @Test fun counterAloneAndRetiredOrMalformedCheckpointsCannotExposeAQueuedFile() {
+        val rejected = listOf(
+            item("QUEUED", bytes = 80L).apply { json.put("episodeCommittedBytes", 300L) },
+            queuedWithRanges().apply { json.put("progressiveRangesGeneration", 6L) },
+            queuedWithRanges().apply { json.put("progressiveRangesGeneration", "7") },
+            queuedWithRanges().apply { json.put("restart", true) },
+            queuedWithRanges().apply { json.put("transferCleanupPending", true) },
+            queuedWithRanges(total = 175L),
+            queuedWithRanges().apply {
+                json.getJSONArray("progressiveRanges").getJSONObject(1).put("start", 65L)
+            },
+            queuedWithRanges().apply {
+                json.getJSONArray("progressiveRanges").getJSONObject(0).put("end", 12.5)
+            },
+            queuedWithRanges().apply { json.put("name", "other.mp3").put("mime", "audio/mpeg") },
+        )
+        val rows = buildVideoDownloadIndex(rejected, { error("queued file must not use a published URI") },
+            { error("invalid checkpoint must not use the partial URI") })
+        assertTrue(rows.isEmpty())
+        assertTrue(buildVideoDownloadIndex(listOf(queuedWithRanges()), { finalUri }, { null }).isEmpty())
     }
 }

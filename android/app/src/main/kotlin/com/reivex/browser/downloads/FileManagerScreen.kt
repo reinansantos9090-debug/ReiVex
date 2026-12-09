@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.net.Uri
 import android.content.ComponentName
 import android.content.Intent
@@ -11,16 +12,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.medialibrary.video.ExternalVideoActivity
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class FileManagerEntryTarget(val entry: SafFileEntry, val parentDirectory: Uri)
 
@@ -81,6 +90,20 @@ fun FileManagerScreen(
     var renameTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<FileManagerEntryTarget?>(null) }
     var renameText by rememberSaveable(renameTarget?.entry?.uri?.toString()) { mutableStateOf(renameTarget?.entry?.name.orEmpty()) }
+
+    var selecting by remember(directory) { mutableStateOf(false) }
+    var selectedUris by remember(directory) { mutableStateOf<Set<Uri>>(emptySet()) }
+    var batchDialog by remember(directory) { mutableStateOf(false) }
+    var batchPrefix by rememberSaveable { mutableStateOf("Arquivo_") }
+    var batchNumber by rememberSaveable { mutableStateOf("1") }
+    var batchRunning by remember { mutableStateOf(false) }
+    var singleMutationRunning by remember { mutableStateOf(false) }
+    var batchResult by remember { mutableStateOf<String?>(null) }
+    val cancelBatch = remember { AtomicBoolean(false) }
+
+    DisposableEffect(repository, cancelBatch) {
+        onDispose { cancelBatch.set(true) }
+    }
 
     fun openWithAnotherApp(entry: SafFileEntry) {
         val target = Intent.createChooser(
@@ -146,21 +169,28 @@ fun FileManagerScreen(
             loading = false
         }
     }
-    BackHandler(enabled = navigation.size > 1) { navigation = navigation.dropLast(1) }
+    BackHandler(enabled = batchRunning || singleMutationRunning || selecting || navigation.size > 1) {
+        when {
+            batchRunning -> cancelBatch.set(true)
+            singleMutationRunning -> Unit
+            selecting -> { selecting = false; selectedUris = emptySet() }
+            else -> navigation = navigation.dropLast(1)
+        }
+    }
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (treeUri != null && navigation.size > 1) {
-                IconButton(onClick = { navigation = navigation.dropLast(1) }) {
+                IconButton(enabled = !batchRunning && !singleMutationRunning && !selecting, onClick = { navigation = navigation.dropLast(1) }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar à pasta anterior")
                 }
             }
             Column(Modifier.weight(1f)) {
                 Text("Gerenciador de arquivos", style = MaterialTheme.typography.titleLarge)
-                Text("Arquivos da pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                Text(if (navigation.size <= 1) "Pasta escolhida" else "Subpasta · nível ${navigation.size - 1}", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onChooseFolder) { Text("Escolher pasta") }
+            TextButton(enabled = !batchRunning && !singleMutationRunning && !selecting, onClick = onChooseFolder) { Text("Escolher pasta") }
         }
         if (treeUri == null) {
             Text("Escolha uma pasta para ver e organizar os arquivos autorizados.")
@@ -170,24 +200,67 @@ fun FileManagerScreen(
                 color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onChooseFolder) { Text("Escolher pasta novamente") }
         } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pasta escolhida", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (navigation.size > 1) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${navigation.size - 1} nível(is) abaixo", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            val ready = !loading && loadedDirectory == directory
+            val ready = !loading && loadedDirectory == directory && !batchRunning && !singleMutationRunning
+            batchResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (batchRunning) {
+                CircularProgressIndicator()
+                Text("Renomeando arquivos. A interrupção é aplicada após a operação atual.")
+                TextButton(onClick = { cancelBatch.set(true) }) { Text("Interromper") }
+            } else if (selecting) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${selectedUris.size}/$FILE_BATCH_RENAME_LIMIT selecionado(s)", Modifier.weight(1f))
+                    TextButton(enabled = ready && selectedUris.isNotEmpty(), onClick = { batchDialog = true }) { Text("Renomear") }
+                    TextButton(onClick = { selecting = false; selectedUris = emptySet() }) { Text("Cancelar") }
+                }
+            } else {
+                TextButton(enabled = ready && entries.any { !it.isDirectory }, onClick = {
+                    selecting = true
+                    selectedUris = emptySet()
+                    batchResult = null
+                }) { Text("Renomear em lote") }
+            }
             if (!ready && entries.isEmpty()) CircularProgressIndicator()
             if (ready && error == null && entries.isEmpty()) Text("Esta pasta está vazia.")
+            if (ready && entries.isNotEmpty()) {
+                VexSectionLabel("Conteúdo da pasta", "${entries.size} item(ns)")
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(entries, key = { it.uri.toString() }) { entry ->
                     var menuOpen by remember(entry.uri) { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
-                            contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (selecting && !entry.isDirectory) Checkbox(
+                            checked = entry.uri in selectedUris,
+                            enabled = ready && (entry.uri in selectedUris || selectedUris.size < FILE_BATCH_RENAME_LIMIT),
+                            onCheckedChange = { checked ->
+                                selectedUris = if (checked) selectedUris + entry.uri else selectedUris - entry.uri
+                            },
+                        )
+                        Icon(if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
+                            contentDescription = null, modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Column(Modifier.weight(1f)
-                            .clickable(enabled = ready && openingUri != entry.uri.toString()) {
-                                if (entry.isDirectory) {
+                            .clickable(enabled = ready && openingUri != entry.uri.toString() && (!selecting || !entry.isDirectory)) {
+                                if (selecting) {
+                                    if (entry.uri in selectedUris) selectedUris = selectedUris - entry.uri
+                                    else if (selectedUris.size < FILE_BATCH_RENAME_LIMIT) selectedUris = selectedUris + entry.uri
+                                } else if (entry.isDirectory) {
                                     loading = true
                                     navigation = navigation + entry.uri.toString()
                                 } else openFile(entry)
-                            }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text(entry.name, style = MaterialTheme.typography.bodyLarge)
+                            }.padding(12.dp)) {
+                            Text(entry.name, style = MaterialTheme.typography.titleSmall)
                             Text(if (entry.isDirectory) "Pasta" else entry.size?.let { formatFileManagerSize(it) } ?: "Tamanho desconhecido",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -208,18 +281,67 @@ fun FileManagerScreen(
                                 menuOpen = false
                                 deleteTarget = FileManagerEntryTarget(entry, Uri.parse(directory ?: requireNotNull(treeUri).toString()))
                             },
-                            enabled = ready && !entry.isDirectory,
+                            enabled = ready && !selecting && !entry.isDirectory,
                         )
                     }
                 }
             }
-            Text("O registro do download permanece no histórico quando o arquivo físico é apagado.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
+    if (batchDialog) {
+        val selected = remember(entries, selectedUris) { entries.filter { it.uri in selectedUris } }
+        val preview = remember(selected, entries, batchPrefix, batchNumber) {
+            runCatching { planFileBatchRename(selected, entries, batchPrefix, batchNumber.toIntOrNull() ?: 0) }
+        }
+        VexAlertDialog(
+            onDismissRequest = { batchDialog = false },
+            title = { Text("Renomear ${selected.size} arquivo(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = batchPrefix, onValueChange = { batchPrefix = it.take(220) },
+                        label = { Text("Prefixo") }, singleLine = true)
+                    OutlinedTextField(value = batchNumber, onValueChange = { batchNumber = it.take(10) },
+                        label = { Text("Primeiro número") }, singleLine = true)
+                    Text("As extensões serão preservadas. Os nomes já alterados não são desfeitos ao interromper.",
+                        style = MaterialTheme.typography.bodySmall)
+                    preview.exceptionOrNull()?.let { Text(it.message.orEmpty(), color = MaterialTheme.colorScheme.error) }
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                        items(preview.getOrNull().orEmpty(), key = { it.source.uri.toString() }) { item ->
+                            Text("${item.source.name} → ${item.newName}", Modifier.padding(vertical = 4.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = preview.isSuccess && !batchRunning, onClick = {
+                    val repo = repository ?: return@TextButton
+                    val parent = directory?.let(Uri::parse) ?: return@TextButton
+                    val plan = preview.getOrNull() ?: return@TextButton
+                    batchDialog = false
+                    batchRunning = true
+                    cancelBatch.set(false)
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                executeFileBatchRename(repo, parent, plan, cancelBatch::get)
+                            }
+                            batchResult = result.message()
+                        } finally {
+                            batchRunning = false
+                            selecting = false
+                            selectedUris = emptySet()
+                            revision++
+                        }
+                    }
+                }) { Text("Confirmar renomeação") }
+            },
+            dismissButton = { TextButton(onClick = { batchDialog = false }) { Text("Voltar") } },
+        )
+    }
+
     renameTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Renomear arquivo") },
             text = {
@@ -237,6 +359,7 @@ fun FileManagerScreen(
                     val parentDirectory = target.parentDirectory
                     val newName = renameText
                     renameTarget = null
+                    singleMutationRunning = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { repo.rename(oldTarget.uri, parentDirectory, newName) }
@@ -251,6 +374,8 @@ fun FileManagerScreen(
                             revision++
                         } catch (failure: Exception) {
                             error = failure.message ?: "Não foi possível renomear o arquivo."
+                        } finally {
+                            singleMutationRunning = false
                         }
                     }
                 }) { Text("Renomear") }
@@ -259,7 +384,7 @@ fun FileManagerScreen(
         )
     }
     deleteTarget?.let { target ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Apagar arquivo fisicamente?") },
             text = { Text("${target.entry.name} será apagado da pasta. O registro de download, se houver, permanecerá no histórico. Essa ação não pode ser desfeita.") },
@@ -267,6 +392,7 @@ fun FileManagerScreen(
                 TextButton(onClick = {
                     val repo = repository ?: return@TextButton
                     deleteTarget = null
+                    singleMutationRunning = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { repo.delete(target.entry.uri, target.parentDirectory) }
@@ -275,6 +401,8 @@ fun FileManagerScreen(
                             throw cancelled
                         } catch (failure: Exception) {
                             error = failure.message ?: "Não foi possível apagar o arquivo."
+                        } finally {
+                            singleMutationRunning = false
                         }
                     }
                 }) { Text("Apagar arquivo") }
@@ -295,11 +423,11 @@ private fun BoxMenu(
     enabled: Boolean,
 ) {
     androidx.compose.foundation.layout.Box {
-        IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Filled.MoreVert, "Ações do arquivo") }
+        IconButton(onClick = onExpand, enabled = enabled) { Icon(Icons.Rounded.MoreVert, "Ações do arquivo") }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, onClick = onOpenWithAnotherApp)
-            DropdownMenuItem(text = { Text("Renomear") }, onClick = onRename)
-            DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = onDelete)
+            DropdownMenuItem(text = { Text("Abrir com outro aplicativo") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) }, onClick = onOpenWithAnotherApp)
+            DropdownMenuItem(text = { Text("Renomear") }, leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) }, onClick = onRename)
+            DropdownMenuItem(text = { Text("Apagar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) }, onClick = onDelete)
         }
     }
 }

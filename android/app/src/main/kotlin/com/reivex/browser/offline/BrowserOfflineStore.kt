@@ -21,7 +21,7 @@ internal data class OfflinePage(
     val isArticle: Boolean = false,
     /** Trusted only when supplied by finishLocalNormalPage; absent on legacy/imported snapshots. */
     val sourceUrl: String? = null,
-    /** Stable root snapshot ID shared by immutable recapture revisions. */
+    /** Stable group key shared by immutable recapture revisions, even if the anchor was deleted. */
     val lineageId: String? = null,
     /** Immediate same-profile parent for a revision. */
     val parentId: String? = null,
@@ -29,6 +29,12 @@ internal data class OfflinePage(
 )
 
 internal data class OfflineStorageUsage(val pageCount: Int, val usedBytes: Long, val ceilingBytes: Long)
+
+internal data class OfflineDuplicateScanResult(
+    val groups: List<List<OfflinePage>>,
+    val comparableCount: Int,
+    val unavailableCount: Int,
+)
 
 internal class OfflineLimitException : IOException()
 
@@ -44,17 +50,25 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
 
     fun list(): List<OfflinePage> = synchronized(lock) { listUnlocked() }
 
-    fun exportCollection(collection: String?, destination: File, staging: File) {
+    fun exportCollection(
+        collection: String?,
+        destination: File,
+        staging: File,
+        checkCancelled: () -> Unit = {},
+    ) {
+        checkCancelled()
         val items = synchronized(lock) {
             listUnlocked().filter { collection == null || it.collection == collection }.map { page ->
                 OfflinePackageCodec.ExportItem(page, File(dir, "${page.id}.mhtml"))
             }
         }
-        OfflinePackageCodec.encode(items, dir, destination, staging)
+        OfflinePackageCodec.encode(items, dir, destination, staging, checkCancelled)
     }
 
     /** Decoded archive files live in a private staging directory until this succeeds. */
-    fun importPages(bundle: OfflinePackageCodec.DecodedPackage): Int = synchronized(lock) {
+    fun importPages(bundle: OfflinePackageCodec.DecodedPackage, checkCancelled: () -> Unit = {}): Int = synchronized(lock) {
+        checkCancelled()
+        OfflinePackageCodec.validateImportedRevisions(bundle.pages)
         val current = listUnlocked()
         val global = root.listFiles()?.asSequence().orEmpty()
             .filter { it.isDirectory && it.name.length == 64 }.flatMap { it.listFiles()?.asSequence().orEmpty() }
@@ -68,8 +82,12 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
         val created = mutableListOf<File>()
         try {
-            val imports = bundle.pages.map { item ->
-                val id = UUID.randomUUID().toString().replace("-", "")
+            val ids = List(bundle.pages.size) { UUID.randomUUID().toString().replace("-", "") }
+            if (ids.distinct().size != ids.size) throw IOException("Duplicate import identifiers")
+            val buffer = ByteArray(32 * 1024)
+            val imports = bundle.pages.mapIndexed { position, item ->
+                checkCancelled()
+                val id = ids[position]
                 val index = File(dir, "$id.json")
                 val archive = File(dir, "$id.mhtml")
                 val part = File(dir, "$id.part.mhtml")
@@ -81,20 +99,32 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
                     throw IOException("Staged page changed")
                 }
                 item.archive.inputStream().use { input ->
-                    part.outputStream().use { output -> input.copyTo(output) }
+                    part.outputStream().use { output ->
+                        while (true) {
+                            checkCancelled()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
                 }
                 if (part.length() != item.bytes || !part.renameTo(archive)) {
                     throw IOException("Cannot move offline page")
                 }
                 created.add(archive)
                 val page = OfflinePage(id, item.title, item.site, item.savedAt, item.bytes, item.collection,
-                    item.tags, item.notes, item.isRead, item.isArticle, folderComponents = item.folderComponents)
+                    item.tags, item.notes, item.isRead, item.isArticle,
+                    lineageId = ids.getOrNull(item.lineageIndex),
+                    parentId = ids.getOrNull(item.parentIndex),
+                    folderComponents = item.folderComponents)
                 page to index
             }
             for ((page, index) in imports) {
+                checkCancelled()
                 if (!writeJsonAtomically(index, metadata(page))) throw IOException("Cannot save offline page index")
                 created.add(index)
             }
+            checkCancelled()
             imports.size
         } catch (failure: Exception) {
             created.asReversed().forEach(File::delete)
@@ -116,13 +146,21 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
     }
 
     /** Text fingerprints are transient, profile-local, and never include the source URL. */
-    fun possibleDuplicatePages(checkpoint: () -> Unit = {}): List<List<OfflinePage>> {
-        return list().mapNotNull { page ->
+    fun scanDuplicatePages(checkpoint: () -> Unit = {}): OfflineDuplicateScanResult {
+        val pages = list()
+        val groups = mutableMapOf<String, MutableList<OfflinePage>>()
+        var comparable = 0
+        for (page in pages) {
             checkpoint()
-            val visible = searchText(page.id)
-            fingerprint(visible)?.let { it to page }
-        }.groupBy({ it.first }, { it.second }).values.filter { it.size > 1 }
+            val fingerprint = fingerprint(searchText(page.id)) ?: continue
+            comparable++
+            groups.getOrPut(fingerprint) { mutableListOf() }.add(page)
+        }
+        return OfflineDuplicateScanResult(groups.values.filter { it.size > 1 }, comparable, pages.size - comparable)
     }
+
+    fun possibleDuplicatePages(checkpoint: () -> Unit = {}): List<List<OfflinePage>> =
+        scanDuplicatePages(checkpoint).groups
 
     fun reserve(): File = synchronized(lock) {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Offline directory unavailable")
@@ -189,7 +227,7 @@ internal class BrowserOfflineStore(private val root: File, private val workspace
             temp, title, parent.site, isArticle,
             sourceUrl = safeUrl,
             parentId = parent.id,
-            lineageId = parent.lineageId?.takeIf { candidate -> existingPages.any { it.id == candidate } } ?: parent.id,
+            lineageId = parent.lineageId ?: parent.id,
             copyAnnotationsFrom = parent,
         )
     }

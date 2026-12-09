@@ -6,10 +6,16 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.dash.manifest.RangedUri
+import androidx.media3.exoplayer.dash.manifest.SegmentBase.SegmentTimelineElement
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import org.xmlpull.v1.XmlPullParser
+
+private const val MAX_DASH_SEGMENTS = 20_000
 
 /** Finite, single-period DASH with locally staged tracks and an explicit stream-copy mux. */
 @UnstableApi
@@ -32,7 +38,9 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
             val effectiveUrl = fetcher.read(url, body, 2L * 1024 * 1024)
             val bytes = body.toByteArray()
             validateClearDashXml(bytes)
-            val manifest = DashManifestParser().parse(Uri.parse(effectiveUrl), bytes.inputStream())
+            val parsingContext = currentCoroutineContext()
+            val manifest = BoundedDashManifestParser(checkActive = { parsingContext.ensureActive() })
+                .parse(Uri.parse(effectiveUrl), bytes.inputStream())
             val durationUs = if (manifest.periodCount == 1) manifest.getPeriodDurationUs(0) else C.TIME_UNSET
             if (manifest.dynamic || durationUs <= 0 || manifest.getPeriod(0).startMs != 0L)
                 throw Unsupported("Somente DASH sob demanda com um período contínuo é suportado.")
@@ -56,7 +64,7 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
                     throw Unsupported("Faixa DASH protegida ou com deslocamento de tempo não suportado.")
                 val index = representation.index
                     ?: throw Unsupported("DASH com índice externo não suportado nesta montagem.")
-                if (index.getSegmentCount(durationUs) !in 1L..20_000L)
+                if (index.getSegmentCount(durationUs) !in 1L..MAX_DASH_SEGMENTS.toLong())
                     throw Unsupported("DASH com índice aberto ou número de segmentos acima do limite.")
             }
             assembly.assemble(durationUs / 1_000_000.0) { directory ->
@@ -110,4 +118,34 @@ internal fun validateClearDashXml(bytes: ByteArray) {
         throw DownloadAdaptiveTransfer.Unsupported("A declaração do manifesto DASH não é suportada.")
     if (Regex("""<\s*(?:[\w.-]+:)?ContentProtection\b""", RegexOption.IGNORE_CASE).containsMatchIn(text))
         throw DownloadAdaptiveTransfer.Unsupported("Vídeo com proteção DRM não é suportado.")
+}
+
+
+/** Media3 materializes repeats during parsing, before a representation index exists. */
+@UnstableApi
+internal class BoundedDashManifestParser(
+    private val maxPerTimeline: Int = MAX_DASH_SEGMENTS,
+    private val maxAcrossTimelines: Int = 100_000,
+    private val checkActive: () -> Unit = {},
+) : DashManifestParser() {
+    private var inTimeline = 0
+    private var total = 0
+
+    override fun parseSegmentTimeline(
+        xpp: XmlPullParser, timescale: Long, periodDurationMs: Long,
+    ): List<SegmentTimelineElement> {
+        inTimeline = 0
+        checkActive()
+        return super.parseSegmentTimeline(xpp, timescale, periodDurationMs)
+    }
+
+    override fun buildSegmentTimelineElement(startTime: Long, duration: Long): SegmentTimelineElement {
+        checkActive()
+        if (inTimeline >= maxPerTimeline || total >= maxAcrossTimelines) {
+            throw DownloadAdaptiveTransfer.Unsupported("A linha do tempo DASH excede o limite de montagem.")
+        }
+        inTimeline++
+        total++
+        return super.buildSegmentTimelineElement(startTime, duration)
+    }
 }

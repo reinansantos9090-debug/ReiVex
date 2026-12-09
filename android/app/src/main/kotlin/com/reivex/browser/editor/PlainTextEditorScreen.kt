@@ -1,5 +1,6 @@
 package com.reivex.browser.editor
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -36,7 +37,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -47,6 +47,8 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_TEXT_BYTES = 512 * 1024
 
+internal data class PendingPlainTextCopy(val snapshot: String, val bytes: ByteArray)
+
 /** Holds unsaved text across rotation, never in the saved-instance Bundle or on disk. */
 internal class PlainTextDraft : ViewModel() {
     var originalUri by mutableStateOf<Uri?>(null)
@@ -55,9 +57,10 @@ internal class PlainTextDraft : ViewModel() {
     var documentName by mutableStateOf<String?>(null)
     var newline by mutableStateOf("\n")
     var hasBom by mutableStateOf(false)
+    var pendingCopy by mutableStateOf<PendingPlainTextCopy?>(null)
     fun clear() {
         originalUri = null; body = ""; originalText = ""; documentName = null
-        newline = "\n"; hasBom = false
+        newline = "\n"; hasBom = false; pendingCopy = null
     }
 }
 
@@ -78,7 +81,8 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
         currentContext.editorActivity()?.let { ViewModelProvider(it)[PlainTextDraft::class.java] } ?: PlainTextDraft()
     }
     var status by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var processing by remember { mutableStateOf(false) }
+    val busy = processing || draft.pendingCopy != null
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val changed = draft.originalUri != null && draft.body != draft.originalText
     fun leave() {
@@ -88,7 +92,7 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
     }
     BackHandler { leave() }
     discardAction?.let { discard ->
-        AlertDialog(
+        VexAlertDialog(
             onDismissRequest = { discardAction = null },
             title = { Text("Descartar alterações?") },
             text = { Text("Salve uma cópia se quiser manter este texto. O original não foi alterado.") },
@@ -109,7 +113,7 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         if (busy) return@rememberLauncherForActivityResult
-        busy = true
+        processing = true
         status = null
         scope.launch {
             try {
@@ -126,39 +130,40 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
             } catch (e: Exception) {
                 status = errorMessage(e)
             } finally {
-                busy = false
+                processing = false
             }
         }
     }
 
     val saveCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val pending = draft.pendingCopy
+        draft.pendingCopy = null
         if (uri == null) return@rememberLauncherForActivityResult
-        if (busy) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            status = "A cópia preparada não está mais disponível. Tente salvar novamente."
+            return@rememberLauncherForActivityResult
+        }
         val source = draft.originalUri
         if (source == null || sameEditorDocument(source, uri)) {
             status = "Escolha um destino diferente do arquivo original."
             return@rememberLauncherForActivityResult
         }
-        busy = true
+        processing = true
         status = null
-        val snapshot = draft.body
-        val savedNewline = draft.newline
-        val savedBom = draft.hasBom
         scope.launch {
             try {
-                val bytes = PlainTextValidation.encode(snapshot, savedNewline, savedBom)
                 withContext(Dispatchers.IO) {
-                    resolver.openOutputStream(uri, "w")?.use { it.write(bytes) }
+                    resolver.openOutputStream(uri, "w")?.use { it.write(pending.bytes) }
                         ?: error("No output stream")
                 }
-                draft.originalText = snapshot
+                draft.originalText = pending.snapshot
                 status = "Cópia editada salva."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 status = errorMessage(e)
             } finally {
-                busy = false
+                processing = false
             }
         }
     }
@@ -199,8 +204,30 @@ fun PlainTextEditorScreen(onBack: () -> Unit) {
                 )
                 Button(
                     onClick = {
+                        if (processing || draft.pendingCopy != null) return@Button
                         val name = PlainTextValidation.editedCopyName(draft.documentName.orEmpty())
-                        saveCopy.launch(name)
+                        val snapshot = draft.body
+                        val newline = draft.newline
+                        val bom = draft.hasBom
+                        processing = true
+                        status = null
+                        scope.launch {
+                            try {
+                                val bytes = withContext(Dispatchers.Default) {
+                                    PlainTextValidation.encode(snapshot, newline, bom)
+                                }
+                                draft.pendingCopy = PendingPlainTextCopy(snapshot, bytes)
+                                saveCopy.launch(name)
+                            } catch (e: CancellationException) {
+                                draft.pendingCopy = null
+                                throw e
+                            } catch (e: Exception) {
+                                draft.pendingCopy = null
+                                status = errorMessage(e)
+                            } finally {
+                                processing = false
+                            }
+                        }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),

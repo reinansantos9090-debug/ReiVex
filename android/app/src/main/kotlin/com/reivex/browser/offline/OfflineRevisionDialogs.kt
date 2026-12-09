@@ -1,11 +1,11 @@
 package com.reivex.browser.offline
 
+import com.reivex.browser.downloads.BrowserAuxiliaryDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,7 +23,7 @@ internal fun OfflineRefreshDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Atualizar página salva?") },
         text = {
@@ -51,7 +51,7 @@ internal fun OfflineVersionsDialog(
             compareByDescending<OfflinePage> { it.savedAt }.thenBy { it.id },
         )
     }
-    AlertDialog(
+    BrowserAuxiliaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Versões salvas") },
         text = {

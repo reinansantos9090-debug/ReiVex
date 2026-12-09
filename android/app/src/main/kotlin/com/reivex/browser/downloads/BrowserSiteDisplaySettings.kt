@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
@@ -43,7 +43,7 @@ internal fun BrowserSiteDisplaySettings(
         if (onControlsChange == null) onImagesDisabledChange(disabled)
         else onControlsChange(controls.copy(blockImages = disabled))
     }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (onControlsChange != null) "Controles deste site" else "Versão deste site") },
         text = {

@@ -1,5 +1,7 @@
 package com.reivex.browser.medialibrary.conversion
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -46,6 +48,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.reivex.browser.ui.components.VexSectionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,17 +135,22 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
         com.reivex.browser.ui.components.VexScreenHeader("Converter mídia", "Crie uma cópia sem alterar o original", onBack = onBack)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Escolha um vídeo ou áudio deste dispositivo. Os formatos disponíveis dependem dos codecs do aparelho.")
+        VexSectionLabel("Arquivo de origem", "Os formatos disponíveis dependem dos codecs do aparelho.")
         OutlinedButton(onClick = { open.launch(arrayOf("video/*", "audio/*")) }, enabled = job == null) {
             Text(if (input == null) "Escolher arquivo" else "Trocar arquivo")
         }
         if (input != null) Text("Arquivo selecionado")
+        VexSectionLabel("Formato de saída")
         ConversionMode.entries.forEach { option ->
-            Row(Modifier.fillMaxWidth().selectable(mode == option, enabled = job == null,
+            Row(Modifier.fillMaxWidth().background(
+                if (mode == option) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                MaterialTheme.shapes.medium,
+            ).selectable(mode == option, enabled = job == null,
                 role = Role.RadioButton, onClick = { mode = option }),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 RadioButton(mode == option, onClick = null, enabled = job == null, modifier = Modifier.padding(8.dp))
-                Text(option.label)
+                Text(option.label, style = MaterialTheme.typography.titleSmall,
+                    color = if (mode == option) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
             }
         }
         if (mode.lossless) {
@@ -155,7 +163,7 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
             Text("Deixe o fim em branco para converter até o final do arquivo.")
         }
         if (mode == ConversionMode.MP4) {
-            Text("Compactação de vídeo")
+            VexSectionLabel("Compactação de vídeo")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompressionPreset.entries.forEach { option ->
                     androidx.compose.material3.FilterChip(
@@ -192,7 +200,7 @@ internal fun MediaConversionScreen(onBack: () -> Unit, modifier: Modifier = Modi
                 OutlinedButton(onClick = { job?.cancel() }) { Text("Cancelar exportação") }
             }
             is ConversionState.Succeeded -> Text("Salvo: ${current.displayName}")
-            is ConversionState.Failed -> Text(current.reason)
+            is ConversionState.Failed -> Text(current.reason, color = androidx.compose.material3.MaterialTheme.colorScheme.error)
             ConversionState.Cancelled -> Text("Exportação cancelada. O arquivo original não foi alterado.")
             ConversionState.Idle -> Unit
         }

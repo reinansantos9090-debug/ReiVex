@@ -20,6 +20,14 @@ class DownloadSizeIntelligenceTest {
         assertNull(DownloadSizeIntelligence.fromSharedMetadata("1080p 720p 480p"))
         assertNull(DownloadSizeIntelligence.fromSharedMetadata("100 MB"))
     }
+    @Test fun sharedMetadataTreatsSizesOutsideTheLongRangeAsUnavailable() {
+        val largestWholeTiB = 8_388_607L * (1L shl 40)
+        assertEquals(largestWholeTiB, DownloadSizeIntelligence.fromSharedMetadata("size 8388607 TiB")?.bytes)
+        assertNull(DownloadSizeIntelligence.fromSharedMetadata("size 8388608 TiB"))
+        assertNull(DownloadSizeIntelligence.fromSharedMetadata("size 8388608.01 TiB"))
+        assertEquals(1_024L,
+            DownloadSizeIntelligence.fromSharedMetadata("size 8388608 TiB", "size 1 KiB")?.bytes)
+    }
     @Test fun aVerifiedLengthAlwaysOutranksProviderEstimates() {
         val official=DownloadSizeIntelligence.Evidence(139_988_111L,true,"content-length")
         val hint=DownloadSizeIntelligence.Evidence(141_000_000L,false,"shared-metadata")

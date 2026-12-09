@@ -9,7 +9,82 @@ internal object BrowserMediaPackagePolicy {
         val knownBytes: Long? = null,
         val observedCredential: Boolean = false,
         val targetAllowed: Boolean = true,
+        val sizeEstimated: Boolean = false,
+        val mime: String? = null,
+        val durationSeconds: Double? = null,
+        val captureEvidence: BrowserCaptureSourceEvidence? = null,
+        val namingEvidence: NamingEvidence? = null,
+        val hlsPeakBitsPerSecond: Long? = null,
+        val hlsVariantMetadata: BrowserHlsVariantMetadata.Hints? = null,
     )
+
+    class NamingEvidence private constructor(
+        val disposition: String?,
+        val mime: String?,
+    ) {
+        companion object {
+            private val mediaType = Regex("[a-zA-Z0-9][a-zA-Z0-9!_.+-]*/[a-zA-Z0-9][a-zA-Z0-9!_.+-]*")
+
+            fun fromOption(option: BrowserMediaOption): NamingEvidence? {
+                val observation = option.unmergedPackageNameObservation()
+                val disposition = observation.disposition.takeIf {
+                    option.fromObservedResponse && it.length in 1..512 && it.none(Char::isISOControl) &&
+                        it.substringBefore(';').trim().equals("attachment", ignoreCase = true)
+                }
+                val mime = observation.mimeHint.takeIf { it.length in 1..80 && it.none(Char::isISOControl) }
+                    ?.substringBefore(';')?.trim()?.takeIf(mediaType::matches)
+                return if (disposition == null && mime == null) null else NamingEvidence(disposition, mime)
+            }
+        }
+    }
+
+    /**
+     * Use the same-page shelf snapshot, not the picker's URL-only merged choices.
+     * Keep the header and MIME together from one usable option; never match
+     * signed variants or a different page by a shortened URL.
+     */
+    fun capturedNames(
+        page: String,
+        options: List<BrowserMediaOption>,
+    ): Map<String, NamingEvidence> {
+        val names = mutableMapOf<String, NamingEvidence>()
+        // Response reports take priority over page hints for name suggestions.
+        // The native timestamp resolves newer reports within the same tier.
+        options.asSequence().filter { it.page == page }
+            .sortedWith(compareByDescending<BrowserMediaOption> { it.fromObservedResponse }.thenByDescending { it.receivedAt })
+            .forEach { option ->
+                if (option.url !in names) NamingEvidence.fromOption(option)?.let { names[option.url] = it }
+            }
+        return names
+    }
+
+    /** Scope the native declaration to the exact current page and signed variant URL. */
+    fun capturedHlsPeaks(page: String, options: List<BrowserMediaOption>, now: Long): Map<String, Long> {
+        val rates = mutableMapOf<String, Long?>()
+        for (option in options) {
+            if (option.page != page || option.format != "hls") continue
+            val receipt = option.hlsPeakBandwidth?.takeIf {
+                it.freshAt(now) && it.belongsTo(option.page, option.url, option.masterUrl)
+            } ?: continue
+            val peak = receipt.bitsPerSecond
+            // Several manifests or observations can describe one variant; don't choose a conflicting value.
+            if (!rates.containsKey(option.url)) rates[option.url] = peak
+            else if (rates[option.url] != peak) rates[option.url] = null
+        }
+        return rates.mapNotNull { (url, peak) -> peak?.let { url to it } }.toMap()
+    }
+
+    /** The package preview, name/extension filters, and enqueue use one local suggestion. */
+    fun fileName(candidate: Candidate): String? {
+        val mime = when (candidate.format) {
+            "hls" -> "application/vnd.apple.mpegurl"
+            "dash" -> "application/dash+xml"
+            else -> candidate.namingEvidence?.mime
+        }
+        return DownloadResourceIdentity.bestName(candidate.namingEvidence?.disposition, candidate.url, mime)
+    }
+
+    fun enqueueFileName(candidate: Candidate): String = fileName(candidate) ?: "download"
 
     data class Review(
         val page: String,
@@ -58,14 +133,83 @@ internal object BrowserMediaPackagePolicy {
         return result.takeIf { it.size == selectedUrls.size }
     }
 
-    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int)
+    /** A successful local reread replaces this draft, never the actual downloads queue. */
+    fun replaceWithLocalRead(previous: Review, candidates: List<Candidate>, finished: Boolean): Review =
+        appendReviewed(Review(previous.page, emptyList(), skipped = 0, candidatesMayBeTruncated = !finished), candidates)
+
+    internal enum class Filter(val label: String) {
+        ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), FILE("Arquivos"), SUBTITLE("Legendas");
+        fun accepts(format: String) = when (this) {
+            ALL -> true
+            VIDEO -> format == "video" || format == "hls" || format == "dash"
+            AUDIO -> format == "audio"
+            FILE -> format == "file"
+            SUBTITLE -> format == "subtitle"
+        }
+    }
+
+    internal enum class SizeFilter(val label: String) {
+        ALL("Qualquer tamanho"), KNOWN("Tamanho informado"), UNKNOWN("Tamanho desconhecido");
+
+        fun accepts(bytes: Long?) = when (this) {
+            ALL -> true
+            KNOWN -> bytes != null
+            UNKNOWN -> bytes == null
+        }
+    }
+
+    internal enum class SortOrder(val label: String) {
+        DETECTED("Ordem de detecção"), NAME("Nome (A–Z)"), SIZE_DESCENDING("Maior tamanho primeiro");
+    }
+
+    fun visible(
+        candidates: List<Candidate>,
+        filter: Filter,
+        nameQuery: String,
+        sizeFilter: SizeFilter = SizeFilter.ALL,
+        sortOrder: SortOrder = SortOrder.DETECTED,
+        displayName: (Candidate) -> String? = ::fileName,
+    ): List<Candidate> {
+        val query = nameQuery.trim()
+        val filtered = if (filter == Filter.ALL && sizeFilter == SizeFilter.ALL && query.isEmpty()) {
+            candidates
+        } else {
+            candidates.filter { item ->
+                filter.accepts(item.format) && sizeFilter.accepts(item.knownBytes) &&
+                    (query.isEmpty() || displayName(item)?.contains(query, ignoreCase = true) == true)
+            }
+        }
+        return when (sortOrder) {
+            SortOrder.DETECTED -> filtered
+            SortOrder.NAME -> filtered.sortedWith(compareBy(nullsLast(String.CASE_INSENSITIVE_ORDER), displayName))
+            // Preserve the detection order for ties and put unreported sizes last.
+            SortOrder.SIZE_DESCENDING -> filtered.sortedByDescending(Candidate::knownBytes)
+        }
+    }
+
+    /** Invert only the visible rows; retain selections hidden by search, format or size. */
+    /** Local projection of the filtered, sorted rows; never use it as the confirmation input. */
+    fun selectedProjection(filtered: List<Candidate>, selectedUrls: Set<String>): List<Candidate> =
+        if (selectedUrls.isEmpty()) emptyList() else filtered.filter { it.url in selectedUrls }
+
+    fun invertVisible(selected: Set<String>, visible: List<Candidate>): Set<String> =
+        selected.toMutableSet().apply {
+            visible.forEach { if (!remove(it.url)) add(it.url) }
+        }
+
+    data class SelectionSummary(val knownBytes: java.math.BigInteger, val unknownSizes: Int,
+        val estimatedBytes: java.math.BigInteger, val estimatedSizes: Int)
 
     fun summary(selection: List<Candidate>): SelectionSummary = SelectionSummary(
-        knownBytes = selection.mapNotNull { it.knownBytes }.fold(java.math.BigInteger.ZERO) { total, bytes ->
-            total + java.math.BigInteger.valueOf(bytes)
-        },
+        knownBytes = totalBytes(selection, estimated = false),
         unknownSizes = selection.count { it.knownBytes == null },
+        estimatedBytes = totalBytes(selection, estimated = true),
+        estimatedSizes = selection.count { it.knownBytes != null && it.sizeEstimated },
     )
+
+    private fun totalBytes(selection: List<Candidate>, estimated: Boolean): java.math.BigInteger =
+        selection.asSequence().filter { it.sizeEstimated == estimated }.mapNotNull { it.knownBytes }
+            .fold(java.math.BigInteger.ZERO) { total, bytes -> total + java.math.BigInteger.valueOf(bytes) }
 
     fun shouldReleaseQueue(action: Action, insertedCount: Int, contextCurrent: Boolean): Boolean =
         action == Action.DOWNLOAD_NOW && insertedCount > 0 && contextCurrent

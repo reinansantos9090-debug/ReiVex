@@ -65,3 +65,9 @@ Adaptive downloads and local media playback:
   (Android Open Source Project), Apache License 2.0. The app uses the same
   version for the media library and the existing download/remux pipeline.
   Source: https://github.com/androidx/media
+
+Read-only SFTP:
+- JSch maintained fork, com.github.mwiede:jsch:2.28.9.
+  Source: https://github.com/mwiede/jsch/tree/jsch-2.28.9
+  Upstream license and copyright from the published artifact:
+  android/app/src/main/assets/licenses/jsch/LICENSE.txt

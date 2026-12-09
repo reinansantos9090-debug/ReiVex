@@ -1,5 +1,6 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.ui.components.VexAlertDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,7 +27,7 @@ internal fun DetectedLinksExportDialog(
     }
     var selected by remember(candidates) { mutableStateOf<Set<Int>>(emptySet()) }
     val preview = remember(candidates, selected) { DetectedLinkExport.preview(candidates, selected) }
-    AlertDialog(
+    VexAlertDialog(
         onDismissRequest = onClose,
         title = { Text("Exportar links detectados") },
         text = {

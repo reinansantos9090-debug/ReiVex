@@ -39,4 +39,46 @@ class BrowserTabReorderPolicyTest {
         assertNull(BrowserTabReorderPolicy.moveBy(listOf("a", "b"), listOf("a", "b"), "a", -1))
         assertNull(BrowserTabReorderPolicy.moveBy(listOf("a", "b"), listOf("a", "b"), "b", 1))
     }
+
+    private val grouped = listOf(
+        BrowserTabReorderItem("a", groupId = "g"),
+        BrowserTabReorderItem("pin", pinned = true, groupId = "g"),
+        BrowserTabReorderItem("other", groupId = "other"),
+        BrowserTabReorderItem("b", groupId = "g"),
+        BrowserTabReorderItem("plain"),
+        BrowserTabReorderItem("c", groupId = "g"),
+    )
+
+    private fun groupedOverview(tabs: List<BrowserTabReorderItem> = grouped, profile: String = "p",
+        group: String? = "g", privateMode: Boolean = false, query: String = "",
+    ) = BrowserTabReorderPolicy.capture(tabs, profile, privateMode, query, group)
+
+    @Test fun groupMoveReusesOnlyUnpinnedSlotsEvenWhenOtherTabsAreInterleaved() {
+        val current = checkNotNull(groupedOverview())
+        assertEquals(listOf("a", "b", "c"), current.movableIds)
+        assertEquals(listOf("b", "pin", "other", "c", "plain", "a"),
+            BrowserTabReorderPolicy.resolve(current, current, "a", "c"))
+        assertEquals("b", BrowserTabReorderPolicy.adjacentTarget(current, "a", 1))
+        assertEquals("b", BrowserTabReorderPolicy.adjacentTarget(current, "c", -1))
+        assertNull(BrowserTabReorderPolicy.adjacentTarget(current, "a", -1))
+        assertNull(BrowserTabReorderPolicy.adjacentTarget(current, "pin", 1))
+        assertNull(BrowserTabReorderPolicy.resolve(current, current, "a", "other"))
+        assertNull(BrowserTabReorderPolicy.resolve(current, current, "a", "pin"))
+    }
+
+    @Test fun groupReorderRejectsStaleProfileMembershipPlacementAndOrder() {
+        val expected = checkNotNull(groupedOverview())
+        val stale = listOf(
+            groupedOverview(profile = "different"),
+            groupedOverview(group = null),
+            groupedOverview(group = "missing"),
+            groupedOverview(privateMode = true),
+            groupedOverview(query = "query"),
+            groupedOverview(tabs = grouped.dropLast(1)),
+            groupedOverview(tabs = grouped.reversed()),
+            groupedOverview(tabs = grouped.map { if (it.id == "b") it.copy(pinned = true) else it }),
+            groupedOverview(tabs = grouped.map { if (it.id == "b") it.copy(groupId = "other") else it }),
+        )
+        stale.forEach { assertNull(BrowserTabReorderPolicy.resolve(expected, it, "a", "b")) }
+    }
 }

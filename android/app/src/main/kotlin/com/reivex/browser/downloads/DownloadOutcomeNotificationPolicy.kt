@@ -54,8 +54,13 @@ internal object DownloadOutcomeNotificationPolicy {
         appAllows: Boolean,
         quiet: Boolean,
         alreadySplit: Boolean = false,
-    ): Boolean = optedIn && !quiet && oldChannelAllows && appAllows &&
+    ): Boolean = separateCommittedFailureAllowed(optedIn, oldChannelAllows, appAllows, quiet) &&
         (alreadySplit || previousState in setOf("DOWNLOADING", "VERIFYING", "SAVING"))
+
+    /** A store-backed event already proves an actual transfer failed; the timer need not observe it. */
+    fun separateCommittedFailureAllowed(
+        optedIn: Boolean, oldChannelAllows: Boolean, appAllows: Boolean, quiet: Boolean,
+    ): Boolean = optedIn && !quiet && oldChannelAllows && appAllows
 
     /** The original completion and progress channels are never replaced. */
     fun settingsChannelId(outcome: Outcome): String? = channelFor(outcome)

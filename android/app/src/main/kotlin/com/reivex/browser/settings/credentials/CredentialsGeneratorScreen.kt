@@ -1,5 +1,16 @@
 package com.reivex.browser.settings.credentials
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Abc
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Numbers
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Context
@@ -26,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.settings.SettingsNavLayout
 import com.reivex.browser.settings.SettingsSectionLabel
+import com.reivex.browser.settings.SettingsToggleRow
 import java.security.SecureRandom
 
 internal enum class PasswordCharacterClass(
@@ -95,25 +107,21 @@ internal fun CredentialsGeneratorScreen(onBack: () -> Unit) = ReiVexSettingsStyl
             label = { Text("Caracteres (${PasswordGenerator.MIN_LENGTH}–${PasswordGenerator.MAX_LENGTH})") },
             supportingText = { Text("Escolha o tamanho antes de gerar. Nenhuma senha é criada automaticamente.") },
             singleLine = true,
+            leadingIcon = { Icon(Icons.Rounded.Straighten, contentDescription = null) },
         )
 
         SettingsSectionLabel("Tipos de caractere")
         PasswordCharacterClass.entries.forEach { characterClass ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Checkbox(
-                    checked = characterClass in selectedClasses,
-                    onCheckedChange = { checked ->
-                        selectedClasses = if (checked) selectedClasses + characterClass
-                        else selectedClasses - characterClass
-                        password = ""
-                        message = null
-                    },
-                )
-                Text(characterClass.label)
+            val icon = when (characterClass) {
+                PasswordCharacterClass.LOWERCASE -> Icons.Rounded.Abc
+                PasswordCharacterClass.UPPERCASE -> Icons.Rounded.TextFields
+                PasswordCharacterClass.NUMBERS -> Icons.Rounded.Numbers
+                PasswordCharacterClass.SYMBOLS -> Icons.Rounded.Tag
+            }
+            SettingsToggleRow(characterClass.label, "", checked = characterClass in selectedClasses, icon = icon) { checked ->
+                selectedClasses = if (checked) selectedClasses + characterClass else selectedClasses - characterClass
+                password = ""
+                message = null
             }
         }
 
@@ -137,6 +145,8 @@ internal fun CredentialsGeneratorScreen(onBack: () -> Unit) = ReiVexSettingsStyl
                 }
             },
         ) {
+            Icon(Icons.Rounded.VpnKey, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
             Text("Gerar senha")
         }
 
@@ -164,6 +174,8 @@ internal fun CredentialsGeneratorScreen(onBack: () -> Unit) = ReiVexSettingsStyl
                     )
                 },
             ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
                 Text("Copiar senha")
             }
         }

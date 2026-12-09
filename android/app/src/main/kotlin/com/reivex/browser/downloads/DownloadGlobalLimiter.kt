@@ -98,6 +98,7 @@ internal class DownloadCombinedPacer(
     }
 
     override suspend fun consume(bytes: Int) {
+        if (!rateLimited) return
         val slot = reserve(bytes)
         var wait = remaining(slot)
         while (wait > 0L) {
