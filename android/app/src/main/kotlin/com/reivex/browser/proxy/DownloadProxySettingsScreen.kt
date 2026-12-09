@@ -101,13 +101,13 @@ internal fun DownloadProxySettingsScreen(onBack: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(insets).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             SettingsSectionLabel(
                 "Proxy HTTP",
-                "Indisponível no motor restaurado. Downloads compatíveis ficam pausados se havia um proxy ativo. Desative e salve antes de retomar sem proxy.",
+                "Vale para arquivos HTTP(S) diretos sem vínculo com perfil de navegação, a partir da próxima tentativa. Não altera navegador, sessão privada, torrents, transmissões, Metalink, WebDAV ou Checar link.",
             )
             SettingsToggleRow(
                 "Usar proxy nos downloads compatíveis",
-                "Não pode ser ativado nesta versão. Desative e salve se desejar usar a conexão normal.",
+                "Salve para ativar. Se o proxy falhar, o ReiVex não tenta direto.",
                 enabled,
-                enabled = !loading && enabled,
+                enabled = !loading,
                 icon = Icons.Rounded.Router,
             ) { enabled = it }
             val field = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -157,7 +157,6 @@ internal fun DownloadProxySettingsScreen(onBack: () -> Unit) {
                 val needsAuthentication = authenticated
                 val active = enabled
                 change {
-                    require(!active) { "O proxy está indisponível nesta versão. Desative-o antes de salvar." }
                     withContext(Dispatchers.IO) {
                         if (!active && enteredHost.isBlank() && enteredPort.isBlank()) {
                             store.disablePreservingConfig()
