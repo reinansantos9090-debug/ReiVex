@@ -183,6 +183,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     private var pageTextScale by mutableIntStateOf(100)
     private var savingOfflinePage by mutableStateOf(false)
     private var profileSettingsRequested by mutableStateOf(false)
+    private var siteManagerRequested by mutableStateOf(false)
     private var httpsSettingsRequested by mutableStateOf(false)
 
     private fun loadPagePreferences() {
@@ -355,6 +356,8 @@ class DownloadBrowserActivity: ComponentActivity() {
             accept(intent)
             profileSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_PROFILE_SETTINGS, false)
             intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
+            siteManagerRequested = intent.getBooleanExtra(EXTRA_OPEN_SITE_MANAGER, false)
+            intent.removeExtra(EXTRA_OPEN_SITE_MANAGER)
             httpsSettingsRequested = intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)
             intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
         }
@@ -456,6 +459,11 @@ class DownloadBrowserActivity: ComponentActivity() {
             intent.removeExtra(EXTRA_OPEN_PROFILE_SETTINGS)
             privateOpen = false
             profileSettingsRequested = true
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_SITE_MANAGER, false)) {
+            intent.removeExtra(EXTRA_OPEN_SITE_MANAGER)
+            privateOpen = false
+            siteManagerRequested = true
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_HTTPS_SETTINGS, false)) {
             intent.removeExtra(EXTRA_OPEN_HTTPS_SETTINGS)
@@ -1024,6 +1032,17 @@ class DownloadBrowserActivity: ComponentActivity() {
         var showRecentlyClosed by remember(tab.id, activeProfileId) { mutableStateOf(false) }
         var showProfileDialog by remember { mutableStateOf(false) }
         var showCredentialVault by remember(activeProfileId, tab.id) { mutableStateOf(false) }
+        var showSiteManager by remember(activeProfileId, tab.id) { mutableStateOf(false) }
+        var siteManagerOrigin by remember(activeProfileId, tab.id) { mutableStateOf<String?>(null) }
+        var siteManagerError by remember(activeProfileId, tab.id) { mutableStateOf<String?>(null) }
+        var showManagerCookies by remember(activeProfileId, tab.id) { mutableStateOf(false) }
+        var showManagerLinkAuth by remember(activeProfileId, tab.id) { mutableStateOf(false) }
+        LaunchedEffect(siteManagerRequested) {
+            if (siteManagerRequested) {
+                showSiteManager = !privateOpen && profileAvailable
+                siteManagerRequested = false
+            }
+        }
         LaunchedEffect(profileSettingsRequested) {
             if (profileSettingsRequested) {
                 showProfileDialog = true
@@ -2551,6 +2570,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 showPageFind -> closePageFind()
                 showAddressBarPlacement -> showAddressBarPlacement = false
                 showAppearance -> showAppearance=false
+                showManagerLinkAuth -> showManagerLinkAuth = false
                 showSettings -> showSettings=false
                 tab.home && browser.url!=null -> {tab.home=false;browser.onResume();address=tab.url}
                 pendingOffer!=null -> {
@@ -2572,8 +2592,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                 else -> finish()
             }
         }
-        LaunchedEffect(tab.home, pageFocus, fullscreen.active, showSettings, showAppearance, browsingLibrary) {
-            if (tab.home || pageFocus || fullscreen.active || showSettings || showAppearance || browsingLibrary != null)
+        LaunchedEffect(tab.home, pageFocus, fullscreen.active, showSettings, showAppearance, browsingLibrary, showManagerLinkAuth) {
+            if (tab.home || pageFocus || fullscreen.active || showSettings || showAppearance || browsingLibrary != null || showManagerLinkAuth)
                 closeSplit()
         }
         if (showAppearance) {
@@ -2585,6 +2605,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                 ) { desktop, scale ->
                     defaultDesktop = desktop
                     pageTextScale = scale
+                }
+            }
+            return
+        }
+        if (showManagerLinkAuth) {
+            com.reivex.browser.settings.ReiVexSettingsStyle {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    DownloadSettingsScreen(DownloadSettingsPage.LINK_PROFILE) { showManagerLinkAuth = false }
                 }
             }
             return
@@ -2910,6 +2938,40 @@ class DownloadBrowserActivity: ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = { showHttpsSettings = false }, colors = browserActionColors) { Text("Fechar") } },
         )
+        fun setSiteDetectionEnabled(origin: String, enabled: Boolean): Boolean {
+            val update = BrowserDetectionRules.change(disabledDetectionOrigins, origin, enabled)
+            if ((origin !in update) != enabled) return false
+            if (update == disabledDetectionOrigins) return true
+            disabledDetectionOrigins = update
+            profileSessionPreferences.edit().putStringSet(BrowserDetectionRules.PREF, update).apply()
+            if (runCatching { applyDetectionScriptRules?.invoke(update) }.isFailure) {
+                error = "A regra foi salva. Reabra a guia para atualizar a detecção."
+            }
+            if (BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty()) == origin) {
+                trackSmartRequests.set(enabled && !pageLoading && !tab.home && tab.id in committedNormalTabs &&
+                    currentBrowserWebView === browser)
+                candidateRefreshJob?.cancel()
+                candidateRefreshJob = null
+                discoveryGeneration++
+                discoveryRequested = false
+                hlsJobs.forEach { it.cancel() }
+                hlsJobs.clear()
+                inspectedHls.clear()
+                discoveringHls = 0
+                siteDownloadJob?.cancel()
+                siteDownloadJob = null
+                siteDownloadRequest = null
+                preparingSiteDownload = false
+                sitePromptSeen = false
+                resetImageReview()
+                showMedia = false
+                candidates = emptyList()
+                observed.clear()
+                sourceOptions.clear()
+                mediaRequests.clear()
+            }
+            return true
+        }
         if (showDetectionRules) {
             val origin = BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())
             if (origin != null && !tab.home && !pageLoading && currentBrowserWebView === browser &&
@@ -2922,31 +2984,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         Text("$origin\n\nDesative para esconder sugestões de mídia e imagens neste perfil. Downloads iniciados diretamente pelo site ainda podem aparecer. Se você reativar a detecção, recarregue a página para que ela volte a funcionar.")
                     },
                     confirmButton = { TextButton(onClick = {
-                        val update = BrowserDetectionRules.change(disabledDetectionOrigins, origin, !enabled)
-                        if (update == disabledDetectionOrigins) {
-                            error = "Limite de regras de detecção atingido."
-                        } else {
-                            disabledDetectionOrigins = update
-                            profileSessionPreferences.edit().putStringSet(BrowserDetectionRules.PREF, update).apply()
-                            trackSmartRequests.set(!enabled)
-                            if (runCatching { applyDetectionScriptRules?.invoke(update) }.isFailure) {
-                                error = "A regra foi salva. Reabra a guia para atualizar a detecção."
-                            }
-                            candidateRefreshJob?.cancel()
-                            candidateRefreshJob = null
-                            discoveryGeneration++
-                            discoveryRequested = false
-                            hlsJobs.forEach { it.cancel() }; hlsJobs.clear(); inspectedHls.clear(); discoveringHls = 0
-                            siteDownloadJob?.cancel()
-                            siteDownloadJob = null
-                            siteDownloadRequest = null
-                            preparingSiteDownload = false
-                            sitePromptSeen = false
-                            resetImageReview()
-                            showMedia = false
-                            candidates = emptyList()
-                            observed.clear(); sourceOptions.clear(); mediaRequests.clear()
-                        }
+                        if (!setSiteDetectionEnabled(origin, !enabled)) error = "Limite de regras de detecção atingido."
                         showDetectionRules = false
                     }, colors = browserActionColors) { Text(if (enabled) "Desativar neste site" else "Ativar neste site") } },
                     dismissButton = { TextButton(onClick = { showDetectionRules = false }, colors = browserActionColors) { Text("Cancelar") } },
@@ -2958,6 +2996,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                 activeTabId != tab.id || currentBrowserWebView !== browser || tab.id !in committedNormalTabs) return null
             return BrowserPrivacyPolicy.secureOrigin(browser.url.orEmpty())
         }
+        fun setSiteAdException(origin: String, enabled: Boolean): Boolean {
+            val next = BrowserSiteAdExceptionPolicy.change(siteAdExceptions, origin, enabled)
+            if ((origin in next) != enabled) return false
+            siteAdExceptions = next
+            siteAdExceptionPreferences.edit().putStringSet(BrowserSiteAdExceptionPolicy.PREF, HashSet(next)).apply()
+            BrowserAdBlock.updateSiteExceptions(activeProfileId, next)
+            return true
+        }
         if (showSiteAdExceptions && !privateOpen && profileAvailable) {
             val exceptionProfile = activeProfileId
             BrowserSiteAdExceptionSettings(
@@ -2967,16 +3013,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                     if (privateOpen || !profileAvailable || activeProfileId != exceptionProfile ||
                         BrowserPrivacyPolicy.secureOrigin(origin) != origin) return@change
                     if (enabled && eligibleSiteAdOrigin() != origin) return@change
-                    val next = BrowserSiteAdExceptionPolicy.change(siteAdExceptions, origin, enabled)
-                    if (enabled && origin !in next) {
-                        Toast.makeText(this@DownloadBrowserActivity,
-                            "Limite de exceções deste perfil atingido.", Toast.LENGTH_SHORT).show()
-                    } else {
-                        siteAdExceptions = next
-                        siteAdExceptionPreferences.edit()
-                            .putStringSet(BrowserSiteAdExceptionPolicy.PREF, HashSet(next))
-                            .apply()
-                        BrowserAdBlock.updateSiteExceptions(exceptionProfile, next)
+                    if (!setSiteAdException(origin, enabled)) {
+                        Toast.makeText(this@DownloadBrowserActivity, "Limite de exceções deste perfil atingido.", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onClose = { showSiteAdExceptions = false },
@@ -3249,6 +3287,110 @@ class DownloadBrowserActivity: ComponentActivity() {
             )
         }
 
+        val managerScope = remember(activeProfileId, tab.id) { BrowserSiteManagerPolicy.Scope(activeProfileId, tab.id) }
+        fun managerSessionCurrent() = managerScope.canEdit(
+            activeProfileId, activeTabId, profileRepository.selectedProfileOrNull()?.id, profileAvailable, privateOpen,
+        ) && !isFinishing && !isDestroyed &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+
+        fun updateProfileCookies(next: Boolean): Boolean {
+            if (!managerSessionCurrent() || currentBrowserWebView !== browser) return false
+            val applied = runCatching {
+                val manager = siteCookieManager(browser)
+                val accept = siteControlPolicy.acceptsThirdPartyCookies(next)
+                if (!accept || !pageLoading) {
+                    manager.setAcceptThirdPartyCookies(browser, accept)
+                    check(manager.acceptThirdPartyCookies(browser) == accept)
+                }
+                profileSessionPreferences.edit().putBoolean(BrowserThirdPartyCookies.BLOCK_PREF, next).apply()
+            }.isSuccess
+            if (applied) {
+                blockThirdPartyCookies = next
+                popupViews.toList().forEach { popup ->
+                    if (popupViews.remove(popup)) releasePopup(popup)
+                }
+            }
+            return applied
+        }
+        if (showManagerCookies && !privateOpen && profileAvailable) {
+            VexAlertDialog(
+                title = { Text("Política de cookies de terceiros") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (blockThirdPartyCookies) "Bloqueados neste perfil." else "Permitidos neste perfil, salvo as regras de cada site.")
+                        Text("Esta opção muda o perfil atual. Não lê nem altera cookies do modo privado.")
+                        siteManagerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    if (updateProfileCookies(!blockThirdPartyCookies)) {
+                        siteManagerError = null
+                    } else siteManagerError = "Não foi possível aplicar a preferência deste perfil."
+                }) { Text(if (blockThirdPartyCookies) "Permitir" else "Bloquear") } },
+                dismissButton = { TextButton(onClick = { showManagerCookies = false; siteManagerError = null }) { Text("Voltar") } },
+                onDismissRequest = { showManagerCookies = false; siteManagerError = null },
+            )
+        }
+        if (showSiteManager && !showManagerCookies && !privateOpen && profileAvailable) {
+            val origin = siteManagerOrigin
+            fun editSite(edit: (String) -> Boolean) {
+                if (!managerSessionCurrent() || origin == null || origin != siteManagerOrigin) return
+                siteManagerError = if (edit(origin)) null else "Não foi possível salvar esta regra. Confira o site e o limite de regras do perfil."
+            }
+            BrowserSiteManagerDialog(
+                profile = currentProfile.label,
+                currentOrigin = eligibleSiteAdOrigin(),
+                savedOrigins = remember(siteDisplayPreferences, siteTextScalePreferences, siteJavaScriptOrigins,
+                    siteImagePreferences, siteThirdPartyCookieOrigins, popupSites, siteAdExceptions, disabledDetectionOrigins) {
+                    BrowserSiteManagerPolicy.savedOrigins(siteDisplayPreferences, siteTextScalePreferences,
+                        siteJavaScriptOrigins, siteImagePreferences, siteThirdPartyCookieOrigins, popupSites,
+                        siteAdExceptions, disabledDetectionOrigins)
+                },
+                selectedOrigin = origin,
+                selected = origin?.let {
+                    BrowserSiteManagerEntry(BrowserSitePreferences.forOrigin(siteDisplayPreferences, it),
+                        BrowserSitePreferences.explicitTextScale(siteTextScalePreferences, it), siteControls().forOrigin(it),
+                        it in popupSites, it in siteAdExceptions, it in disabledDetectionOrigins)
+                },
+                profileBlocksCookies = blockThirdPartyCookies,
+                desktopAvailable = desktopUA != null,
+                detectionAvailable = browserDownloadsEnabled,
+                message = siteManagerError,
+                onChoose = { target ->
+                    if (managerSessionCurrent()) {
+                        siteManagerOrigin = target?.let(BrowserSiteManagerPolicy::addressOrigin)
+                        siteManagerError = null
+                    }
+                },
+                onDisplayChange = { mode ->
+                    editSite { site -> (mode != BrowserSiteDisplayMode.DESKTOP || desktopUA != null) && saveSiteDisplayMode(site, mode) }
+                },
+                onTextScale = { scale -> editSite { saveSiteTextScale(it, scale) } },
+                onRestrictions = { rules -> editSite { saveSiteControls(it, rules) } },
+                onPopup = { enabled -> editSite { site ->
+                    if (!BrowserSiteManagerPolicy.mayChangeException(site, enabled, eligibleSiteAdOrigin()) ||
+                        (enabled && site !in popupSites && popupSites.size >= BrowserSitePreferences.MAX_SITES)) false
+                    else {
+                        savePopupSitePreferences(if (enabled) popupSites + site else popupSites - site)
+                        true
+                    }
+                } },
+                onAd = { enabled -> editSite { site ->
+                    BrowserSiteManagerPolicy.mayChangeException(site, enabled, eligibleSiteAdOrigin()) &&
+                        setSiteAdException(site, enabled)
+                } },
+                onDetectionDisabled = { disabled ->
+                    editSite { browserDownloadsEnabled && setSiteDetectionEnabled(it, !disabled) }
+                },
+                onProfiles = { if (managerSessionCurrent()) { showSiteManager = false; showProfileDialog = true } },
+                onProfileDisplay = { if (managerSessionCurrent()) { showSiteManager = false; showAppearance = true } },
+                onBrowserCredentials = { if (managerSessionCurrent()) { showSiteManager = false; showCredentialVault = true } },
+                onDownloadAuthentication = { if (managerSessionCurrent()) { showSiteManager = false; showManagerLinkAuth = true } },
+                onCookies = { if (managerSessionCurrent()) { siteManagerError = null; showManagerCookies = true } },
+                onClose = { showSiteManager = false; siteManagerOrigin = null; siteManagerError = null },
+            )
+        }
+
         var pageCaptureRequest by remember(tab.id, activeProfileId) { mutableStateOf<PageCaptureDocument?>(null) }
         val pageCaptureBlocked by rememberUpdatedState(
             pageFocus || fullscreen.active || keyboardVisible || addressFocused || showPageFind || showAutoScroll ||
@@ -3258,7 +3400,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                 showProfileDialog || editToolbar || readerDocument != null || showSettings ||
                 browsingLibrary != null || showAppearance || linkActions != null || translationUi.visible ||
                 browserActionMode != null || showCredentialVault || vaultPending != null || vaultJob?.isActive == true || privacyNotice || showWebViewDiagnostics || popupSettings ||
-                siteDisplaySelection != null || showDetectionRules || showSiteAdExceptions ||
+                siteDisplaySelection != null || showDetectionRules || showSiteAdExceptions || showSiteManager || showManagerCookies ||
                 historySheet != null || connectionSheet != null || blockedRequestSnapshot != null ||
                 pageQrRequest != null || pinSiteRequest != null || showRecentlyClosed || searchWorkspace != null,
         )
@@ -3922,6 +4064,15 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     profileSessionPreferences.edit().putBoolean(BROWSER_TOOLBAR_SWIPE_PREF, toolbarSwipeEnabled).apply()
                                 },
                             )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Gerenciador de sites") },
+                                onClick = {
+                                    menu = false
+                                    siteManagerOrigin = null
+                                    siteManagerError = null
+                                    showSiteManager = true
+                                },
+                            )
                             DropdownMenuItem(text={Text("Visualização de sites")},onClick={menu=false;showAppearance=true})
                             if (!privateOpen && profileAvailable) DropdownMenuItem(
                                 text = { Text("Posição da barra de endereço") },
@@ -3938,29 +4089,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 text = { Text(if (blockThirdPartyCookies) "Permitir cookies de terceiros" else "Bloquear cookies de terceiros") },
                                 onClick = {
                                     menu = false
-                                    if (currentBrowserWebView === browser && activeTabId == tab.id &&
-                                        profileRepository.selectedProfileOrNull()?.id == activeProfileId) {
-                                        val next = !blockThirdPartyCookies
-                                        val applied = runCatching {
-                                            val manager = if (activeProfileId == DEFAULT_BROWSER_PROFILE_ID) CookieManager.getInstance()
-                                                else WebViewCompat.getProfile(browser).cookieManager
-                                            val accept = siteControlPolicy.acceptsThirdPartyCookies(next)
-                                            if (!accept || !pageLoading) {
-                                                manager.setAcceptThirdPartyCookies(browser, accept)
-                                                check(manager.acceptThirdPartyCookies(browser) == accept)
-                                            }
-                                            profileSessionPreferences.edit().putBoolean(BrowserThirdPartyCookies.BLOCK_PREF, next).apply()
-                                        }.isSuccess
-                                        if (applied) {
-                                            blockThirdPartyCookies = next
-                                            popupViews.toList().forEach { popup ->
-                                                if (popupViews.remove(popup)) releasePopup(popup)
-                                            }
-                                        }
-                                        Toast.makeText(this@DownloadBrowserActivity,
-                                            if (applied) "Preferência deste perfil atualizada. Recarregue se necessário."
-                                            else "Não foi possível aplicar a preferência deste perfil.", Toast.LENGTH_SHORT).show()
-                                    }
+                                    val applied = updateProfileCookies(!blockThirdPartyCookies)
+                                    Toast.makeText(this@DownloadBrowserActivity,
+                                        if (applied) "Preferência deste perfil atualizada. Recarregue se necessário."
+                                        else "Não foi possível aplicar a preferência deste perfil.", Toast.LENGTH_SHORT).show()
                                 },
                             )
                             DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
@@ -5456,6 +5588,7 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     companion object {
         private val browserServiceWorkerOwner = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+        internal const val EXTRA_OPEN_SITE_MANAGER = "profile.site.manager.open"
         internal const val EXTRA_OPEN_PROFILE_SETTINGS = "profile.settings.open"
         internal const val EXTRA_OPEN_HTTPS_SETTINGS = "browser.https.settings.open"
         fun isVideoLink(url: String): Boolean {

@@ -16,6 +16,7 @@ object DownloadScheduling {
     const val NOTICE=8701
     private const val JOB=8702
     internal const val WORKER_NOTICE=8703
+    private const val QUEUE_FINISHED_NOTICE=8704
     // Completed notifications must outlive the temporary WorkManager/UIDT
     // foreground group, which Android removes when the transfer job ends.
     private const val COMPLETED_CHANNEL = DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID
@@ -163,17 +164,24 @@ object DownloadScheduling {
             separateFailure -> DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID
             else -> DownloadOutcomeNotificationPolicy.ACTIVE_CHANNEL_ID
         }
+        val legacyFailureAlerts = item?.state == "ERROR" && Build.VERSION.SDK_INT < 26 &&
+            (DownloadOutcomeChannels.legacyAlert(context, DownloadAlertEvent.FAILURE, true) ||
+                DownloadOutcomeChannels.legacyAlert(context, DownloadAlertEvent.FAILURE, false))
         val builder=NotificationCompat.Builder(context,channel)
             .setSmallIcon(downloadStateIcon(item?.state))
             // Split failures are emitted once per committed result, not as progress
             // updates. A fast retry may replace its still-visible older failure.
-            .setContentIntent(open).setOnlyAlertOnce(!separateFailure)
+            .setContentIntent(open).setOnlyAlertOnce(!separateFailure && !legacyFailureAlerts)
             .setCategory(if(completed) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_PROGRESS)
         officialLargeIcon(context)?.let { builder.setLargeIcon(it) }
         // Active transfers belong to the foreground-job group. Completion must
         // not: the OS may dismiss grouped children when it stops that job.
         if(!completed && !separateFailure) builder.setGroup("reivex.downloads")
         if(item==null) return builder.setContentTitle("Downloads do ReiVex").setContentText(text).setOngoing(true).build()
+        when (item.state) {
+            "COMPLETE" -> DownloadOutcomeChannels.applyLegacyAlerts(builder, context, DownloadAlertEvent.SUCCESS)
+            "ERROR" -> DownloadOutcomeChannels.applyLegacyAlerts(builder, context, DownloadAlertEvent.FAILURE)
+        }
         val active=item.state in DownloadState.pending
         val progress=downloadPercent(item)
         val speed = if (item.state == "DOWNLOADING") item.json.optLong("speed") else 0L
@@ -266,6 +274,36 @@ object DownloadScheduling {
         return TerminalRoute(channelEnabled, split)
     }
 
+    private fun queueFinishedNoticeAllowed(
+        context: Context, manager: NotificationManager, quiet: Boolean, optedInAt: Long,
+    ): Boolean {
+        if (optedInAt <= 0L || quiet) return false
+        val permission = Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val appEnabled = manager.areNotificationsEnabled()
+        if (!permission || !appEnabled) return false
+        DownloadOutcomeChannels.ensureEvent(context, DownloadAlertEvent.QUEUE)
+        val channelEnabled = Build.VERSION.SDK_INT < 26 ||
+            (manager.getNotificationChannel(DownloadAlertEvent.QUEUE.channelId)?.importance
+                ?: NotificationManager.IMPORTANCE_NONE) > NotificationManager.IMPORTANCE_NONE
+        return DownloadOutcomeNotificationPolicy.queueFinishedAllowed(optedInAt > 0L, quiet, permission, appEnabled, channelEnabled)
+    }
+
+    private fun publishQueueFinishedNotice(context: Context, manager: NotificationManager) {
+        val open = PendingIntent.getActivity(context, 0, Intent(context, DownloadsActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder = NotificationCompat.Builder(context, DownloadAlertEvent.QUEUE.channelId)
+            .setSmallIcon(downloadStateIcon("COMPLETE"))
+            .setContentTitle("Fila de downloads finalizada")
+            .setContentText("Não há downloads pendentes. Toque para ver os resultados.")
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open).setAutoCancel(true)
+        DownloadOutcomeChannels.applyLegacyAlerts(builder, context, DownloadAlertEvent.QUEUE)
+        manager.notify(QUEUE_FINISHED_NOTICE, builder.build())
+    }
+
     @Synchronized
     fun publish(context: Context) {
         val rows = DownloadSnapshots.items.value
@@ -273,6 +311,12 @@ object DownloadScheduling {
         val manager = context.getSystemService(NotificationManager::class.java)
         val store by lazy {
             terminalStore ?: DownloadStore(context.applicationContext).also { terminalStore = it }
+        }
+        val queueFinishedOptInAt by lazy {
+            val optedInAt = DownloadOutcomeChannels.queueFinishedEnabledAt(context)
+            if (optedInAt > 0L && rows.none { it.state in DownloadState.pending || it.state == "PAUSED" } &&
+                runCatching { queueFinishedNoticeAllowed(context, manager, quiet, optedInAt) }.getOrDefault(false))
+                optedInAt else 0L
         }
         rows.forEach { item ->
             val event = item.pendingTerminalNotice()
@@ -289,7 +333,10 @@ object DownloadScheduling {
                 if (event != null) {
                     val route = runCatching { terminalRoute(context, manager, event, quiet) }
                         .getOrDefault(TerminalRoute(false))
-                    val claimed = runCatching { store.claimTerminalNotice(event, route.postingAllowed) }
+                    val claimed = runCatching {
+                        store.claimTerminalNotice(event, route.postingAllowed,
+                            queueFinishedEnabledAtMillis = if (event.outcome == DownloadTerminalReplayPolicy.Outcome.SUCCESS) queueFinishedOptInAt else 0L)
+                    }
                         .getOrElse { return@forEach }
                     if (claimed != null) runCatching {
                         if (item.state == "COMPLETE") {
@@ -309,6 +356,8 @@ object DownloadScheduling {
                             else -> manager.notify(statusId, notice)
                         }
                     }
+                    if (claimed?.queueFinishedAfterCommit == true)
+                        runCatching { publishQueueFinishedNotice(context, manager) }
                 } else if (item.state == "COMPLETE" || quiet) {
                     manager.cancel(statusId)
                     manager.cancel(DownloadOutcomeChannels.FAILURE_TAG, statusId)

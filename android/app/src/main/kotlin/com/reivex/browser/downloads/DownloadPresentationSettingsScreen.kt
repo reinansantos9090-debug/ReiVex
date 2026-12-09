@@ -22,6 +22,8 @@ import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.Height
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Segment
 import androidx.compose.material.icons.rounded.Speed
@@ -59,6 +61,8 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
     var revision by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var showHeight by remember { mutableStateOf(false) }
+    var showDensity by remember { mutableStateOf(false) }
+    var colorTarget by remember { mutableStateOf<DownloadRowColorTarget?>(null) }
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
       SettingsHeader("Exibição de downloads", onBack = onBack)
@@ -67,6 +71,32 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
+        item { SettingsSectionLabel("Lista e menus") }
+        item {
+            SettingsActionRow("Altura dos cartões", remember(revision) { prefs.rowDensity.label }, icon = Icons.Rounded.Height) { showDensity = true }
+        }
+        item {
+            presentationSwitch(
+                Icons.Rounded.ViewAgenda, "Combinar fila e concluídos",
+                "Adiciona o filtro Fila e concluídos, com seções na mesma lista. Não muda a fila.",
+                remember(revision) { prefs.combineQueueAndCompleted },
+            ) { prefs.combineQueueAndCompleted = it; revision++ }
+        }
+        item {
+            presentationSwitch(
+                Icons.Rounded.FormatListNumbered, "Agrupar opções do menu",
+                "Separa ferramentas, filtros e comandos por assunto, sem ocultar funções.",
+                remember(revision) { prefs.groupMenu },
+            ) { prefs.groupMenu = it; revision++ }
+        }
+        item { SettingsSectionLabel("Cores dos cartões") }
+        DownloadRowColorTarget.entries.forEach { target ->
+            item(key = target.key) {
+                SettingsActionRow(target.label, remember(revision) { prefs.rowTone(target).label }, icon = Icons.Rounded.Palette) {
+                    colorTarget = target
+                }
+            }
+        }
         item { SettingsSectionLabel("Filtros") }
         item {
             presentationSwitch(
@@ -116,6 +146,20 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
         }
         item {
             SettingsActionRow("Altura da barra", "${remember(revision) { prefs.progressHeightDp }} dp", icon = Icons.Rounded.Height) { showHeight = true }
+        }
+        item {
+            presentationSwitch(
+                Icons.Rounded.DataUsage, "Mostrar tamanho",
+                "Permite mostrar o tamanho recebido e o total conforme a opção Informação de progresso.",
+                remember(revision) { prefs.showSize },
+            ) { prefs.showSize = it; revision++ }
+        }
+        item {
+            presentationSwitch(
+                Icons.Rounded.Speed, "Mostrar velocidade em cada cartão",
+                "Não muda as estatísticas da fila nem a velocidade de transferência.",
+                remember(revision) { prefs.showSpeed },
+            ) { prefs.showSpeed = it; revision++ }
         }
         item { SettingsSectionLabel("Nomes de arquivos") }
         item {
@@ -174,6 +218,44 @@ internal fun DownloadPresentationSettingsScreen(onBack: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { menu = false }) { Text("Fechar") } },
+        )
+    }
+    if (showDensity) {
+        VexAlertDialog(
+            onDismissRequest = { showDensity = false },
+            title = { Text("Altura dos cartões") },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    DownloadRowDensity.entries.forEach { density ->
+                        SettingsRadioRow(density.label, selected = prefs.rowDensity == density) {
+                            prefs.rowDensity = density
+                            revision++
+                            showDensity = false
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDensity = false }) { Text("Fechar") } },
+        )
+    }
+    colorTarget?.let { target ->
+        VexAlertDialog(
+            onDismissRequest = { colorTarget = null },
+            title = { Text(target.label) },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    Text("Usa os tons do tema atual e ajusta o contraste quando necessário.",
+                        style = MaterialTheme.typography.bodySmall)
+                    DownloadRowTone.entries.forEach { tone ->
+                        SettingsRadioRow(tone.label, selected = prefs.rowTone(target) == tone) {
+                            prefs.setRowTone(target, tone)
+                            revision++
+                            colorTarget = null
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { colorTarget = null }) { Text("Fechar") } },
         )
     }
     if (showHeight) {

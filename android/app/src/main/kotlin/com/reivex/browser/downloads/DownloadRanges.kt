@@ -1,5 +1,7 @@
 package com.reivex.browser.downloads
 
+import com.reivex.browser.proxy.DownloadTransferProxy
+
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -77,6 +79,7 @@ internal object DownloadRanges {
         rolling: Boolean = false,
         balanceTail: Boolean = false,
         useOkHttp: Boolean = false,
+        transferProxy: DownloadTransferProxy? = null,
         redirectCookieProvider: DownloadCookieProvider? = null,
         browserProfileBound: Boolean = false,
         progressiveSession: ProgressiveDownloadSession? = null,
@@ -89,7 +92,9 @@ internal object DownloadRanges {
         pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         hostConnections: DownloadHostConnections? = null,
         onBodyBytesRead: ((Int) -> Unit)? = null,
+        beforeBodyRead: ((immediately: Boolean) -> Unit)? = null,
     ): Boolean = target.open().use { out ->
+        beforeBodyRead?.invoke(true)
         val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
             inspectionGeneration != null && SparseHttpCheckpoint.eligibleTag(validator) }
             ?.let { DownloadStore.digest(ResolvedDownloadResource.key(url, it).toByteArray()) }
@@ -133,12 +138,14 @@ internal object DownloadRanges {
             url, headers, start, total, validator, limiter, expectedResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(redirectCookieProvider, browserProfileBound),
             useOkHttp = useOkHttp,
+            transferProxy = transferProxy,
             browserProfileBound = browserProfileBound,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade,
             followRedirects = followRedirects,
             pacerForHosts = pacerForHosts,
             hostConnections = hostConnections,
             onBodyBytesRead = onBodyBytesRead,
+            beforeBodyRead = beforeBodyRead,
             beginInspection = inspectionGeneration?.let { generation ->
                 { start: Long, end: Long -> DownloadRangeInspection.begin(id, generation, start, end) }
             },
@@ -336,6 +343,7 @@ internal object DownloadRanges {
         private val publish: (position: Long, bytes: Long, time: Long) -> Unit,
         private val isDownloadingStrict: () -> Boolean = isDownloading,
         private val useOkHttp: Boolean = false,
+        private val transferProxy: DownloadTransferProxy? = null,
         private val browserProfileBound: Boolean = false,
         private val writeAt: ((Long, ByteArray) -> Unit)? = null,
         private val onSparseCommit: ((Part, Long, Long) -> Unit)? = null,
@@ -346,6 +354,7 @@ internal object DownloadRanges {
         private val pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)? = null,
         private val hostConnections: DownloadHostConnections? = null,
         private val onBodyBytesRead: ((Int) -> Unit)? = null,
+        private val beforeBodyRead: ((immediately: Boolean) -> Unit)? = null,
     ) {
         var position = start
             private set
@@ -359,14 +368,17 @@ internal object DownloadRanges {
         suspend fun read(range: LongRange): Part {
             currentCoroutineContext().ensureActive()
             if (!isDownloading()) throw Paused()
+            beforeBodyRead?.invoke(true)
             val offset = range.first
             val end = range.last
             val responseHosts = pacerForHosts?.let { linkedSetOf(DownloadHttp.validateUrl(url).host) }
             suspend fun open(target: String): DownloadHttpResponse = try {
+                beforeBodyRead?.invoke(true)
                 DownloadHttp.connectTransfer(
                     target, headers, offset, validator, end,
                     allowMediaHttpDowngrade = allowMediaHttpDowngrade && target == url,
                     redirectCookieProvider = redirectCookieProvider, useOkHttp = useOkHttp,
+                    transferProxy = transferProxy,
                     browserProfileBound = browserProfileBound,
                     onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
                     hostConnections = hostConnections, credentialOrigin = url, followRedirects = followRedirects,
@@ -410,10 +422,12 @@ internal object DownloadRanges {
                 inspected = beginInspection?.invoke(offset, end + 1)
                 val bytes = ByteArray((end - offset + 1).toInt())
                 var read = 0
+                beforeBodyRead?.invoke(true)
                 connection.inputStream.use { input ->
                     while (read < bytes.size) {
                         currentCoroutineContext().ensureActive()
                         if (!isDownloading()) throw Paused()
+                        beforeBodyRead?.invoke(false)
                         val readSize = bodyPacer.readSize(bytes.size - read)
                         val count = try {
                             input.read(bytes, read, readSize)
@@ -430,6 +444,7 @@ internal object DownloadRanges {
                         bodyPacer.consume(count)
                         read += count
                     }
+                    beforeBodyRead?.invoke(false)
                     if (input.read() != -1) {
                         onBodyBytesRead?.invoke(1)
                         throw IOException("Faixa maior que o esperado")

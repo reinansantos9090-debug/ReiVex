@@ -98,6 +98,88 @@ class DownloadTerminalNoticeStoreTest {
         }
     }
 
+    @Test fun queueDrainRequiresATrustedSuccessAndConsumesOneAlertAcrossPublishers() {
+        val store = DownloadStore(app)
+        val older = seed("SAVING")
+        val newer = seed("SAVING")
+        // The rows may be published in reverse order or by separate processes.
+        store.complete(older, output)
+        store.complete(newer, output)
+        val oldEvent = checkNotNull(store.get(older)?.pendingTerminalNotice())
+        val newEvent = checkNotNull(store.get(newer)?.pendingTerminalNotice())
+        val first = checkNotNull(store.claimTerminalNotice(newEvent, postingAllowed = true, queueFinishedEnabledAtMillis = 1L))
+        assertFalse(first.queueFinishedAfterCommit)
+        val second = checkNotNull(store.claimTerminalNotice(oldEvent, postingAllowed = false, queueFinishedEnabledAtMillis = 1L))
+        assertFalse(second.alertAfterCommit)
+        assertTrue(second.queueFinishedAfterCommit)
+        assertNull(store.claimTerminalNotice(oldEvent, postingAllowed = true, queueFinishedEnabledAtMillis = 1L))
+        assertNull(store.claimTerminalNotice(newEvent, postingAllowed = true, queueFinishedEnabledAtMillis = 1L))
+    }
+
+    @Test fun pausedOrWaitingWorkDoesNotFinishTheQueueAndNoHistoricalReplay() {
+        val store = DownloadStore(app)
+        val paused = seed("PAUSED")
+        val complete = seed("SAVING")
+        store.complete(complete, output)
+        val event = checkNotNull(store.get(complete)?.pendingTerminalNotice())
+        assertFalse(checkNotNull(store.claimTerminalNotice(event, true, queueFinishedEnabledAtMillis = 1L)).queueFinishedAfterCommit)
+        store.mutate(paused) { it.put("state", "CANCELLED") }
+        assertNull(store.claimTerminalNotice(event, true, queueFinishedEnabledAtMillis = 1L))
+        assertNull(store.get(seed("COMPLETE"))?.pendingTerminalNotice())
+    }
+
+    @Test fun failureOrOptOutCannotAuthorizeQueueNotice() {
+        val store = DownloadStore(app)
+        val errored = seed("DOWNLOADING")
+        val failure = store.commitTransferFailure(errored) { it.put("state", "ERROR") }
+        assertFalse(checkNotNull(store.claimTerminalNotice(
+            checkNotNull(failure.pendingTerminalNotice()), true, queueFinishedEnabledAtMillis = 1L,
+        )).queueFinishedAfterCommit)
+        val success = seed("SAVING")
+        store.complete(success, output)
+        assertFalse(checkNotNull(store.claimTerminalNotice(
+            checkNotNull(store.get(success)?.pendingTerminalNotice()), true,
+        )).queueFinishedAfterCommit)
+    }
+
+    @Test fun aCompletionThatPredatesTheQueueOptInStillPostsOnlyItsOwnCard() {
+        val store = DownloadStore(app)
+        val id = seed("SAVING")
+        store.complete(id, output)
+        val completed = checkNotNull(store.get(id))
+        val event = checkNotNull(completed.pendingTerminalNotice())
+        val claim = checkNotNull(store.claimTerminalNotice(
+            event, postingAllowed = true,
+            queueFinishedEnabledAtMillis = completed.json.getLong("completedAtEpochMillis") + 1,
+        ))
+        assertTrue(claim.alertAfterCommit)
+        assertFalse(claim.queueFinishedAfterCommit)
+    }
+
+    @Test fun anUnconsumedSuccessFromAPriorProcessDoesNotAlertOrBlockTheLiveQueueSummary() {
+        val store = DownloadStore(app)
+        val historical = seed("SAVING")
+        val current = seed("SAVING")
+        val otherHistorical = seed("SAVING")
+        for (id in listOf(historical, current, otherHistorical)) store.complete(id, output)
+        // Simulate a replacement process, without fabricating a valid current process identifier.
+        for (id in listOf(historical, otherHistorical)) store.mutate(id) { it.remove("queueSummaryProcessV1") }
+
+        val historicalClaim = checkNotNull(store.claimTerminalNotice(
+            checkNotNull(store.get(historical)?.pendingTerminalNotice()), true, queueFinishedEnabledAtMillis = 1L,
+        ))
+        assertTrue(historicalClaim.alertAfterCommit)
+        assertFalse(historicalClaim.queueFinishedAfterCommit)
+        val currentClaim = checkNotNull(store.claimTerminalNotice(
+            checkNotNull(store.get(current)?.pendingTerminalNotice()), true, queueFinishedEnabledAtMillis = 1L,
+        ))
+        assertTrue(currentClaim.queueFinishedAfterCommit)
+        val otherHistoricalClaim = checkNotNull(store.claimTerminalNotice(
+            checkNotNull(store.get(otherHistorical)?.pendingTerminalNotice()), true, queueFinishedEnabledAtMillis = 1L,
+        ))
+        assertFalse(otherHistoricalClaim.queueFinishedAfterCommit)
+    }
+
     @Test fun resultAndNotificationRevisionRollBackTogetherOnFailedWrite() {
         val id = seed("SAVING")
         val store = DownloadStore(app)

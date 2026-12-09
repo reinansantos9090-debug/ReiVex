@@ -66,6 +66,7 @@ internal class TorrentQueue(
         inspectDescriptor = { TorrentNativeRunner.descriptorTrackerMetadata(it) },
     ),
     private val cancelDownloadWork: (suspend (String) -> Unit)? = null,
+    private val inspectSeedDescriptor: (ByteArray) -> TorrentManifest = TorrentNativeRunner::descriptorManifest,
     private val scheduleWork: (suspend (String) -> Unit)? = null,
 ) {
     private val prefs = app.getSharedPreferences("reivex.torrents",Context.MODE_PRIVATE)
@@ -76,6 +77,7 @@ internal class TorrentQueue(
     private val lock = Mutex()
     private val lockTransfers = Mutex()
     private val engine = TorrentSessionPool()
+    private val engineCommands = TorrentEngineCommandInbox()
     private val seedLock = Mutex()
     private val availabilityLock = Mutex()
     private val activeSeeds = linkedSetOf<String>()
@@ -146,11 +148,15 @@ internal class TorrentQueue(
         return TorrentPublicReferenceReceipt.export(selected, current)
     }
 
-    private suspend fun change(id: String, persist: Boolean = true, transform: (TorrentJob)->TorrentJob) =
-        lock.withLock {
-            val next=records.value.map { if (it.id == id) transform(it) else it }
-            if (persist) saveJobs(next) else records.value=next
-        }
+    private suspend fun change(
+        id: String,
+        persist: Boolean = true,
+        durable: Boolean = false,
+        transform: (TorrentJob) -> TorrentJob,
+    ) = lock.withLock {
+        val next = records.value.map { if (it.id == id) transform(it) else it }
+        if (persist) saveJobs(next, durable = durable) else records.value = next
+    }
 
     fun readOptions(): TorrentOptions = TorrentOptions.decode(
         prefs.getString("options_v1", null),
@@ -302,6 +308,7 @@ internal class TorrentQueue(
         checkAdding()
         val input = requireNotNull(torrentMagnetInput(raw)) { "Link magnet inválido." }
         val previewOwner = Any()
+        val latency = TorrentMetadataLatency().apply { beginRequest() }
         var temporary: File? = null
         try {
             // A replaced Intent can arrive while the previous lookup is still
@@ -309,6 +316,7 @@ internal class TorrentQueue(
             if (!magnetPreviewLock.tryLock(previewOwner) &&
                 withTimeoutOrNull(2_500L) { magnetPreviewLock.lock(previewOwner); true } != true
             ) throw TorrentMetadataPreflightFailure("Já há uma busca de arquivos de torrent em andamento.")
+            latency.lockAcquired()
             val policy = ReiVexPreferences(app)
             suspend fun requireAllowedNetwork() {
                 checkAdding()
@@ -322,12 +330,15 @@ internal class TorrentQueue(
                     throw TorrentMetadataPreflightFailure("Conecte o carregador para buscar a lista.")
             }
             val options = readOptions()
-            checkedCachedTorrentPreview(input, options.anonymous)?.let { return@withContext it }
+            checkedCachedTorrentPreview(input, options.anonymous)?.let {
+                latency.servedFromCache()
+                return@withContext it.copy(previewDiagnosis = latency.diagnosis())
+            }
             requireAllowedNetwork()
             if (!canStartMagnetMetadataDiscovery(input, options.dht)) throw TorrentMetadataDiscoveryUnavailable()
             val preview = Files.createTempDirectory(app.cacheDir.toPath(), "torrent-metadata-").toFile()
             temporary = preview
-            val checked = withTorrentPreviewDiagnosis { latency ->
+            val checked = withTorrentPreviewDiagnosis(latency) {
                 TorrentNativeRunner.inspectMagnet(
                     input, preview, options,
                     startSession = { session, params -> TorrentTrackerTrust.start(app, session, params) },
@@ -337,7 +348,7 @@ internal class TorrentQueue(
             }
             currentCoroutineContext().ensureActive()
             verifiedTorrentPreviews.remember(input.identities, checked, readOptions().anonymous)
-            checked
+            checked.copy(previewDiagnosis = latency.diagnosis())
         } finally {
             try { temporary?.deleteRecursively() } finally {
                 if (magnetPreviewLock.holdsLock(previewOwner)) magnetPreviewLock.unlock(previewOwner)
@@ -650,6 +661,104 @@ internal class TorrentQueue(
         }
     }
 
+    suspend fun requestEngineCommand(id: String, command: TorrentEngineCommand): TorrentEngineResult =
+        withContext(Dispatchers.IO) {
+            if (!canControlEngine(id, command)) return@withContext TorrentEngineResult.UNAVAILABLE
+            val request = engineCommands.submit(id, command) ?: return@withContext TorrentEngineResult.UNAVAILABLE
+            try {
+                withTimeoutOrNull(5_000L) { request.result.await() } ?: TorrentEngineResult.UNAVAILABLE
+            } finally {
+                // An abandoned click must not be replayed by a slow or stopped worker.
+                if (!request.result.isCompleted) request.result.cancel()
+            }
+        }
+
+    private fun canControlEngine(id: String, command: TorrentEngineCommand): Boolean {
+        val job = records.value.firstOrNull { it.id == id } ?: return false
+        val options = readOptions()
+        return job.acceptsEngineCommand(command) &&
+            (if (job.phase == TorrentPhase.DOWNLOADING) options.mayDownload else options.enabled && options.seeding)
+    }
+
+    /**
+     * Enqueue only verified READY rows still owning private staged data. Exports are never
+     * copied back into this area. The seed runner rechecks bytes before enabling upload.
+     */
+    suspend fun seedReadyBatch(ids: Set<String>): TorrentBatchSeedResult = withContext(Dispatchers.IO) {
+        val bounded = ids.take(MAX_TORRENT_BATCH_SEED)
+        var queued = 0
+        for (id in bounded) {
+            currentCoroutineContext().ensureActive()
+            val task = taskLock(id)
+            // Don't wait behind a long-running worker or take over its staging.
+            if (!task.tryLock()) continue
+            try {
+                withContext(NonCancellable) {
+                    var admitted = false
+                    lockExports.withLock {
+                        val row = records.value.firstOrNull { it.id == id }
+                        if (row != null && canRequestBatchSeed(row, readOptions()) && hasSeedableStaging(row)) {
+                            change(id, durable = true) { item ->
+                                if (!canRequestBatchSeed(item, readOptions())) item else {
+                                    admitted = true
+                                    item.copy(seedPending = true, error = "")
+                                }
+                            }
+                        }
+                    }
+                    if (admitted) {
+                        try {
+                            scheduleSeedWork?.invoke(id) ?: schedule(id, seed = true)
+                            queued++
+                        } catch (_: Exception) {
+                            // No worker can hold the task lock yet. Roll back only the
+                            // admission; never run the seed cleanup that may delete staging.
+                            change(id, durable = true) { item ->
+                                if (!item.seedPending || item.seedingNow) item else item.copy(
+                                    seedPending = false,
+                                    error = "Não foi possível agendar a semeadura.",
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                task.unlock()
+            }
+        }
+        TorrentBatchSeedResult(queued, ids.size - queued)
+    }
+
+    private suspend fun hasSeedableStaging(job: TorrentJob): Boolean = try {
+        val base = File(app.noBackupFilesDir.canonicalFile, "reivex-torrents")
+        val dir = File(base, folder(job.id).name)
+        val data = File(dir, "data")
+        if (data.canonicalFile != data || !data.isDirectory || job.identities.isEmpty()) false
+        else {
+            val mode = File(dir, "mode")
+            require(mode.canonicalFile == mode && mode.isFile && mode.length() in 4L..6L)
+            val descriptor = when (mode.readText()) {
+                "file" -> File(dir, "source")
+                "magnet" -> File(dir, "metadata")
+                else -> throw IOException("Metadados inválidos.")
+            }
+            require(descriptor.canonicalFile == descriptor && descriptor.isFile)
+            val meta = inspectSeedDescriptor(descriptor.inputStream().use { readDescriptor(it) })
+            meta.identities == job.identities && meta.files.sumOf { it.length } == job.total && meta.files.all { member ->
+                val path = File(data, member.path)
+                val length = member.length
+                (job.selectedFiles?.contains(member.index) != false) &&
+                    path.canonicalFile == path && (length == 0L && !path.exists() || path.isFile && path.length() == length)
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    } catch (_: LinkageError) {
+        false
+    }
+
     /** An on-demand local inspection; it never schedules, changes or resumes the transfer. */
     suspend fun verifyLocalPieces(
         id: String,
@@ -749,6 +858,7 @@ internal class TorrentQueue(
         val dir=folder(id)
         val initial = records.value.firstOrNull { it.id == id } ?: return false
         ProgressiveTorrentRegistry.beginTransfer(id)
+        val commands = engineCommands.open(id)
         return try {
             val verified=withTimeoutOrNull(8*60_000L) {
                 TorrentNativeRunner.run(File(dir,"source"),File(dir,"mode").readText(),File(dir,"data"),
@@ -775,6 +885,10 @@ internal class TorrentQueue(
                     urgentRanges = { ProgressiveTorrentRegistry.takeUrgencies(id) },
                     onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
                     pieceInspection = pieceInspection.target(id),
+                    commandInbox = engineCommands,
+                    commandLease = commands,
+                    mayRunCommand = { canControlEngine(id, it) },
+                    beforeRecheck = { ProgressiveTorrentRegistry.invalidateVerifiedForRecheck(id) },
                 ) { progress ->
                     // Native progress is in memory; don't write preferences every second.
                     change(id, persist=false) { item ->
@@ -836,6 +950,8 @@ internal class TorrentQueue(
             change(id) { if (it.phase==TorrentPhase.DOWNLOADING)
                 it.copy(phase=TorrentPhase.ERROR,rate=0,error="O motor nativo não está disponível neste aparelho.") else it }
             false
+        } finally {
+            engineCommands.close(commands)
         }
     }
 
@@ -870,6 +986,7 @@ internal class TorrentQueue(
                 val dir = folder(id)
                 var exhausted = false
                 var waitingForSlot = false
+                val commands = engineCommands.open(id)
                 try {
                     val ran = withTimeoutOrNull(7 * 60_000L) {
                         TorrentNativeRunner.run(File(dir,"source"), File(dir,"mode").readText(), File(dir,"data"),
@@ -882,6 +999,9 @@ internal class TorrentQueue(
                             pool = engine,
                             onPeerTick = { handle, pieces, status -> peerInspection.tick(id, handle, pieces, status) },
                             pieceInspection = pieceInspection.target(id),
+                            commandInbox = engineCommands,
+                            commandLease = commands,
+                            mayRunCommand = { canControlEngine(id, it) },
                             seed = { progress ->
                                 val bytes = initial.seedBytes + progress.bytes
                                 val time = initial.seedMillis + progress.millis
@@ -923,6 +1043,7 @@ internal class TorrentQueue(
                     finishSeed(id, "O motor nativo não está disponível neste aparelho.")
                     false
                 } finally {
+                    engineCommands.close(commands)
                     withContext(NonCancellable) {
                         change(id) { it.copy(seedingNow = false, uploadRate = 0) }
                     }

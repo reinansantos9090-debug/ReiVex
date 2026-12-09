@@ -10,6 +10,10 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
+import com.reivex.browser.proxy.DownloadProxyFailure
+import com.reivex.browser.proxy.DownloadProxyPolicy
+import com.reivex.browser.proxy.DownloadProxySettingsStore
+import com.reivex.browser.proxy.DownloadTransferProxy
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
@@ -130,7 +134,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         .coerceIn(1, MAX_QUEUE_SIMULTANEOUS)
                     val queueTime = System.currentTimeMillis()
                     val trafficBudget = downloadTrafficBudgetStatus(context, queueTime)
+                    val mobileSizeLimit = readDownloadMobileFileLimit(preferences.getPreference(DOWNLOAD_MOBILE_FILE_LIMIT, "0"))
+                    val mobileSizeRestricted = mobileSizeLimit > 0 && mobileFileSizeRestricted(context)
                     val admissible = jobs.filteredForHttpTarget(trafficBudget)
+                        .filterNot { it.json.isWaitingForMobileFileSize(mobileSizeLimit, mobileSizeRestricted) }
                     val plannedAdmissions = chooseDownloadQueueAdmissions(admissible, groups, activeQueueIds, limit, queueTime)
                     val thermalAdmission = thermalDownloadAdmission(
                         enabled = advancedRequirements.enabled(AdvancedDownloadFlag.DEFER_THERMAL),
@@ -170,6 +177,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                     it.isSubjectToHttpTarget() && groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
                                         downloadQueueEligible(it.json, queueTime)
                                 }) onProgress("Meta de downloads HTTP atingida")
+                            if (jobs.any { groupById[it.queueGroupId].allowsQueueStart(queueTime) &&
+                                    downloadQueueEligible(it.json, queueTime) &&
+                                    it.json.isWaitingForMobileFileSize(mobileSizeLimit, mobileSizeRestricted) }
+                            ) onProgress("Downloads aguardando Wi-Fi ou Ethernet pelo limite de tamanho")
                             // The UTC wake is scheduled separately. Do not return WorkManager.retry
                             // simply because otherwise eligible jobs are waiting on their target.
                             break
@@ -206,6 +217,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val advanced = DownloadAdvancedPreferences(context)
         var connection: HttpURLConnection?=null
         var httpResponse: DownloadHttpResponse? = null
+        var transferProxy: DownloadTransferProxy? = null
         var progressiveSession: ProgressiveDownloadSession? = null
         var phase=DownloadFailureMessage.Phase.DESTINATION
         var mirrorPieces: MetalinkPieces? = null
@@ -238,18 +250,34 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val ordinaryOnly = metalinkTransfer || webDavTransfer
             val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
-            val binding=downloadSessionBinding(secret)
+            val binding=downloadSessionBinding(secret, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             val workspaceId=binding.workspaceId
             val browserProfileBound=binding.browserProfileBound
-            val cookieProvider: DownloadCookieProvider = if (ordinaryOnly) ({ _ -> null })
-                else DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
+            val cookieProvider = isolatedDownloadCookieProvider(ordinaryOnly || binding.externalSessionIsolated) {
+                DownloadSessionHeaders.cookieProviderSuspending(context, workspaceId, browserProfileBound)
+            }
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
+            val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
+            val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
+            if (DownloadProxyPolicy.applies(browserProfileBound, webDavTransfer, metalinkTransfer, hls || dash)) {
+                transferProxy = DownloadProxySettingsStore(context).openAttempt()
+            }
+            val directFile = !ordinaryOnly && !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash") &&
+                !sourcePath.endsWith(".m3u8", true) && !sourcePath.endsWith(".mpd", true)
+            val observedMobileLimit = if (directFile)
+                readDownloadMobileFileLimit(prefs.getPreference(DOWNLOAD_MOBILE_FILE_LIMIT, "0")) else 0L
+            val mobileGuard = observedMobileLimit.takeIf { it > 0 }?.let {
+                MobileFileSizeGuard(it, elapsed) { mobileFileSizeRestricted(context) }
+            }
+            // When a file-size cap applies, a requested restart must first
+            // prove a usable whole response. Keep old bytes during negotiation.
+            val deferredExplicitRestart = mobileGuard != null && item.json.optBoolean("restart")
             target.prepare(adaptiveSource = !webDavTransfer && (sourcePath.endsWith(".m3u8", true) || sourcePath.endsWith(".mpd", true)))
             progressiveSession = item.takeIf(::isProgressiveMediaCandidate)
                 ?.let { ProgressiveTransferRegistry.forDownload(context, it) }
             progressiveSession?.bind(item.generation)
             val file=store.partial(id) // Only used for previously started legacy transfers.
-            if(item.json.optBoolean("restart")) {
+            if(item.json.optBoolean("restart") && !deferredExplicitRestart) {
                 target.open().use { it.setLength(0); it.sync() }
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
@@ -290,7 +318,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash") &&
                     offset == item.bytes && SparseHttpCheckpoint.canKeep(item.json)
             }
-            if (savedSparse == null) {
+            if (savedSparse == null && !deferredExplicitRestart) {
                 target.open().use { it.setLength(offset); it.sync() }
                 if (item.json.has(SPARSE_HTTP_CHECKPOINT)) store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
             }
@@ -303,20 +331,19 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 it.put("requestHeaderNames",requestHeaders.keys.sorted().joinToString(",").take(512))
             }
             phase=DownloadFailureMessage.Phase.CONNECTION
-            var resume=offset
+            var resume=if (deferredExplicitRestart) 0L else offset
             val connectionOverride = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             val configuredConnections = downloadConnectionCount(prefs.getPreference("downloads.connections", "4"), connectionOverride)
             val adaptiveConnections = advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS)
             val connections = effectiveAdaptiveConnections(configuredConnections,
                 item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP), adaptiveConnections, connectionOverride)
-            val validator=item.json.optString("validator").takeIf { !recheckMirror && it.isNotBlank() }
-            val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
-            val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
-            val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
-            if(resume>0 && validator==null && !recheckMirror && !hls && !dash) {
-                restart(id,target,progressiveSession); resume=0
-                item=store.get(id) ?: return
+            val validator=item.json.optString("validator").takeIf {
+                !deferredExplicitRestart && !recheckMirror && it.isNotBlank()
             }
+            val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
+            // No validator means the previous prefix must never be appended to.
+            // Keep it on disk until a usable replacement response is confirmed.
+            val replaceUnvalidatedPrefix = resume > 0 && validator == null && !recheckMirror && !hls && !dash
             if(!isDownloading(id)) return
             if ((hls || dash) && DownloadPublicationPolicy.assembledAdaptiveCanBeSaved(
                     item.json.optString(ADAPTIVE_OUTPUT_FORMAT),streamOutput.name,resume,item.bytes,item.total)) {
@@ -349,20 +376,43 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val responseHosts = if (domainRateBatch.rules.isEmpty()) null else linkedSetOf(DownloadHttp.validateUrl(sourceUrl).host)
             val mirrorRangeEnd = pieces?.size?.minus(1)?.takeIf { recheckMirror && resume > 0 }
-            val keepInitialResponse = keepInitialExternalResponse(resume, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
-            httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
-                end=mirrorRangeEnd,
-                preferInitialRange=!keepInitialResponse && preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
-                closeAfterResponse=true,
-                retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
-                allowMediaHttpDowngrade=!ordinaryOnly,
-                followRedirects=!webDavTransfer,
-                redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
-                browserProfileBound=browserProfileBound,
-                onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
-                hostConnections = hostConnections, stillActive = { isDownloading(id) })
-            connection=httpResponse.connection
-            val code=connection.responseCode
+            var replacePriorPrefix = replaceUnvalidatedPrefix || deferredExplicitRestart
+            if (replacePriorPrefix) resume = 0
+            var keepInitialResponse = replacePriorPrefix ||
+                keepInitialExternalResponse(resume, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
+            suspend fun openDirect(start: Long, forceWhole: Boolean): DownloadHttpResponse =
+                DownloadHttp.connectTransfer(sourceUrl,requestHeaders,start,if (forceWhole) null else validator,
+                    end=mirrorRangeEnd.takeUnless { forceWhole },
+                    preferInitialRange=!forceWhole && preferNewDownloadRange(start,connections,item.json.optBoolean("parallelDisabled")),
+                    closeAfterResponse=true,
+                    retryHtmlWithSelfReferer=(!ordinaryOnly && start==0L),
+                    allowMediaHttpDowngrade=!ordinaryOnly,
+                    followRedirects=!webDavTransfer,
+                    redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
+                    transferProxy = transferProxy,
+                    browserProfileBound=browserProfileBound,
+                    onRedirectHost = responseHosts?.let { hosts -> { redirectHost -> hosts.add(redirectHost) } },
+                    hostConnections = hostConnections, stillActive = { isDownloading(id) })
+            var attempt = openDirect(resume, keepInitialResponse)
+            httpResponse = attempt
+            connection = attempt.connection
+            var code = attempt.connection.responseCode
+            if (code == 416 && mobileGuard != null && !replacePriorPrefix &&
+                (resume > 0L || !keepInitialResponse)) {
+                // 416 never confirms the size of a usable complete response.
+                // Close it and negotiate at most one whole GET without losing the prefix.
+                attempt.close()
+                httpResponse = null
+                connection = null
+                if (!isDownloading(id)) return
+                replacePriorPrefix = true
+                keepInitialResponse = true
+                resume = 0L
+                attempt = openDirect(0L, forceWhole = true)
+                httpResponse = attempt
+                connection = attempt.connection
+                code = attempt.connection.responseCode
+            }
             val actualHost=connection.url.host.orEmpty().take(255)
             responseHosts?.add(actualHost)
             val hostPacer=if (responseHosts == null) pacer else pacerFactory.forHosts(responseHosts)
@@ -376,12 +426,26 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
             if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
             if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
-            if(code==416) { restart(id,target,progressiveSession); throw IOException("Faixa anterior indisponível; reiniciando") }
+            if (code == 416) {
+                if (replacePriorPrefix || mobileGuard != null)
+                    throw IOException("O servidor ainda não oferece uma resposta completa.")
+                restart(id, target, progressiveSession)
+                throw IOException("Faixa anterior indisponível; reiniciando")
+            }
             val retryResponse = connection
             throwIfRetryableDownloadHttpStatus(code) { retryResponse.getHeaderField("Retry-After") }
             if(code !in setOf(200,206)) throw PermanentFailure("O servidor recusou o download (HTTP $code)",code)
+            if (replacePriorPrefix && code != 200)
+                throw IOException("O servidor não confirmou uma resposta completa para substituir o arquivo parcial.")
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
             val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
+            val headerMime = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            val directBodyGuard = mobileGuard?.takeUnless { headerMime.contains("mpegurl") || headerMime.contains("dash+xml") }
+            val verifiedMobileSize = directBodyGuard?.let {
+                verifiedMobileResponseSize(code, connection.getHeaderField("Content-Length"), range,
+                    resume, connection.getHeaderField("Transfer-Encoding"))
+            }
+            directBodyGuard?.check(verifiedMobileSize, immediately = true)
             if (mirrorRangeEnd != null && code == 206 &&
                 (range == null || range.start != resume || range.end != mirrorRangeEnd ||
                     range.total != mirrorRangeEnd + 1)
@@ -414,25 +478,28 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão e o tamanho do arquivo salvo; reiniciando com segurança")
             }
-            val contentType=connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            val contentType=headerMime
             if(item.json.has("playerCapture") && contentType.startsWith("image/"))throw DownloadCaptureGuard.Rejected("A captura retornou uma imagem, não o episódio")
             val disposition=connection.getHeaderField("Content-Disposition")
             val htmlAttachment = DownloadPublicationPolicy.namedHtmlAttachment(disposition)
             if(contentType in setOf("text/html","application/xhtml+xml") && !htmlAttachment)
                 throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
             if(!ordinaryOnly && contentType.contains("mpegurl",true)) {
+                if (transferProxy != null) throw unsupportedProxyManifest()
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
-                restart(id,target,progressiveSession); store.mutate(id){it.put("hls",true)}
+                restart(id,target,progressiveSession, clearExplicitRestart = deferredExplicitRestart)
+                store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound,streamOutput)) verifyAndSave(id,target)
                 return
             }
             if(!ordinaryOnly && contentType.contains("dash+xml",true)) {
+                if (transferProxy != null) throw unsupportedProxyManifest()
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 httpResponse.close(); httpResponse=null; connection=null
-                restart(id,target,progressiveSession)
+                restart(id,target,progressiveSession, clearExplicitRestart = deferredExplicitRestart)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
                 if(receiveDash(id,sourceUrl,target,requestHeaders,cookieProvider,browserProfileBound,streamOutput,pacer))
@@ -450,7 +517,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val space = volumePath?.let { path ->
                 DownloadSpaceGuard(elapsed, { runCatching { StatFs(path).availableBytes }.getOrNull() }).also {
-                    it.preflight(if (total > 0) (total - resume).coerceAtLeast(0L) else 0L)
+                    // The replacement will release the old bytes on this same volume.
+                    val creditedBytes = if (replacePriorPrefix) offset else resume
+                    it.preflight(if (total > 0) (total - creditedBytes).coerceAtLeast(0L) else 0L)
                 }
             }
             val responseForDigest = connection
@@ -468,10 +537,17 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val responseResourceFingerprint = if (RangeFallbackCheckpoint.strong(newValidator) && total > 0L)
                 DownloadStore.digest(ResolvedDownloadResource.key(sourceUrl, resolvedUrl).toByteArray()) else null
             val responseFileName=DownloadResourceIdentity.resolvedName(disposition,resolvedUrl,sourceUrl,contentType)
+            if (replacePriorPrefix) {
+                directBodyGuard?.check(verifiedMobileSize, immediately = true)
+                if (!isDownloading(id)) return
+                restart(id, target, progressiveSession, clearExplicitRestart = deferredExplicitRestart)
+                item = store.get(id) ?: return
+            }
             store.mutate(id) {
                 // Keep independently verified HTTP file identity so a bogus
                 // page-derived '.mp4' can be corrected after inspecting bytes.
                 // Do not treat an attachment as a video because of its page title.
+                it.remove(DOWNLOAD_MOBILE_FILE_HOLD)
                 if(DownloadFileKind.isOrdinaryFileName(responseFileName))
                     it.put("responseFileName",responseFileName)
                 else it.remove("responseFileName")
@@ -551,6 +627,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     eligible = useExistingParallelRanges && !ordinaryOnly &&
                         progressiveSession == null && !hostPacer.rateLimited && domainRateBatch.rules.isEmpty(),
                 )
+                directBodyGuard?.check(verifiedMobileSize, immediately = true)
                 httpResponse.close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
@@ -560,6 +637,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         rolling = advanced.enabled(AdvancedDownloadFlag.RANGE_WINDOW),
                         balanceTail = advanced.enabled(AdvancedDownloadFlag.BALANCE_HTTP_TAIL),
                         useOkHttp = useOkHttp,
+                        transferProxy = transferProxy,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
                         allowMediaHttpDowngrade=!ordinaryOnly,
@@ -572,11 +650,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 ?.takeIf { it in 1L..4L } ?: 1L)) * 1024L * 1024L,
                         pacerForHosts = if (domainRateBatch.rules.isEmpty()) null else pacerFactory::forHosts,
                         hostConnections = hostConnections,
-                        onBodyBytesRead = bodyHistory::record)
+                        onBodyBytesRead = bodyHistory::record,
+                        beforeBodyRead = directBodyGuard?.let { guard -> { immediate -> guard.check(verifiedMobileSize, immediate) } })
                 } catch(cancelled: CancellationException) { throw cancelled }
                 catch(rejected: DownloadCaptureGuard.Rejected) { throw rejected }
                 catch(_: DownloadRanges.Paused) { return }
                 catch(refused: RestrictedDownloadRedirect) { throw refused }
+                catch(proxyError: DownloadProxyFailure) { throw proxyError }
                 catch(refused: DownloadRanges.Refused) {
                     val hint = if (webDavTransfer) "Revise o arquivo em Ferramentas → WebDAV." else "Confira o link e a sessão."
                     throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). $hint", refused.status)
@@ -630,6 +710,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val bufferSize=(prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256).coerceIn(64,512)*1024
             var count=resume; var committedAt=android.os.SystemClock.elapsedRealtime(); var previous=resume; var checkedAt=0L
+            directBodyGuard?.check(verifiedMobileSize, immediately = true)
             target.open().use { output ->
                 output.seek(resume)
                 connection.inputStream.use { input ->
@@ -648,6 +729,21 @@ class DownloadEngine internal constructor(private val context: Context, private 
                                 }
                                 return
                             }
+                        }
+                        try {
+                            directBodyGuard?.check(verifiedMobileSize)
+                        } catch (deferred: MobileFileSizeDeferred) {
+                            // Flush contiguous writes before releasing the connection. Do not
+                            // spend a retry or unlock an unverified tail on the next network.
+                            output.sync()
+                            publishProgressivePrefix(progressiveSession,count,total)
+                            store.mutate(id) {
+                                if (it.optString("state") == "DOWNLOADING" && it.optLong("generation") == item.generation) {
+                                    it.put("bytes",count)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
+                            }
+                            throw deferred
                         }
                         val readSize = hostPacer.readSize(buffer.size)
                         val read = try {
@@ -670,11 +766,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         if(count==0L) {
                             val prefix=String(buffer,0,minOf(read,256),Charsets.UTF_8).trimStart().lowercase()
                             if(!webDavTransfer && prefix.startsWith("#extm3u")) {
+                                if (transferProxy != null) throw unsupportedProxyManifest()
                                 store.mutate(id){it.put("hls",true)}
                                 throw IOException("Playlist detectada; preparando download HLS")
                             }
                             if(!webDavTransfer && (prefix.startsWith("<mpd") ||
                                 (prefix.startsWith("<?xml") && prefix.contains("<mpd")))) {
+                                if (transferProxy != null) throw unsupportedProxyManifest()
                                 store.mutate(id){it.put("adaptiveDash",true)}
                                 throw IOException("Manifesto DASH detectado; preparando MP4")
                             }
@@ -756,6 +854,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 runCatching { store.mutate(id) { if(it.optString("state") in DownloadState.pending) it.put("state","QUEUED").put("speed",0) } }
             }
             throw cancelled
+        } catch (deferred: MobileFileSizeDeferred) {
+            // A network admission hold is revisited by the existing scheduler
+            // backoff. On this transport, the durable record prevents repeat GETs.
+            store.mutate(id) {
+                if (it.optString("state") == "DOWNLOADING") recordMobileFileSizeHold(it, deferred.verifiedSize)
+            }
         } catch (_: DownloadHostWaitStopped) {
             return
         } catch(error: Exception) {
@@ -773,7 +877,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val storageFailure=isDownloadStorageFailure(error,phase)
             val retryable=(error is IOException && error !is PermanentFailure &&
                 error !is DownloadSessionUnavailableException && error !is DownloadCaptureGuard.Rejected &&
-                error !is RestrictedDownloadRedirect) || storageFailure
+                error !is RestrictedDownloadRedirect &&
+                (error !is DownloadProxyFailure || !error.permanent)) || storageFailure
             val preferences = ReiVexPreferences(context)
             val itemConnections = item.json.optInt(DOWNLOAD_ITEM_CONNECTIONS)
             val adaptedCap = if (!item.json.optBoolean("parallelDisabled") &&
@@ -841,6 +946,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             val permanent=exhausted || error is DownloadCaptureGuard.Rejected || error is PermanentFailure ||
                 error is DownloadSessionUnavailableException || error is RestrictedDownloadRedirect ||
+                (error is DownloadProxyFailure && error.permanent) ||
                 (error is SecurityException && !storageFailure) || error is IllegalArgumentException ||
                 (!retryable && attempts>=12)
             val minimumRetryMs = if(retryable && !permanent)
@@ -871,6 +977,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         is PermanentFailure -> error.message
                         is DownloadSessionUnavailableException -> error.message
                         is RestrictedDownloadRedirect -> error.message
+                        is DownloadProxyFailure -> if (error.permanent || !exhausted) error.message
+                            else "Limite de tentativas pela rota de proxy atingido. Confira o proxy e toque em Retomar."
                         is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                             else "Permissão de destino indisponível. Escolha novamente a pasta."
                         else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
@@ -882,6 +990,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             try {
                 httpResponse?.close()
             } finally {
+                transferProxy?.close()
                 activeTransfers.remove(id)
                 if (store.get(id)?.state == "CANCELLED") runCatching { store.cleanupCancelledTransfer(id) }
             }
@@ -929,10 +1038,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
         )
     }
 
-    private fun restart(id: String,target: DownloadTransferFile, progressiveSession: ProgressiveDownloadSession? = null) {
+    private fun restart(
+        id: String, target: DownloadTransferFile, progressiveSession: ProgressiveDownloadSession? = null,
+        clearExplicitRestart: Boolean = false,
+    ) {
         target.open().use { it.setLength(0); it.sync() }
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
+            if (clearExplicitRestart) it.put("restart", false)
             it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
             it.remove(METALINK_RECHECK_PREFIX)
             it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
@@ -1391,6 +1504,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
         }
         return connection.getHeaderField("Content-MD5")?.let { raw -> runCatching { Base64.decode(raw,Base64.DEFAULT) }.getOrNull()?.takeIf { it.size==16 }?.let { bytes -> bytes.joinToString("") { "%02x".format(it) } to "MD5" } }
     }
+    private fun unsupportedProxyManifest() = DownloadProxyFailure(
+        true, "Este link é uma transmissão; o proxy só atende arquivos diretos. Abra a transmissão com o fluxo próprio ou desative o proxy antes de retomar.",
+    )
+
     private class PermanentFailure(message: String, val httpStatus: Int? = null): IOException(message)
     companion object {
         private val runner=Mutex()

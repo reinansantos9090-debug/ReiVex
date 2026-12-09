@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
@@ -157,18 +159,31 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     var trackerDialogGeneration by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var commandNotice by remember { mutableStateOf<String?>(null) }
+    var recheckJob by remember { mutableStateOf<String?>(null) }
+    var pendingSeedBatch by remember { mutableStateOf<Set<String>?>(null) }
+    val batchSeedEligible = jobs.filter { canRequestBatchSeed(it, options) }
     val referenceDraft = rememberTorrentReferenceDraft(enabled = !busy && options.mayDownload) { draft ->
         magnet = draft
         error = null
     }
     fun perform(failure: String, work: suspend () -> Unit) {
         if (busy) return
-        busy=true; error=null
+        busy=true; error=null; commandNotice=null
         scope.launch {
             try { work() }
             catch (e:CancellationException) { throw e }
             catch (_:Exception) { error=failure }
             finally { busy=false }
+        }
+    }
+    fun submitEngineCommand(id: String, command: TorrentEngineCommand) {
+        perform("Não foi possível enviar o comando ao motor.") {
+            val result = queue.requestEngineCommand(id, command)
+            if (result == TorrentEngineResult.REQUESTED) commandNotice = when (command) {
+                TorrentEngineCommand.RECHECK -> "Nova verificação solicitada. A reprodução parcial aguarda a conferência das peças."
+                TorrentEngineCommand.ANNOUNCE -> "Anúncio solicitado. O envio respeita o intervalo do rastreador."
+            } else error = result.message
         }
     }
     fun loadTrackerReview(id: String, generation: Int) {
@@ -238,6 +253,24 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                     FilterChip(selected = jobFilter == label, onClick = { jobFilter = label },
                         label = { Text(label) })
                 }
+            }
+        }
+        item(key = "torrent-engine-actions") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!options.seeding) Text("Ative a semeadura nas configurações para semear em lote.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else {
+                    TextButton(enabled = !busy && batchSeedEligible.isNotEmpty(), onClick = {
+                        pendingSeedBatch = batchSeedEligible.take(MAX_TORRENT_BATCH_SEED).map { it.id }.toSet()
+                    }) {
+                        Icon(Icons.Rounded.Upload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Semear em lote")
+                    }
+                    if (batchSeedEligible.isEmpty()) Text("Nenhum torrent concluído com dados temporários disponíveis.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                commandNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
         item(key = "add-torrent") {
@@ -338,6 +371,20 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                                 availabilityDialogJob = job.id
                             })
                         }
+                        if (job.acceptsEngineCommand(TorrentEngineCommand.RECHECK)) {
+                            DropdownMenuItem(text = { Text("Forçar nova verificação pelo motor") },
+                                leadingIcon = { Icon(Icons.Rounded.Sync, contentDescription = null) }, enabled = !busy, onClick = {
+                                    detailsExpanded = false
+                                    recheckJob = job.id
+                                })
+                        }
+                        if (job.acceptsEngineCommand(TorrentEngineCommand.ANNOUNCE)) {
+                            DropdownMenuItem(text = { Text("Forçar anúncio ao rastreador") },
+                                leadingIcon = { Icon(Icons.Rounded.Radar, contentDescription = null) }, enabled = !busy, onClick = {
+                                    detailsExpanded = false
+                                    submitEngineCommand(job.id, TorrentEngineCommand.ANNOUNCE)
+                                })
+                        }
                         if (job.canInspectLocalPieces && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             DropdownMenuItem(text = { Text("Verificar peças locais (v1)") }, leadingIcon = { Icon(Icons.Rounded.FactCheck, contentDescription = null) }, enabled = !busy, onClick = {
                                 detailsExpanded = false
@@ -369,6 +416,34 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
+    }
+    recheckJob?.let { id ->
+        VexAlertDialog(
+            onDismissRequest = { recheckJob = null },
+            title = { Text("Forçar nova verificação?") },
+            text = { Text("O motor confere as peças no disco. A reprodução parcial aguarda; peças inválidas podem ser baixadas novamente.") },
+            confirmButton = { TextButton(onClick = {
+                recheckJob = null
+                submitEngineCommand(id, TorrentEngineCommand.RECHECK)
+            }) { Text("Verificar") } },
+            dismissButton = { TextButton(onClick = { recheckJob = null }) { Text("Cancelar") } },
+        )
+    }
+    pendingSeedBatch?.let { ids ->
+        VexAlertDialog(
+            onDismissRequest = { pendingSeedBatch = null },
+            title = { Text("Semear em lote?") },
+            text = { Text("${ids.size} torrent(s) concluído(s) serão revisados. O motor verifica as peças antes do envio, " +
+                "respeita os limites de semeadura e usa só os dados temporários locais. Seu IP pode aparecer aos pares.") },
+            confirmButton = { TextButton(onClick = {
+                pendingSeedBatch = null
+                perform("Não foi possível agendar a semeadura em lote.") {
+                    val result = queue.seedReadyBatch(ids)
+                    commandNotice = "${result.queued} na fila de semeadura; ${result.unavailable} indisponível(is)."
+                }
+            }) { Text("Semear") } },
+            dismissButton = { TextButton(onClick = { pendingSeedBatch = null }) { Text("Cancelar") } },
+        )
     }
     peerDialogJob?.let { id ->
         val current = jobs.firstOrNull { it.id == id && (it.phase == TorrentPhase.DOWNLOADING || it.seedingNow) }

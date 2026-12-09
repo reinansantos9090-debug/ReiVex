@@ -12,7 +12,10 @@ import com.frostwire.jlibtorrent.alerts.TrackerAlert
 import com.frostwire.jlibtorrent.alerts.TrackerReplyAlert
 
 /** Observes only the single-handle isolated preview; never reads alert.message(). */
-internal class TorrentMetadataAlerts(private val diagnostic: TorrentMetadataLatency) : AlertListener {
+internal class TorrentMetadataAlerts(
+    private val diagnostic: TorrentMetadataLatency,
+    private val wakeup: TorrentMetadataWakeup,
+) : AlertListener {
     override fun types(): IntArray = arrayOf(
         AlertType.SESSION_ERROR, AlertType.LISTEN_SUCCEEDED, AlertType.LISTEN_FAILED,
         AlertType.DHT_BOOTSTRAP, AlertType.DHT_ERROR, AlertType.DHT_OUTGOING_GET_PEERS,
@@ -78,7 +81,10 @@ internal class TorrentMetadataAlerts(private val diagnostic: TorrentMetadataLate
                     if (alert is TrackerReplyAlert && alert.numPeers() > 0) observe(TorrentMetadataSignal.TRACKER_PEERS)
                 }
                 AlertType.PEER_CONNECT -> diagnostic.observeConnectedPeers(1)
-                AlertType.METADATA_RECEIVED -> observe(TorrentMetadataSignal.METADATA_RECEIVED)
+                AlertType.METADATA_RECEIVED -> {
+                    diagnostic.metadataReceived()
+                    wakeup.notifyReceived()
+                }
                 AlertType.METADATA_FAILED -> observe(TorrentMetadataSignal.METADATA_REJECTED)
                 else -> Unit
             }

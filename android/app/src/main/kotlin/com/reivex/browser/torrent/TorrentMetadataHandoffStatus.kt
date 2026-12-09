@@ -9,8 +9,10 @@ internal class TorrentMetadataPreflightFailure(message: String) : IOException(me
 internal class TorrentMetadataLookupFailure(val diagnosis: TorrentMetadataDiagnosis) :
     IOException("Não foi possível obter os metadados do torrent.")
 
-internal suspend fun <T> withTorrentPreviewDiagnosis(block: suspend (TorrentMetadataLatency) -> T): T {
-    val latency = TorrentMetadataLatency()
+internal suspend fun <T> withTorrentPreviewDiagnosis(
+    latency: TorrentMetadataLatency = TorrentMetadataLatency(),
+    block: suspend (TorrentMetadataLatency) -> T,
+): T {
     return try {
         block(latency)
     } catch (cancelled: CancellationException) {
@@ -47,7 +49,22 @@ private fun torrentMetadataStageLabel(stage: TorrentMetadataStage) = when (stage
 internal fun torrentMetadataTechnicalSummary(report: TorrentMetadataDiagnosis) = buildString {
     append("Diagnóstico: ")
     append(torrentMetadataStageLabel(report.stage))
-    report.elapsedMs?.let { append(" (${it / 1_000L} s)") }
+    report.elapsedMs?.let { append(" ($it ms)") }
+    report.timings?.let { time ->
+        if (time.cacheHit) append("\nOrigem: cópia local já verificada")
+        val checkpoints = listOf(
+            "Fila de prévia" to time.previewLockAcquiredMs,
+            "Início nativo" to time.nativeStartMs,
+            "Sessão pronta" to time.sessionReadyMs,
+            "Descoberta" to time.discoveryStartedMs,
+            "Primeiro par observado" to time.firstPeerObservedMs,
+            "Recebimento" to time.nativeMetadataAlertMs,
+            "Validação" to time.verifiedMetadataMs,
+            "Início da limpeza" to time.cleanupStartedMs,
+            "Conclusão" to time.completedMs,
+        ).mapNotNull { (label, ms) -> ms?.let { "$label: $it ms" } }
+        if (checkpoints.isNotEmpty()) append(checkpoints.joinToString(separator = "\n", prefix = "\n"))
+    }
     // Fixed enum names allow comparing reports without exposing source, peer, or device identifiers.
     if (report.observations.isNotEmpty()) {
         append("\n")

@@ -15,6 +15,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Http
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
@@ -103,6 +106,8 @@ private val advancedGroups = listOf(
 internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { DownloadAdvancedPreferences(context) }
+    val historyRetention = remember(context) { DownloadHistoryRetention(context) }
+    var retentionSelection by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -247,7 +252,25 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     delayText = prefs.scheduleMinutes.toString(); menu = "delay"
                 }
                 AdvancedRow(Icons.Rounded.ViewCarousel, "Selecionar guias visíveis", remember(revision) { prefs.filters }.joinToString(", ") { it.label }) { menu = "visibility" }
+                AdvancedHeading("Automação")
+                SettingsToggleRow(
+                    "Verificar a fila ao ligar o Android",
+                    "Pede ao Android para retomar tarefas pendentes quando puder, sem abrir o app. Respeita fila, rede, bateria e pausas.",
+                    remember(revision) { DownloadBootAutomation.isEnabled(context) }, enabled = !busy,
+                    icon = Icons.Rounded.EventAvailable,
+                ) { enabled ->
+                    task("Não foi possível salvar a recuperação ao ligar.") {
+                        withContext(Dispatchers.IO) { DownloadBootAutomation.setEnabled(context, enabled) }
+                        revision++
+                    }
+                }
                 AdvancedHeading("Manutenção")
+                val retentionDays = remember(revision) { historyRetention.days() }
+                AdvancedRow(Icons.Rounded.History, "Limpeza automática do histórico",
+                    if (retentionDays == 0) "Desativada" else "Remover registros concluídos após $retentionDays dias") {
+                    retentionSelection = retentionDays
+                    menu = "history-retention"
+                }
                 AdvancedRow(Icons.Rounded.CleaningServices, "Remover sobras de arquivos", "Limpa apenas temporários já separados da transferência.") { menu = "cleanup" }
             }
         }
@@ -362,6 +385,34 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { menu = "" }) { Text("Concluir") } })
+        "history-retention" -> VexAlertDialog(
+            onDismissRequest = { menu = "" }, title = { Text("Limpeza automática do histórico") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
+                    Text("Remove do histórico apenas registros concluídos com data conhecida. Os arquivos " +
+                        "continuam nas pastas onde foram salvos. A limpeza não pode ser desfeita e pode atrasar " +
+                        "conforme o Android. Não afeta torrents nem a fila ativa.")
+                    DownloadHistoryRetentionPolicy.periods.forEach { days ->
+                        SettingsRadioRow(if (days == 0) "Nunca" else "Após $days dias", "",
+                            selected = retentionSelection == days) { retentionSelection = days }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                val selected = retentionSelection
+                menu = ""
+                task("Não foi possível confirmar a limpeza automática. Confira a opção.") {
+                    try {
+                        withContext(Dispatchers.IO) { historyRetention.update(selected) }
+                    } finally {
+                        revision++
+                    }
+                    note = if (selected == 0) "Limpeza automática desativada."
+                    else "Limpeza automática programada para registros com mais de $selected dias."
+                }
+            }) { Text("Salvar") } },
+            dismissButton = { TextButton(onClick = { menu = "" }) { Text("Cancelar") } },
+        )
         "cleanup" -> VexAlertDialog(onDismissRequest = { menu = "" }, title = { Text("Remover sobras?") },
             text = { Text("Arquivos concluídos, itens pausados e partes em uso serão preservados.") },
             confirmButton = { TextButton(onClick = {

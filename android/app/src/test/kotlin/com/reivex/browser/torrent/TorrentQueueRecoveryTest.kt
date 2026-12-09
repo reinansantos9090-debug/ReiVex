@@ -65,6 +65,61 @@ class TorrentQueueRecoveryTest {
         assertTrue(restarted.jobs.value.single().seedPending)
     }
 
+    @Test fun batchSeedDoesNotScheduleCompletedRowsWithoutLocalStaging() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val missing = UUID.randomUUID().toString()
+        val exported = UUID.randomUUID().toString()
+        val rows = JSONArray().put(JSONObject().put("id", missing).put("phase", TorrentPhase.READY.name)
+            .put("total", 80L).put("done", 80L))
+            .put(JSONObject().put("id", exported).put("phase", TorrentPhase.SAVED.name)
+                .put("total", 80L).put("done", 80L))
+        context.getSharedPreferences("reivex.torrents", 0).edit()
+            .putString("options_v1", TorrentOptions(seeding = true).encode())
+            .putString("jobs", rows.toString()).commit()
+        val scheduled = mutableListOf<String>()
+        val queue = TorrentQueue(context, scheduleSeedWork = { id -> scheduled += id })
+
+        assertEquals(TorrentBatchSeedResult(0, 2), queue.seedReadyBatch(setOf(missing, exported)))
+        assertTrue(scheduled.isEmpty())
+        assertTrue(queue.jobs.value.none { it.seedPending })
+        assertEquals(listOf(TorrentPhase.READY, TorrentPhase.SAVED), queue.jobs.value.map { it.phase })
+    }
+
+    @Test fun failedBatchSeedSchedulingRollsBackOnlyTheAdmission() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val id = UUID.randomUUID().toString()
+        val identity = checkNotNull(TorrentIdentity.parse("btih:" + "a".repeat(40)))
+        val payload = ByteArray(80) { it.toByte() }
+        val rows = JSONArray().put(JSONObject().put("id", id).put("phase", TorrentPhase.READY.name)
+            .put("total", 80L).put("done", 80L).put("seedBytes", 12L).put("seedMillis", 900L)
+            .put("infoHashes", JSONArray().put(identity.storedValue())))
+        context.getSharedPreferences("reivex.torrents", 0).edit()
+            .putString("options_v1", TorrentOptions(seeding = true).encode())
+            .putString("jobs", rows.toString()).commit()
+        val folder = java.io.File(context.noBackupFilesDir, "reivex-torrents/$id").apply { mkdirs() }
+        java.io.File(folder, "mode").writeText("file")
+        java.io.File(folder, "source").writeBytes(byteArrayOf(1, 2, 3))
+        val member = java.io.File(folder, "data/complete.bin").apply {
+            checkNotNull(parentFile).mkdirs()
+            writeBytes(payload)
+        }
+        try {
+            val queue = TorrentQueue(context, scheduleSeedWork = { throw java.io.IOException("scheduler unavailable") },
+                inspectSeedDescriptor = { TorrentManifest("Torrent", listOf(TorrentMember("complete.bin", 80L, index = 0)),
+                    setOf(identity), "fixture") })
+            assertEquals(TorrentBatchSeedResult(0, 1), queue.seedReadyBatch(setOf(id)))
+            val job = queue.jobs.value.single()
+            assertFalse(job.seedPending)
+            assertEquals(TorrentPhase.READY, job.phase)
+            assertEquals("Não foi possível agendar a semeadura.", job.error)
+            assertEquals(12L, job.seedBytes)
+            assertEquals(900L, job.seedMillis)
+            assertTrue(member.readBytes().contentEquals(payload))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun recoveryDoesNotStartQueuedTorrentsWhenDownloadsAreDisabled() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val stopped = TorrentQueue(context, scheduleWork = { throw SimulatedProcessDeath() })

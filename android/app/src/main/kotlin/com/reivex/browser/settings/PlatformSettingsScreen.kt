@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Web
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.ViewList
@@ -79,6 +81,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Security
@@ -121,6 +124,8 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
+import com.reivex.browser.proxy.DownloadProxySettingsScreen
+import com.reivex.browser.overlay.DownloadProgressOverlaySettings
 import com.reivex.browser.ui.components.ReiVexSettingsTransition
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
@@ -153,15 +158,19 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.APPEARANCE -> Icons.Rounded.Palette
     SettingsTarget.QUICK_TILES -> Icons.Rounded.DashboardCustomize
     SettingsTarget.DOWNLOAD_DISPLAY -> Icons.Rounded.ViewList
+    SettingsTarget.PROGRESS_OVERLAY -> Icons.Rounded.OpenInNew
     SettingsTarget.VIDEO_PLAYER -> Icons.Rounded.PlayCircle
     SettingsTarget.PASSWORD_GENERATOR -> Icons.Rounded.Password
+    SettingsTarget.SITE_MANAGER -> Icons.Rounded.Public
     SettingsTarget.SITE_DISPLAY -> Icons.Rounded.Web
     SettingsTarget.NOTIFICATIONS -> Icons.Rounded.Notifications
     SettingsTarget.ACTIVITY -> Icons.Rounded.History
+    SettingsTarget.EXIT_DIAGNOSTICS -> Icons.Rounded.MonitorHeart
     SettingsTarget.TORRENT -> Icons.Rounded.Hub
     SettingsTarget.TORRENT_SEARCH -> Icons.Rounded.ManageSearch
     SettingsTarget.QUEUE -> Icons.Rounded.FormatListNumbered
     SettingsTarget.NETWORK -> Icons.Rounded.SignalWifi4Bar
+    SettingsTarget.DOWNLOAD_PROXY -> Icons.Rounded.Router
     SettingsTarget.STATS -> Icons.Rounded.QueryStats
     SettingsTarget.SMART -> Icons.Rounded.AutoAwesome
     SettingsTarget.FEEDS -> Icons.Rounded.RssFeed
@@ -237,6 +246,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         failure = null
         when (item) {
             SettingsTarget.TORRENT -> launch(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+            SettingsTarget.SITE_MANAGER -> launch(Intent(context, DownloadBrowserActivity::class.java)
+                .putExtra(DownloadBrowserActivity.EXTRA_OPEN_SITE_MANAGER, true))
             SettingsTarget.PROFILES -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
             SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
@@ -356,6 +367,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 else -> when (val item = SettingsTarget.valueOf(route.removePrefix("item:"))) {
                     SettingsTarget.SMART -> SmartDownloadSettings(::back, onSmartDownloadChange)
                     SettingsTarget.NOTIFICATIONS -> DownloadOutcomeNotificationSettings(::back)
+                    SettingsTarget.EXIT_DIAGNOSTICS -> ProcessExitDiagnosticsScreen(::back)
                     SettingsTarget.SPACE -> StorageSettings(::back)
                     SettingsTarget.CLEANUP -> StorageSettings(::back, cleanupOnly = true)
                     SettingsTarget.FEEDS -> FeedsScreen(::back) { title, url, _ ->
@@ -372,6 +384,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
                     SettingsTarget.APPEARANCE -> AppAppearanceSettings(::back)
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
+                    SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
+                    SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
                     SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {

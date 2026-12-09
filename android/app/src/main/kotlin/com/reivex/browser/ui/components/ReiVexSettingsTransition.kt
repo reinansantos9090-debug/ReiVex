@@ -91,7 +91,7 @@ internal fun ReiVexSettingsTransition(
                 }
             Box(Modifier.fillMaxSize().then(shield)) {
                 CompositionLocalProvider(
-                    LocalOnBackPressedDispatcherOwner provides if (current) parentBackOwner else detachedBackOwner,
+                    LocalOnBackPressedDispatcherOwner provides if (current) parentBackOwner ?: detachedBackOwner else detachedBackOwner,
                 ) {
                     content(visibleRoute)
                 }
