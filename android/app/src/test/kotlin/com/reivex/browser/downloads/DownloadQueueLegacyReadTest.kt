@@ -120,7 +120,7 @@ class DownloadQueueLegacyReadTest {
             ShadowStatFs.unregisterStats(store.directory)
         }
     }
-    @Test fun externalOpaqueRedirectKeepsFirstBodyAndDoesNotForwardCredentials() = runBlocking {
+    @Test fun externalOpaqueReviewAndTransferKeepFirstGetAndDoNotForwardCredentials() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val codec = object : DownloadSecretCodec {
             override fun encrypt(text: String) = text
@@ -139,15 +139,17 @@ class DownloadQueueLegacyReadTest {
         fun runServer(
             listener: ServerSocket,
             requests: ConcurrentLinkedQueue<List<String>>,
-            writeResponse: (Int, java.io.OutputStream) -> Unit,
+            writeResponse: (String, String, java.io.OutputStream) -> Unit,
         ) = thread(isDaemon = true) {
             while (!listener.isClosed) try {
                 listener.accept().use { socket ->
                     socket.soTimeout = 3_000
                     val reader = socket.getInputStream().bufferedReader()
-                    requests.add(generateSequence { reader.readLine() }.takeWhile { it.isNotBlank() }.toList())
+                    val request = generateSequence { reader.readLine() }.takeWhile { it.isNotBlank() }.toList()
+                    requests.add(request)
+                    val (method, path) = request.first().split(' ')
                     socket.getOutputStream().apply {
-                        writeResponse(requests.size, this)
+                        writeResponse(method, path, this)
                         flush()
                     }
                 }
@@ -157,36 +159,47 @@ class DownloadQueueLegacyReadTest {
         }
         val expired = "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         val deliveryPath = "/delivery/opaque?ticket=not%2Fa%2Freal%2Btoken&order=2&order=1"
-        val firstServer = runServer(gateway, originRequests) { number, output ->
-            val location = when (number) {
-                1 -> "/handoff/continue?step=1%2B2"
-                2 -> "http://127.0.0.1:${delivery.localPort}$deliveryPath"
+        val inboundPath = "/handoff/opaque?ticket=one%2Btwo%2Fthree"
+        val firstServer = runServer(gateway, originRequests) { _, path, output ->
+            val location = when (path) {
+                inboundPath -> "/handoff/continue?step=1%2B2"
+                "/handoff/continue?step=1%2B2" -> "http://127.0.0.1:${delivery.localPort}$deliveryPath"
                 else -> null
             }
             val response = if (location == null) expired else
                 "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             output.write(response.toByteArray())
         }
-        val secondServer = runServer(delivery, deliveryRequests) { number, output ->
-            if (number != 1) output.write(expired.toByteArray())
+        var getCount = 0 // Accessed only by the single delivery fixture thread.
+        val secondServer = runServer(delivery, deliveryRequests) { method, path, output ->
+            if (path != deliveryPath || (method == "GET" && ++getCount != 1)) output.write(expired.toByteArray())
             else {
                 output.write(("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nAccept-Ranges: bytes\r\n" +
                     "ETag: \"opaque-fixture\"\r\nContent-Type: video/mp4\r\n" +
                     "Content-Disposition: attachment; filename*=UTF-8''Aula%20de%20teste.mp4\r\n" +
                     "Connection: close\r\n\r\n").toByteArray())
-                output.write(payload)
+                if (method == "GET") output.write(payload)
             }
         }
         try {
             ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 180_000)
-            val inboundPath = "/handoff/opaque?ticket=one%2Btwo%2Fthree"
-            val item = store.enqueue(
-                "http://127.0.0.1:${gateway.localPort}$inboundPath", "download", "", "", "SHA-256",
-                mapOf("Authorization" to "Bearer synthetic", "Cookie" to "session=synthetic",
-                    "X-Origin-Only" to "synthetic", "User-Agent" to "Sender-Fixture",
-                    "Referer" to "http://127.0.0.1:${gateway.localPort}/private/path?q=synthetic"),
+            val url = "http://127.0.0.1:${gateway.localPort}$inboundPath"
+            val headers = mapOf("Authorization" to "Bearer synthetic", "Cookie" to "session=synthetic",
+                "X-Origin-Only" to "synthetic", "User-Agent" to "Sender-Fixture",
+                "Referer" to "http://127.0.0.1:${gateway.localPort}/private/path?q=synthetic")
+            val plan = checkNotNull(planDownloadReviewMetadata(url, fromBrowser = false,
+                hlsHint = false, externalOffer = true))
+            assertTrue(plan.headersOnly)
+            val metadata = DownloadSizeProbe.inspectDirectHeaders(plan.url, headers, allowBoundedS3Range = false)
+            assertEquals(listOf("HEAD $deliveryPath HTTP/1.1"), deliveryRequests.map { it.first() })
+            assertEquals(payload.size.toLong(), metadata.bytes)
+            assertEquals("video/mp4", metadata.mime)
+            assertEquals("Aula de teste.mp4", metadata.directDispositionName)
+            val name = suggestedDownloadReviewName("download", metadata.name,
+                metadata.directDispositionName, canSuggestName = true)
+            val item = store.enqueue(url, name, "", "", "SHA-256", headers,
                 automaticName = true, recordQueueActivity = false, externalInitialGet = true,
-            )
+                detectedSize = metadata.bytes, detectedExact = metadata.exact)
             withTimeout(20_000) { DownloadEngine(app, store).run({}) }
             val done = checkNotNull(store.get(item.id))
             assertEquals(done.json.optString("message"), "COMPLETE", done.state)
@@ -195,21 +208,24 @@ class DownloadQueueLegacyReadTest {
             assertEquals("Aula de teste.mp4", done.name)
             assertEquals("video/mp4", done.json.optString("mime"))
             assertArrayEquals(payload, File(checkNotNull(Uri.parse(done.output).path)).readBytes())
-            assertEquals(listOf("GET $inboundPath HTTP/1.1", "GET /handoff/continue?step=1%2B2 HTTP/1.1"),
+            assertEquals(listOf("HEAD $inboundPath HTTP/1.1", "HEAD /handoff/continue?step=1%2B2 HTTP/1.1",
+                "GET $inboundPath HTTP/1.1", "GET /handoff/continue?step=1%2B2 HTTP/1.1"),
                 originRequests.map { it.first() })
-            val delivered = deliveryRequests.single()
-            assertEquals("GET $deliveryPath HTTP/1.1", delivered.first())
+            assertEquals(listOf("HEAD $deliveryPath HTTP/1.1", "GET $deliveryPath HTTP/1.1"),
+                deliveryRequests.map { it.first() })
             for (request in originRequests) {
                 assertTrue(request.any { it.equals("Authorization: Bearer synthetic", true) })
                 assertTrue(request.any { it.equals("Cookie: session=synthetic", true) })
                 assertTrue(request.any { it.equals("X-Origin-Only: synthetic", true) })
                 assertTrue(request.any { it.contains("/private/path?q=synthetic") })
             }
-            assertTrue(delivered.any { it.equals("User-Agent: Sender-Fixture", true) })
-            assertTrue(delivered.any { it.equals("Referer: http://127.0.0.1:${gateway.localPort}/", true) })
-            assertFalse(delivered.any { it.substringBefore(':').lowercase() in
-                setOf("authorization", "cookie", "x-origin-only") })
-            assertFalse((originRequests.flatten() + delivered).any { it.startsWith("Range:", true) })
+            for (delivered in deliveryRequests) {
+                assertTrue(delivered.any { it.equals("User-Agent: Sender-Fixture", true) })
+                assertTrue(delivered.any { it.equals("Referer: http://127.0.0.1:${gateway.localPort}/", true) })
+                assertFalse(delivered.any { it.substringBefore(':').lowercase() in
+                    setOf("authorization", "cookie", "x-origin-only") })
+            }
+            assertFalse((originRequests.flatten() + deliveryRequests.flatten()).any { it.startsWith("Range:", true) })
             assertTrue(failures.toString(), failures.isEmpty())
         } finally {
             gateway.close()

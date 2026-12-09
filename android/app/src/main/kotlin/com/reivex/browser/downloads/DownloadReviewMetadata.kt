@@ -21,13 +21,14 @@ internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl
 
 internal fun planDownloadReviewMetadata(
     raw: String, fromBrowser: Boolean, hlsHint: Boolean,
-    externalOffer: Boolean = false, explicitRefresh: Boolean = false,
+    externalOffer: Boolean = false, explicitRefresh: Boolean = false, inputRevision: Int = 0,
 ): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
-    // A handoff may be valid for one request even when its URL has no obvious token.
-    // Only an explicit metadata refresh may send HEAD, and never fetch the media body.
-    if (externalOffer) return if (explicitRefresh) DownloadReviewMetadata(url, headersOnly = true) else null
+    // Review the incoming handoff once with HEAD. Do not run another probe for
+    // field edits, or use GET/Range to inspect an offer that may allow only one GET.
+    if (externalOffer) return DownloadReviewMetadata(url, headersOnly = true)
+        .takeIf { inputRevision == 0 || explicitRefresh }
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)

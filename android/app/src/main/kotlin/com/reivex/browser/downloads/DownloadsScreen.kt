@@ -2542,6 +2542,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
     var sizeRetry by remember { mutableIntStateOf(0) }
     var explicitRefreshRevision by remember { mutableStateOf<Int?>(null) }
     val probeInputRevision = directReviewInputRevision
+    val externalTarget = protectFirstExternalGet && url.trim() == initialUrl.trim()
     // Discard HLS preview evidence on any source/session edit or new attempt.
     // The evidence itself does not retain headers, URLs or credentials.
     val hlsReviewAttempt = remember(
@@ -2589,9 +2590,9 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 initialEstimatedSize!=null && url.trim()==initialUrl.trim())return@LaunchedEffect
             resolvedMediaUrl=null
             val initialHls = hlsHintAppliesToReviewUrl(hlsHint, url, initialUrl)
-            val externalTarget = protectFirstExternalGet && url.trim() == initialUrl.trim()
             val plan = planDownloadReviewMetadata(url, fromBrowser, initialHls, externalTarget,
-                explicitRefresh = explicitRefreshRevision == probeInputRevision) ?: return@LaunchedEffect
+                explicitRefresh = explicitRefreshRevision == probeInputRevision,
+                inputRevision = probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
             delay(200)
             val workspaceAtProbe = activeSessionWorkspaceId
@@ -2652,7 +2653,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 val sessionHeaders=DownloadSessionHeaders.resolve(context,target,probeHeaders,
                     cookieProvider,browserProfileBound)
                 when {
-                    fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
+                    !externalTarget && fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
                     plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
                         cookieProvider,browserProfileBound, allowBoundedS3Range = !externalTarget))
@@ -2920,8 +2921,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             CircularProgressIndicator(Modifier.size(16.dp),
                                 color=muted,strokeWidth=2.dp)
                             Spacer(Modifier.width(12.dp))
-                        } else if(confirmed==null && hlsReviewIssue?.preventsStart != true) {
-                            IconButton(onClick={
+                        } else if((confirmed==null || externalTarget) && hlsReviewIssue?.preventsStart != true) {
+                            IconButton(enabled=!externalTarget || canEdit, onClick={
                                 invalidateReviewMetadata()
                                 explicitRefreshRevision = directReviewInputRevision
                                 sizeRetry++
@@ -3083,7 +3084,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                         Text("Cancelar")
                     }
                     Button(onClick=::begin,enabled=canEdit && displayedReview.canConfirm &&
-                        hlsReviewIssue?.preventsStart != true && (fromBrowser || !sizeLoading ||
+                        hlsReviewIssue?.preventsStart != true && (!externalTarget || !sizeLoading) &&
+                        (fromBrowser || !sizeLoading ||
                         (editing == null && !hlsHint && directReviewMayStartWithoutSize(url)))) {
                         Text(when {
                             busy -> "Iniciando…"

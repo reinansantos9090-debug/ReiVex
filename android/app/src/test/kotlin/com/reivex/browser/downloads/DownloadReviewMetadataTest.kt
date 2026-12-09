@@ -28,13 +28,22 @@ class DownloadReviewMetadataTest {
         assertEquals(false, planDownloadReviewMetadata("https://example.com/file.zip", false, false)?.headersOnly)
     }
 
-    @Test fun externalViewOfferDoesNotConsumeTheFirstRequestBeforeConfirmation() {
-        val target = "https://handoff.example/s/opaque-entry"
-        assertNull(planDownloadReviewMetadata(target, false, false, externalOffer = true))
-        assertNull(planDownloadReviewMetadata("https://handoff.example/a.m3u8", false, true, externalOffer = true))
-        assertEquals(DownloadReviewMetadata(target, headersOnly = true),
-            planDownloadReviewMetadata(target, false, false, externalOffer = true, explicitRefresh = true))
-        assertEquals(false, planDownloadReviewMetadata(target, false, false)?.headersOnly)
+    @Test fun freshExternalOfferAutomaticallyUsesOnlyHeaders() {
+        for (target in listOf("https://handoff.example/s/opaque-entry?token=one%2Btwo",
+            "https://handoff.example/a.m3u8")) {
+            val hls = target.endsWith(".m3u8")
+            val expected = DownloadReviewMetadata(target, headersOnly = true)
+            assertEquals(expected, planDownloadReviewMetadata(target, false, hls, externalOffer = true))
+            assertEquals(expected,
+                planDownloadReviewMetadata(target, false, hls, externalOffer = true, explicitRefresh = true))
+        }
+    }
+
+    @Test fun editingExternalOfferCredentialsDoesNotProbeAgainWithoutRefresh() {
+        val target = "https://handoff.example/opaque"
+        assertNull(planDownloadReviewMetadata(target, false, false, externalOffer = true, inputRevision = 1))
+        assertEquals(DownloadReviewMetadata(target, headersOnly = true), planDownloadReviewMetadata(target,
+            false, false, externalOffer = true, explicitRefresh = true, inputRevision = 1))
     }
 
     @Test fun opaqueExternalOfferDoesNotLookLikePageWithoutServerEvidence() {
