@@ -15,9 +15,7 @@ internal data class PortableDownloadTask(
     val url: String, val name: String, val expectedHash: String, val hashType: String,
     val connections: Int, val rateKiB: Int, val highPriority: Boolean,
 )
-internal data class PortableDownloadSnapshot(
-    val tasks: List<PortableDownloadTask>, val excluded: Int, val unreadable: Int = 0,
-)
+internal data class PortableDownloadSnapshot(val tasks: List<PortableDownloadTask>, val excluded: Int)
 internal data class PortableDownloadImportResult(val added: Int, val duplicates: Int)
 
 internal object DownloadQueuePortable {

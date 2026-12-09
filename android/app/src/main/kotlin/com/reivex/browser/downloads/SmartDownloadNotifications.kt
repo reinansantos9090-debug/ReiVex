@@ -20,6 +20,7 @@ import com.reivex.browser.dashboard.ReiVexHomeActivity
 internal object SmartDownloadNotifications {
     const val ACTION_CHECK_CLIPBOARD = "com.reivex.browser.action.CHECK_CLIPBOARD"
     private const val SHORTCUT_CHANNEL = "reivex_clipboard_shortcut"
+    private const val OFFER_CHANNEL = "reivex_clipboard_offer"
     const val SHORTCUT_ID = 7314
     private const val OFFER_ID = 7315
     private const val OPEN_SHORTCUT = 7316
@@ -72,26 +73,21 @@ internal object SmartDownloadNotifications {
     fun offer(context: Context, url: String) {
         val smart = SmartDownloadClipboard(context)
         val manager = NotificationManagerCompat.from(context)
-        if (!smart.showsNotification() || !manager.areNotificationsEnabled()) return
-        val offerChannel = runCatching {
-            DownloadOutcomeChannels.ensureEvent(context, DownloadAlertEvent.INTERCEPTION)
-            DownloadAlertCustomization.resolveChannel(context, DownloadAlertEvent.INTERCEPTION)
-        }.getOrNull() ?: return
-        if (!smart.freshlyAnnounced(url)) return
+        if (!smart.showsNotification() || !manager.areNotificationsEnabled() ||
+            !channel(context, OFFER_CHANNEL, "Links detectados", NotificationManager.IMPORTANCE_DEFAULT) ||
+            !smart.freshlyAnnounced(url)) return
         val editor = Intent(context, DownloadsActivity::class.java)
             .putExtra("downloadUrl", url)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val open = PendingIntent.getActivity(context, OPEN_OFFER, editor, FLAGS)
-        val builder = NotificationCompat.Builder(context, offerChannel)
+        val notification = NotificationCompat.Builder(context, OFFER_CHANNEL)
             .setSmallIcon(R.drawable.ic_reivex_download_active)
             .setContentTitle("Link de download detectado")
             .setContentText("Abra o editor para revisar e confirmar.")
             .setContentIntent(open).setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(!DownloadOutcomeChannels.alertEachIntercept(context))
-        if (smart.silencesStatus()) builder.setSilent(true)
-        else DownloadOutcomeChannels.applyLegacyAlerts(builder, context, DownloadAlertEvent.INTERCEPTION)
-        runCatching { manager.notify(OFFER_ID, builder.build()) }
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+            .build()
+        runCatching { manager.notify(OFFER_ID, notification) }
     }
 
     fun clearOffer(context: Context) {

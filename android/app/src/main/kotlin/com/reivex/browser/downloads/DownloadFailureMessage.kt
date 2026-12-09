@@ -7,24 +7,6 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
-internal const val DOWNLOAD_LAST_DNS_STAGE = "lastDnsStage"
-
-internal fun downloadDnsStage(error: Exception): String? = when (error) {
-    is DownloadDnsLookupFailure -> if (error.afterRedirect) "AFTER_REDIRECT" else "INITIAL_HOP"
-    is UnknownHostException -> "UNDETERMINED"
-    else -> null
-}
-
-internal fun downloadDnsStageLabel(value: String): String = when (value) {
-    "INITIAL_HOP" -> "Primeira conexão"
-    "AFTER_REDIRECT" -> "Após redirecionamento"
-    "UNDETERMINED" -> "Ponto de falha não identificado"
-    else -> "Não informado"
-}
-
-internal fun downloadFailureKind(error: Exception): String =
-    if (error is UnknownHostException) "UnknownHostException" else error.javaClass.simpleName.take(64)
-
 /** Honest, non-sensitive connection diagnostics for a queued transfer. */
 internal object DownloadFailureMessage {
     enum class Phase { DESTINATION, CONNECTION, TRANSFER, FINISHING }
@@ -40,10 +22,8 @@ internal object DownloadFailureMessage {
                 "O servidor respondeu HTTP ${error.status}."
             phase==Phase.DESTINATION ->
                 "O destino não respondeu à gravação. Verifique o espaço e a permissão da pasta."
-            error is DownloadDnsLookupFailure && error.afterRedirect ->
-                "Não foi possível localizar o servidor indicado pelo redirecionamento (DNS)."
             error is UnknownHostException ->
-                "Não foi possível encontrar o servidor (DNS). Se outros downloads funcionam, peça um link novo no aplicativo de origem."
+                "Não foi possível encontrar o servidor (DNS). Verifique sua conexão."
             error is SocketTimeoutException ->
                 "O servidor demorou demais para responder."
             error is ConnectException ->

@@ -1,8 +1,5 @@
 package com.reivex.browser.filehub.webdav
 
-import com.reivex.browser.proxy.DownloadProxySettingsStore
-import com.reivex.browser.proxy.DownloadProxyFailure
-
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import com.reivex.browser.ui.components.VexAlertDialog
@@ -191,23 +188,9 @@ fun WebDavBrowserScreen(onBack: () -> Unit) {
         scope.launch {
             val created = try {
                 val credentials = if (useCredentials) WebDavCredentials(username, password) else null
-                withContext(Dispatchers.IO) {
-                    val proxy = DownloadProxySettingsStore(context).openAttempt()
-                    try {
-                        WebDavBrowserSession(directoryUrl, credentials, null, proxy)
-                    } catch (error: Exception) {
-                        proxy?.close()
-                        throw error
-                    }
-                }
+                WebDavBrowserSession(directoryUrl, credentials)
             } catch (_: IllegalArgumentException) {
                 null
-            } catch (proxyError: DownloadProxyFailure) {
-                username = ""
-                password = ""
-                error = proxyError.message
-                busy = false
-                return@launch
             }
             username = ""
             password = ""

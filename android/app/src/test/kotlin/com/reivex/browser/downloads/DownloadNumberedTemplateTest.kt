@@ -48,41 +48,4 @@ class DownloadNumberedTemplateTest {
         val url = "https://example.com/${"a".repeat(2000)}{n}.zip"
         assertTrue(generate(url = url, start = "1", end = "50") is NumberedDownloadResult.Invalid)
     }
-    @Test fun combinesIndependentLetterAndNumberRangesInPathOrder() {
-        val result = DownloadNumberedTemplate.generate(
-            "https://example.com/{n2}/episode-{n1}-{n2}.zip",
-            mapOf("n1" to DownloadTemplateRange("3", "5", "2", "3"),
-                "n2" to DownloadTemplateRange("A", "E", "2")),
-        ) as NumberedDownloadResult.Ready
-        assertEquals(
-            listOf("A/episode-003-A", "A/episode-005-A", "C/episode-003-C", "C/episode-005-C",
-                "E/episode-003-E", "E/episode-005-E").map { "https://example.com/$it.zip" },
-            result.review.links.map { it.url },
-        )
-    }
-
-    @Test fun acceptsLowercaseLettersAndKeepsLegacyMarkerAvailable() {
-        val result = DownloadNumberedTemplate.generate(
-            "https://example.com/{n}/{n1}.pdf",
-            mapOf("n" to DownloadTemplateRange("007", "7", "1", "3"),
-                "n1" to DownloadTemplateRange("x", "z", "2")),
-        ) as NumberedDownloadResult.Ready
-        assertEquals(listOf("https://example.com/007/x.pdf", "https://example.com/007/z.pdf"),
-            result.review.links.map { it.url })
-    }
-
-    @Test fun rejectsLargeProductMissingMarkersAndMalformedRangesBeforeGeneration() {
-        val url = "https://example.com/{n1}/{n2}"
-        val letters = DownloadTemplateRange("a", "z", "1")
-        val number = DownloadTemplateRange("1", "2", "1")
-        fun evaluate(ranges: Map<String, DownloadTemplateRange>, template: String = url) =
-            DownloadNumberedTemplate.generate(template, ranges) is NumberedDownloadResult.Invalid
-        assertTrue(evaluate(mapOf("n1" to letters, "n2" to number)))
-        assertTrue(evaluate(mapOf("n1" to number)))
-        assertTrue(evaluate(mapOf("n1" to number, "n2" to number, "n3" to number)))
-        assertTrue(evaluate(mapOf("n1" to DownloadTemplateRange("a", "Z", "1"), "n2" to number)))
-        assertTrue(evaluate(mapOf("n1" to DownloadTemplateRange("a", "b", "1", "2"), "n2" to number)))
-        assertTrue(evaluate(mapOf("n1" to DownloadTemplateRange("z", "a", "1"), "n2" to number)))
-        assertTrue(evaluate(mapOf("n1" to number, "n2" to number), "https://{n1}.example.com/{n2}"))
-    }
 }

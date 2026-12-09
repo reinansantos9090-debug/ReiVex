@@ -1,19 +1,11 @@
 package com.reivex.browser.downloads
 
-import com.reivex.browser.proxy.DownloadProxyFailure
-import com.reivex.browser.proxy.DownloadTransferProxy
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
-import java.net.UnknownHostException
 
 internal class RestrictedDownloadRedirect : IOException("O servidor WebDAV pediu redirecionamento. Nenhum dado da sessão foi encaminhado.")
-
-internal class DownloadDnsLookupFailure(val afterRedirect: Boolean, cause: UnknownHostException) :
-    UnknownHostException("Não foi possível localizar o destino da conexão.") {
-    init { initCause(cause) }
-}
 
 /** HTTP policy separated from Android so range/redirect behavior is independently reviewable. */
 object DownloadHttp {
@@ -25,7 +17,7 @@ object DownloadHttp {
     }
     fun sameOrigin(a: URL,b: URL): Boolean = a.protocol.equals(b.protocol,true) && a.host.equals(b.host,true) &&
         (if(a.port<0) a.defaultPort else a.port)==(if(b.port<0)b.defaultPort else b.port)
-    internal fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
+    fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
         method: String = "GET", connectTimeoutMs: Int = 20_000, readTimeoutMs: Int = 25_000,
         probeRange: String? = null, conditionalEtag: String? = null,
         preferInitialRange: Boolean = false, closeAfterResponse: Boolean = false,
@@ -33,12 +25,11 @@ object DownloadHttp {
         allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false,
-        onRedirectHost: ((String) -> Unit)? = null,
-        transferProxy: DownloadTransferProxy? = null): HttpURLConnection =
+        onRedirectHost: ((String) -> Unit)? = null): HttpURLConnection =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, true, transferProxy, null, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -46,13 +37,12 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean = false, allowMediaHttpDowngrade: Boolean = false,
         redirectCookieProvider: DownloadCookieProvider? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false, onRedirectHost: ((String) -> Unit)? = null,
-        hostConnections: DownloadHostAdmission? = null, credentialOrigin: String = url,
+        hostConnections: DownloadHostConnections? = null, credentialOrigin: String = url,
         followRedirects: Boolean = true, stillActive: () -> Boolean,
-        transferProxy: DownloadTransferProxy? = null, originUserAgent: String? = null,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
-            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy, originUserAgent,
+            redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -61,8 +51,7 @@ object DownloadHttp {
         probeRange: String?, conditionalEtag: String?, preferInitialRange: Boolean, closeAfterResponse: Boolean,
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
-        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?, originUserAgent: String?,
-        acquire: (String) -> AutoCloseable?,
+        noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
         require(method in setOf("GET","HEAD"))
@@ -83,8 +72,7 @@ object DownloadHttp {
             var opened: HttpURLConnection? = null
             var returned = false
             try {
-                val connection = (if(useOkHttp || transferProxy != null) DownloadOkHttpConnection(target, transferProxy)
-                else target.openConnection() as HttpURLConnection)
+                val connection = (if(useOkHttp) DownloadOkHttpConnection(target) else target.openConnection() as HttpURLConnection)
                     .also { opened = it }
                 connection.instanceFollowRedirects=false
                 connection.connectTimeout=connectTimeoutMs.coerceIn(1000,30_000)
@@ -95,9 +83,6 @@ object DownloadHttp {
                 if(closeAfterResponse)connection.setRequestProperty("Connection","close")
                 applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
                     browserProfileBound=browserProfileBound)
-                if (sameOrigin(origin, target)) originUserAgent?.takeIf {
-                    it.isNotBlank() && it.length <= 1024 && it.none { char -> char.isISOControl() }
-                }?.let { connection.setRequestProperty("User-Agent", it) }
                 // Navi's metadata discovery retries some HTML landing responses
                 // with the original source as Referer. Only the original same
                 // origin receives the full referer; never resend a signed query to
@@ -119,17 +104,7 @@ object DownloadHttp {
                 if(!conditionalEtag.isNullOrBlank() && conditionalEtag.length<=256 &&
                     conditionalEtag.none { it=='\r' || it=='\n' } && sameOrigin(origin,target))
                     connection.setRequestProperty("If-None-Match",conditionalEtag)
-                val code = try {
-                    connection.responseCode
-                } catch (error: UnknownHostException) {
-                    if (transferProxy != null) throw DownloadProxyFailure(
-                        false, "O endereço do proxy não foi localizado (DNS). Confira a conexão e o proxy configurado.",
-                    )
-                    throw DownloadDnsLookupFailure(redirects > 0, error)
-                }
-                if (transferProxy != null && code == 407) throw DownloadProxyFailure(
-                    true, "O proxy pediu autenticação. Confira as credenciais nas configurações.",
-                )
+                val code = connection.responseCode
                 if(code in setOf(301,302,303,307,308)) {
                     if (!followRedirects) throw RestrictedDownloadRedirect()
                     val location=connection.getHeaderField("Location")

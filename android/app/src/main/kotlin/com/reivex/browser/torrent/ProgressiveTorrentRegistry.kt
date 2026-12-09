@@ -148,15 +148,6 @@ internal object ProgressiveTorrentRegistry {
         }
     }
 
-    /** Rechecking blocks new reads without replacing the player's existing generation. */
-    fun invalidateVerifiedForRecheck(torrentId: String) {
-        sessions.forEach { (key, session) ->
-            if (key.downloadId == torrentId) {
-                session.currentTotal()?.let { session.replaceVerifiedRanges(emptyList(), it) }
-            }
-        }
-    }
-
     fun publishVerified(torrentId: String, availability: List<TorrentFileAvailability>) {
         val generation = generations[torrentId]?.get() ?: return
         for (file in availability) {

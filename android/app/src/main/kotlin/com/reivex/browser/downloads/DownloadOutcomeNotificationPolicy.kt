@@ -5,12 +5,6 @@ internal object DownloadOutcomeNotificationPolicy {
     const val ACTIVE_CHANNEL_ID = "downloads"
     const val SUCCESS_CHANNEL_ID = "downloads_complete"
     const val FAILURE_CHANNEL_ID = "downloads_failed_v1"
-    const val INTERCEPT_CHANNEL_ID = "reivex_clipboard_offer"
-    const val QUEUE_DONE_CHANNEL_ID = "reivex_download_queue_finished_v1"
-
-    fun queueFinishedAllowed(
-        optedIn: Boolean, quiet: Boolean, permission: Boolean, appEnabled: Boolean, channelEnabled: Boolean,
-    ): Boolean = optedIn && !quiet && permission && appEnabled && channelEnabled
 
     enum class Outcome { IN_PROGRESS, QUEUED, FAILED, SUCCEEDED, CANCELLED, CORRUPT, OTHER }
     enum class Suppression {
@@ -80,12 +74,4 @@ internal object DownloadOutcomeNotificationPolicy {
     private fun suppressed(channel: String, reason: Suppression) =
         Delivery(false, channel, suppression = reason,
             independentlyCustomizable = channel == SUCCESS_CHANNEL_ID)
-}
-
-/** All four event routes are configurable without changing the progress job's channel. */
-internal enum class DownloadAlertEvent(val channelId: String, val label: String) {
-    INTERCEPTION(DownloadOutcomeNotificationPolicy.INTERCEPT_CHANNEL_ID, "Interceptação de link"),
-    FAILURE(DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID, "Falha de download"),
-    SUCCESS(DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID, "Conclusão individual"),
-    QUEUE(DownloadOutcomeNotificationPolicy.QUEUE_DONE_CHANNEL_ID, "Conclusão da fila"),
 }

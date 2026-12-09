@@ -35,9 +35,6 @@ internal object BrowserAdBlock {
             BrowserCustomHosts.load(context)
             val result=BrowserFilterLists.prepare(context)
             ready=true
-            // One persistent task for the app; failures to enqueue never disable
-            // working ad filters or delay WebView preparation.
-            BrowserFilterUpdateScheduling.ensureStarted(context)
             result
         } catch(t:Throwable) {
             ready=false

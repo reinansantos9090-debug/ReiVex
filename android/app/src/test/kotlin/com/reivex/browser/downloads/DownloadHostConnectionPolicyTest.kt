@@ -29,30 +29,6 @@ class DownloadHostConnectionPolicyTest {
         assertEquals(0, cap.activeHosts)
     }
 
-    @Test fun configuredSiteSharesCapacityAcrossRedirectsButNotAcrossProfiles() = runBlocking {
-        val global = DownloadHostConnections(2)
-        val firstProfile = DownloadHostConnections(1)
-        val secondProfile = DownloadHostConnections(1)
-        val source = "example.test"
-        val one = DownloadSiteHostAdmission(global, firstProfile, source)
-        val two = DownloadSiteHostAdmission(global, secondProfile, source)
-        assertEquals(1, one.limit)
-
-        val initial = one.acquire("origin-one.test") { true }
-        val redirected = async { one.acquire("origin-two.test") { true } }
-        withTimeout(2000) {
-            two.acquire("origin-two.test") { true }.use {
-                assertFalse(redirected.isCompleted)
-                assertEquals(2, global.activeHosts)
-            }
-            initial.close()
-            redirected.await().close()
-        }
-        assertEquals(0, global.activeHosts)
-        assertEquals(0, firstProfile.activeHosts)
-        assertEquals(0, secondProfile.activeHosts)
-    }
-
     @Test fun cancelledAndPausedWaitersCannotKeepSlotsOrLeakHostEntries() = runBlocking {
         val cap = DownloadHostConnections(1)
         cap.acquire("example.test") { true }.use {

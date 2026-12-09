@@ -36,17 +36,13 @@ internal fun VexTonalPanel(
 
 /** Task summaries use the same shape and spacing regardless of transfer protocol. */
 @Composable
-internal fun VexTransferCard(
-    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    verticalPaddingDp: Int = 16,
-    content: @Composable ColumnScope.() -> Unit,
-) {
+internal fun VexTransferCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = CardDefaults.shape,
-        color = color,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = verticalPaddingDp.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
     }
 }
 

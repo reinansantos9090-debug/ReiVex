@@ -15,19 +15,6 @@ class DownloadFailureMessageTest {
         assertTrue(text.contains("nova tentativa"))
         assertFalse(text.contains("tamanho"))
     }
-    @Test fun aDnsLookupFailureRemainsRetryableAndIdentifiesTheFailedHopWithoutSecrets() {
-        val raw = UnknownHostException("unlisted.internal")
-        val first = DownloadDnsLookupFailure(afterRedirect = false, cause = raw)
-        val redirected = DownloadDnsLookupFailure(afterRedirect = true, cause = raw)
-        assertTrue(redirected is IOException)
-        assertEquals("INITIAL_HOP", downloadDnsStage(first))
-        assertEquals("AFTER_REDIRECT", downloadDnsStage(redirected))
-        assertEquals("UNDETERMINED", downloadDnsStage(raw))
-        assertEquals("UnknownHostException", downloadFailureKind(redirected))
-        val pending = DownloadFailureMessage.pending(redirected, DownloadFailureMessage.Phase.CONNECTION, 1, 0)
-        assertTrue(pending.contains("redirecionamento"))
-        assertFalse(pending.contains("unlisted.internal"))
-    }
     @Test fun destinationFailureIsNotMisdiagnosedAsNetwork() {
         val text=DownloadFailureMessage.pending(IOException("storage"),
             DownloadFailureMessage.Phase.DESTINATION,1,0)

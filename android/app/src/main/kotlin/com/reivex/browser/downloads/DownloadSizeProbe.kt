@@ -31,7 +31,6 @@ internal object DownloadSizeProbe {
     data class Result(val bytes: Long?, val exact: Boolean, val source: String,
         val name: String? = null, val mime: String? = null,
         val resolvedUrl: String? = null, val directDispositionName: String? = null,
-        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN,
         val responsePage: Boolean = false) {
         companion object { val Unknown = Result(null, false, "unknown") }
     }
@@ -179,7 +178,7 @@ internal object DownloadSizeProbe {
                     .copy(name=response.name ?: hint, mime=response.mime)
                 if(response.length!=null)
                     return@withContext Result(response.length,true,response.source,
-                        response.name ?: hint,response.mime,response.resolvedUrl,response.directDispositionName, response.resumeEvidence)
+                        response.name ?: hint,response.mime,response.resolvedUrl,response.directDispositionName)
                 if(response.page) DownloadSpecialMetadata.inspectPage(url,headers,cookieProvider,browserProfileBound)?.let {
                     return@withContext it.copy(name=response.name ?: hint)
                 }
@@ -213,21 +212,39 @@ internal object DownloadSizeProbe {
      * authoritative response headers and immediately disconnects.
      */
     suspend fun inspectDirectHeaders(url: String, headers: Map<String,String>,
-        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false,
-        allowBoundedS3Range: Boolean = true): Result =
-        inspectDirectHeadersOnce(url, headers, cookieProvider, browserProfileBound, allowBoundedS3Range).result
+        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false): Result =
+        withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
+            try {
+                trustedUrlLength(url)?.let { return@withContext Result(it,true,"googlevideo-clen") }
+                val boundedS3Range=DownloadSignedLinkPolicy.allowsBoundedS3RangeProbe(url)
+                connection=DownloadHttp.connect(url,headers,0,null,
+                    method=if(boundedS3Range)"GET" else "HEAD",
+                    probeRange=if(boundedS3Range)"bytes=0-0" else null,
+                    closeAfterResponse=boundedS3Range,
+                    connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
+                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
+                    browserProfileBound=browserProfileBound)
+                val c=connection
+                directHeadersResult(url,c.url.toString(),c.responseCode,c.getHeaderFieldLong("Content-Length",-1),
+                    c.getHeaderField("Content-Range"),c.contentType,c.getHeaderField("Content-Disposition"),
+                    c.contentEncoding,boundedS3Range)
+            } catch(c: kotlinx.coroutines.CancellationException) { throw c }
+            catch(_: Exception) { Result.Unknown }
+            finally { connection?.disconnect() }
+        }
 
-    private data class DirectHeadersAttempt(
+    private data class ExternalHeaderAttempt(
         val result: Result,
         val status: Int? = null,
         val retryAfter: Long? = null,
         val transientNetwork: Boolean = false,
     )
 
-    /** A single sequential preview; no GET fallback, even for signed URLs. */
+    /** Port of the MR !12 preview only: sequential HEAD, bounded retries, no body requests. */
     suspend fun inspectExternalReviewHeaders(
         url: String, headers: Map<String, String>,
-        cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false,
+        cookieProvider: DownloadCookieProvider = { _ -> null },
     ): Result {
         val pauses = longArrayOf(450, 1_100, 2_400)
         val started = System.nanoTime()
@@ -236,22 +253,21 @@ internal object DownloadSizeProbe {
         val unavailable = Result(null, false, "head-review-unavailable")
         return withTimeoutOrNull(budgetMs) {
             for (attempt in 0..pauses.size) {
-                val response = inspectDirectHeadersOnce(url, headers, cookieProvider, browserProfileBound,
-                    allowBoundedS3Range = false)
+                val response = inspectExternalHeadersOnce(url, headers, cookieProvider)
                 currentCoroutineContext().ensureActive()
                 if (response.result.bytes != null) return@withTimeoutOrNull response.result
                 when (val status = response.status) {
                     200, 202, 204, 206 -> {
                         val candidate = response.result.copy(source = "head-metadata-missing")
                         val previous = partial
-                        if (previous == null || reviewEvidenceRank(candidate) >= reviewEvidenceRank(previous))
+                        if (previous == null || externalReviewRank(candidate) >= externalReviewRank(previous))
                             partial = candidate
                     }
                     405, 501 -> return@withTimeoutOrNull response.result
                     401 -> return@withTimeoutOrNull unavailable.copy(source = "signed-http-401")
                     403 -> return@withTimeoutOrNull unavailable.copy(source = "head-review-forbidden")
                     404, 410 -> return@withTimeoutOrNull unavailable.copy(source = "head-review-gone")
-                    else -> if (!response.transientNetwork && !isTransientReviewStatus(status))
+                    else -> if (!response.transientNetwork && !isTransientExternalReviewStatus(status))
                         return@withTimeoutOrNull partial ?: unavailable
                 }
                 if (attempt == pauses.size) break
@@ -265,53 +281,54 @@ internal object DownloadSizeProbe {
         } ?: partial ?: unavailable
     }
 
-    private fun reviewEvidenceRank(result: Result): Int = when {
+    private fun externalReviewRank(result: Result): Int = when {
         result.directDispositionName != null -> 4
-        DownloadResourceIdentity.externalResponseExtension(result.mime) != null -> 3
+        result.mime.orEmpty().startsWith("video/", true) ||
+            DownloadFileKind.ordinaryExtensionFromMime(result.mime) != null -> 3
         !result.responsePage && !DownloadIdentity.isGenericMediaName(result.name.orEmpty()) -> 2
         result.responsePage -> 1
         else -> 0
     }
 
-    internal fun isTransientReviewStatus(status: Int?): Boolean =
+    private fun isTransientExternalReviewStatus(status: Int?): Boolean =
         status != null && (status in setOf(408, 425, 429) || (status in 500..599 && status !in setOf(501, 505)))
 
-    private suspend fun inspectDirectHeadersOnce(
-        url: String, headers: Map<String, String>, cookieProvider: DownloadCookieProvider?,
-        browserProfileBound: Boolean, allowBoundedS3Range: Boolean,
-    ): DirectHeadersAttempt =
-        withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                trustedUrlLength(url)?.let { return@withContext DirectHeadersAttempt(Result(it,true,"googlevideo-clen")) }
-                val boundedS3Range=allowBoundedS3Range && DownloadSignedLinkPolicy.allowsBoundedS3RangeProbe(url)
-                connection=DownloadHttp.connect(url,headers,0,null,
-                    method=if(boundedS3Range)"GET" else "HEAD",
-                    probeRange=if(boundedS3Range)"bytes=0-0" else null,
-                    closeAfterResponse=boundedS3Range,
-                    connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
-                    redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                    browserProfileBound=browserProfileBound)
-                val c=connection
-                val status=c.responseCode
-                DirectHeadersAttempt(
-                    directHeadersResult(url,c.url.toString(),status,c.getHeaderFieldLong("Content-Length",-1),
-                        c.getHeaderField("Content-Range"),c.contentType,c.getHeaderField("Content-Disposition"),
-                        c.contentEncoding,boundedS3Range,c.getHeaderField("Accept-Ranges")),
-                    status,
-                    if (!allowBoundedS3Range && isTransientReviewStatus(status))
-                        DownloadRetryPolicy.retryAfterDelay(c.getHeaderField("Retry-After"), System.currentTimeMillis()) else null,
-                )
-            } catch(c: kotlinx.coroutines.CancellationException) { throw c }
-            catch (error: Exception) {
-                DirectHeadersAttempt(Result.Unknown, transientNetwork =
-                    error is UnknownHostException || error is SocketTimeoutException || error is SocketException)
-            } finally { connection?.disconnect() }
+    private suspend fun inspectExternalHeadersOnce(
+        url: String, headers: Map<String, String>, cookieProvider: DownloadCookieProvider,
+    ): ExternalHeaderAttempt = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            val c = DownloadHttp.connect(url, headers, 0, null, method = "HEAD",
+                connectTimeoutMs = NETWORK_TIMEOUT_MS, readTimeoutMs = NETWORK_TIMEOUT_MS,
+                redirectCookieProvider = cookieProvider)
+            connection = c
+            val status = c.responseCode
+            val disposition = c.getHeaderField("Content-Disposition")
+            val result = directHeadersResult(url, c.url.toString(), status,
+                c.getHeaderFieldLong("Content-Length", -1), c.getHeaderField("Content-Range"),
+                c.contentType, disposition, c.contentEncoding, boundedS3Range = false)
+            ExternalHeaderAttempt(
+                result.copy(responsePage = status == HttpURLConnection.HTTP_OK &&
+                    c.contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
+                        setOf("text/html", "application/xhtml+xml") &&
+                    !DownloadPublicationPolicy.namedHtmlAttachment(disposition)),
+                status,
+                if (isTransientExternalReviewStatus(status))
+                    DownloadRetryPolicy.retryAfterDelay(c.getHeaderField("Retry-After"), System.currentTimeMillis())
+                else null,
+            )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            ExternalHeaderAttempt(Result.Unknown, transientNetwork =
+                error is UnknownHostException || error is SocketTimeoutException || error is SocketException)
+        } finally {
+            connection?.disconnect()
         }
+    }
 
     internal fun directHeadersResult(url: String, endpoint: String, status: Int, length: Long, range: String?,
-        mime: String?, disposition: String?, encoding: String?, boundedS3Range: Boolean,
-        acceptRanges: String? = null): Result {
+        mime: String?, disposition: String?, encoding: String?, boundedS3Range: Boolean): Result {
         val bytes=directLength(status,length,range,encoding,mime)
         val source=when {
             !boundedS3Range && status in setOf(405,501) -> "head-not-supported"
@@ -320,21 +337,13 @@ internal object DownloadSizeProbe {
         }
         val declared=directReviewDispositionName(status,length,range,mime,disposition,url,endpoint,encoding)
         return Result(bytes,bytes!=null,source,DownloadResourceIdentity.resolvedName(null,endpoint,url,mime),
-            mime,directDispositionName=declared,resumeEvidence=downloadResumeEvidence(
-                if (boundedS3Range) "GET" else "HEAD", 0L.takeIf { boundedS3Range }, status,
-                range, length, encoding, mime, acceptRanges, 0L.takeIf { boundedS3Range },
-            ),
-            responsePage = status == HttpURLConnection.HTTP_OK &&
-                mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
-                    setOf("text/html", "application/xhtml+xml") &&
-                !DownloadPublicationPolicy.namedHtmlAttachment(disposition))
+            mime,directDispositionName=declared)
     }
 
     private data class Headers(
         val length: Long?, val manifest: Boolean, val name: String?, val mime: String?, val source: String,
         val dash:Boolean = false, val page:Boolean = false, val resolvedUrl:String? = null,
         val directDispositionName:String? = null, val accessDenied:Boolean = false,
-        val resumeEvidence: DownloadResumeEvidence = DownloadResumeEvidence.UNKNOWN,
     )
 
     /**
@@ -415,13 +424,7 @@ internal object DownloadSizeProbe {
                     dispositionName=declared
                 val size=directLength(code,length,range,encoding,c.contentType)
                 if(size!=null)return Headers(size,false,bestName,bestMime,
-                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName,
-                    resumeEvidence=downloadResumeEvidence(
-                        if (phase == "HEAD") "HEAD" else "GET",
-                        0L.takeIf { phase in setOf("GET_OPEN_RANGE", "GET_RANGE") },
-                        code, range, length, encoding, mime, c.getHeaderField("Accept-Ranges"),
-                        0L.takeIf { phase == "GET_RANGE" },
-                    ))
+                    phase.lowercase(Locale.ROOT),resolvedUrl=resolvedMediaUrl,directDispositionName=dispositionName)
                 if (directReview && phase == "GET_OPEN_RANGE" && code == 200) validOpenRange=true
                 // Some CDNs reject ranges but permit GET. A missing Content-Length
                 // in a 200 chunked response cannot be treated as an exact size.
