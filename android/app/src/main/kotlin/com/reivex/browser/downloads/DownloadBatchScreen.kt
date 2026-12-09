@@ -332,7 +332,7 @@ internal fun DownloadBatchScreen(onBack: () -> Unit) {
                         TextButton(onClick = {
                             focus.clearFocus()
                             numberedTemplateOpen = true
-                        }, enabled = !reading && !submitting) { Text("Gerar links numerados") }
+                        }, enabled = !reading && !submitting) { Text("Gerar links por modelo") }
                     }
                     item {
                         Text(
