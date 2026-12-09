@@ -82,20 +82,44 @@ class ExpandedProxyLoopbackTest {
     @Test fun httpsOriginKeepsItsOwnTlsInsideValidatedProxyTls() {
         val proxyCert = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val originCert = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("origin.invalid").build()
-        fun server(cert: okhttp3.tls.HeldCertificate): java.net.ServerSocket =
-            okhttp3.tls.HandshakeCertificates.Builder().heldCertificate(cert).build()
-                .sslContext().serverSocketFactory.createServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
-                .also { it.soTimeout = 5_000 }
+        // Robolectric can change the default provider for the whole JVM. This
+        // plain-JVM socket fixture uses the same JSSE provider on both sides.
+        fun fixtureTls(keys: Array<javax.net.ssl.KeyManager>?, trust: Array<javax.net.ssl.TrustManager>?) =
+            javax.net.ssl.SSLContext.getInstance("TLS", "SunJSSE").apply { init(keys, trust, null) }
 
-        val trusted = okhttp3.tls.HandshakeCertificates.Builder()
-            .addTrustedCertificate(proxyCert.certificate).addTrustedCertificate(originCert.certificate).build()
+        fun fixtureStore() = java.security.KeyStore.getInstance("PKCS12", "SUN").apply { load(null, null) }
+
+        fun trust(cert: okhttp3.tls.HeldCertificate): javax.net.ssl.X509TrustManager {
+            val store = fixtureStore().apply { setCertificateEntry("peer", cert.certificate) }
+            return javax.net.ssl.TrustManagerFactory.getInstance("PKIX", "SunJSSE").run {
+                init(store)
+                trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().single()
+            }
+        }
+
+        fun server(cert: okhttp3.tls.HeldCertificate): java.net.ServerSocket {
+            val password = "test fixture".toCharArray()
+            val store = fixtureStore().apply {
+                setKeyEntry("identity", cert.keyPair.private, password, arrayOf(cert.certificate))
+            }
+            val factory = javax.net.ssl.KeyManagerFactory.getInstance("SunX509", "SunJSSE").apply {
+                init(store, password)
+            }
+            return fixtureTls(factory.keyManagers, null).serverSocketFactory
+                .createServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+                .also { it.soTimeout = 10_000 }
+        }
+
+        val proxyTrust = trust(proxyCert)
+        val originTrust = trust(originCert)
         val workers = java.util.concurrent.Executors.newFixedThreadPool(3)
         try {
             server(proxyCert).use { proxyServer ->
                 server(originCert).use { originServer ->
                     val origin = workers.submit<String> {
                         originServer.accept().use { peer ->
-                            peer.soTimeout = 5_000
+                            peer.soTimeout = 10_000
+                            (peer as javax.net.ssl.SSLSocket).startHandshake()
                             val headers = peer.getInputStream().readFixtureHeaders()
                             peer.getOutputStream().apply {
                                 write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin".toByteArray())
@@ -106,14 +130,15 @@ class ExpandedProxyLoopbackTest {
                     }
                     val tunnel = workers.submit<String> {
                         proxyServer.accept().use { peer ->
-                            peer.soTimeout = 5_000
+                            peer.soTimeout = 10_000
+                            (peer as javax.net.ssl.SSLSocket).startHandshake()
                             val connect = peer.getInputStream().readFixtureHeaders()
                             peer.getOutputStream().apply {
                                 write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                                 flush()
                             }
                             java.net.Socket("127.0.0.1", originServer.localPort).use { upstream ->
-                                upstream.soTimeout = 5_000
+                                upstream.soTimeout = 10_000
                                 val relay = workers.submit {
                                     runCatching { peer.getInputStream().copyTo(upstream.getOutputStream()) }
                                 }
@@ -126,16 +151,31 @@ class ExpandedProxyLoopbackTest {
                     }
                     val config = DownloadProxyPolicy.parse("127.0.0.1", proxyServer.localPort.toString(), "", "", DownloadProxyProtocol.HTTPS)
                     val url = java.net.URL("https://origin.invalid/test")
-                    DownloadTransferProxy(config, trusted.sslSocketFactory()).use { proxy ->
-                        val client = proxy.configure(okhttp3.OkHttpClient.Builder()
-                            .sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager)
-                            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                            .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS), url).build()
-                        val request = okhttp3.Request.Builder().url(url).header("Authorization","Bearer origin-only").build()
-                        client.newCall(request).execute().use {
-                            assertEquals(200, it.code)
-                            assertEquals("origin", it.body?.string())
+                    try {
+                        DownloadTransferProxy(config, fixtureTls(null, arrayOf(proxyTrust)).socketFactory).use { proxy ->
+                            val client = proxy.configure(okhttp3.OkHttpClient.Builder()
+                                .sslSocketFactory(fixtureTls(null, arrayOf(originTrust)).socketFactory, originTrust)
+                                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS), url).build()
+                            val request = okhttp3.Request.Builder().url(url).header("Authorization","Bearer origin-only").build()
+                            client.newCall(request).execute().use {
+                                assertEquals(200, it.code)
+                                assertEquals("origin", it.body?.string())
+                            }
                         }
+                    } catch (failure: Exception) {
+                        // If a peer closed first, expose its error rather than just
+                        // reporting the client's EOF from a partially read tunnel.
+                        for (worker in listOf(tunnel, origin)) {
+                            try {
+                                worker.get(1, java.util.concurrent.TimeUnit.SECONDS)
+                            } catch (serverError: java.util.concurrent.ExecutionException) {
+                                failure.addSuppressed(serverError.cause ?: serverError)
+                            } catch (_: java.util.concurrent.TimeoutException) {
+                                // The connection may have failed before this worker ran.
+                            }
+                        }
+                        throw failure
                     }
                     val observedConnect = tunnel.get(5, java.util.concurrent.TimeUnit.SECONDS)
                     assertTrue(observedConnect.startsWith("CONNECT origin.invalid:443 HTTP/1.1"))

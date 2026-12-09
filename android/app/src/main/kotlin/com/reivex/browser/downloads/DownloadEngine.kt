@@ -337,7 +337,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             } ?: hostConnections
             val pacerFactory=DownloadDomainRatePacerFactory(
                 limiter,item.json.optInt(DOWNLOAD_ITEM_RATE),domainRateBatch.rules,domainRateBatch.limiters,elapsed,
-                queueLimiter,siteLimiter,
+                queueLimiter,siteLimiter,liveItemRate = true,
             )
             liveItemPacers[id] = pacerFactory
             val pacer=pacerFactory.forHost(null)

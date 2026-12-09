@@ -8,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadDomainRatePolicyTest {
+    @Test fun activeTransferAppliesALiveCapToAnAlreadyIssuedPacer() {
+        val clock = { 100L }
+        val global = DownloadGlobalLimiter(clock)
+        val factory = DownloadDomainRatePacerFactory(
+            global, 0, emptyMap(), java.util.concurrent.ConcurrentHashMap(), clock, liveItemRate = true,
+        )
+        val pacer = factory.forHost("example.test")
+        assertEquals(262144, pacer.readSize(262144))
+        factory.updateItemRate(256)
+        assertEquals(65536, pacer.readSize(262144))
+        factory.updateItemRate(0)
+        assertEquals(262144, pacer.readSize(262144))
+    }
+
     @Test fun twoItemsShareQueueRateWhileOtherQueuesRemainIndependent() {
         val elapsed = { 1000L }
         val global = DownloadGlobalLimiter(elapsed)

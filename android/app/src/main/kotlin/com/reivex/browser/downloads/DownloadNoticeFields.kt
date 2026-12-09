@@ -62,5 +62,5 @@ internal fun downloadNoticeDetail(
     if (DownloadNoticeField.CURRENT_RATE in visible && currentRate != null) add(currentRate)
     if (DownloadNoticeField.AVERAGE_RATE in visible && averageRate != null) add("Média: $averageRate")
     if (DownloadNoticeField.ELAPSED in visible && elapsed != null) add("Decorrido: $elapsed")
-    if (DownloadNoticeField.REMAINING in visible && remaining != null) add("Restante: $remaining")
+    if (DownloadNoticeField.REMAINING in visible && remaining != null) add(remaining)
 }.joinToString(" • ")

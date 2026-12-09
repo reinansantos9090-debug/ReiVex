@@ -77,6 +77,7 @@ internal class DownloadDomainRatePacerFactory(
     private val elapsed: () -> Long,
     queueLimiter: DownloadGlobalLimiter? = null,
     siteLimiter: DownloadGlobalLimiter? = null,
+    liveItemRate: Boolean = false,
 ) {
     private val itemLimiter = DownloadGlobalLimiter(elapsed)
     init { updateItemRate(itemRateKiB) }
@@ -85,7 +86,10 @@ internal class DownloadDomainRatePacerFactory(
         itemLimiter.setLimit(rateKiB.takeIf { it in downloadableItemRates && it > 0 }?.times(1024L) ?: 0L)
     }
     private val fixedLimiters = listOfNotNull(queueLimiter, siteLimiter)
-    private val base = DownloadCombinedPacer(global, itemLimiter, fixedLimiters)
+    // Fixed routes with no local limits keep the original global fast path.
+    // Active transfers opt in because their rate can change after issuing a response pacer.
+    private val base: DownloadChunkPacer = if (liveItemRate || itemLimiter.rateLimited || fixedLimiters.isNotEmpty())
+        DownloadCombinedPacer(global, itemLimiter, fixedLimiters) else global
 
     fun forHost(host: String?): DownloadChunkPacer = forHosts(listOfNotNull(host))
 

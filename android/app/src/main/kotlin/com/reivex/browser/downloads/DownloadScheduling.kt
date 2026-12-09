@@ -238,7 +238,8 @@ object DownloadScheduling {
         } ?: "tamanho a confirmar" else null
         val remaining = if (speed != null && displayTotal?.exact==true &&
             displayTotal.bytes>item.bytes && DownloadNoticeField.REMAINING in fields) {
-            android.text.format.DateUtils.formatElapsedTime((displayTotal.bytes-item.bytes) / speed)
+            val seconds = (displayTotal.bytes - item.bytes) / speed
+            "${seconds / 60}m ${seconds % 60}s"
         } else null
         val measurement = if (DownloadNoticeField.AVERAGE_RATE in fields || DownloadNoticeField.ELAPSED in fields)
             item.readDownloadMeasurement() else null
