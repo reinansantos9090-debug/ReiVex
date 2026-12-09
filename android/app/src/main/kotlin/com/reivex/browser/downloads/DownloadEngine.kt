@@ -310,6 +310,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val connections = effectiveAdaptiveConnections(configuredConnections,
                 item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP), adaptiveConnections, connectionOverride)
             val validator=item.json.optString("validator").takeIf { !recheckMirror && it.isNotBlank() }
+            val externalHandoff = !ordinaryOnly && !browserProfileBound && item.json.optBoolean(EXTERNAL_HTTP_HANDOFF)
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
             val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
             val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
@@ -351,7 +352,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val mirrorRangeEnd = pieces?.size?.minus(1)?.takeIf { recheckMirror && resume > 0 }
             httpResponse=DownloadHttp.connectTransfer(sourceUrl,requestHeaders,resume,validator,
                 end=mirrorRangeEnd,
-                preferInitialRange=preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
+                preferInitialRange=!externalHandoff &&
+                    preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled")),
                 closeAfterResponse=true,
                 retryHtmlWithSelfReferer=(!ordinaryOnly && resume==0L),
                 allowMediaHttpDowngrade=!ordinaryOnly,
@@ -523,7 +525,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
             // Reflect that on the public row without changing the virtual player URI.
             runCatching { target.syncName() }
             phase=DownloadFailureMessage.Phase.TRANSFER
-            val useExistingParallelRanges = connections>1 && rangeSafe &&
+            // The initial successful GET may be the only usable response for an external
+            // opaque/signed/redirected offer. Do not close it just to issue speculative parts.
+            // Existing validated sparse checkpoints keep their established resume path.
+            val keepHandoffResponse = savedSparse == null &&
+                ExternalHttpRangePolicy.keepResponse(externalHandoff, sourceUrl, resolvedUrl)
+            val useExistingParallelRanges = !keepHandoffResponse && connections>1 && rangeSafe &&
                 meetsDownloadSplitThreshold(total, prefs.getPreference(DOWNLOAD_MINIMUM_SPLIT_MIB,"4")) &&
                 !item.json.optBoolean("parallelDisabled")
             // Keep ordinary downloads on their established contiguous path. Progressive range
