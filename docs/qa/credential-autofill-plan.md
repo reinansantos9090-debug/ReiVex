@@ -1,6 +1,6 @@
 # Planejamento separado: Autofill Android
 
-Autofill não faz parte da implementação atual. A primeira camada apenas armazena, localiza, revela e remove credenciais manualmente; ela não injeta JavaScript nem preenche páginas.
+Este plano trata do serviço Android `AutofillService`, ainda não implementado. O cofre atual também oferece preenchimento interno no navegador normal compatível, após confirmação e autenticação, usando JavaScript em mundo isolado e origem HTTPS exata. Esse recurso não é o Autofill do sistema. Consulte [o fluxo atual](reivex-browser-next.md) e [os testes físicos pendentes](credential-vault-physical.md).
 
 ## Caminho proposto para avaliação
 
@@ -12,4 +12,4 @@ Autofill não faz parte da implementação atual. A primeira camada apenas armaz
 6. Para requisições fora do ReiVex, definir um escopo separado e explícito: o serviço não deve inferir o perfil normal ativo do navegador para preencher outro aplicativo.
 7. Validar em aparelhos físicos, com WebView atualizado, formulários normais e privados, iframes same-origin/cross-origin, perfil alternativo, redirects HTTPS, cancelamento, lock screen e rotação. Inspecionar que nenhum dado é enviado à rede.
 
-Só anunciar suporte após confirmar a estrutura de origem/campos no WebView real e concluir testes de segurança e físicos para cada modo. Até então, Autofill permanece planejado e desligado.
+Só anunciar suporte após confirmar a estrutura de origem/campos no WebView real e concluir testes de segurança e físicos para cada modo. Até então, o serviço Autofill do sistema permanece planejado e desligado.

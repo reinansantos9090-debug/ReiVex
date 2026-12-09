@@ -8,3 +8,13 @@ internal fun mayOpenBrowserPopup(
     if (blocked || sourcePage != currentPage || !(related || verified || allowed)) return false
     return runCatching { DownloadHttp.validateUrl(target) }.isSuccess
 }
+
+/** Explicit popup handoffs must not transmit the source path, query or fragment. */
+internal fun browserPopupHeaders(sourcePage: String, target: String): Map<String, String> {
+    val source = validatedBrowserPage(sourcePage)?.let { java.net.URI(it) } ?: return emptyMap()
+    val destination = validatedBrowserPage(target)?.let { java.net.URI(it) } ?: return emptyMap()
+    if (source.scheme.equals("https", true) && !destination.scheme.equals("https", true))
+        return emptyMap()
+    val origin = java.net.URI(source.scheme, null, source.host, source.port, "/", null, null).toASCIIString()
+    return mapOf("Referer" to origin)
+}

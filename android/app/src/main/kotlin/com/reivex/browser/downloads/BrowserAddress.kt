@@ -53,7 +53,7 @@ internal fun validatedBrowserPage(url: String): String? {
     val parsed = runCatching { URI(url) }.getOrNull() ?: return null
     return parsed.takeIf {
         it.scheme?.lowercase() in setOf("http", "https") && it.host != null &&
-            it.rawUserInfo == null && it.port <= 65535
+            it.rawUserInfo == null && (it.port == -1 || it.port in 1..65535)
     }?.toASCIIString()
 }
 

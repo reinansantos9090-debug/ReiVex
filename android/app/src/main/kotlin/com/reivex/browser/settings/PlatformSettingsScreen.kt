@@ -854,8 +854,8 @@ private fun AboutSettings(onBack: () -> Unit) {
                     }
                     SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
                     SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { page = AboutPage.CREDITS }
-                    SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://gitlab.com/reinan-group1/reivex") }
-                    SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/sttspalominha-droid/ReiVex-CI/actions") }
+                    SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
+                    SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/actions") }
                     SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { page = AboutPage.PRIVACY }
                     failure?.let { SettingsMessage(it, error = true) }
                 }

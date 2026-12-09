@@ -31,7 +31,7 @@ class BrowserWebViewDiagnosticsTest {
         val snapshot = BrowserWebViewDiagnosticsSnapshot.fromCapabilities("release", 34, true, true)
         assertEquals("release", snapshot.webViewRelease)
         assertEquals(34, snapshot.androidApi)
-        assertEquals("Somente HTTPS", snapshot.privateNavigationPolicy)
+        assertEquals("HTTPS preferido; HTTP com aviso e confirmação quando aplicável", snapshot.privateNavigationPolicy)
         assertTrue(snapshot.nativeFullscreen)
     }
 }
