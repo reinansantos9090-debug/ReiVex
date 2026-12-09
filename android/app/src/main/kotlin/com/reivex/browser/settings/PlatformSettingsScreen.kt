@@ -120,7 +120,7 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
-import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.ui.components.ReiVexSettingsTransition
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -211,16 +211,17 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val holder = rememberSaveableStateHolder()
+    var returning by remember { mutableStateOf(false) }
 
     fun back() {
         failure = null
         when {
-            target != null -> { target = previousTarget; previousTarget = null }
+            target != null -> { returning = true; target = previousTarget; previousTarget = null }
             group == SettingsGroup.BROWSER && browserSearchOpen -> {
                 browserSearchOpen = false
                 browserQuery = ""
             }
-            group != null -> group = null
+            group != null -> { returning = true; group = null }
             searchOpen -> { searchOpen = false; query = "" }
             else -> onBack()
         }
@@ -246,13 +247,13 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
             SettingsTarget.INTEGRITY -> onTool(Destination.INTEGRITY)
             SettingsTarget.SCHEDULE -> onTool(Destination.SCHEDULED)
             SettingsTarget.DEVICES -> onTool(Destination.DEVICES)
-            else -> { previousTarget = null; target = item }
+            else -> { returning = false; previousTarget = null; target = item }
         }
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
     val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
-    ReiVexPageTransition(screen, modifier = Modifier.fillMaxSize()) { route ->
+    ReiVexSettingsTransition(screen, returning, modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
                 route == "root" -> SettingsNavLayout(
@@ -295,7 +296,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         SettingsGroup.entries.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) {
                                 failure = null
-                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT) else group = item
+                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT)
+                                else { returning = false; group = item }
                             }
                         }
                     } else {
@@ -372,6 +374,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
                     SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
+                        returning = false
                         previousTarget = SettingsTarget.ADVANCED
                         target = SettingsTarget.ADS
                     }
