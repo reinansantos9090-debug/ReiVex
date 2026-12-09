@@ -34,6 +34,37 @@ class DownloadMalformedPreferencesTest {
         assertEquals("false", raw.getString("show_category_filter", null))
     }
 
+    @Test fun rowCustomizationPersistsWithoutRewritingLegacyValues() {
+        val raw = app.getSharedPreferences("reivex.download_presentation", Context.MODE_PRIVATE)
+        raw.edit().clear().putInt("row_density", 24)
+            .putString("combine_queue_completed", "true").putString("row_name", "PRIMARY").commit()
+        val prefs = DownloadPresentationPreferences(app)
+        assertEquals(DownloadRowDensity.STANDARD, prefs.rowDensity)
+        assertFalse(prefs.combineQueueAndCompleted)
+        assertTrue(prefs.showSize)
+        assertTrue(prefs.showSpeed)
+        assertFalse(prefs.groupMenu)
+        assertEquals(DownloadRowTone.PRIMARY, prefs.rowTone(DownloadRowColorTarget.NAME))
+        assertEquals(24, raw.getInt("row_density", -1))
+        assertEquals("true", raw.getString("combine_queue_completed", null))
+
+        prefs.rowDensity = DownloadRowDensity.COMPACT
+        prefs.combineQueueAndCompleted = true
+        prefs.showSize = false
+        prefs.showSpeed = false
+        prefs.groupMenu = true
+        prefs.setRowTone(DownloadRowColorTarget.BACKGROUND, DownloadRowTone.TERTIARY)
+
+        val reloaded = DownloadPresentationPreferences(app)
+        assertEquals(DownloadRowDensity.COMPACT, reloaded.rowDensity)
+        assertTrue(reloaded.combineQueueAndCompleted)
+        assertFalse(reloaded.showSize)
+        assertFalse(reloaded.showSpeed)
+        assertTrue(reloaded.groupMenu)
+        assertEquals(DownloadRowTone.PRIMARY, reloaded.rowTone(DownloadRowColorTarget.NAME))
+        assertEquals(DownloadRowTone.TERTIARY, reloaded.rowTone(DownloadRowColorTarget.BACKGROUND))
+    }
+
     @Test fun advancedFallsBackWithoutOptingInAndRetainsExistingFilterNormalization() {
         val prefs = DownloadAdvancedPreferences(app)
         prefs.store.edit().clear().putString("visible_filters", "FAILED")

@@ -214,10 +214,11 @@ class TorrentLoopbackSmokeTest {
                             val timings = checkNotNull(latency).timings()
                             val sessionReady = checkNotNull(timings.sessionReadyMs)
                             val started = checkNotNull(timings.discoveryStartedMs)
+                            val received = checkNotNull(timings.nativeMetadataAlertMs)
                             val verified = checkNotNull(timings.verifiedMetadataMs)
                             val cleanup = checkNotNull(timings.cleanupStartedMs)
                             val finished = checkNotNull(timings.completedMs)
-                            assertTrue(sessionReady <= started && started <= verified && verified <= cleanup && cleanup <= finished)
+                            assertTrue(sessionReady <= started && started <= received && received <= verified && verified <= cleanup && cleanup <= finished)
                             assertTrue("Metadata validation exceeded 8 s: $timings", verified < 8_000L)
                             return@runBlocking
                         }

@@ -28,3 +28,42 @@ recursos gráficos ou configurações proprietárias do aplicativo.
 Testes direcionados por etapa e compilação do commit final. ZIP/APK de teste,
 ensaios host e CI não substituem testes no Galaxy A15 ou comparação com ADM.
 Nenhuma alteração de CI, assinatura, Android TV ou ReiAnix é parte deste trabalho.
+
+## Caminhos e verificações desta rodada
+
+- Handoff externo: confirmação automática deixa de buscar cookies do
+  WebView comum quando a tarefa vem de outro aplicativo. Credenciais
+  explícitas continuam vinculadas à origem. A etapa DNS identifica a
+  falha observada sem mudar resolvedor, VPN ou validação TLS.
+- Downloads: leituras da tela respondem a transações confirmadas e são
+  agrupadas durante atualizações. A tela em repouso não varre o histórico
+  a cada segundo. O teste do servidor e o teste de transação não são a
+  reprodução de um encerramento real no Galaxy A15.
+- Torrents: nos metadados, o evento nativo antecipa a leitura e preserva
+  o fallback por consulta periódica. Modo avançado expõe tempos sem hosts.
+  Rechecagem pede confirmação nativa antes de oferecer peças ao player.
+  Anúncio manual usa somente os rastreadores da tarefa e respeita os limites.
+  Semeadura em lote só admite dados privados preservados verificáveis
+  (itens exportados sem os dados de semeadura não são copiados ou baixados).
+- Após erro sem validador, bytes antigos não são usados na nova resposta:
+  o prefixo é mantido até uma resposta de substituição segura. Se a origem
+  não permitir confirmar a identidade, não há como prometer retomada sem
+  baixar novamente esses bytes.
+- Rede móvel: tamanho máximo por arquivo HTTP direto, não cota de volume.
+  Valores desconhecidos aguardam Wi-Fi/Ethernet; o limite não serve como
+  política global para torrents, mídias adaptativas ou protocolos externos.
+- Janela flutuante: desabilitada por padrão, Android 8+, aprovação do próprio
+  Android. Mostra apenas progresso agregado, sem abertura automática de serviço.
+- Automação: a nova opção ao ligar reaproveita o agendamento durável e os
+  limites ativos. Não abre o aplicativo nem muda rádios, não transforma
+  trabalho comum em UIDT, não tem serviço novo em espera. O aviso opcional
+  de fila finalizada é informativo; não interfere em outros aplicativos.
+- Limpeza automática somente das entradas concluídas antigas com data
+  válida, em lotes limitados e se explicitamente habilitada. Os arquivos,
+  pastas e registros indeterminados continuam intocados.
+- Para validação física: testar Nuvio com o mesmo fluxo/host e exportar
+  somente diagnóstico sanitizado se falhar; em um crash anotar ação/build
+  e classe da exceção ou tipo de saída, nunca enviar cookies/URLs assinadas.
+  P2P: comparar cache frio/quente nas mesmas condições e registrar mediana,
+  p90 e taxa de sucesso. Conferir permissões da janela e canais, reboot
+  com espera, integridade ao trocar de rede, contraste e rotação.

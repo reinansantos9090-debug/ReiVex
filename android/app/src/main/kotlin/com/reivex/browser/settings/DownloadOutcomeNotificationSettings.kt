@@ -10,8 +10,11 @@ import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.AltRoute
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,13 +26,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reivex.browser.downloads.DownloadOutcomeChannels
-import com.reivex.browser.downloads.DownloadOutcomeNotificationPolicy
+import com.reivex.browser.downloads.DownloadAlertEvent
 
 @Composable
 internal fun DownloadOutcomeNotificationSettings(onBack: () -> Unit) {
     val context = LocalContext.current
     var separate by remember { mutableStateOf(DownloadOutcomeChannels.userOptedIn(context)) }
     var failure by remember { mutableStateOf(false) }
+    var queueFinished by remember { mutableStateOf(DownloadOutcomeChannels.queueFinishedEnabled(context)) }
+    var alertEachIntercept by remember { mutableStateOf(DownloadOutcomeChannels.alertEachIntercept(context)) }
     fun open(intent: () -> Intent) {
         failure = runCatching { context.startActivity(intent()) }.isFailure
     }
@@ -41,30 +46,74 @@ internal fun DownloadOutcomeNotificationSettings(onBack: () -> Unit) {
                 else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
             }
         }
+        SettingsSectionLabel("Interceptação de links")
+        SettingsToggleRow(
+            "Avisar a cada link novo", "Mesmo quando o aviso do link anterior ainda estiver visível.",
+            alertEachIntercept, icon = Icons.Rounded.Link,
+        ) { value ->
+            DownloadOutcomeChannels.setAlertEachIntercept(context, value)
+            alertEachIntercept = value
+        }
+        DownloadAlertControls(DownloadAlertEvent.INTERCEPTION, Icons.Rounded.Link, ::open)
+        SettingsSectionLabel("Resultado dos downloads")
+        DownloadAlertControls(DownloadAlertEvent.SUCCESS, Icons.Rounded.TaskAlt, ::open)
         if (Build.VERSION.SDK_INT >= 26) {
-            SettingsSectionLabel("Resultado dos downloads")
-            SettingsFlatRow(Icons.Rounded.TaskAlt, "Som e vibração de downloads concluídos") {
-                open {
-                    DownloadOutcomeChannels.ensureOriginal(context)
-                    DownloadOutcomeChannels.settings(context, DownloadOutcomeNotificationPolicy.SUCCESS_CHANNEL_ID)
-                }
-            }
-            SettingsToggleRow("Separar notificações de falha", "", separate, icon = Icons.Rounded.AltRoute) { value ->
+            SettingsToggleRow("Separar notificações de falha", "Permite configurar o som e a vibração de falhas sem alterar o progresso.",
+                separate, icon = Icons.Rounded.AltRoute) { value ->
                 failure = runCatching {
                     if (value) DownloadOutcomeChannels.ensureFailure(context)
                     DownloadOutcomeChannels.setOptIn(context, value)
                     separate = value
                 }.isFailure
             }
-            if (separate) SettingsFlatRow(Icons.Rounded.ErrorOutline, "Som e vibração de falhas de download") {
-                open { DownloadOutcomeChannels.settings(context, DownloadOutcomeNotificationPolicy.FAILURE_CHANNEL_ID) }
-            }
-            Text("O canal de falhas começa sem som ou vibração. O Android aplica suas escolhas e o Não Perturbe. " +
-                "O silenciamento de avisos de download continua valendo.",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.bodySmall)
         }
+        if (Build.VERSION.SDK_INT < 26 || separate)
+            DownloadAlertControls(DownloadAlertEvent.FAILURE, Icons.Rounded.ErrorOutline, ::open)
+
+        SettingsSectionLabel("Conclusão da fila")
+        SettingsToggleRow("Avisar quando a fila terminar",
+            "Avisa ao terminar a fila de downloads HTTP, sem torrents, se não houver tarefas em espera ou pausadas.",
+            queueFinished, icon = Icons.Rounded.DoneAll) { value ->
+            failure = runCatching {
+                if (value) DownloadOutcomeChannels.ensureEvent(context, DownloadAlertEvent.QUEUE)
+                DownloadOutcomeChannels.setQueueFinishedEnabled(context, value)
+                queueFinished = value
+            }.isFailure
+        }
+        if (queueFinished) DownloadAlertControls(DownloadAlertEvent.QUEUE, Icons.Rounded.DoneAll, ::open)
+
+        val deviceGuidance = if (Build.VERSION.SDK_INT >= 26)
+            "Falhas separadas e conclusão da fila começam sem toque ou vibração. Escolha o comportamento nas categorias do Android."
+            else "O Android 7 usa o toque de notificação definido no sistema. Ative som ou vibração para cada evento."
+        Text("$deviceGuidance O Não Perturbe e o silenciamento de avisos continuam valendo.",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.bodySmall)
         if (failure) Text("Não foi possível abrir ou salvar essa opção.", Modifier.padding(16.dp),
             color = MaterialTheme.colorScheme.error)
+    }
+}
+
+
+@Composable
+private fun DownloadAlertControls(event: DownloadAlertEvent, icon: ImageVector, open: (() -> Intent) -> Unit) {
+    val context = LocalContext.current
+    if (Build.VERSION.SDK_INT >= 26) {
+        SettingsFlatRow(icon, "Som e vibração: ${event.label}") {
+            open {
+                DownloadOutcomeChannels.ensureEvent(context, event)
+                DownloadOutcomeChannels.settings(context, event.channelId)
+            }
+        }
+    } else {
+        var sound by remember(event) { mutableStateOf(DownloadOutcomeChannels.legacyAlert(context, event, sound = true)) }
+        var vibration by remember(event) { mutableStateOf(DownloadOutcomeChannels.legacyAlert(context, event, sound = false)) }
+        SettingsToggleRow("Som: ${event.label}", "", sound, icon = Icons.Rounded.VolumeUp) {
+            sound = it
+            DownloadOutcomeChannels.setLegacyAlert(context, event, sound = true, enabled = it)
+        }
+        SettingsToggleRow("Vibração: ${event.label}", "", vibration, icon = Icons.Filled.Vibration) {
+            vibration = it
+            DownloadOutcomeChannels.setLegacyAlert(context, event, sound = false, enabled = it)
+        }
     }
 }

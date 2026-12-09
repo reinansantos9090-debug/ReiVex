@@ -15,6 +15,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Refresh
@@ -187,13 +188,20 @@ private val cellularSpeedOption = DownloadChoice(
     "Limite de velocidade nos dados móveis", "Limite compartilhado dos downloads HTTP quando o Android informa rede móvel ativa.",
     Icons.Filled.Speed, DOWNLOAD_CELLULAR_RATE, "0", networkSpeedChoices,
 )
+private val cellularFileSizeOption = DownloadChoice(
+    "Tamanho máximo por arquivo nos dados móveis",
+    "Vale nas próximas tentativas de arquivos HTTP diretos. Acima do limite ou sem tamanho confirmado, " +
+        "aguarda Wi-Fi ou Ethernet. VPN de rede desconhecida recebe a mesma proteção.",
+    Icons.Filled.DataUsage, DOWNLOAD_MOBILE_FILE_LIMIT, "0",
+    downloadMobileFileLimitChoices.map { it.toString() to if (it == 0) "Sem limite de tamanho" else "$it MiB" },
+)
 private val batteryThresholdOption = DownloadChoice(
     "Nível mínimo de bateria", "Ao atingir esse nível ou ligar o carregador, a fila pode retomar os downloads.",
     Icons.Filled.BatteryAlert, DOWNLOAD_BATTERY_THRESHOLD, DOWNLOAD_LOW_BATTERY_PERCENT.toString(),
     downloadBatteryThresholds.map { it.toString() to "$it%" },
 )
 private val networkChoices = listOf(speedOption, wifiSpeedOption, cellularSpeedOption, backgroundSpeedOption,
-    hostConnectionOption, batteryThresholdOption)
+    hostConnectionOption, batteryThresholdOption, cellularFileSizeOption)
 private enum class TransferSection(
     val title: String,
     val summary: String,
@@ -265,10 +273,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             try {
                 val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
                     prefs.setPreference(key, value)
-                    if (changesConditions || key == DOWNLOAD_BATTERY_THRESHOLD && pauseOnLowBattery) {
+                    if (changesConditions || key == DOWNLOAD_MOBILE_FILE_LIMIT || key == DOWNLOAD_BATTERY_THRESHOLD && pauseOnLowBattery) {
                         try {
                             if (changesConditions) DownloadScheduling.reconfigure(app)
-                            else DownloadScheduling.schedule(app, userInitiated = false)
+                            else DownloadScheduling.schedule(app, userInitiated = false, ensureSuccessor = key == DOWNLOAD_MOBILE_FILE_LIMIT)
                             true
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -371,6 +379,9 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(cellularSpeedOption, values[cellularSpeedOption.key], enabled) { selected = cellularSpeedOption }
                 Text("Vale o menor limite ativo. Quando o Android não consegue identificar o tipo de rede, como em algumas VPNs, vale o menor limite configurado para Wi-Fi ou dados móveis.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DownloadSettingRow(cellularFileSizeOption, values[cellularFileSizeOption.key], enabled) {
+                    selected = cellularFileSizeOption
+                }
                 SettingsSectionLabel("Quando o ReiVex está em segundo plano")
                 DownloadConditionSwitch(
                     title = "Limitar velocidade quando o ReiVex está em segundo plano",

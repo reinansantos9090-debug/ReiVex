@@ -19,8 +19,45 @@ internal enum class DownloadAgeFilter(val label: String, val windowMillis: Long)
     MONTH("Últimos 30 dias", 30L * 24 * 60 * 60 * 1000),
 }
 
+internal enum class DownloadRowDensity(val label: String, val verticalPaddingDp: Int) {
+    COMPACT("Compacta", 10), STANDARD("Padrão", 16), SPACIOUS("Espaçosa", 24);
+
+    companion object {
+        fun fromStored(value: String?) = entries.firstOrNull { it.name == value } ?: STANDARD
+    }
+}
+
+internal enum class DownloadRowTone(val label: String) {
+    THEME("Padrão do tema"), PRIMARY("Destaque primário"), SECONDARY("Destaque secundário"),
+    TERTIARY("Destaque terciário"), NEUTRAL("Neutra");
+
+    companion object {
+        fun fromStored(value: String?) = entries.firstOrNull { it.name == value } ?: THEME
+    }
+}
+
+internal enum class DownloadRowColorTarget(val label: String, val key: String) {
+    BACKGROUND("Fundo do cartão", "row_background"),
+    NAME("Nome do arquivo", "row_name"),
+    INFO("Informações e status", "row_information"),
+    PROGRESS("Preenchimento da barra de progresso", "row_progress"),
+    TRACK("Fundo da barra de progresso", "row_progress_track"),
+}
+
+/** Preserve encounter order within each section; state transitions never clone a record. */
+internal fun <T> downloadCombinedSections(items: List<T>, isComplete: (T) -> Boolean): Pair<List<T>, List<T>> {
+    val (finished, unfinished) = items.partition(isComplete)
+    return unfinished to finished
+}
+
+internal fun downloadCardMetricLabel(display: DownloadProgressDisplay, size: String, speed: String): String {
+    if (speed.isEmpty()) return size
+    if (size.isEmpty() || display == DownloadProgressDisplay.PERCENT) return speed
+    return "$size · $speed"
+}
+
 internal class DownloadPresentationPreferences(context: Context) {
-    private val store: SharedPreferences =
+    internal val store: SharedPreferences =
         context.applicationContext.getSharedPreferences("reivex.download_presentation", Context.MODE_PRIVATE)
 
     var showCategoryFilter: Boolean
@@ -74,6 +111,33 @@ internal class DownloadPresentationPreferences(context: Context) {
     var progressDisplay: DownloadProgressDisplay
         get() = DownloadProgressDisplay.fromStored(store.readDownloadString(KEY_PROGRESS_DISPLAY, null))
         set(value) { store.edit().putString(KEY_PROGRESS_DISPLAY, value.name).apply() }
+
+    var rowDensity: DownloadRowDensity
+        get() = DownloadRowDensity.fromStored(store.readDownloadString("row_density", null))
+        set(value) { store.edit().putString("row_density", value.name).apply() }
+
+    var showSize: Boolean
+        get() = store.readDownloadBoolean("row_show_size", true)
+        set(value) { store.edit().putBoolean("row_show_size", value).apply() }
+
+    var showSpeed: Boolean
+        get() = store.readDownloadBoolean("row_show_speed", true)
+        set(value) { store.edit().putBoolean("row_show_speed", value).apply() }
+
+    var groupMenu: Boolean
+        get() = store.readDownloadBoolean("group_list_menu", false)
+        set(value) { store.edit().putBoolean("group_list_menu", value).apply() }
+
+    var combineQueueAndCompleted: Boolean
+        get() = store.readDownloadBoolean("combine_queue_completed", false)
+        set(value) { store.edit().putBoolean("combine_queue_completed", value).apply() }
+
+    fun rowTone(target: DownloadRowColorTarget): DownloadRowTone =
+        DownloadRowTone.fromStored(store.readDownloadString(target.key, null))
+
+    fun setRowTone(target: DownloadRowColorTarget, tone: DownloadRowTone) {
+        store.edit().putString(target.key, tone.name).apply()
+    }
 
     companion object {
         private const val KEY_CATEGORY_FILTER = "show_category_filter"

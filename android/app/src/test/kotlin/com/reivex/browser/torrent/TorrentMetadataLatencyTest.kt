@@ -37,6 +37,39 @@ class TorrentMetadataLatencyTest {
         assertEquals(TorrentMetadataLatency.Timings(null, null, null, null, 7, null), trace.timings())
     }
 
+    @Test fun capturesQueueAndCacheWithoutReportingNativeNetworking() {
+        var now = 1_000_000L
+        val trace = TorrentMetadataLatency { now }
+        trace.beginRequest()
+        now += 3_000_000L
+        trace.lockAcquired()
+        now += 7_000_000L
+        trace.servedFromCache()
+        val report = trace.diagnosis()
+        assertEquals(10L, report.elapsedMs)
+        assertEquals(TorrentMetadataStage.VERIFIED, report.stage)
+        assertEquals(TorrentMetadataLatency.Timings(null, null, null, 10, null, 10, 3, cacheHit = true), report.timings)
+    }
+
+    @Test fun tracksAlertBeforeValidationWithoutReplacingItsTimestamp() {
+        var now = 1_000_000L
+        val trace = TorrentMetadataLatency { now }
+        trace.beginRequest()
+        now += 8_000_000L
+        trace.beginSession()
+        now += 2_000_000L
+        trace.sessionReady()
+        now += 100_000_000L
+        trace.metadataReceived()
+        now += 5_000_000L
+        trace.metadataReceived()
+        trace.metadataVerified()
+        val report = trace.diagnosis()
+        assertEquals(8L, report.timings?.nativeStartMs)
+        assertEquals(110L, report.timings?.nativeMetadataAlertMs)
+        assertEquals(115L, report.timings?.verifiedMetadataMs)
+    }
+
     @Test fun previewConnectionCapUsesBothUserLimitsAndItsOwnCeiling() {
         assertEquals(12, TorrentOptions().magnetPreviewConnectionLimit())
         assertEquals(5, TorrentOptions(globalConnections = 10, perTorrentConnections = 5).magnetPreviewConnectionLimit())
