@@ -2594,7 +2594,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 explicitRefresh = explicitRefreshRevision == probeInputRevision,
                 inputRevision = probeInputRevision) ?: return@LaunchedEffect
             val target = plan.url
-            delay(200)
+            if (!externalTarget) delay(200)
             val workspaceAtProbe = activeSessionWorkspaceId
             val siteRule = try {
                 if (browserProfileBound && workspaceAtProbe != null) withContext(Dispatchers.IO) {
@@ -2655,12 +2655,15 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                 when {
                     !externalTarget && fromBrowser && (initialHls || java.net.URI(target).path.orEmpty().endsWith(".m3u8", true)) ->
                         BrowserHlsSize.inspect(target,sessionHeaders,cookieProvider,browserProfileBound)
+                    externalTarget -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectExternalReviewHeaders(
+                        target,sessionHeaders,cookieProvider,browserProfileBound))
                     plan.headersOnly -> BrowserHlsSize.Preview(DownloadSizeProbe.inspectDirectHeaders(target,sessionHeaders,
-                        cookieProvider,browserProfileBound, allowBoundedS3Range = !externalTarget))
+                        cookieProvider,browserProfileBound))
                     else -> BrowserHlsSize.Preview(DownloadSizeProbe.inspect(target,sessionHeaders,initialHls,
                         cookieProvider,browserProfileBound))
                 }
-            } ?: BrowserHlsSize.Preview(DownloadSizeProbe.Result.Unknown)
+            } ?: BrowserHlsSize.Preview(if (externalTarget)
+                DownloadSizeProbe.Result(null, false, "head-review-unavailable") else DownloadSizeProbe.Result.Unknown)
             currentCoroutineContext().ensureActive()
             if (probeInputRevision != directReviewInputRevision) return@LaunchedEffect
             val inspected = preview.size
@@ -2975,6 +2978,12 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                             "proxy-deferred" -> "Com proxy ativo, o ReiVex verifica o tamanho após iniciar o download."
                             "site-rules-unavailable" -> "A regra deste site não pôde ser lida. O ReiVex não consultou o link fora da rota definida."
                             "head-not-supported" -> "O servidor não informa o tamanho antes de iniciar o download."
+                            "head-metadata-missing" ->
+                                "O servidor não informou o tamanho na consulta. O ReiVex pode verificá-lo ao iniciar."
+                            "head-review-forbidden" -> "O servidor recusou a consulta de tamanho. Tente iniciar ou gere um link novo."
+                            "head-review-gone" -> "O endereço não respondeu à consulta. Se o download falhar, gere um link novo."
+                            "head-review-delayed" -> "O servidor pediu para aguardar. Você pode atualizar mais tarde."
+                            "head-review-unavailable" -> "Não foi possível confirmar o tamanho. Você ainda pode iniciar o download."
                             else -> if (protectFirstExternalGet && url.trim() == initialUrl.trim())
                                 "O ReiVex verifica o tamanho ao iniciar o download."
                             else "Tamanho não informado pelo servidor."

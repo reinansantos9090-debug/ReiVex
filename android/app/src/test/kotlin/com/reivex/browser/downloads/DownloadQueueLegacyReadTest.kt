@@ -120,6 +120,44 @@ class DownloadQueueLegacyReadTest {
             ShadowStatFs.unregisterStats(store.directory)
         }
     }
+    @Test fun protectedMetadataReviewBoundsHeadRetriesAndRespectsServerDelay() = runBlocking {
+        suspend fun assertHeadRequests(status: String, expectedSource: String, count: Int = 1, retryAfter: String? = null) {
+            java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+                val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+                val server = kotlin.concurrent.thread(isDaemon = true) {
+                    while (!listener.isClosed) {
+                        val socket = try { listener.accept() } catch (_: java.net.SocketException) { break }
+                        socket.use {
+                            it.soTimeout = 3_000
+                            val reader = it.getInputStream().bufferedReader()
+                            requests.add(checkNotNull(reader.readLine()))
+                            while (!reader.readLine().isNullOrBlank()) Unit
+                            val retryHeader = retryAfter?.let { seconds -> "Retry-After: $seconds\r\n" }.orEmpty()
+                            it.getOutputStream().write(("HTTP/1.1 $status\r\n" +
+                                "Connection: close\r\n$retryHeader\r\n").toByteArray())
+                        }
+                    }
+                }
+                try {
+                    val result = withTimeout(7_000) {
+                        DownloadSizeProbe.inspectExternalReviewHeaders("http://127.0.0.1:${listener.localPort}/opaque",
+                            emptyMap())
+                    }
+                    assertEquals(expectedSource, result.source)
+                    assertNull(result.bytes)
+                    assertEquals(List(count) { "HEAD /opaque HTTP/1.1" }, requests.toList())
+                } finally {
+                    listener.close()
+                    server.join(3_000)
+                }
+            }
+        }
+        assertHeadRequests("405 Method Not Allowed", "head-not-supported")
+        assertHeadRequests("410 Gone", "head-review-gone")
+        assertHeadRequests("429 Too Many Requests", "head-review-delayed", retryAfter = "120")
+        assertHeadRequests("200 OK", "head-metadata-missing", count = 4)
+    }
+
     @Test fun externalOpaqueReviewAndTransferKeepFirstGetAndDoNotForwardCredentials() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val codec = object : DownloadSecretCodec {
@@ -171,10 +209,14 @@ class DownloadQueueLegacyReadTest {
             output.write(response.toByteArray())
         }
         var getCount = 0 // Accessed only by the single delivery fixture thread.
+        var headCount = 0
         val secondServer = runServer(delivery, deliveryRequests) { method, path, output ->
             if (path != deliveryPath || (method == "GET" && ++getCount != 1)) output.write(expired.toByteArray())
-            else {
-                output.write(("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nAccept-Ranges: bytes\r\n" +
+            else if (method == "HEAD" && ++headCount == 1) {
+                output.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            } else {
+                val length = if (method == "HEAD" && headCount == 2) "" else "Content-Length: ${payload.size}\r\n"
+                output.write(("HTTP/1.1 200 OK\r\n${length}Accept-Ranges: bytes\r\n" +
                     "ETag: \"opaque-fixture\"\r\nContent-Type: video/mp4\r\n" +
                     "Content-Disposition: attachment; filename*=UTF-8''Aula%20de%20teste.mp4\r\n" +
                     "Connection: close\r\n\r\n").toByteArray())
@@ -190,8 +232,8 @@ class DownloadQueueLegacyReadTest {
             val plan = checkNotNull(planDownloadReviewMetadata(url, fromBrowser = false,
                 hlsHint = false, externalOffer = true))
             assertTrue(plan.headersOnly)
-            val metadata = DownloadSizeProbe.inspectDirectHeaders(plan.url, headers, allowBoundedS3Range = false)
-            assertEquals(listOf("HEAD $deliveryPath HTTP/1.1"), deliveryRequests.map { it.first() })
+            val metadata = DownloadSizeProbe.inspectExternalReviewHeaders(plan.url, headers)
+            assertEquals(List(3) { "HEAD $deliveryPath HTTP/1.1" }, deliveryRequests.map { it.first() })
             assertEquals(payload.size.toLong(), metadata.bytes)
             assertEquals("video/mp4", metadata.mime)
             assertEquals("Aula de teste.mp4", metadata.directDispositionName)
@@ -208,10 +250,10 @@ class DownloadQueueLegacyReadTest {
             assertEquals("Aula de teste.mp4", done.name)
             assertEquals("video/mp4", done.json.optString("mime"))
             assertArrayEquals(payload, File(checkNotNull(Uri.parse(done.output).path)).readBytes())
-            assertEquals(listOf("HEAD $inboundPath HTTP/1.1", "HEAD /handoff/continue?step=1%2B2 HTTP/1.1",
-                "GET $inboundPath HTTP/1.1", "GET /handoff/continue?step=1%2B2 HTTP/1.1"),
+            assertEquals(List(3) { listOf("HEAD $inboundPath HTTP/1.1", "HEAD /handoff/continue?step=1%2B2 HTTP/1.1") }.flatten() +
+                listOf("GET $inboundPath HTTP/1.1", "GET /handoff/continue?step=1%2B2 HTTP/1.1"),
                 originRequests.map { it.first() })
-            assertEquals(listOf("HEAD $deliveryPath HTTP/1.1", "GET $deliveryPath HTTP/1.1"),
+            assertEquals(List(3) { "HEAD $deliveryPath HTTP/1.1" } + "GET $deliveryPath HTTP/1.1",
                 deliveryRequests.map { it.first() })
             for (request in originRequests) {
                 assertTrue(request.any { it.equals("Authorization: Bearer synthetic", true) })
