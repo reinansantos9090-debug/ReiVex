@@ -172,6 +172,48 @@ class DirectDownloadFormatEngineTest {
             ShadowStatFs.unregisterStats(store.directory)
         }
     }
+    @Test fun opaqueExternalHandoffKeepsFirstGetEvenWhenServerAdvertisesRanges() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val codec = object : DownloadSecretCodec {
+            override fun encrypt(text: String) = text
+            override fun decrypt(text: String) = text
+        }
+        val store = DownloadStore(context, codec)
+        val payload = ByteArray(5 * 1024 * 1024) { (it % 251).toByte() }
+        val requests = ConcurrentLinkedQueue<Map<String, String>>()
+        val cdn = Endpoint { _, headers, socket ->
+            requests.add(headers)
+            val accepted = requests.size == 1 && headers["range"] == null
+            socket.getOutputStream().apply {
+                if (accepted) {
+                    write(("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\n" +
+                        "Content-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n" +
+                        "ETag: \"single-use-fixture\"\r\nConnection: close\r\n\r\n").toByteArray())
+                    write(payload)
+                } else write("HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                flush()
+            }
+        }
+        try {
+            ShadowStatFs.registerStats(store.directory, 200_000, 190_000, 190_000)
+            ReiVexPreferences(context).setPreference("downloads.connections", "32")
+            val row = store.enqueue("http://127.0.0.1:${cdn.port}/opaque?ticket=fixture",
+                "sample.bin", "", sha(payload), "SHA-256", emptyMap(),
+                recordQueueActivity = false, externalHeaderReview = true)
+            assertTrue(row.json.optBoolean(EXTERNAL_HTTP_HANDOFF))
+            withTimeout(20_000) { DownloadEngine(context, store).run({}) }
+            val result = requireNotNull(store.get(row.id))
+            assertEquals(result.json.optString("message"), "COMPLETE", result.state)
+            assertEquals(1, requests.size)
+            assertNull(requests.single()["range"])
+            assertArrayEquals(payload, File(requireNotNull(Uri.parse(result.output).path)).readBytes())
+        } finally {
+            cdn.close()
+            ShadowStatFs.unregisterStats(store.directory)
+            ReiVexPreferences(context).setPreference("downloads.connections", "4")
+        }
+    }
+
     @Test fun interruptedMetalinkDownloadsVerifyTheSavedPrefixAndTheCompletedFile() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val codec = object : DownloadSecretCodec {

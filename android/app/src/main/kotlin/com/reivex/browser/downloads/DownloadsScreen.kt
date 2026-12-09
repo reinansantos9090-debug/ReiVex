@@ -1336,7 +1336,9 @@ onBack: (() -> Unit)? = null) {
                     if(editing==null) store.enqueue(url,name,dest,expected,algorithm,combined,automaticName=autoName,
                         playerCapture?.takeIf { usingIncoming }?.let {JSONObject(it)}?.takeIf {it.optString("url")==url},
                         hlsHint=usingIncoming && hlsHint && url==initialUrl,
-                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true)
+                        detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
+                        externalHeaderReview=usingIncoming && initialExternalReview &&
+                            selectedSource == initialUrl && url.trim() == selectedSource.trim())
                     else store.updateSource(editing.id,url,combined,expected,algorithm,dest,selectedTask=editing)
                     DownloadSnapshots.refresh(context)
                 }
