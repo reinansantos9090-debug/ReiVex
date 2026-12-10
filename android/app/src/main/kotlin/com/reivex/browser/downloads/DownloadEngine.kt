@@ -613,7 +613,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             }
             if(!ordinaryOnly && contentType.contains("dash+xml",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                httpResponse.close(); httpResponse=null; connection=null
+                checkNotNull(httpResponse).close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession, clearExplicitRestart = deferredExplicitRestart)
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 store.mutate(id){it.put("adaptiveDash",true)}
