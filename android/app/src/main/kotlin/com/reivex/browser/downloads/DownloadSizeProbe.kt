@@ -312,10 +312,7 @@ internal object DownloadSizeProbe {
                 c.contentType, disposition, c.contentEncoding, boundedS3Range = false,
                 acceptRanges = c.getHeaderField("Accept-Ranges"))
             ExternalHeaderAttempt(
-                result.copy(responsePage = status == HttpURLConnection.HTTP_OK &&
-                    c.contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
-                        setOf("text/html", "application/xhtml+xml") &&
-                    !DownloadPublicationPolicy.namedHtmlAttachment(disposition)),
+                result.copy(responsePage = isExternalReviewPageResponse(status, c.contentType, disposition)),
                 status,
                 if (isTransientExternalReviewStatus(status))
                     DownloadRetryPolicy.retryAfterDelay(c.getHeaderField("Retry-After"), System.currentTimeMillis())
