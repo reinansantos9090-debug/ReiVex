@@ -2,6 +2,7 @@ package com.reivex.browser.downloads
 
 import java.net.HttpURLConnection
 import java.util.Locale
+import java.util.Locale
 
 internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boolean)
 
@@ -33,6 +34,12 @@ internal fun requiresExternalHeaderReview(isView: Boolean, url: String): Boolean
 internal fun reviewShouldShowPageWarning(url: String, externalReview: Boolean, metadata: DownloadSizeProbe.Result?): Boolean =
     url.isNotBlank() && if (externalReview) metadata?.responsePage == true
     else DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
+
+internal fun isExternalReviewPageResponse(status: Int, mime: String?, disposition: String?): Boolean =
+    status == HttpURLConnection.HTTP_OK &&
+        mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
+            setOf("text/html", "application/xhtml+xml") &&
+        !DownloadPublicationPolicy.namedHtmlAttachment(disposition)
 
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
