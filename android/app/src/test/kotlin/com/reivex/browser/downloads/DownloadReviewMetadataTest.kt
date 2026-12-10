@@ -52,19 +52,16 @@ class DownloadReviewMetadataTest {
         assertTrue(reviewShouldShowPageWarning(offer, externalReview = true,
             metadata = DownloadSizeProbe.Result(null, false, "headers-only", mime = "text/html",
                 responsePage = true)))
-        assertFalse(reviewShouldShowPageWarning(offer, externalReview = false,
+        assertFalse(reviewShouldShowPageWarning("https://cdn.example/video.mp4", externalReview = false,
             metadata = DownloadSizeProbe.Result(8192, true, "headers-only", mime = "video/mp4")))
         assertTrue(reviewShouldShowPageWarning("https://site.example/watch/episode", false, null))
     }
 
     @Test fun onlySuccessfulNonAttachmentHtmlIsEvidenceOfPage() {
-        fun headers(code: Int, mime: String, disposition: String? = null) =
-            DownloadSizeProbe.directHeadersResult("https://gateway.example/opaque",
-                "https://cdn.example/final", code, 82, null, mime, disposition, null, false)
-        assertTrue(headers(200, "text/html; charset=UTF-8").responsePage)
-        assertFalse(headers(405, "text/html").responsePage)
-        assertFalse(headers(403, "text/html").responsePage)
-        assertFalse(headers(200, "text/html", "attachment; filename=Page.html").responsePage)
+        assertTrue(isExternalReviewPageResponse(200, "text/html; charset=UTF-8", null))
+        assertFalse(isExternalReviewPageResponse(405, "text/html", null))
+        assertFalse(isExternalReviewPageResponse(403, "text/html", null))
+        assertFalse(isExternalReviewPageResponse(200, "text/html", "attachment; filename=Page.html"))
     }
 
     @Test fun invalidOrCredentialEmbeddedUrlNeverStartsAProbe() {
