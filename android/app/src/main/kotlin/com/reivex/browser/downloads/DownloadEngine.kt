@@ -603,7 +603,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 throw PermanentFailure("Este link abre uma página. Informe o link direto do arquivo.")
             if(!ordinaryOnly && contentType.contains("mpegurl",true)) {
                 phase=DownloadFailureMessage.Phase.TRANSFER
-                httpResponse.close(); httpResponse=null; connection=null
+                checkNotNull(httpResponse).close(); httpResponse=null; connection=null
                 restart(id,target,progressiveSession, clearExplicitRestart = deferredExplicitRestart)
                 store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
