@@ -478,21 +478,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
             }
         }
     }
-    DisposableEffect(context, lifecycleOwner, isActive) {
-        if (!isActive) return@DisposableEffect onDispose {}
-        val diagnosticObserver = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> com.reivex.browser.settings.DownloadsProcessExitContext.update(context, true)
-                Lifecycle.Event.ON_PAUSE -> com.reivex.browser.settings.DownloadsProcessExitContext.update(context, false)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(diagnosticObserver)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(diagnosticObserver)
-            com.reivex.browser.settings.DownloadsProcessExitContext.update(context, false)
-        }
-    }
     val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
