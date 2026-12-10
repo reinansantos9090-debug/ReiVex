@@ -761,7 +761,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     readDownloadNetworkOverrides(context, prefs, DOWNLOAD_WIFI_PART_SIZE, DOWNLOAD_CELLULAR_PART_SIZE,
                         listOf(1, 2, 4), defaultPart.toIntOrNull() ?: 1).toString()
                 directBodyGuard?.check(verifiedMobileSize, immediately = true)
-                httpResponse.close(); httpResponse=null; connection=null
+                checkNotNull(httpResponse).close(); httpResponse=null; connection=null
                 val complete = try {
                     DownloadRanges.receive(context,store,id,sourceUrl,requestHeaders,target,
                         resume,total,newValidator,plannedWorkers,hostPacer,expectedResource=knownResource,
