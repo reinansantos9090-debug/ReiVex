@@ -741,7 +741,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 target.open().use { it.setLength(resume); it.sync() }
                 store.mutate(id) { it.remove(SPARSE_HTTP_CHECKPOINT) }
             }
-            if(useExistingParallelRanges || useProgressiveRanges) {
+            suspend fun receiveParallelRanges() {
                 // Each fragment must still refer to the negotiated resource, and only a strong
                 // tag plus the same total can make a committed prefix reusable.
                 val knownResource = resolvedUrl
@@ -860,6 +860,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
+                return
+            }
+            if(useExistingParallelRanges || useProgressiveRanges) {
+                receiveParallelRanges()
                 return
             }
             val bufferSize=(prefs.getPreference("downloads.buffer_kb","256")?.toIntOrNull() ?: 256).coerceIn(64,512)*1024
