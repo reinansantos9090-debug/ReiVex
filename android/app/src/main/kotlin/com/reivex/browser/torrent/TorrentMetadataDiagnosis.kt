@@ -24,6 +24,7 @@ internal data class TorrentMetadataDiagnosis(
     val stage: TorrentMetadataStage,
     val observations: Set<TorrentMetadataSignal>,
     val elapsedMs: Long?,
+    val timings: TorrentMetadataLatency.Timings? = null,
 )
 
 internal fun torrentMetadataStage(observations: Set<TorrentMetadataSignal>): TorrentMetadataStage {

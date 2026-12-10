@@ -154,6 +154,10 @@ jobs:
             unzip -jo "$dir/jlibtorrent.jar" lib/x86_64/libjlibtorrent.so -d "$dir"
             export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             export REIVEX_TORRENT_SMOKE=1 REIVEX_TORRENT_LOOPBACK=1
+            # JNI smoke tests run alone in a plain JUnit worker. Loading the
+            # same .so from multiple Robolectric sandbox classloaders is invalid.
+            gradle -p android --no-daemon :app:testDebugUnitTest --tests 'com.reivex.browser.torrent.TorrentNativeSmokeTest'
+            unset REIVEX_TORRENT_SMOKE REIVEX_TORRENT_LOOPBACK
           fi
           gradle -p android --no-daemon :app:testDebugUnitTest
 

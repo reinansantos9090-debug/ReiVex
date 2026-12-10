@@ -28,6 +28,21 @@ class VerifiedTorrentPreviewCacheTest {
         assertEquals(1, calls)
     }
 
+    @Test fun inFlightVerifiedParsingCannotReuseBytesAfterAnonymityTransition() {
+        val fixture = fixture('a')
+        val cache = VerifiedTorrentPreviewCache({ public(fixture) })
+        assertTrue(cache.remember(fixture.identities, fixture, false))
+        val inFlight = checkNotNull(cache.readSnapshot(fixture.identities, false))
+        assertTrue(cache.isStillPublic(inFlight, false))
+        // Switching anonymity on invalidates even a copied snapshot. Switching back off
+        // and refilling the same key cannot make the earlier snapshot valid again.
+        cache.invalidate()
+        assertTrue(cache.remember(fixture.identities, fixture, false))
+        assertFalse(cache.isStillPublic(inFlight, false))
+        val newlyRead = checkNotNull(cache.readSnapshot(fixture.identities, false))
+        assertFalse(cache.isStillPublic(newlyRead, true))
+    }
+
     @Test fun copiesBothDirectionsAndExpiresWithoutSlidingTheTtl() {
         val fixture = fixture('a')
         var now = 0L

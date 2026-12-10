@@ -15,6 +15,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Refresh
@@ -142,6 +143,20 @@ private val partSizeOption = DownloadChoice(
     Icons.Filled.CallSplit, DOWNLOAD_HTTP_PART_MIB, "1",
     downloadHttpPartChoices.map { it to if (it == "1") "1 MiB (padrão)" else "Até $it MiB" },
 )
+private val executionMethodOption = DownloadChoice(
+    "Método de transferência HTTP",
+    "Clássico baixa em rodadas; Inteligente reaproveita vagas mantendo a gravação em ordem. Turbo ajusta a próxima rodada em HTTP direto compatível. Nenhum ignora limites de velocidade, servidor ou memória.",
+    Icons.Filled.Speed, DOWNLOAD_HTTP_EXECUTION, DownloadHttpExecution.EXISTING.name,
+    listOf(DownloadHttpExecution.EXISTING.name to "Configuração atual (padrão)",
+        DownloadHttpExecution.CLASSIC.name to "Clássico", DownloadHttpExecution.SMART.name to "Inteligente",
+        DownloadHttpExecution.TURBO.name to "Turbo adaptativo"),
+)
+private val minimumPartOption = DownloadChoice(
+    "Tamanho mínimo por parte",
+    "Reduz conexões se o motor precisar para respeitar o limite de memória. A última parte pode ser menor. Não altera as partes solicitadas pelo player.",
+    Icons.Filled.Memory, DOWNLOAD_HTTP_MIN_PART_KIB, "0",
+    downloadHttpMinPartChoices.zip(listOf("Automático (padrão)", "512 KiB", "1 MiB", "2 MiB", "4 MiB")),
+)
 private val minimumSplitOption = DownloadChoice(
     "Tamanho mínimo para dividir",
     "Arquivos HTTP menores usam uma conexão para evitar requisições extras. Acima do limite, a divisão só começa se o servidor confirmar suporte a faixas.",
@@ -187,24 +202,63 @@ private val cellularSpeedOption = DownloadChoice(
     "Limite de velocidade nos dados móveis", "Limite compartilhado dos downloads HTTP quando o Android informa rede móvel ativa.",
     Icons.Filled.Speed, DOWNLOAD_CELLULAR_RATE, "0", networkSpeedChoices,
 )
+private val cellularFileSizeOption = DownloadChoice(
+    "Tamanho máximo por arquivo nos dados móveis",
+    "Vale para HTTP direto, transmissões HLS/DASH e arquivos selecionados por torrent. Acima do limite ou sem tamanho confirmado, " +
+        "aguarda Wi-Fi ou Ethernet. VPN de rede desconhecida recebe a mesma proteção.",
+    Icons.Filled.DataUsage, DOWNLOAD_MOBILE_FILE_LIMIT, "0",
+    downloadMobileFileLimitChoices.map { it.toString() to if (it == 0) "Sem limite de tamanho" else "$it MiB" },
+)
 private val batteryThresholdOption = DownloadChoice(
     "Nível mínimo de bateria", "Ao atingir esse nível ou ligar o carregador, a fila pode retomar os downloads.",
     Icons.Filled.BatteryAlert, DOWNLOAD_BATTERY_THRESHOLD, DOWNLOAD_LOW_BATTERY_PERCENT.toString(),
     downloadBatteryThresholds.map { it.toString() to "$it%" },
 )
-private val networkChoices = listOf(speedOption, wifiSpeedOption, cellularSpeedOption, backgroundSpeedOption,
-    hostConnectionOption, batteryThresholdOption)
+private val connectionScopeOption = DownloadChoice(
+    "Rede das transferências HTTP", "Configure as duas redes separadamente, sem enfraquecer exigências de segurança, bateria ou rede sem medição.",
+    Icons.Filled.Wifi, DOWNLOAD_NETWORK_SCOPE, "LEGACY",
+    listOf("LEGACY" to "Configuração anterior", "WIFI" to "Somente Wi-Fi", "CELLULAR" to "Somente dados móveis", "BOTH" to "Wi-Fi e dados móveis"),
+)
+private fun networkProfileChoices(wifi: Boolean): List<DownloadChoice> {
+    val label = if (wifi) "Wi-Fi" else "dados móveis"
+    val fallback = listOf("" to "Usar padrão geral")
+    val suffix = "Só quando o Android identifica $label e um perfil está selecionado."
+    return listOf(
+        DownloadChoice("Conexões por arquivo · $label", suffix, Icons.Filled.CallSplit,
+            if (wifi) DOWNLOAD_WIFI_PARTS else DOWNLOAD_CELLULAR_PARTS, "", fallback +
+                downloadConnectionChoices.map { it.toString() to "Até $it" }),
+        DownloadChoice("Tamanho das partes · $label", suffix, Icons.Filled.Memory,
+            if (wifi) DOWNLOAD_WIFI_PART_SIZE else DOWNLOAD_CELLULAR_PART_SIZE, "", fallback +
+                downloadHttpPartChoices.map { it to "$it MiB" }),
+        DownloadChoice("Downloads simultâneos · $label", suffix, Icons.Filled.Queue,
+            if (wifi) DOWNLOAD_WIFI_PARALLEL else DOWNLOAD_CELLULAR_PARALLEL, "", fallback +
+                (1..MAX_QUEUE_SIMULTANEOUS).map { it.toString() to "$it" }),
+        DownloadChoice("Retentativas · $label", suffix, Icons.Filled.Refresh,
+            if (wifi) DOWNLOAD_WIFI_RETRIES else DOWNLOAD_CELLULAR_RETRIES, "", fallback +
+                listOf("0" to "Sem limite", "3" to "3", "5" to "5", "10" to "10")),
+    )
+}
+private val wifiProfileChoices = networkProfileChoices(true)
+private val cellularProfileChoices = networkProfileChoices(false)
+private val networkChoices = listOf(connectionScopeOption, speedOption, wifiSpeedOption, cellularSpeedOption, backgroundSpeedOption,
+    hostConnectionOption, batteryThresholdOption, cellularFileSizeOption) + wifiProfileChoices + cellularProfileChoices
 private enum class TransferSection(
     val title: String,
     val summary: String,
     val options: List<DownloadChoice>,
 ) {
     CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
-        listOf(connectionsOption, partSizeOption, minimumSplitOption, bufferOption)),
+        listOf(executionMethodOption, connectionsOption, partSizeOption, minimumPartOption, minimumSplitOption, bufferOption)),
     RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
         listOf(retriesOption, retryDelayOption)),
 }
-private val transferChoices = listOf(parallelOption) + TransferSection.entries.flatMap { it.options }
+private val queuePlacementOption = DownloadChoice(
+    "Posição de novos downloads",
+    "Na mesma prioridade, insere os novos links no topo ou no final da fila. Não muda as tarefas já registradas.",
+    Icons.Filled.Queue, DOWNLOAD_NEW_QUEUE_PLACEMENT, "BOTTOM",
+    listOf("BOTTOM" to "No final (padrão)", "TOP" to "No topo"),
+)
+private val transferChoices = listOf(parallelOption, queuePlacementOption) + TransferSection.entries.flatMap { it.options }
 private const val UNMETERED_ONLY = "downloads.wifi_only"
 
 @Composable
@@ -256,7 +310,7 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
     fun save(key: String, value: String) {
         if (loading || saving) return
         val changesConditions = key in setOf(
-            UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY,
+            DOWNLOAD_NETWORK_SCOPE, UNMETERED_ONLY, DOWNLOAD_CHARGING_ONLY, DOWNLOAD_WIFI_TRANSPORT_ONLY,
             DOWNLOAD_PAUSE_LOW_BATTERY, DOWNLOAD_REQUIRE_VPN,
         )
         saving = true
@@ -265,10 +319,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             try {
                 val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
                     prefs.setPreference(key, value)
-                    if (changesConditions || key == DOWNLOAD_BATTERY_THRESHOLD && pauseOnLowBattery) {
+                    if (changesConditions || key == DOWNLOAD_MOBILE_FILE_LIMIT || key == DOWNLOAD_BATTERY_THRESHOLD && pauseOnLowBattery) {
                         try {
                             if (changesConditions) DownloadScheduling.reconfigure(app)
-                            else DownloadScheduling.schedule(app, userInitiated = false)
+                            else DownloadScheduling.schedule(app, userInitiated = false, ensureSuccessor = key == DOWNLOAD_MOBILE_FILE_LIMIT)
                             true
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -325,7 +379,11 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
         when {
             network -> {
                 SettingsSectionLabel("Rede")
-                DownloadConditionSwitch(
+                DownloadSettingRow(connectionScopeOption, values[connectionScopeOption.key], enabled) {
+                    selected = connectionScopeOption
+                }
+                if (DownloadConnectionScope.read(values[connectionScopeOption.key]) == DownloadConnectionScope.LEGACY)
+                    DownloadConditionSwitch(
                     title = "Somente Wi-Fi",
                     explanation = "A fila de links aguarda até a rede ativa usar Wi-Fi. Torrents mantêm as próprias regras de conexão.",
                     icon = Icons.Filled.Wifi,
@@ -346,6 +404,10 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                     checked = requireVpn,
                     enabled = enabled,
                 ) { save(DOWNLOAD_REQUIRE_VPN, it.toString()) }
+                if (DownloadConnectionScope.read(values[connectionScopeOption.key]) == DownloadConnectionScope.CELLULAR && unmetered) {
+                    Text("Dados móveis tarifados continuarão bloqueados por ‘Somente redes sem medição’. Nenhuma proteção é desativada automaticamente.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 SettingsSectionLabel("Bateria")
                 DownloadConditionSwitch(
                     title = "Somente ao carregar",
@@ -371,6 +433,22 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                 DownloadSettingRow(cellularSpeedOption, values[cellularSpeedOption.key], enabled) { selected = cellularSpeedOption }
                 Text("Vale o menor limite ativo. Quando o Android não consegue identificar o tipo de rede, como em algumas VPNs, vale o menor limite configurado para Wi-Fi ou dados móveis.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val scopeMode = DownloadConnectionScope.read(values[connectionScopeOption.key])
+                if (scopeMode in setOf(DownloadConnectionScope.BOTH, DownloadConnectionScope.WIFI)) {
+                    SettingsSectionLabel("Perfil Wi-Fi")
+                    wifiProfileChoices.forEach { choice ->
+                        DownloadSettingRow(choice, values[choice.key], enabled) { selected = choice }
+                    }
+                }
+                if (scopeMode in setOf(DownloadConnectionScope.BOTH, DownloadConnectionScope.CELLULAR)) {
+                    SettingsSectionLabel("Perfil dados móveis")
+                    cellularProfileChoices.forEach { choice ->
+                        DownloadSettingRow(choice, values[choice.key], enabled) { selected = choice }
+                    }
+                }
+                DownloadSettingRow(cellularFileSizeOption, values[cellularFileSizeOption.key], enabled) {
+                    selected = cellularFileSizeOption
+                }
                 SettingsSectionLabel("Quando o ReiVex está em segundo plano")
                 DownloadConditionSwitch(
                     title = "Limitar velocidade quando o ReiVex está em segundo plano",
@@ -434,6 +512,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
             else -> {
                 SettingsSectionLabel("Fila de downloads")
                 DownloadSettingRow(parallelOption, values[parallelOption.key], enabled) { selected = parallelOption }
+                DownloadSettingRow(queuePlacementOption, values[queuePlacementOption.key], enabled) { selected = queuePlacementOption }
+                DownloadServiceControlsSettings()
                 TransferSection.entries.forEach { section ->
                     SettingsSectionLabel(section.title, section.summary)
                     section.options.forEach { option ->
@@ -692,6 +772,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
             }
         }
         SettingsSectionLabel("Listas de filtros", status)
+        BrowserFilterAutoUpdateSettings(manualBusy = refreshing)
         val diagnostic = BrowserAdBlock.diagnostic
         if (diagnostic.isNotBlank()) Text(
             "Diagnóstico do motor nativo: $diagnostic",

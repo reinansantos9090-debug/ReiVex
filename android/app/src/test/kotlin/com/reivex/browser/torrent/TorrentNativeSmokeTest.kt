@@ -19,6 +19,41 @@ import org.junit.Test
 
 /** Opt-in Linux/JNI test using the matching native .so; not an Android emulator. */
 class TorrentNativeSmokeTest {
+    @Test fun checksExactSelectedPayloadBeforeGrantingNativeTransfer() {
+        assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
+        val root = Files.createTempDirectory("reivex-torrent-mobile-selection").toFile()
+        try {
+            val original = File(root, "bundle").apply { mkdir() }
+            File(original, "selected.bin").writeBytes(ByteArray(9_001))
+            File(original, "ignored.bin").writeBytes(ByteArray(50_001))
+            val bytes = TorrentBuilder().path(original)
+                .flags(TorrentBuilder.V1_ONLY).generate().entry().bencode()
+            val file = File(root, "source").apply { writeBytes(bytes) }
+            val staged = File(root, "staged")
+            val selected = TorrentNativeRunner.descriptorManifest(bytes).files.single { it.path.endsWith("selected.bin") }
+            var published = false
+            val seen = runBlocking {
+                runCatching {
+                    TorrentNativeRunner.run(file, "file", staged, File(root, "metadata"), TorrentOptions(dht = false),
+                        selectedFiles = setOf(selected.index), onMembers = { _, _ -> published = true },
+                        startSession = { manager, params ->
+                            params.getSettings().listenInterfaces("")
+                            manager.start(params)
+                        },
+                        checkSelectedPayload = { payload, immediate ->
+                            assertTrue(immediate)
+                            throw TorrentMobilePayloadDeferred(TorrentMobilePayloadHold(payload))
+                        },
+                    ) { error("No payload progress expected before the gate") }
+                }.exceptionOrNull()
+            }
+            assertTrue(seen is TorrentMobilePayloadDeferred)
+            assertEquals(9_001L, (seen as TorrentMobilePayloadDeferred).hold.verifiedSelectedBytes)
+            assertFalse(published)
+            assertTrue(staged.walkTopDown().none { it.isFile })
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun appliesNativeNetworkSettingsAndReusesOneSessionForTwoLeases() {
         assumeTrue(System.getenv("REIVEX_TORRENT_SMOKE") == "1")
         val options = TorrentOptions(dht = false, globalConnections = 210, lsd = true, anonymous = true,

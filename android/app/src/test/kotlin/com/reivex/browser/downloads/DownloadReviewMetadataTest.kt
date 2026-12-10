@@ -28,6 +28,42 @@ class DownloadReviewMetadataTest {
         assertEquals(false, planDownloadReviewMetadata("https://example.com/file.zip", false, false)?.headersOnly)
     }
 
+    @Test fun freshExternalOfferAutomaticallyUsesOnlyHeaders() {
+        for (target in listOf("https://handoff.example/s/opaque-entry?token=one%2Btwo",
+            "https://handoff.example/a.m3u8")) {
+            val hls = target.endsWith(".m3u8")
+            val expected = DownloadReviewMetadata(target, headersOnly = true)
+            assertEquals(expected, planDownloadReviewMetadata(target, false, hls, externalReview = true))
+            assertEquals(expected,
+                planDownloadReviewMetadata(target, false, hls, externalReview = true, explicitRefresh = true))
+        }
+    }
+
+    @Test fun editingExternalOfferCredentialsDoesNotProbeAgainWithoutRefresh() {
+        val target = "https://handoff.example/opaque"
+        assertNull(planDownloadReviewMetadata(target, false, false, externalReview = true, inputRevision = 1))
+        assertEquals(DownloadReviewMetadata(target, headersOnly = true), planDownloadReviewMetadata(target,
+            false, false, externalReview = true, explicitRefresh = true, inputRevision = 1))
+    }
+
+    @Test fun opaqueExternalOfferDoesNotLookLikePageWithoutServerEvidence() {
+        val offer = "https://gateway.example/ff/r/CapTokenQk92aKz7sXd91ljP2"
+        assertFalse(reviewShouldShowPageWarning(offer, externalReview = true, metadata = null))
+        assertTrue(reviewShouldShowPageWarning(offer, externalReview = true,
+            metadata = DownloadSizeProbe.Result(null, false, "headers-only", mime = "text/html",
+                responsePage = true)))
+        assertFalse(reviewShouldShowPageWarning("https://cdn.example/video.mp4", externalReview = false,
+            metadata = DownloadSizeProbe.Result(8192, true, "headers-only", mime = "video/mp4")))
+        assertTrue(reviewShouldShowPageWarning("https://site.example/watch/episode", false, null))
+    }
+
+    @Test fun onlySuccessfulNonAttachmentHtmlIsEvidenceOfPage() {
+        assertTrue(isExternalReviewPageResponse(200, "text/html; charset=UTF-8", null))
+        assertFalse(isExternalReviewPageResponse(405, "text/html", null))
+        assertFalse(isExternalReviewPageResponse(403, "text/html", null))
+        assertFalse(isExternalReviewPageResponse(200, "text/html", "attachment; filename=Page.html"))
+    }
+
     @Test fun invalidOrCredentialEmbeddedUrlNeverStartsAProbe() {
         for (url in listOf("", "copy link here", "content://local/video", "https://u:p@example.com/video")) {
             assertNull(planDownloadReviewMetadata(url, true, false))

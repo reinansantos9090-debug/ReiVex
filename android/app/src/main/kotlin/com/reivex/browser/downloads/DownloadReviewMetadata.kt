@@ -34,16 +34,24 @@ internal fun reviewShouldShowPageWarning(url: String, externalReview: Boolean, m
     url.isNotBlank() && if (externalReview) metadata?.responsePage == true
     else DownloadSourceSelection.kind(url) == DownloadSourceSelection.Kind.PAGE_OR_GATEWAY
 
+internal fun isExternalReviewPageResponse(status: Int, mime: String?, disposition: String?): Boolean =
+    status == HttpURLConnection.HTTP_OK &&
+        mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT) in
+            setOf("text/html", "application/xhtml+xml") &&
+        !DownloadPublicationPolicy.namedHtmlAttachment(disposition)
+
 internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl: String): Boolean =
     hlsHint && url.trim() == initialUrl.trim()
 
 internal fun planDownloadReviewMetadata(
     raw: String, fromBrowser: Boolean, hlsHint: Boolean, externalReview: Boolean = false,
+    explicitRefresh: Boolean = false, inputRevision: Int = 0,
 ): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
     // A protected external preview is HEAD-only; never consume the file while opening the editor.
     if (externalReview) return DownloadReviewMetadata(url, headersOnly = true)
+        .takeIf { inputRevision == 0 || explicitRefresh }
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)
