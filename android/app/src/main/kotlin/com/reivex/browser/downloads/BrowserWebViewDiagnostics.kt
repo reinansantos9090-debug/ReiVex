@@ -29,7 +29,7 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
     val privateThirdPartyCookies: Boolean = false,
     val normalThirdPartyCookies: Boolean = true,
     val httpsFirstInNormal: String = "Configurável; depende da preferência do perfil",
-    val privateNavigationPolicy: String = "Somente HTTPS",
+    val privateNavigationPolicy: String = "HTTPS preferido; HTTP com aviso e confirmação quando aplicável",
     val nativeFullscreen: Boolean = true,
 ) {
     companion object {

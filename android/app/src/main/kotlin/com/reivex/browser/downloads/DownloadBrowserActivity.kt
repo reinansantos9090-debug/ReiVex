@@ -2093,7 +2093,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 if (permitted) navigate {
                                     applySiteDisplayPreference(view, target)
                                     applySiteRestrictions(view, target)
-                                    view.loadUrl(target, mapOf("Referer" to sourcePage))
+                                    view.loadUrl(target, browserPopupHeaders(sourcePage, target))
                                 }
                                 closePopup(); return true
                             }
