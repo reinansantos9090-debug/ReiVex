@@ -66,7 +66,7 @@ class DownloadQueueLegacyReadTest {
         assertEquals(10L, store.get(ids[0])?.bytes)
         assertEquals(19L, store.get(ids[1])?.bytes)
     }
-    @Test fun externalOfferReachesCompletedInTheEngineWithoutWastingItsSingleGet() = runBlocking {
+    @Test fun externalReviewReachesCompletedInTheEngineWithoutWastingItsSingleGet() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val codec = object : DownloadSecretCodec {
             override fun encrypt(text: String) = text
@@ -230,7 +230,7 @@ class DownloadQueueLegacyReadTest {
                 "X-Origin-Only" to "synthetic", "User-Agent" to "Sender-Fixture",
                 "Referer" to "http://127.0.0.1:${gateway.localPort}/private/path?q=synthetic")
             val plan = checkNotNull(planDownloadReviewMetadata(url, fromBrowser = false,
-                hlsHint = false, externalOffer = true))
+                hlsHint = false, externalReview = true))
             assertTrue(plan.headersOnly)
             val metadata = DownloadSizeProbe.inspectExternalReviewHeaders(plan.url, headers)
             assertEquals(List(3) { "HEAD $deliveryPath HTTP/1.1" }, deliveryRequests.map { it.first() })
