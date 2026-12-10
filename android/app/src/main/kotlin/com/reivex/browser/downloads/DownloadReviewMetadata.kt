@@ -2,7 +2,6 @@ package com.reivex.browser.downloads
 
 import java.net.HttpURLConnection
 import java.util.Locale
-import java.util.Locale
 
 internal data class DownloadReviewMetadata(val url: String, val headersOnly: Boolean)
 
