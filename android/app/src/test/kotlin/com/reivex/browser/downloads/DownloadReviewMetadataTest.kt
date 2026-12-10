@@ -33,26 +33,26 @@ class DownloadReviewMetadataTest {
             "https://handoff.example/a.m3u8")) {
             val hls = target.endsWith(".m3u8")
             val expected = DownloadReviewMetadata(target, headersOnly = true)
-            assertEquals(expected, planDownloadReviewMetadata(target, false, hls, externalOffer = true))
+            assertEquals(expected, planDownloadReviewMetadata(target, false, hls, externalReview = true))
             assertEquals(expected,
-                planDownloadReviewMetadata(target, false, hls, externalOffer = true, explicitRefresh = true))
+                planDownloadReviewMetadata(target, false, hls, externalReview = true, explicitRefresh = true))
         }
     }
 
     @Test fun editingExternalOfferCredentialsDoesNotProbeAgainWithoutRefresh() {
         val target = "https://handoff.example/opaque"
-        assertNull(planDownloadReviewMetadata(target, false, false, externalOffer = true, inputRevision = 1))
+        assertNull(planDownloadReviewMetadata(target, false, false, externalReview = true, inputRevision = 1))
         assertEquals(DownloadReviewMetadata(target, headersOnly = true), planDownloadReviewMetadata(target,
-            false, false, externalOffer = true, explicitRefresh = true, inputRevision = 1))
+            false, false, externalReview = true, explicitRefresh = true, inputRevision = 1))
     }
 
     @Test fun opaqueExternalOfferDoesNotLookLikePageWithoutServerEvidence() {
         val offer = "https://gateway.example/ff/r/CapTokenQk92aKz7sXd91ljP2"
-        assertFalse(reviewShouldShowPageWarning(offer, externalOffer = true, metadata = null))
-        assertTrue(reviewShouldShowPageWarning(offer, externalOffer = true,
+        assertFalse(reviewShouldShowPageWarning(offer, externalReview = true, metadata = null))
+        assertTrue(reviewShouldShowPageWarning(offer, externalReview = true,
             metadata = DownloadSizeProbe.Result(null, false, "headers-only", mime = "text/html",
                 responsePage = true)))
-        assertFalse(reviewShouldShowPageWarning(offer, externalOffer = false,
+        assertFalse(reviewShouldShowPageWarning(offer, externalReview = false,
             metadata = DownloadSizeProbe.Result(8192, true, "headers-only", mime = "video/mp4")))
         assertTrue(reviewShouldShowPageWarning("https://site.example/watch/episode", false, null))
     }
