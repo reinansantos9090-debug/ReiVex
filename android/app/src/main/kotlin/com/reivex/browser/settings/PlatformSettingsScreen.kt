@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Web
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.ViewList
@@ -74,11 +76,13 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Security
@@ -121,7 +125,9 @@ import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
-import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.proxy.DownloadProxySettingsScreen
+import com.reivex.browser.overlay.DownloadProgressOverlaySettings
+import com.reivex.browser.ui.components.ReiVexSettingsTransition
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -153,8 +159,10 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.APPEARANCE -> Icons.Rounded.Palette
     SettingsTarget.QUICK_TILES -> Icons.Rounded.DashboardCustomize
     SettingsTarget.DOWNLOAD_DISPLAY -> Icons.Rounded.ViewList
+    SettingsTarget.PROGRESS_OVERLAY -> Icons.Rounded.OpenInNew
     SettingsTarget.VIDEO_PLAYER -> Icons.Rounded.PlayCircle
     SettingsTarget.PASSWORD_GENERATOR -> Icons.Rounded.Password
+    SettingsTarget.SITE_MANAGER -> Icons.Rounded.Public
     SettingsTarget.SITE_DISPLAY -> Icons.Rounded.Web
     SettingsTarget.NOTIFICATIONS -> Icons.Rounded.Notifications
     SettingsTarget.ACTIVITY -> Icons.Rounded.History
@@ -162,11 +170,13 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.TORRENT_SEARCH -> Icons.Rounded.ManageSearch
     SettingsTarget.QUEUE -> Icons.Rounded.FormatListNumbered
     SettingsTarget.NETWORK -> Icons.Rounded.SignalWifi4Bar
+    SettingsTarget.DOWNLOAD_PROXY -> Icons.Rounded.Router
     SettingsTarget.STATS -> Icons.Rounded.QueryStats
     SettingsTarget.SMART -> Icons.Rounded.AutoAwesome
     SettingsTarget.FEEDS -> Icons.Rounded.RssFeed
     SettingsTarget.LINK_AUTH -> Icons.Rounded.VpnKey
     SettingsTarget.FOLDER -> Icons.Rounded.FolderOpen
+    SettingsTarget.CUSTOM_CATEGORIES -> Icons.Rounded.FolderSpecial
     SettingsTarget.ADVANCED -> Icons.Rounded.Tune
     SettingsTarget.PROFILES -> Icons.Rounded.ManageAccounts
     SettingsTarget.ADS -> Icons.Rounded.GppGood
@@ -212,16 +222,17 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     var failure by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val holder = rememberSaveableStateHolder()
+    var returning by remember { mutableStateOf(false) }
 
     fun back() {
         failure = null
         when {
-            target != null -> { target = previousTarget; previousTarget = null }
+            target != null -> { returning = true; target = previousTarget; previousTarget = null }
             group == SettingsGroup.BROWSER && browserSearchOpen -> {
                 browserSearchOpen = false
                 browserQuery = ""
             }
-            group != null -> group = null
+            group != null -> { returning = true; group = null }
             searchOpen -> { searchOpen = false; query = "" }
             else -> onBack()
         }
@@ -236,6 +247,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
         failure = null
         when (item) {
             SettingsTarget.TORRENT -> launch(Intent(context, TorrentActivity::class.java).putExtra(TorrentActivity.EXTRA_SETTINGS, true))
+            SettingsTarget.SITE_MANAGER -> launch(Intent(context, DownloadBrowserActivity::class.java)
+                .putExtra(DownloadBrowserActivity.EXTRA_OPEN_SITE_MANAGER, true))
             SettingsTarget.PROFILES -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
             SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
@@ -247,13 +260,13 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
             SettingsTarget.INTEGRITY -> onTool(Destination.INTEGRITY)
             SettingsTarget.SCHEDULE -> onTool(Destination.SCHEDULED)
             SettingsTarget.DEVICES -> onTool(Destination.DEVICES)
-            else -> { previousTarget = null; target = item }
+            else -> { returning = false; previousTarget = null; target = item }
         }
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
     val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
-    ReiVexPageTransition(screen, modifier = Modifier.fillMaxSize()) { route ->
+    ReiVexSettingsTransition(screen, returning, modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
                 route == "root" -> SettingsNavLayout(
@@ -296,7 +309,8 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         SettingsGroup.entries.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) {
                                 failure = null
-                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT) else group = item
+                                if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT)
+                                else { returning = false; group = item }
                             }
                         }
                     } else {
@@ -370,9 +384,13 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.TRANSFER_BACKUP -> TransferPreferencesBackupScreen(::back)
                     SettingsTarget.APPEARANCE -> AppAppearanceSettings(::back)
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
+                    SettingsTarget.CUSTOM_CATEGORIES -> com.reivex.browser.downloads.DownloadCustomCategorySettings(::back)
+                    SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
+                    SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
                     SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
+                        returning = false
                         previousTarget = SettingsTarget.ADVANCED
                         target = SettingsTarget.ADS
                     }

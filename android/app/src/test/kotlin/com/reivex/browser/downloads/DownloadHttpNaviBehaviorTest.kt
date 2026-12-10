@@ -119,6 +119,22 @@ class DownloadHttpNaviBehaviorTest {
         assertFalse(preferNewDownloadRange(0, 4, parallelDisabled = true))
     }
 
+    @Test fun externalHandoffKeepsItsFirstGetEvenWhenMultipleConnectionsAreConfigured() = serve(
+        listOf("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nETag: \"known\"\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA")
+    ) { url, seen ->
+        val keepFirst = keepInitialExternalResponse(0, externalInitialGet = true)
+        assertTrue(keepFirst)
+        DownloadHttp.connect(url, mapOf("User-Agent" to "Media-Sender"), 0, null,
+            preferInitialRange = !keepFirst && preferNewDownloadRange(0, 4)).withDisconnect {
+            assertEquals("DATA", it.inputStream.bufferedReader().readText())
+        }
+        assertEquals(1, seen.size)
+        assertEquals("", seen.single().get("Range"))
+        assertEquals("Media-Sender", seen.single().get("User-Agent"))
+        assertFalse(keepInitialExternalResponse(2, externalInitialGet = true))
+        assertFalse(keepInitialExternalResponse(0, externalInitialGet = false))
+    }
+
     @Test fun explicitlySelectingOneConnectionStillResumesWithAValidator() = serve(
         listOf("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/4\r\nContent-Length: 2\r\nConnection: close\r\n\r\nTA")
     ) {url,seen ->

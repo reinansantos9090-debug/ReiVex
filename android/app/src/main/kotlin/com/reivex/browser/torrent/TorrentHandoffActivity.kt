@@ -227,6 +227,7 @@ private fun TorrentHandoffPanel(
             val checked = queue.inspectMagnet(request.magnet)
             currentCoroutineContext().ensureActive()
             if (!isCurrent()) return@LaunchedEffect
+            lookupReport = checked.previewDiagnosis
             if (checked.files.none { it.index == index && it.length > 0L })
                 lookupError = "O arquivo indicado não existe nos metadados deste torrent."
             else manifest = checked

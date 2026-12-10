@@ -23,7 +23,8 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
         fun notification(job: TorrentJob?) = NotificationCompat.Builder(applicationContext,channel)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(job?.title ?: "Preparando torrent")
-            .setContentText(if (seed) "Semeando torrent" else "Baixando torrent")
+            .setContentText(if (seed) "Semeando torrent" else job?.error?.takeIf { it == TORRENT_PROXY_BLOCKED }
+                ?: job?.mobilePayloadHold?.message ?: "Baixando torrent")
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .apply {
@@ -31,12 +32,13 @@ internal class TorrentWorker(context: Context, parameters: WorkerParameters): Co
                 if (total>0L) setProgress(100,((job!!.downloaded.toDouble()/total)*100).toInt().coerceIn(0,100),false)
                 else setProgress(0,0,true)
             }.build()
-        if (Build.VERSION.SDK_INT < 34) setForeground(ForegroundInfo(notificationId,notification(null)))
+        val proxyRequired = TorrentProxyScope(applicationContext).required()
+        if (Build.VERSION.SDK_INT < 34 && !proxyRequired) setForeground(ForegroundInfo(notificationId,notification(null)))
         return try {
             val more = withContext(Dispatchers.IO) {
                 val queue = TorrentQueue.get(applicationContext)
                 val notify: (TorrentJob) -> Unit = { progress ->
-                    runCatching { manager?.notify(notificationId, notification(progress)) }
+                    if (!proxyRequired) runCatching { manager?.notify(notificationId, notification(progress)) }
                 }
                 if (seed) queue.seed(id, notify) else queue.transfer(id, notify)
             }

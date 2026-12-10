@@ -28,7 +28,7 @@ internal enum class AdvancedDownloadFilter(val label: String) {
 internal class DownloadAdvancedPreferences(context: Context) {
     private val context = context.applicationContext
     val store: SharedPreferences = this.context.getSharedPreferences("reivex.advanced_downloads", Context.MODE_PRIVATE)
-    fun enabled(flag: AdvancedDownloadFlag): Boolean = store.getBoolean(flag.key, flag.default)
+    fun enabled(flag: AdvancedDownloadFlag): Boolean = store.readDownloadBoolean(flag.key, flag.default)
     fun set(flag: AdvancedDownloadFlag, enabled: Boolean) {
         when (flag) {
             AdvancedDownloadFlag.DISABLE_APP_URLS -> setAlias("DownloadsUrlHandler", enabled)
@@ -44,12 +44,12 @@ internal class DownloadAdvancedPreferences(context: Context) {
             android.content.pm.PackageManager.DONT_KILL_APP)
     }
     var streamOutputFormat: StreamOutputFormat
-        get() = preferredStreamOutputFormat(store.getString(DOWNLOAD_STREAM_OUTPUT_FORMAT, null))
+        get() = preferredStreamOutputFormat(store.readDownloadString(DOWNLOAD_STREAM_OUTPUT_FORMAT, null))
         set(value) { store.edit().putString(DOWNLOAD_STREAM_OUTPUT_FORMAT, value.name).apply() }
 
-    val automaticZipTree: String get() = store.getString(AUTO_ZIP_TREE, "").orEmpty()
-    val automaticZipEnabled: Boolean get() = store.getBoolean(AUTO_ZIP_ENABLED, false)
-    val automaticZipLastResult: String? get() = store.getString(AUTO_ZIP_LAST_RESULT, null)
+    val automaticZipTree: String get() = store.readDownloadString(AUTO_ZIP_TREE, "").orEmpty()
+    val automaticZipEnabled: Boolean get() = store.readDownloadBoolean(AUTO_ZIP_ENABLED, false)
+    val automaticZipLastResult: String? get() = store.readDownloadString(AUTO_ZIP_LAST_RESULT, null)
 
     fun setAutomaticZipTree(uri: Uri) {
         val edit = store.edit().putString(AUTO_ZIP_TREE, uri.toString()).remove(AUTO_ZIP_LAST_RESULT)
@@ -64,24 +64,24 @@ internal class DownloadAdvancedPreferences(context: Context) {
         edit.apply()
     }
 
-    fun automaticZipApproval(): String? = store.getString(AUTO_ZIP_APPROVAL, null)
+    fun automaticZipApproval(): String? = store.readDownloadString(AUTO_ZIP_APPROVAL, null)
 
     fun recordAutomaticZipResult(result: String) {
         store.edit().putString(AUTO_ZIP_LAST_RESULT, result).apply()
     }
 
     var defaultOpener: ComponentName?
-        get() = store.getString("file_opener", null)?.let(ComponentName::unflattenFromString)
+        get() = store.readDownloadString("file_opener", null)?.let(ComponentName::unflattenFromString)
         set(value) { store.edit().putString("file_opener", value?.flattenToString()).apply() }
 
     var scheduleMinutes: Int
-        get() = store.getInt("schedule_minutes", 0).coerceIn(0, 1440)
+        get() = store.readDownloadInt("schedule_minutes", 0).coerceIn(0, 1440)
         set(value) { store.edit().putInt("schedule_minutes", value.coerceIn(0, 1440)).apply() }
 
     fun queueStart(now: Long): Long = advancedQueueStart(now, scheduleMinutes)
 
     var filters: Set<AdvancedDownloadFilter>
-        get() = store.getStringSet("visible_filters", null)?.let(::advancedDownloadFilters)
+        get() = store.readDownloadStringSet("visible_filters")?.let(::advancedDownloadFilters)
             ?: setOf(AdvancedDownloadFilter.ALL, AdvancedDownloadFilter.PENDING, AdvancedDownloadFilter.COMPLETE)
         set(value) { store.edit().putStringSet("visible_filters", value.map { it.name }.toSet()).apply() }
 

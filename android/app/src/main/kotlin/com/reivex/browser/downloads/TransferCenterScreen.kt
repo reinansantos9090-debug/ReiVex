@@ -98,72 +98,6 @@ private data class TransferQueueView(
 private val queueActionLock = Mutex()
 
 @Composable
-private fun BatchQueueMoveDialog(
-    items: List<DownloadItem>,
-    groups: List<DownloadQueueGroup>,
-    enabled: Boolean,
-    onDismiss: () -> Unit,
-    onMove: (Set<String>, DownloadQueueGroup) -> Unit,
-) {
-    var chosen by remember { mutableStateOf(emptySet<String>()) }
-    var targetId by remember { mutableStateOf<String?>(null) }
-    var targetMenu by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    val ids = remember(items) { items.mapTo(hashSetOf()) { it.id } }
-    val valid = remember(chosen, ids) { chosen.intersect(ids) }
-    val rows = remember(items, query) { items.filter { it.name.contains(query.trim(), ignoreCase = true) } }
-    val target = groups.firstOrNull { it.id == targetId }
-    val invalidated = valid.size != chosen.size
-    val wouldMove = target != null && items.any { it.id in valid && it.queueGroupId != target.id }
-    VexAlertDialog(
-        shape = MaterialTheme.shapes.extraLarge,
-        onDismissRequest = onDismiss,
-        title = { Text("Mover vários downloads") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${chosen.size} selecionados · até $MAX_QUEUE_BATCH_MOVE por vez")
-                if (invalidated) TextButton(onClick = { chosen = valid }) {
-                    Text("Atualizar seleção: alguns downloads mudaram")
-                }
-                OutlinedTextField(query, { query = it.take(120) }, label = { Text("Buscar pelo nome") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth())
-                Box {
-                    TextButton(onClick = { targetMenu = true }, enabled = enabled) {
-                        Text(target?.name ?: "Escolher fila de destino")
-                    }
-                    DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
-                        groups.forEach { group ->
-                            DropdownMenuItem(text = {
-                                Text(if (group.held) "${group.name} · inícios suspensos" else group.name)
-                            }, onClick = { targetId = group.id; targetMenu = false })
-                        }
-                    }
-                }
-                if (rows.isEmpty()) Text("Nenhum download elegível encontrado.")
-                LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                    items(rows, key = { it.id }) { item ->
-                        val marked = item.id in valid
-                        Row(Modifier.fillMaxWidth().toggleable(marked,
-                            enabled = enabled && (marked || chosen.size < MAX_QUEUE_BATCH_MOVE), role = Role.Checkbox,
-                            onValueChange = { selected ->
-                                chosen = if (selected) chosen + item.id else chosen - item.id
-                            }), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(marked, onCheckedChange = null)
-                            Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = enabled && !invalidated && wouldMove,
-                onClick = { target?.let { onMove(valid, it) } }) { Text("Mover selecionados") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
-    )
-}
-
-@Composable
 private fun PauseTransferHostDialog(
     reviewed: TransferHostPauseScope,
     store: DownloadStore,
@@ -240,16 +174,25 @@ private fun QueueWindowDialog(
     var days by remember(group.id) { mutableIntStateOf(group.window?.weekdays ?: 127) }
     var start by remember(group.id) { mutableIntStateOf(group.window?.start ?: 8 * 60) }
     var end by remember(group.id) { mutableIntStateOf(group.window?.end ?: 22 * 60) }
+    var once by remember(group.id) { mutableStateOf(group.window?.isOneShot ?: false) }
+    var strictEnd by remember(group.id) { mutableStateOf(group.window?.strictEnd ?: false) }
+    var silent by remember(group.id) { mutableStateOf(group.window?.silent ?: false) }
+    var autoOff by remember(group.id) { mutableStateOf(group.window?.disableOnComplete ?: false) }
     fun pickTime(value: Int, change: (Int) -> Unit) {
         android.app.TimePickerDialog(context, { _, h, m -> change(h * 60 + m) },
             value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
     }
     VexAlertDialog(
         shape = MaterialTheme.shapes.extraLarge,
-        onDismissRequest = onDismiss, title = { Text("Janela semanal de início") },
+        onDismissRequest = onDismiss, title = { Text("Agendamento da fila") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Novos downloads da fila ${group.name} só começam nos dias e horários selecionados. Os ativos não param no fim da janela.")
+                Text("A fila ${group.name} inicia apenas nos horários selecionados. O Android pode adiar o início; fora da janela não há novas transferências.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = !once, enabled = enabled, onClick = { once = false }, label = { Text("Repetir por dias") })
+                    FilterChip(selected = once, enabled = enabled, onClick = { once = true }, label = { Text("Executar uma vez") })
+                }
+                if (once) Text("Usa o próximo início marcado. Se já houver uma janela aberta, usa a próxima.", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom").forEachIndexed { i, label ->
                         val bit = 1 shl i
@@ -263,6 +206,17 @@ private fun QueueWindowDialog(
                 TextButton(enabled = enabled, onClick = { pickTime(end) { end = it } }) {
                     Text("Fim: ${formatQueueLocalMinute(end)}" + if (start > end) " (dia seguinte)" else "")
                 }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = strictEnd, enabled = enabled, onClick = { strictEnd = !strictEnd },
+                        label = { Text("Pausar transferências ao fim") })
+                    FilterChip(selected = autoOff, enabled = enabled, onClick = { autoOff = !autoOff },
+                        label = { Text("Desativar quando a fila terminar") })
+                    FilterChip(selected = silent, enabled = enabled, onClick = { silent = !silent },
+                        label = { Text("Silenciar avisos da fila") })
+                }
+                if (strictEnd) Text("Mantém os dados já baixados. Arquivos em verificação ou gravação final podem terminar.", style = MaterialTheme.typography.bodySmall)
+                if (autoOff) Text("Após uma conclusão bem-sucedida, desativa e retém a fila quando não houver mais itens a concluir.", style = MaterialTheme.typography.bodySmall)
+                if (silent) Text("O Android ainda exige a notificação do serviço ativo.", style = MaterialTheme.typography.bodySmall)
                 if (group.window != null) TextButton(enabled = enabled, onClick = { onSave(null) }) {
                     Text("Remover janela")
                 }
@@ -272,7 +226,21 @@ private fun QueueWindowDialog(
         },
         confirmButton = {
             TextButton(enabled = enabled && days != 0 && start != end,
-                onClick = { onSave(DownloadQueueWindow(days, start, end)) }) { Text("Salvar") }
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    val schedule = DownloadQueueWindow(days, start, end, strictEnd = strictEnd,
+                        silent = silent, disableOnComplete = autoOff, configuredAt = now)
+                    val old = group.window
+                    val sameOneShot = old?.isOneShot == true && old.weekdays == days &&
+                        old.start == start && old.end == end && old.oneShotEnd > now
+                    onSave(when {
+                        !once -> schedule
+                        sameOneShot -> checkNotNull(old).let {
+                            schedule.copy(oneShotStart = it.oneShotStart, oneShotEnd = it.oneShotEnd)
+                        }
+                        else -> schedule.oneShot(now)
+                    })
+                }) { Text("Salvar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
@@ -363,6 +331,9 @@ internal fun TransferCenterScreen(
     val store = remember(app) { DownloadStore(app) }
     val scope = rememberCoroutineScope()
     val snapshot by DownloadSnapshots.items.collectAsStateWithLifecycle()
+    val downloadPresentation = remember(context) { DownloadPresentationPreferences(context) }
+    val speedDisplay = downloadPresentation.speedDisplay
+    val speedInBits = downloadPresentation.speedInBits
     var retryClock by remember { mutableLongStateOf(0L) }
     var queueGroups by remember { mutableStateOf<List<DownloadQueueGroup>>(emptyList()) }
     var selectedQueueId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -370,7 +341,12 @@ internal fun TransferCenterScreen(
     val groupsById = remember(queueGroups) { queueGroups.associateBy { it.id } }
     val view = remember(snapshot, retryClock, selectedQueue?.id, scheduledOnly) {
         val groupId = selectedQueue?.id.takeUnless { scheduledOnly }
-        queueView(if (groupId == null) snapshot else snapshot.filter { it.queueGroupId == groupId }, System.currentTimeMillis())
+        val scoped = if (groupId == null) snapshot else snapshot.asSequence()
+            .filter { it.queueGroupId == groupId }
+            .sortedWith(compareByDescending<DownloadItem> { it.json.optBoolean(DOWNLOAD_PREFER_NEXT) }
+                .thenByDescending { DownloadQueuePriority.fromRank(it.json.optInt("priority")).rank }
+                .then(downloadQueuePlacementOrder)).toList()
+        queueView(scoped, System.currentTimeMillis())
     }
     val scheduledRows = remember(view, scheduledOnly) {
         if (!scheduledOnly) emptyList() else view.entries.mapNotNull { entry ->
@@ -499,7 +475,7 @@ internal fun TransferCenterScreen(
         }
     }
 
-    fun executeQueue(requestWake: Boolean = false, operation: () -> Unit) {
+    fun <T> executeQueue(requestWake: Boolean = false, onSuccess: ((T) -> Unit)? = null, operation: () -> T) {
         if (busy || loading || loadFailed) return
         if (!queueActionLock.tryLock()) {
             notice = "Já há outra ação em andamento. Aguarde e tente novamente."
@@ -511,7 +487,8 @@ internal fun TransferCenterScreen(
             try {
                 withContext(NonCancellable) {
                     try {
-                        withContext(Dispatchers.IO) { operation() }
+                        val result = withContext(Dispatchers.IO) { operation() }
+                        onSuccess?.invoke(result)
                         if (requestWake) {
                             schedulingFailed = withContext(Dispatchers.IO) {
                                 runCatching { DownloadScheduling.schedule(app) }.isFailure
@@ -682,11 +659,11 @@ internal fun TransferCenterScreen(
                         TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
                             Text("Criar fila")
                         }
-                        if (queueGroups.size > 1 && view.entries.any {
+                        if (view.entries.any {
                             (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state)
                         }) {
                             TextButton(onClick = { batchMoveOpen = true }, enabled = queueControlsEnabled) {
-                                Text("Mover vários downloads")
+                                Text("Editar downloads em lote")
                             }
                         }
                         selectedQueue?.let { group ->
@@ -694,7 +671,7 @@ internal fun TransferCenterScreen(
                                 Text("Limite e prioridade da fila")
                             }
                             TextButton(enabled = queueControlsEnabled, onClick = { editQueueWindow = group }) {
-                                Text(group.window?.summary() ?: "Janela semanal de início")
+                                Text(group.window?.summary() ?: "Agendamento da fila")
                             }
                             TextButton(enabled = queueControlsEnabled, onClick = {
                                 executeQueue(requestWake = group.held) {
@@ -736,9 +713,20 @@ internal fun TransferCenterScreen(
                 items(rows, key = { "transfer:${it.item.id}" }) { entry ->
                     val member = groupsById[entry.item.queueGroupId]
                     TransferQueueCard(context, entry, view.sampledAt, queueControlsEnabled,
+                        speedDisplay = speedDisplay, speedInBits = speedInBits,
                         queueLabel = member?.let {
                             if (it.held) "${it.name} · inícios suspensos" else it.name
                         }.takeUnless { scheduledOnly },
+                        onReorder = if (!scheduledOnly && selectedQueue != null &&
+                            canMoveDownloadInBatch(entry.item.state)) {
+                            { move ->
+                                val target = DownloadBatchEditTarget.of(entry.item)
+                                executeQueue(onSuccess = { changed: Boolean ->
+                                    notice = if (changed) "Ordem atualizada para este nível de prioridade."
+                                    else "O item já está nessa posição ou não há outros da mesma prioridade."
+                                }) { store.reorderQueuedDownload(target, move) }
+                            }
+                        } else null,
                         onMoveQueue = if (!scheduledOnly && queueGroups.size > 1 &&
                             entry.item.state !in setOf("DOWNLOADING", "VERIFYING", "SAVING")) {
                             { downloadToMove = entry.item }
@@ -854,11 +842,17 @@ internal fun TransferCenterScreen(
             view.entries.filter { (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state) }
                 .map { it.item }
         }
-        BatchQueueMoveDialog(eligible, queueGroups, queueControlsEnabled,
+        DownloadBatchQueueEditDialog(eligible, queueGroups, queueControlsEnabled,
             onDismiss = { batchMoveOpen = false },
-            onMove = { ids, group ->
+            onSave = { selection, edit ->
                 batchMoveOpen = false
-                executeQueue(requestWake = !group.held) { store.assignDownloadQueues(ids, group.id) }
+                executeQueue(
+                    requestWake = edit.earliestStart != null || edit.queueId != null || edit.priority != null,
+                    onSuccess = { outcome: DownloadBatchEditResult ->
+                        notice = "${outcome.changed} atualizados · ${outcome.unchanged} sem mudança · " +
+                            "${outcome.rejected} não elegíveis. Arquivos e partes existentes foram preservados."
+                    },
+                ) { store.editQueuedDownloads(selection, edit) }
             })
     }
     pauseHostScope?.takeIf { isActive && selectedQueue?.id == it.group.id }?.let { reviewed ->
@@ -932,6 +926,9 @@ private fun TransferQueueCard(
     controlsEnabled: Boolean,
     queueLabel: String?,
     onMoveQueue: (() -> Unit)?,
+    onReorder: ((DownloadQueueMove) -> Unit)?,
+    speedDisplay: DownloadSpeedDisplay,
+    speedInBits: Boolean,
     action: (TransferQueueAction) -> Unit,
 ) {
     val item = entry.item
@@ -942,7 +939,7 @@ private fun TransferQueueCard(
     }
     val nextAttempt = item.json.optLong("nextAttempt")
     val earliest = item.json.optLong("earliestStart")
-    val speed = item.json.optLong("speed").takeIf { item.state == "DOWNLOADING" && it > 0L }
+    val speed = item.downloadRate(speedDisplay)
     val total = downloadDisplaySize(item)
     val size = Formatter.formatShortFileSize(context, item.bytes.coerceAtLeast(0))
     val totalLabel = total?.let {
@@ -971,7 +968,10 @@ private fun TransferQueueCard(
             else MaterialTheme.colorScheme.onSurfaceVariant)
         Text(buildString {
             append(if (totalLabel != null) "$size de $totalLabel" else "$size recebidos")
-            if (speed != null) append(" · ${Formatter.formatShortFileSize(context, speed)}/s")
+            if (speed != null) {
+                val formatted = if (speedInBits) formatBitsPerSecond(speed) else "${Formatter.formatShortFileSize(context, speed)}/s"
+                append(if (speedDisplay == DownloadSpeedDisplay.AVERAGE) " · Média: $formatted" else " · $formatted")
+            }
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (entry.bucket == TransferBucket.RUNNING) {
             val percent = downloadPercent(item)
@@ -996,6 +996,17 @@ private fun TransferQueueCard(
         }
         if (onMoveQueue != null) {
             TextButton(enabled = controlsEnabled, onClick = onMoveQueue) { Text("Mover para outra fila") }
+        }
+        if (onReorder != null) {
+            var open by remember(item.id) { mutableStateOf(false) }
+            Box {
+                TextButton(enabled = controlsEnabled, onClick = { open = true }) { Text("Ordem na fila") }
+                DropdownMenu(open, { open = false }) {
+                    DownloadQueueMove.entries.forEach { move ->
+                        DropdownMenuItem(text = { Text(move.label) }, onClick = { open = false; onReorder(move) })
+                    }
+                }
+            }
         }
     }
 }

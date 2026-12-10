@@ -39,11 +39,13 @@ internal fun hlsHintAppliesToReviewUrl(hlsHint: Boolean, url: String, initialUrl
 
 internal fun planDownloadReviewMetadata(
     raw: String, fromBrowser: Boolean, hlsHint: Boolean, externalReview: Boolean = false,
+    explicitRefresh: Boolean = false, inputRevision: Int = 0,
 ): DownloadReviewMetadata? {
     val url = raw.trim()
     val uri = runCatching { DownloadHttp.validateUrl(url) }.getOrNull() ?: return null
     // A protected external preview is HEAD-only; never consume the file while opening the editor.
     if (externalReview) return DownloadReviewMetadata(url, headersOnly = true)
+        .takeIf { inputRevision == 0 || explicitRefresh }
     val path = uri.path.orEmpty()
     val hls = hlsHint || path.endsWith(".m3u8", ignoreCase = true)
     val dash = path.endsWith(".mpd", ignoreCase = true)

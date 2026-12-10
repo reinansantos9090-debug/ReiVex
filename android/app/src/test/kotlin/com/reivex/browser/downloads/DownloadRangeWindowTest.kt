@@ -56,6 +56,31 @@ class DownloadRangeWindowTest {
         }
     }
 
+    @Test fun smartDispatchKeepsWorkingBehindSlowFirstRangeWithoutPublishingAHole() = runBlocking {
+        val releaseFirst = CountDownLatch(1)
+        val extra = CountDownLatch(1)
+        Sink().use { sink ->
+            Loopback(payload(10 * TEST_PART + 11), TEST_PART, sink.checkpoint) { index ->
+                if (index == 0) releaseFirst.awaitRequest()
+                if (index == CONNECTIONS) extra.countDown()
+                Response.PARTIAL
+            }.use { server ->
+                val result = async { sink.receive(server, Strategy.SMART, CONNECTIONS * 2) }
+                try {
+                    withContext(Dispatchers.IO) { extra.awaitRequest() }
+                    assertEquals(0L, sink.checkpoint.get())
+                } finally {
+                    releaseFirst.countDown()
+                }
+                assertTrue(result.await())
+                assertTrue(server.peakRequests.get() <= CONNECTIONS)
+                assertTrue(server.peakReservations.get() <= 2L * CONNECTIONS * TEST_PART)
+                assertEquals(server.requests.size, server.requests.map { it.offset }.distinct().size)
+                sink.assertComplete(server.data)
+            }
+        }
+    }
+
     @Test fun failedMiddleRangePreservesRetryAfterAndResumesFromSyncedPrefix() = runBlocking {
         Sink().use { sink ->
             val data = payload(8 * TEST_PART)
@@ -85,7 +110,7 @@ class DownloadRangeWindowTest {
     }
 
     @Test fun productionParallelStrategiesCommitVerifiedPrefixBeforeReportingRetry() = runBlocking {
-        for (strategy in listOf(Strategy.WAVES, Strategy.ADVANCED)) {
+        for (strategy in listOf(Strategy.WAVES, Strategy.ADVANCED, Strategy.SMART)) {
             Sink().use { sink ->
                 val data = payload(7 * TEST_PART + 13)
                 Loopback(data, TEST_PART, sink.checkpoint) { index ->
@@ -233,7 +258,7 @@ class DownloadRangeWindowTest {
         }
     }
 
-    private enum class Strategy { WAVES, WINDOW, ADVANCED }
+    private enum class Strategy { WAVES, WINDOW, ADVANCED, SMART }
     internal enum class Response { PARTIAL, FULL, WRONG_RANGE, CHANGED_ETAG, REDIRECT, TRUNCATED, RETRY }
 
     private class Sink : Closeable {
@@ -271,6 +296,9 @@ class DownloadRangeWindowTest {
                         val end = minOf(position + part * CONNECTIONS, transfer.total)
                         (position until end step part).map { it until minOf(it + part, end) }
                     }
+                    Strategy.SMART -> DownloadRanges.receiveSmart(
+                        transfer, ::elapsedMillis, CONNECTIONS, part, budgetParts * part,
+                    ) { position -> listOf(position until minOf(position + part, transfer.total)) }
                     Strategy.WINDOW -> receiveDownloadRangeWindow(
                         transfer, part, CONNECTIONS, part * budgetParts, ::elapsedMillis,
                     )

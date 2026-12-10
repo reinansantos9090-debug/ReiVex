@@ -84,13 +84,17 @@ object DownloadSourceSelection {
     }
 
     /** Preserve the exact URL provided by a player or share intent, not a prose extraction. */
-    internal fun incoming(texts: List<String>, explicitUrls: List<String>, exactUrl: String?): List<Candidate> {
-        val exact = exactUrl?.let { normalize(it, sharedText = false) }
+    internal fun incoming(texts: List<String>, explicitUrls: List<String>, viewData: String?): List<Candidate> {
+        val exact = viewData?.let { normalize(it, sharedText = false) }
         val ranked = choose(texts.filterNot { exact != null && it.trim() == exact }, explicitUrls)
         if (exact == null) return ranked
         val preferred = ranked.firstOrNull { it.url == exact } ?: Candidate(exact, kind(exact), 0, "explicit")
         return listOf(preferred) + ranked.filterNot { it.url == exact }.take(23)
     }
+
+    /** Compatibility alias for the original download-screen call site. */
+    internal fun scopedIncomingHeaders(headers: Map<String, String>, source: String?, chosen: String): Map<String, String> =
+        scopedExternalHeaders(headers, source, chosen)
 
     /** Never attach another origin's intent credentials to a selected alternative. */
     internal fun scopedExternalHeaders(headers: Map<String, String>, source: String?, chosen: String): Map<String, String> {

@@ -73,10 +73,14 @@ data class DownloadItem(val json: JSONObject) {
     val virtualUri: Uri get() = Uri.parse(json.getString("virtualUri"))
 }
 
-internal data class DownloadSessionBinding(val workspaceId:String,val browserProfileBound:Boolean)
+internal data class DownloadSessionBinding(
+    val workspaceId: String,
+    val browserProfileBound: Boolean,
+    val externalSessionIsolated: Boolean = false,
+)
 
 /** Parse one already-decrypted request secret without silently downgrading a damaged binding. */
-internal fun downloadSessionBinding(payload:JSONObject):DownloadSessionBinding {
+internal fun downloadSessionBinding(payload: JSONObject, legacyExternalInitialGet: Boolean = false): DownloadSessionBinding {
     val bound=payload.optBoolean("browserProfileBound",false)
     val raw=payload.optString("workspaceId")
     val workspace=when {
@@ -85,7 +89,7 @@ internal fun downloadSessionBinding(payload:JSONObject):DownloadSessionBinding {
         !bound && raw.isBlank() -> DEFAULT_BROWSER_PROFILE_ID // old queue entries
         else -> throw DownloadSessionUnavailableException()
     }
-    return DownloadSessionBinding(workspace,bound)
+    return DownloadSessionBinding(workspace, bound, hasIsolatedDownloadSession(payload, legacyExternalInitialGet))
 }
 
 private fun serverRetryDeadline(row: JSONObject): Long = protectedDownloadRetryUntil(
@@ -104,6 +108,10 @@ internal fun downloadQueueNextAt(row: JSONObject): Long = downloadQueueDeadlineA
 
 // Local queue metadata only: not copied into new/imported downloads or exposed with request credentials.
 private const val TERMINAL_NOTICE = "terminalNoticeV1"
+// A queue summary belongs to the live process that completed the transfer, not restored history.
+private const val QUEUE_SUMMARY_PROCESS = "queueSummaryProcessV1"
+private val queueSummaryProcessToken by lazy { UUID.randomUUID().toString() }
+
 private val emptyTerminalNotice = DownloadTerminalReplayPolicy.Slot()
 
 private fun terminalNoticeSlot(raw: Any?): DownloadTerminalReplayPolicy.Slot? {
@@ -155,10 +163,33 @@ internal fun DownloadItem.pendingTerminalNotice(): DownloadTerminalReplayPolicy.
 /** Queue records live in ReiVex's private download database. */
 internal class DownloadPackageDuplicateException : IllegalStateException()
 
+internal data class DownloadQueueRead(val items: List<DownloadItem>, val unreadableRows: Int)
+
+private val downloadFileIdPattern = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
     constructor(context: Context) : this(context, DownloadSecrets)
 
     private val context = context.applicationContext
+    private fun readQueueRow(id: String, encoded: String): JSONObject? = try {
+        JSONObject(encoded).also { row ->
+            if (row.optString("id") != id) row.put("id", id)
+            if (downloadFileIdPattern.matches(id)) {
+                val authority = "${context.packageName}.downloads"
+                val uri = Uri.parse(row.optString("virtualUri"))
+                if (uri.scheme != "content" || uri.authority != authority ||
+                    uri.pathSegments.size != 2 || uri.pathSegments.firstOrNull() != id) {
+                    // Reconstruct only our own synthetic route, never the published file URI.
+                    val label = row.optString("name").take(200).ifBlank { "arquivo" }
+                    row.put("virtualUri", Uri.Builder().scheme("content").authority(authority)
+                        .appendPath(id).appendPath(label).build().toString())
+                }
+            }
+        }
+    } catch (_: org.json.JSONException) {
+        null
+    }
+
     private val db = ReiVexDownloadsDatabase.shared(this.context)
     private val queueGroups = DownloadQueueGroups(context)
     val directory: File get() = File(context.filesDir, "native-downloads").apply { mkdirs() }
@@ -169,16 +200,26 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     suspend fun ready() = withContext(Dispatchers.IO) {
         db.read { Unit }
     }
-    fun all(): List<DownloadItem> {
+    internal val queueChanges get() = db.changes
+
+    fun all(): List<DownloadItem> = queueRead().items
+
+    internal fun queueRead(): DownloadQueueRead {
         val now = System.currentTimeMillis()
         val expiredIds = mutableListOf<String>()
+        var unreadableRows = 0
         val visible = db.read { connection ->
             connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val data = JSONObject(cursor.getString(1))
+                        val id = cursor.getString(0)
+                        val data = readQueueRow(id, cursor.getString(1))
+                        if (data == null) {
+                            unreadableRows++
+                            continue
+                        }
                         if (data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) {
-                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += cursor.getString(0)
+                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += id
                         } else add(DownloadItem(data))
                     }
                 }
@@ -189,20 +230,20 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 val stillExpired = connection.rawQuery(
                     "SELECT data FROM native_downloads WHERE id=?", arrayOf(id),
                 ).use { cursor ->
-                    cursor.moveToFirst() && JSONObject(cursor.getString(0)).let { data ->
+                    cursor.moveToFirst() && (readQueueRow(id, cursor.getString(0))?.let { data ->
                         data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) &&
                             data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now
-                    }
+                    } == true)
                 }
                 if (stillExpired) connection.delete("native_downloads", "id=?", arrayOf(id))
             }
         }
-        return visible
+        return DownloadQueueRead(visible, unreadableRows)
     }
     fun get(id: String): DownloadItem? = db.read { connection ->
         connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-            if (it.moveToFirst()) DownloadItem(JSONObject(it.getString(0)))
-                .takeUnless { item -> item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
+            if (it.moveToFirst()) readQueueRow(id, it.getString(0))?.let(::DownloadItem)
+                ?.takeUnless { item -> item.json.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) }
             else null
         }
     }
@@ -212,9 +253,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     ): CompletedDownloadRecordUndo? {
         if (scopeProfileId != DEFAULT_BROWSER_PROFILE_ID && !isProfileId(scopeProfileId)) return null
         return db.read { connection ->
-            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+            connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val data = JSONObject(cursor.getString(0))
+                    val data = readQueueRow(cursor.getString(0), cursor.getString(1)) ?: continue
                     if (!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY) ||
                         data.optString(CompletedDownloadRecordUndoPolicy.SCOPE_KEY) != scopeProfileId ||
                         data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= nowMillis ||
@@ -249,7 +290,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         var oldState = ""
         val item = db.transaction { connection ->
             val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
-                check(it.moveToFirst()) { "Download não encontrado" }; JSONObject(it.getString(0))
+                check(it.moveToFirst()) { "Download não encontrado" }
+                checkNotNull(readQueueRow(id, it.getString(0))) { "O registro está ilegível e foi preservado." }
             }
             check(!data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) { "Este registro está temporariamente removido do histórico." }
             oldState = data.optString("state", "QUEUED")
@@ -288,6 +330,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         metalinkSources: MetalinkSourceSelection? = null,
         pausedCopy: DownloadCopySettings? = null,
         webDavScope: String? = null,
+        externalInitialGet: Boolean = false,
+        externalSessionIsolated: Boolean = externalInitialGet,
         externalHeaderReview: Boolean = false,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
@@ -336,6 +380,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val storedHeaders = downloadHeadersForStorage(headers, browserProfileBound)
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        if (externalSessionIsolated && !browserProfileBound) payload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         metalinkSources?.pieces?.takeIf { confirmedSources.size > 1 && detectedSize == it.size }
             ?.let { payload.put(METALINK_PIECES, it.toJson()) }
@@ -352,11 +397,16 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("sourceHost",DownloadHttp.validateUrl(url).host.orEmpty().take(255))
             .put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(effectiveName)}")
             .put("mime", MimeTypeMap.getSingleton().getMimeTypeFromExtension(effectiveName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+        if (webDavScope != null) data.put(DOWNLOAD_WEBDAV_SOURCE, true)
+        if (externalInitialGet) data.put(DOWNLOAD_EXTERNAL_INITIAL_GET, true)
         if (externalHeaderReview && !browserProfileBound && webDavScope == null && confirmedSources.isEmpty())
             data.put(EXTERNAL_HTTP_HANDOFF, true)
-        if (webDavScope != null) data.put(DOWNLOAD_WEBDAV_SOURCE, true)
         // Batch placement must be written with the row, before a running worker
         // can claim it. A link already in the store retains its own settings.
+        val placement = ReiVexPreferences(context).getPreference(DOWNLOAD_NEW_QUEUE_PLACEMENT, "BOTTOM")
+        if (placement == "TOP") {
+            data.put(DOWNLOAD_QUEUE_ADDED_AT, downloadQueuePlacementAt(data.optLong("created"), placement))
+        }
         val advancedPreferences = DownloadAdvancedPreferences(context)
         // Snapshot once: a preference change must not retarget an already queued stream.
         data.put(DOWNLOAD_STREAM_OUTPUT_FORMAT, advancedPreferences.streamOutputFormat.name)
@@ -405,7 +455,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // Wake a waiting/paused job, but never modify an actively writing
             // or already finished download. Keep resumable files and ETag.
             val earlier=get(existingId) ?: error("Download existente não encontrado")
-            if (preserveExisting) return@withContext earlier
+            // A duplicate cannot safely turn an ordinary row into a Metalink task:
+            // its verified digest, mirror list and piece map belong to one request.
+            if (preserveExisting || confirmedSources.isNotEmpty()) return@withContext earlier
             withTransferMaintenanceLock(existingId) {
                 if (get(existingId) == null) return@withTransferMaintenanceLock
                 mutate(existingId) {
@@ -416,11 +468,26 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.optString("state") in setOf("COMPLETE", "CANCELLED", "CORRUPT", "ERROR")) {
                         return@mutate
                     }
-                    // A newly confirmed external offer must protect its first body request.
+                    val existingState = it.optString("state")
+                    val replaceUnstartedExternal = externalSessionIsolated && !browserProfileBound &&
+                        existingState == "QUEUED" && it.optLong("bytes") == 0L
+                    val previousSessionIsolated = if (existingState in setOf("WAITING", "PAUSED") || replaceUnstartedExternal) {
+                        // An ordinary share of the primary URL can find the same row. It
+                        // must not replace the manifest payload, resume policy or mirrors.
+                        if (it.has("metalinkMirrorIndex") || it.has("metalinkFallbackAttempts")) return@mutate
+                        val original = try {
+                            secret(DownloadItem(it))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            return@mutate
+                        }
+                        if (original.has("metalinkSources") || original.has(METALINK_PIECES)) return@mutate
+                        hasIsolatedDownloadSession(original, it.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
+                    } else false
                     if (externalHeaderReview && !browserProfileBound && webDavScope == null &&
                         confirmedSources.isEmpty() && it.optLong("bytes") == 0L &&
-                        !it.has(SPARSE_HTTP_CHECKPOINT))
-                        it.put(EXTERNAL_HTTP_HANDOFF, true)
+                        !it.has(SPARSE_HTTP_CHECKPOINT)) it.put(EXTERNAL_HTTP_HANDOFF, true)
                     // The sender's metadata may improve display size, not transfer totals.
                     val existing=it.optLong("detectedSize")
                     val isExact=it.optBoolean("detectedSizeExact")
@@ -429,10 +496,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.put("detectedSize",detectedSize)
                             .put("detectedSizeExact",detectedExact)
                     }
-                    if (it.optString("state") in setOf("WAITING","PAUSED")) {
+                    if (externalInitialGet && it.optLong("bytes") == 0L &&
+                        existingState in setOf("QUEUED", "WAITING", "PAUSED")) {
+                        // A new handoff upgrades previously queued, unstarted work without
+                        // touching active writers, completed files, or partial data.
+                        it.put(DOWNLOAD_EXTERNAL_INITIAL_GET, true)
+                    }
+                    if (existingState in setOf("WAITING", "PAUSED") || replaceUnstartedExternal) {
                         val deadline = serverRetryDeadline(it)
-                        it.put("secret",secretCodec.encrypt(payload.toString()))
-                        if (deadline <= System.currentTimeMillis()) {
+                        val updatedPayload = JSONObject(payload.toString())
+                        if (previousSessionIsolated) updatedPayload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
+                        it.put("secret", secretCodec.encrypt(updatedPayload.toString()))
+                        if (existingState != "QUEUED" && deadline <= System.currentTimeMillis()) {
                             it.put("state","QUEUED").put("nextAttempt",0)
                                 .put("attempts",0).put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                         }
@@ -447,18 +522,23 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     }
     /** Export a non-mutating projection, never the raw database or encrypted session payload. */
     internal suspend fun portableQueueSnapshot(): PortableDownloadSnapshot = withContext(Dispatchers.IO) {
+        var unreadable = 0
+        val queueContext = currentCoroutineContext()
         val items = db.read { connection ->
-            connection.rawQuery("SELECT data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+            connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val row = JSONObject(cursor.getString(0))
-                        if (!row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) add(DownloadItem(row))
-                        require(size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
+                        queueContext.ensureActive()
+                        val row = readQueueRow(cursor.getString(0), cursor.getString(1))
+                        if (row == null) unreadable++
+                        else if (!row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) add(DownloadItem(row))
+                        require(size + unreadable <= DownloadQueuePortable.MAX_TASKS) {
+                            "A fila excede o limite de 1.000 registros deste backup."
+                        }
                     }
                 }
             }
         }
-        require(items.size <= DownloadQueuePortable.MAX_TASKS) { "A fila excede o limite de 1.000 registros deste backup." }
         var excluded = 0
         val tasks = items.mapNotNull { item ->
             currentCoroutineContext().ensureActive()
@@ -466,7 +546,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             if (task == null) excluded++
             task
         }
-        PortableDownloadSnapshot(tasks, excluded)
+        PortableDownloadSnapshot(tasks, excluded, unreadable)
     }
 
     /** All rows are validated/prepared before one transaction. Nothing starts or touches partial/output files. */
@@ -600,33 +680,45 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE) }
     }
     fun secret(item: DownloadItem): JSONObject = JSONObject(secretCodec.decrypt(item.json.getString("secret")))
-    internal fun sessionBinding(item:DownloadItem):DownloadSessionBinding = downloadSessionBinding(secret(item))
+    internal fun sessionBinding(item:DownloadItem):DownloadSessionBinding =
+        downloadSessionBinding(secret(item), item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
     fun sessionWorkspaceId(item: DownloadItem): String = sessionBinding(item).workspaceId
     fun browserProfileBound(item: DownloadItem): Boolean = sessionBinding(item).browserProfileBound
     fun complete(id: String, output: Uri, finalBytes: Long = -1L) {
+        val completedFolder = captureOwnedCompletedFolderFingerprint(context, output)
         db.transaction { connection ->
-            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use { it.moveToFirst(); JSONObject(it.getString(0)) }
+            val data = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
+                check(it.moveToFirst()) { "Download não encontrado" }
+                checkNotNull(readQueueRow(id, it.getString(0))) { "O registro está ilegível e foi preservado." }
+            }
             check(data.optString("state")=="SAVING") { "O download não está na etapa de publicação" }
             val previousNotice = terminalNoticeSlot(data.opt(TERMINAL_NOTICE))
             data.put("state", "COMPLETE").put("output", output.toString()).put("message", "Concluído")
                 .put("completedAtEpochMillis", System.currentTimeMillis())
+                .put(QUEUE_SUMMARY_PROCESS, queueSummaryProcessToken)
                 .put("name", DownloadItem(data).name)
             // PR #296: the exported MP4 can have a different byte length from its TS source.
             if (finalBytes > 0L) data.put("bytes", finalBytes).put("total", finalBytes)
+            if (completedFolder != null) data.put(DOWNLOAD_COMPLETED_FOLDER_FINGERPRINT, completedFolder)
             data.updateTerminalNotice(previousNotice, "SAVING", engineResult = true)
             connection.update("native_downloads", ContentValues().apply { put("data", data.toString()) }, "id=?", arrayOf(id))
 
         }
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Download concluído")
     }
-    internal data class ClaimedTerminalNotice(val item: DownloadItem, val alertAfterCommit: Boolean)
+    internal data class ClaimedTerminalNotice(
+        val item: DownloadItem,
+        val alertAfterCommit: Boolean,
+        val queueFinishedAfterCommit: Boolean = false,
+        val currentProcessSuccessAfterCommit: Boolean = false,
+    )
 
     /** At most one publisher claims a particular result, even across Android process restarts. */
     internal fun claimTerminalNotice(
-        expected: DownloadTerminalReplayPolicy.Event, postingAllowed: Boolean,
+        expected: DownloadTerminalReplayPolicy.Event, postingAllowed: Boolean, queueFinishedEnabledAtMillis: Long = 0L,
     ): ClaimedTerminalNotice? = db.transaction { connection ->
         val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(expected.taskId)).use {
-            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+            if (it.moveToFirst()) readQueueRow(expected.taskId, it.getString(0)) else null
         } ?: return@transaction null
         if (row.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) return@transaction null
         val item = DownloadItem(row)
@@ -634,10 +726,43 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             expected, item.id, item.state, terminalNoticeSlot(row.opt(TERMINAL_NOTICE)), postingAllowed,
         ) ?: return@transaction null
         row.storeTerminalNotice(claim.slotToCommit)
+        val completedInThisProcess = row.remove(QUEUE_SUMMARY_PROCESS) == queueSummaryProcessToken
         check(connection.update("native_downloads", ContentValues(1).apply {
             put("data", row.toString())
         }, "id=?", arrayOf(expected.taskId)) == 1)
-        ClaimedTerminalNotice(item, claim.alertAfterCommit)
+        val queueFinished = queueFinishedEnabledAtMillis > 0L &&
+            expected.outcome == DownloadTerminalReplayPolicy.Outcome.SUCCESS &&
+            row.optLong("completedAtEpochMillis") > queueFinishedEnabledAtMillis &&
+            completedInThisProcess &&
+            connection.rawQuery("SELECT data FROM native_downloads WHERE id<>? ORDER BY rowid DESC", arrayOf(expected.taskId))
+                .use { remaining ->
+                    while (remaining.moveToNext()) {
+                        val candidate = try { JSONObject(remaining.getString(0)) }
+                        catch (_: org.json.JSONException) { return@use false }
+                        val state = candidate.optString("state")
+                        if (httpStateBlocksCombinedCompletion(state)) return@use false
+                        // Simultaneous completions share one summary: the last committed claim wins.
+                        if (state == "COMPLETE" &&
+                            candidate.optString(QUEUE_SUMMARY_PROCESS) == queueSummaryProcessToken &&
+                            candidate.optLong("completedAtEpochMillis") > queueFinishedEnabledAtMillis &&
+                            terminalNoticeSlot(candidate.opt(TERMINAL_NOTICE))?.pending == DownloadTerminalReplayPolicy.Outcome.SUCCESS &&
+                            !candidate.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) return@use false
+                    }
+                    true
+                }
+        ClaimedTerminalNotice(item, claim.alertAfterCommit, queueFinished,
+            completedInThisProcess && expected.outcome == DownloadTerminalReplayPolicy.Outcome.SUCCESS)
+    }
+
+    internal fun hasOutstandingForCombinedQueueNotice(): Boolean = db.read { connection ->
+        connection.rawQuery("SELECT data FROM native_downloads", null).use { rows ->
+            while (rows.moveToNext()) {
+                val state = try { JSONObject(rows.getString(0)).optString("state") }
+                    catch (_: org.json.JSONException) { return@use true }
+                if (httpStateBlocksCombinedCompletion(state)) return@use true
+            }
+            false
+        }
     }
 
     internal fun downloadQueues(): List<DownloadQueueGroup> = queueGroups.all()
@@ -653,6 +778,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun setDownloadQueueScheduling(id: String, parallelLimit: Int, highPriority: Boolean, rateKiB: Int = 0) =
         queueGroups.updateScheduling(id, parallelLimit, highPriority, rateKiB)
     internal fun setDownloadQueueWindow(id: String, window: DownloadQueueWindow?) = queueGroups.setWindow(id, window)
+    internal fun finishDownloadQueueWindow(id: String, window: DownloadQueueWindow) = queueGroups.finishWindow(id, window)
 
 
     internal fun createRegisteringPackageQueue(name: String): DownloadQueueGroup =
@@ -711,6 +837,97 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
+    /** Edits existing inactive queue rows only; no file moves or worker state changes. */
+    internal fun editQueuedDownloads(
+        selection: List<DownloadBatchEditTarget>, edit: DownloadBatchEdit, now: Long = System.currentTimeMillis(),
+    ): DownloadBatchEditResult {
+        require(selection.size in 1..MAX_QUEUE_BATCH_MOVE && selection.map { it.id }.distinct().size == selection.size)
+        require(edit.hasChanges)
+        require(edit.rateKiB == null || edit.rateKiB in downloadableItemRates)
+        require(edit.connections == null || edit.connections == 0 || edit.connections in downloadConnectionChoices)
+        require(edit.earliestStart == null || isValidBatchStart(edit.earliestStart, now)) {
+            "Escolha um horário futuro ou remova o agendamento."
+        }
+        require(edit.destination.isNullOrEmpty() || selectedDownloadTree(context, edit.destination) != null) {
+            "A pasta selecionada não tem mais autorização."
+        }
+
+        return queueGroups.withState { groups ->
+            val queueIds = groups.mapTo(hashSetOf()) { it.id }
+            edit.queueId?.let { target ->
+                require(target in queueIds) { "A fila de destino foi removida." }
+                queueGroups.requireNotRegistering(target)
+            }
+            db.transaction { connection ->
+                var changed = 0
+                var unchanged = 0
+                var rejected = 0
+                for (target in selection) {
+                    val row = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(target.id))
+                        .use { if (it.moveToFirst()) readQueueRow(target.id, it.getString(0)) else null }
+                    if (row == null || !target.matches(row) || !canMoveDownloadInBatch(target.state) ||
+                        target.groupId !in queueIds || DownloadEngine.isTransferActive(target.id) ||
+                        runCatching { queueGroups.requireNotRegistering(target.groupId) }.isFailure) {
+                        rejected++
+                        continue
+                    }
+                    if (edit.destination != null && row.optString("destination") != edit.destination &&
+                        (!canBatchChangeDownloadFolder(row) ||
+                            runCatching { partial(target.id).exists() }.getOrDefault(true))) {
+                        rejected++
+                        continue
+                    }
+                    if (applyDownloadBatchEdit(row, edit)) {
+                        check(connection.update("native_downloads", ContentValues(1).apply { put("data", row.toString()) },
+                            "id=?", arrayOf(target.id)) == 1)
+                        changed++
+                    } else unchanged++
+                }
+                DownloadBatchEditResult(changed, unchanged, rejected)
+            }
+        }
+    }
+
+    /** Same group and priority only; runner admission, retries and limits still take precedence. */
+    internal fun reorderQueuedDownload(target: DownloadBatchEditTarget, move: DownloadQueueMove): Boolean =
+        queueGroups.withState { groups ->
+            require(groups.any { it.id == target.groupId }) { "Esta fila não existe mais." }
+            queueGroups.requireNotRegistering(target.groupId)
+            db.transaction { connection ->
+                val source = connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(target.id))
+                    .use { if (it.moveToFirst()) readQueueRow(target.id, it.getString(0)) else null }
+                require(source != null && target.matches(source) && canMoveDownloadInBatch(target.state) &&
+                    !DownloadEngine.isTransferActive(target.id)) { "O download mudou. Atualize a fila e tente outra vez." }
+                val priority = DownloadQueuePriority.fromRank(source.optInt("priority"))
+                val sameTier = connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getString(0)
+                            val row = readQueueRow(id, cursor.getString(1)) ?: continue
+                            if (row.downloadQueueGroupId() == target.groupId &&
+                                DownloadQueuePriority.fromRank(row.optInt("priority")) == priority &&
+                                canMoveDownloadInBatch(row.optString("state")) && !DownloadEngine.isTransferActive(id)) {
+                                add(DownloadItem(row))
+                            }
+                        }
+                    }
+                }.sortedWith(downloadQueuePlacementOrder)
+                val byId = sameTier.associateBy { it.id }
+                val positions = sameTier.map {
+                    it.id to DownloadQueueOrderSlot(it.json.optLong(DOWNLOAD_QUEUE_ADDED_AT, it.json.optLong("created")),
+                        it.json.optLong(DOWNLOAD_QUEUE_MANUAL_TIE))
+                }
+                val edits = manuallyReorderDownloadSlots(positions, target.id, move)
+                for (entry in edits) {
+                    val row = byId.getValue(entry.id).json
+                    row.put(DOWNLOAD_QUEUE_ADDED_AT, entry.slot.addedAt).put(DOWNLOAD_QUEUE_MANUAL_TIE, entry.slot.tie)
+                    check(connection.update("native_downloads", ContentValues(1).apply { put("data", row.toString()) },
+                        "id=?", arrayOf(entry.id)) == 1)
+                }
+                edits.isNotEmpty()
+            }
+        }
+
     internal fun deleteDownloadQueue(groupId: String) = queueGroups.delete(groupId) {
         db.transaction { connection ->
             val members = connection.rawQuery("SELECT id, data FROM native_downloads", null).use { cursor ->
@@ -744,11 +961,18 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             val admittedAt = liveClock?.invoke() ?: now
             if (planStillValid && group.allowsQueueStart(admittedAt) && downloadQueueEligible(it, admittedAt) && canAdmit(it)) {
                 it.put("state", "DOWNLOADING").put("message", "").put("speed", 0)
+                it.remove(DOWNLOAD_PREFER_NEXT)
+                val schedule = group?.window
+                if (schedule?.configuredAt?.let { timestamp -> timestamp > 0L } == true) {
+                    it.put(QUEUED_SCHEDULE_CONFIGURED_AT, checkNotNull(schedule).configuredAt)
+                } else it.remove(QUEUED_SCHEDULE_CONFIGURED_AT)
+                if (schedule?.silencesNotifications(admittedAt) == true) it.put(QUEUED_SCHEDULE_SILENT, true)
+                else it.remove(QUEUED_SCHEDULE_SILENT)
                 claimed = true
             }
         }
         item.takeIf { claimed }
-    }
+    }.also { if (it != null) CombinedDownloadCompletionNotice.noteDownloadStarted() }
 
     /** Startup-only, before starting any transfer under DownloadEngine's runner lock. */
     internal fun recoverInterruptedTransfer(snapshot: DownloadItem): Boolean {
@@ -788,17 +1012,32 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         }
     }
 
-    fun setQueuePriority(id: String, high: Boolean) {
+    fun setQueuePriority(id: String, high: Boolean) =
+        setQueuePriority(id, if (high) DownloadQueuePriority.HIGH else DownloadQueuePriority.STANDARD)
+
+    internal fun setQueuePriority(id: String, priority: DownloadQueuePriority) {
         mutate(id) {
-            require(it.optString("state") in setOf("QUEUED", "WAITING", "PAUSED")) { "O download já saiu da fila" }
-            it.put("priority", if (high) 1 else 0)
+            require(it.optString("state") in editableItemRateStates || it.optString("state") == "DOWNLOADING") {
+                "O download já saiu da fila"
+            }
+            it.put("priority", priority.rank)
+        }
+    }
+
+    /** Reorders eligible work once. Does not clear pause, retry, schedule, or resource gates. */
+    fun preferNextEligibleDownload(id: String) {
+        mutate(id) {
+            require(it.optString("state") in setOf("QUEUED", "WAITING")) {
+                "Somente uma transferência aguardando pode ser priorizada."
+            }
+            it.put(DOWNLOAD_PREFER_NEXT, true)
         }
     }
 
     internal fun setIndividualRate(id: String, rateKiB: Int) {
         require(rateKiB in downloadableItemRates)
         mutate(id) {
-            require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
+            require(it.optString("state") in editableItemRateStates || it.optString("state") == "DOWNLOADING") { "O download já saiu da fila" }
             if (rateKiB == 0) it.remove(DOWNLOAD_ITEM_RATE) else it.put(DOWNLOAD_ITEM_RATE, rateKiB)
         }
     }
@@ -806,7 +1045,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal fun setIndividualConnections(id: String, connections: Int) {
         require(connections == 0 || connections in downloadConnectionChoices)
         mutate(id) {
-            require(it.optString("state") in editableItemRateStates) { "O download já saiu da fila" }
+            require(it.optString("state") in editableItemRateStates || it.optString("state") == "DOWNLOADING") { "O download já saiu da fila" }
             if (connections == 0) it.remove(DOWNLOAD_ITEM_CONNECTIONS)
             else it.put(DOWNLOAD_ITEM_CONNECTIONS, connections)
         }
@@ -906,7 +1145,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         newHlsHint: Boolean = false, selectedTask: DownloadItem? = null,
         sessionWorkspaceId: String? = null,
     ) {
-        DownloadHttp.validateUrl(url)
+        val sourceHost = DownloadHttp.validateUrl(url).host.orEmpty().take(255)
         val item=get(id) ?: error("Download não encontrado")
         require(BrowserLinkRenewalPolicy.canReplace(item.state)) { "Pause o download antes de trocar o link." }
         require(hashType in downloadReferenceHashChoices)
@@ -918,7 +1157,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             "Para trocar a origem ou as credenciais deste download, revise o arquivo novamente no WebDAV."
         }
         val previousUrl = previousPayload.optString("url").takeIf { it.isNotBlank() }
-        val previousBinding = downloadSessionBinding(previousPayload)
+        val previousBinding = downloadSessionBinding(previousPayload, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
         val previousWorkspaceId = previousBinding.workspaceId
         val previousProfileBound = previousBinding.browserProfileBound
         val workspaceId = sessionWorkspaceId ?: previousWorkspaceId
@@ -931,8 +1170,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             (previousPayload.has("metalinkSources") && item.json.optInt("metalinkMirrorIndex") > 0)
         val newSignature = downloadSourceSignature(url, workspaceId, browserProfileBound)
         val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
-        val encrypted=secretCodec.encrypt(JSONObject().put("url",url).put("headers",JSONObject(storedHeaders))
-            .put("workspaceId",workspaceId).put("browserProfileBound",browserProfileBound).toString())
+        val newPayload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
+            .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        if (previousBinding.externalSessionIsolated && !browserProfileBound)
+            newPayload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
+        val encrypted = secretCodec.encrypt(newPayload.toString())
         var previousOutput=""
         var previousTransfer=""
         var destinationChanged=false
@@ -953,10 +1195,31 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 it.put("restart",true).put("bytes",0).put("total",-1)
             }
             if(sourceChanged) {
-                // A replacement in the ordinary editor is a new source, not the old handoff.
                 it.remove(EXTERNAL_HTTP_HANDOFF)
+                val holdPrefix = !destinationChanged && !it.optBoolean("restart") &&
+                    !previousPayload.has("metalinkSources") && !it.optBoolean("hls") &&
+                    !it.optBoolean("adaptiveDash") && !it.has("playerCapture") && !newHlsHint &&
+                    DownloadFileKind.extension(DownloadHttp.validateUrl(url).path.orEmpty()) !in setOf("m3u8", "mpd") &&
+                    normalized == it.optString("expectedHash") &&
+                    (normalized.isEmpty() || hashType == it.optString("hashType")) &&
+                    canHoldRenewalPrefix(
+                        previousUrl, url,
+                        sameAuthorizedBrowserSession = previousProfileBound && browserProfileBound &&
+                            previousWorkspaceId == workspaceId,
+                        bytes = it.optLong("bytes"), total = it.optLong("total", -1),
+                        validator = it.optString("validator"), resourceFingerprint = it.optString("rangeFallbackResource"),
+                    )
                 it.remove(DOWNLOAD_ADAPTIVE_CONNECTION_CAP)
-                it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
+                it.remove(DOWNLOAD_EXTERNAL_INITIAL_GET)
+                it.remove(DOWNLOAD_LAST_DNS_STAGE)
+                it.remove(EXTERNAL_TRANSFER_TRACE)
+                it.remove("effectiveHost")
+                if (holdPrefix) {
+                    // Only the durable contiguous prefix is eligible. Session-specific sparse
+                    // ranges and native playback authorization never migrate to a fresh URL.
+                    it.remove("progressiveRanges")
+                    it.remove(SPARSE_HTTP_CHECKPOINT)
+                } else it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
                 // The editor probe described the old URL; never show it as
                 // the byte count of an entirely different source.
@@ -967,6 +1230,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             it.remove(METALINK_RECHECK_PREFIX)
             if(newHlsHint) it.put("hls",true)
             val deadline = serverRetryDeadline(it).takeIf { at -> at > System.currentTimeMillis() } ?: 0L
+            // Keep the domain-only diagnostic aligned with the current sealed source.
+            it.put("sourceHost",sourceHost)
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)
                 .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
                 .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
@@ -1004,6 +1269,40 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             }
         }
     }
+
+    /** Automatic retention never calls forget(), opens a URI, or touches the file system. */
+    internal fun pruneCompletedHistoryPage(cutoff: Long, afterRowId: Long): DownloadHistoryPrunePage =
+        db.transaction { connection ->
+            val candidates = ArrayList<String>(DownloadHistoryRetentionPolicy.PAGE_SIZE)
+            var scanned = 0
+            var lastRowId = afterRowId
+            connection.rawQuery(
+                "SELECT rowid,id,data FROM native_downloads WHERE rowid>? ORDER BY rowid LIMIT ?",
+                arrayOf(afterRowId.toString(), DownloadHistoryRetentionPolicy.PAGE_SIZE.toString()),
+            ).use { rows ->
+                while (rows.moveToNext()) {
+                    scanned++
+                    lastRowId = rows.getLong(0)
+                    val row = try {
+                        JSONObject(rows.getString(2))
+                    } catch (_: org.json.JSONException) {
+                        continue
+                    }
+                    if (DownloadHistoryRetentionPolicy.isEligible(row, cutoff) &&
+                        terminalNoticeSlot(row.opt(TERMINAL_NOTICE))?.let { it.pending == null } == true) {
+                        candidates += rows.getString(1)
+                    }
+                }
+            }
+            val removed = candidates.filter { id ->
+                !DownloadEngine.isTransferActive(id) &&
+                    connection.delete("native_downloads", "id=?", arrayOf(id)) == 1
+            }
+            DownloadHistoryPrunePage(
+                removedIds = removed,
+                nextRowId = if (scanned == DownloadHistoryRetentionPolicy.PAGE_SIZE) lastRowId else 0L,
+            )
+        }
 
     fun forget(id: String) = withTransferMaintenanceLock(id) { forgetLocked(id) }
 
