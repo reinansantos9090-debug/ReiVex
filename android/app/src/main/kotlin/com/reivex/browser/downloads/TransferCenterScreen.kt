@@ -38,6 +38,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -626,76 +627,95 @@ internal fun TransferCenterScreen(
                 }
             }
             if (loaded) {
-                if (!scheduledOnly) item("queue-groups") {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        VexSectionLabel("Filas de downloads")
-                        Box {
-                            TextButton(onClick = { showQueues = true }, enabled = queueControlsEnabled) {
-                                Text(selectedQueue?.name ?: "Todas as filas")
-                            }
-                            DropdownMenu(expanded = showQueues, onDismissRequest = { showQueues = false }) {
-                                DropdownMenuItem(text = { Text("Todas as filas") }, leadingIcon = { Icon(Icons.Rounded.FormatListNumbered, contentDescription = null) }, onClick = {
-                                    selectedQueueId = null
-                                    filter = null
-                                    showQueues = false
-                                })
-                                queueGroups.forEach { group ->
-                                    DropdownMenuItem(text = {
-                                        Text(if (group.held) "${group.name} · inícios suspensos" else group.name,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }, onClick = {
-                                        selectedQueueId = group.id
-                                        filter = null
-                                        showQueues = false
-                                    })
-                                }
-                            }
-                        }
-                        TextButton(onClick = { queueActionsExpanded = !queueActionsExpanded },
-                            enabled = queueControlsEnabled) {
-                            Text(if (queueActionsExpanded) "Ocultar opções da fila" else "Gerenciar filas")
-                        }
-                        if (queueActionsExpanded) {
-                        TextButton(onClick = { editQueueName = QueueNameEdit(null) }, enabled = queueControlsEnabled) {
-                            Text("Criar fila")
-                        }
-                        if (view.entries.any {
-                            (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state)
-                        }) {
-                            TextButton(onClick = { batchMoveOpen = true }, enabled = queueControlsEnabled) {
-                                Text("Editar downloads em lote")
-                            }
-                        }
-                        selectedQueue?.let { group ->
-                            TextButton(enabled = queueControlsEnabled, onClick = { editQueueScheduling = group }) {
-                                Text("Limite e prioridade da fila")
-                            }
-                            TextButton(enabled = queueControlsEnabled, onClick = { editQueueWindow = group }) {
-                                Text(group.window?.summary() ?: "Agendamento da fila")
-                            }
-                            TextButton(enabled = queueControlsEnabled, onClick = {
-                                executeQueue(requestWake = group.held) {
-                                    store.setDownloadQueueHeld(group.id, !group.held)
-                                }
-                            }) { Text(if (group.held) "Liberar novos inícios" else "Suspender novos inícios") }
-                            if (group.id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) {
-                                TextButton(onClick = { editQueueName = QueueNameEdit(group) }, enabled = queueControlsEnabled) {
-                                    Text("Renomear fila")
-                                }
-                                TextButton(onClick = { queueToDelete = group }, enabled = queueControlsEnabled) {
-                                    Text("Excluir fila")
-                                }
-                            }
-                        }
-                        }
-                    }
-                }
                 item("summary") {
                     if (scheduledOnly) {
                         VexSectionLabel("Próximos horários",
                             "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.")
                     } else {
-                        TransferQueueSummary(context, view, filter, change = { filter = it })
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VexSectionLabel("Resumo da fila")
+                            TransferQueueSummary(context, view)
+                        }
+                    }
+                }
+                if (!scheduledOnly) item("queue-controls") {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VexSectionLabel("Gerenciamento de filas")
+                        Surface(shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.weight(1f)) {
+                                        TextButton(onClick = { showQueues = true },
+                                            enabled = queueControlsEnabled, modifier = Modifier.fillMaxWidth()) {
+                                            Text(selectedQueue?.name ?: "Todas as filas", maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
+                                        }
+                                        DropdownMenu(expanded = showQueues, onDismissRequest = { showQueues = false }) {
+                                            DropdownMenuItem(text = { Text("Todas as filas") },
+                                                leadingIcon = { Icon(Icons.Rounded.FormatListNumbered, contentDescription = null) },
+                                                onClick = { selectedQueueId = null; filter = null; showQueues = false })
+                                            queueGroups.forEach { group ->
+                                                DropdownMenuItem(text = {
+                                                    Text(if (group.held) "${group.name} · inícios suspensos" else group.name,
+                                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                }, onClick = {
+                                                    selectedQueueId = group.id
+                                                    filter = null
+                                                    showQueues = false
+                                                })
+                                            }
+                                        }
+                                    }
+                                    TextButton(onClick = { queueActionsExpanded = !queueActionsExpanded },
+                                        enabled = queueControlsEnabled) {
+                                        Text(if (queueActionsExpanded) "Ocultar opções" else "Gerenciar")
+                                    }
+                                }
+                                if (queueActionsExpanded) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        TextButton(onClick = { editQueueName = QueueNameEdit(null) },
+                                            enabled = queueControlsEnabled) { Text("Criar fila") }
+                                        if (view.entries.any {
+                                            (filter == null || it.bucket == filter) && canMoveDownloadInBatch(it.item.state)
+                                        }) {
+                                            TextButton(onClick = { batchMoveOpen = true },
+                                                enabled = queueControlsEnabled) { Text("Editar downloads em lote") }
+                                        }
+                                        selectedQueue?.let { group ->
+                                            TextButton(enabled = queueControlsEnabled,
+                                                onClick = { editQueueScheduling = group }) {
+                                                Text("Limite e prioridade")
+                                            }
+                                            TextButton(enabled = queueControlsEnabled,
+                                                onClick = { editQueueWindow = group }) {
+                                                Text(group.window?.summary() ?: "Agendamento da fila")
+                                            }
+                                            TextButton(enabled = queueControlsEnabled, onClick = {
+                                                executeQueue(requestWake = group.held) {
+                                                    store.setDownloadQueueHeld(group.id, !group.held)
+                                                }
+                                            }) { Text(if (group.held) "Liberar novos inícios" else "Suspender novos inícios") }
+                                            if (group.id != DEFAULT_DOWNLOAD_QUEUE_GROUP_ID) {
+                                                TextButton(onClick = { editQueueName = QueueNameEdit(group) },
+                                                    enabled = queueControlsEnabled) { Text("Renomear fila") }
+                                                TextButton(onClick = { queueToDelete = group },
+                                                    enabled = queueControlsEnabled) { Text("Excluir fila") }
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text("Filtrar downloads", style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TransferQueueFilters(view, filter, change = { filter = it })
+                            }
+                        }
                     }
                 }
                 val rows = if (scheduledOnly) scheduledRows.map { it.second }
@@ -705,9 +725,11 @@ internal fun TransferCenterScreen(
                         VexEmptyState("Nenhum download agendado",
                             "Para definir ou alterar um horário, abra o menu do item em Downloads e escolha Agendar início.")
                     } else {
-                        VexEmptyState(if (filter == null) "Nenhum download na fila" else "Nenhum item neste estado",
-                            if (filter == null) "Downloads concluídos e cancelados ficam no histórico de Downloads."
-                            else "Selecione outro filtro para ver mais itens.")
+                        Surface(shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            VexEmptyState("Nenhum download na fila",
+                                "Downloads concluídos e cancelados ficam no histórico de Downloads.")
+                        }
                     }
                 }
                 items(rows, key = { "transfer:${it.item.id}" }) { entry ->
@@ -880,44 +902,52 @@ internal fun TransferCenterScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferQueueSummary(
     context: Context,
     view: TransferQueueView,
-    filter: TransferBucket?,
-    change: (TransferBucket?) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
-                listOf(
-                    running.toString() to "Ativos",
-                    (view.counts.getOrDefault(TransferBucket.WAITING, 0) +
-                        view.counts.getOrDefault(TransferBucket.RETRYING, 0)).toString() to "Aguardando",
-                    (if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "—") to "Velocidade",
-                ).forEach { (value, caption) ->
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Text(caption, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
+            listOf(
+                running.toString() to "Ativos",
+                (view.counts.getOrDefault(TransferBucket.WAITING, 0) +
+                    view.counts.getOrDefault(TransferBucket.RETRYING, 0)).toString() to "Aguardando",
+                (if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "—") to "Velocidade",
+            ).forEach { (value, caption) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(caption, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = filter == null, onClick = { change(null) },
-                label = { Text("Todos (${view.entries.size})") })
-            TransferBucket.entries.forEach { bucket ->
-                FilterChip(selected = filter == bucket, onClick = { change(bucket) },
-                    label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TransferQueueFilters(
+    view: TransferQueueView,
+    filter: TransferBucket?,
+    change: (TransferBucket?) -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        FilterChip(selected = filter == null, onClick = { change(null) },
+            label = { Text("Todos (${view.entries.size})") })
+        TransferBucket.entries.forEach { bucket ->
+            FilterChip(selected = filter == bucket, onClick = { change(bucket) },
+                label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
+        }
+    }
+}
 @Composable
 private fun TransferQueueCard(
     context: Context,
