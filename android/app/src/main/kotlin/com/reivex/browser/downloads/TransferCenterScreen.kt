@@ -895,14 +895,15 @@ internal fun TransferCenterScreen(
                     }
                 }
             }
-            if (loaded && scheduledOnly) {
-                item("summary") {
-                    VexSectionLabel(
-                        "Próximos horários",
-                        "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.",
-                    )
+            if (loaded) {
+                if (scheduledOnly) {
+                    item("summary") {
+                        VexSectionLabel(
+                            "Próximos horários",
+                            "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.",
+                        )
+                    }
                 }
-            }
                 val rows = if (scheduledOnly) scheduledRows.map { it.second }
                     else view.entries.filter { filter == null || it.bucket == filter }
                 if (rows.isEmpty()) item("empty") {
