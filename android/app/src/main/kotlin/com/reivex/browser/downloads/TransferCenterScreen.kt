@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -948,18 +949,16 @@ private fun TransferQueueFilters(
             modifier = Modifier.heightIn(min = 32.dp),
             selected = filter == null,
             onClick = { change(null) },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            label = { Text("Todos (${view.entries.size})", style = MaterialTheme.typography.labelMedium) },
+            label = { Text("Todos (${view.entries.size})", style = MaterialTheme.typography.labelSmall) },
         )
         TransferBucket.entries.forEach { bucket ->
             FilterChip(
                 modifier = Modifier.heightIn(min = 32.dp),
                 selected = filter == bucket,
                 onClick = { change(bucket) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 label = {
                     Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})",
-                        style = MaterialTheme.typography.labelMedium)
+                        style = MaterialTheme.typography.labelSmall)
                 },
             )
         }
