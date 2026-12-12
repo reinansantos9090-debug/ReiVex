@@ -25,6 +25,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -607,7 +608,7 @@ internal fun TransferCenterScreen(
         }
         workspaceSelector?.invoke(!busy)
         if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (loadFailed) item("load-error") {
                 VexEmptyState("Não foi possível atualizar a fila",
@@ -635,7 +636,17 @@ internal fun TransferCenterScreen(
                         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             VexSectionLabel("Resumo da fila")
-                            TransferQueueSummary(context, view)
+                            DownloadsSummaryStrip(
+                                DownloadSummary(
+                                    active = view.counts.getOrDefault(TransferBucket.RUNNING, 0),
+                                    queued = view.counts.getOrDefault(TransferBucket.WAITING, 0) +
+                                        view.counts.getOrDefault(TransferBucket.RETRYING, 0),
+                                    completed = 0,
+                                    bytesPerSecond = view.speed,
+                                ),
+                                speedInBits = speedInBits,
+                                horizontalPadding = 0.dp,
+                            )
                         }
                     }
                 }
@@ -727,8 +738,30 @@ internal fun TransferCenterScreen(
                     } else {
                         Surface(shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            VexEmptyState("Nenhum download na fila",
-                                "Downloads concluídos e cancelados ficam no histórico de Downloads.")
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.OutlinedFileDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    if (filter == null) "Nenhum download na fila" else "Nenhum item neste estado",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                                Text(
+                                    if (filter == null) "Downloads concluídos e cancelados ficam no histórico de Downloads."
+                                    else "Selecione outro filtro para ver mais itens.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
@@ -902,35 +935,6 @@ internal fun TransferCenterScreen(
     }
 }
 
-@Composable
-private fun TransferQueueSummary(
-    context: Context,
-    view: TransferQueueView,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val running = view.counts.getOrDefault(TransferBucket.RUNNING, 0)
-            listOf(
-                running.toString() to "Ativos",
-                (view.counts.getOrDefault(TransferBucket.WAITING, 0) +
-                    view.counts.getOrDefault(TransferBucket.RETRYING, 0)).toString() to "Aguardando",
-                (if (view.speed > 0) "${Formatter.formatShortFileSize(context, view.speed)}/s" else "—") to "Velocidade",
-            ).forEach { (value, caption) ->
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                    Text(caption, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferQueueFilters(
@@ -939,12 +943,25 @@ private fun TransferQueueFilters(
     change: (TransferBucket?) -> Unit,
 ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        FilterChip(selected = filter == null, onClick = { change(null) },
-            label = { Text("Todos (${view.entries.size})") })
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FilterChip(
+            modifier = Modifier.heightIn(min = 32.dp),
+            selected = filter == null,
+            onClick = { change(null) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            label = { Text("Todos (${view.entries.size})", style = MaterialTheme.typography.labelMedium) },
+        )
         TransferBucket.entries.forEach { bucket ->
-            FilterChip(selected = filter == bucket, onClick = { change(bucket) },
-                label = { Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})") })
+            FilterChip(
+                modifier = Modifier.heightIn(min = 32.dp),
+                selected = filter == bucket,
+                onClick = { change(bucket) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                label = {
+                    Text("${bucket.label} (${view.counts.getOrDefault(bucket, 0)})",
+                        style = MaterialTheme.typography.labelMedium)
+                },
+            )
         }
     }
 }
