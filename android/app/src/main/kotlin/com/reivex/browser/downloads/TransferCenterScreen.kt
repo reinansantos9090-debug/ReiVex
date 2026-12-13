@@ -42,7 +42,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FileDownload as OutlinedFileDownload
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -919,7 +919,7 @@ internal fun TransferCenterScreen(
                             } else {
                                 "Nada encontrado. Ajuste os filtros ou a fila selecionada."
                             },
-                            icon = OutlinedFileDownload,
+                            icon = Icons.Outlined.FileDownload,
                             modifier = Modifier.fillParentMaxHeight().fillMaxWidth(),
                         )
                     }
