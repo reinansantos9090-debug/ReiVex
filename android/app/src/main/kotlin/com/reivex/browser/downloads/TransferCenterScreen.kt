@@ -8,7 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import com.reivex.browser.ui.components.VexHistoryEmpty
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.WindowInsets
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.LargeTopAppBar
@@ -22,6 +21,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -919,7 +919,7 @@ internal fun TransferCenterScreen(
                             } else {
                                 "Nada encontrado. Ajuste os filtros ou a fila selecionada."
                             },
-                            icon = Icons.Outlined.OutlinedFileDownload,
+                            icon = OutlinedFileDownload,
                             modifier = Modifier.fillParentMaxHeight().fillMaxWidth(),
                         )
                     }
@@ -949,6 +949,8 @@ internal fun TransferCenterScreen(
                     }
                 }
             }
+        }
+    }
         }
     }
     editQueueName?.let { edit ->
