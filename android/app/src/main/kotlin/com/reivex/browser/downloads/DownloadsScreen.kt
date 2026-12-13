@@ -1682,10 +1682,14 @@ private fun completedFileEntry(item: DownloadItem): CompletedFileEntry {
 }
 
 @Composable
-private fun DownloadsSummaryStrip(summary: DownloadSummary, speedInBits: Boolean) {
+internal fun DownloadsSummaryStrip(
+    summary: DownloadSummary,
+    speedInBits: Boolean,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+) {
     val context = LocalContext.current
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp),
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
