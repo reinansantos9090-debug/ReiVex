@@ -267,18 +267,41 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             }
             val media = playlist(variant.url)
             val renditions = tracks.map { it to playlist(it.url) }
+            val playlists = listOf(media) + renditions.map { it.second }
             val size = mobileGuard?.let { knownAdaptivePayloadBytes(sequence {
-                yieldAll(media.declaredPayloadParts())
-                renditions.forEach { (_, parts) -> yieldAll(parts.declaredPayloadParts()) }
+                playlists.forEach { yieldAll(it.declaredPayloadParts()) }
             }) }
             mobileGuard?.check(size, immediately = true)
             if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
-            assembly.assemble(media.duration) { directory ->
-                val video = File(directory, "video")
-                val main = stageRendition(fetcher, media, video, StreamTrackType.VIDEO)
+            // Fingerprint all selected rendition resources without storing their
+            // signed URLs in the queue record. A refreshed link cannot reuse old bytes.
+            val identity = buildString {
+                append(variant.url).append('|').append(hasInBandAudio)
+                fun appendPlaylist(value: Playlist) {
+                    append('|').append(value.duration).append('|').append(value.init.orEmpty())
+                        .append('|').append(value.initByteSpan?.start ?: -1)
+                        .append('|').append(value.initByteSpan?.length ?: -1)
+                    value.segments.forEach { segment ->
+                        append('|').append(segment.url).append('|').append(segment.key.orEmpty())
+                            .append('|').append(segment.iv.orEmpty()).append('|').append(segment.sequence)
+                            .append('|').append(segment.byteSpan?.start ?: -1)
+                            .append('|').append(segment.byteSpan?.length ?: -1)
+                    }
+                }
+                appendPlaylist(media)
+                renditions.forEach { (track, value) ->
+                    append('|').append(track.type.name).append('|').append(track.language.orEmpty())
+                        .append('|').append(track.title.orEmpty()).append('|').append(track.defaultTrack)
+                    appendPlaylist(value)
+                }
+            }
+            val fingerprint = DownloadStore.digest(identity.toByteArray(Charsets.UTF_8))
+            val partCounts = playlists.map { it.segments.size + if (it.init != null) 1 else 0 }
+            assembly.assemble(media.duration, fingerprint, partCounts) { _, checkpoint ->
+                val main = stageRendition(fetcher, media, checkpoint, 0, StreamTrackType.VIDEO)
                 listOf(main.copy(requireEmbeddedAudio = hasInBandAudio)) +
                     renditions.mapIndexed { index, (track, parts) ->
-                        stageRendition(fetcher, parts, File(directory, "track-$index"), track.type)
+                        stageRendition(fetcher, parts, checkpoint, index + 1, track.type)
                             .copy(language = track.language, title = track.title, defaultTrack = track.defaultTrack)
                     }
             }
@@ -293,7 +316,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
     }
 
     private suspend fun stageRendition(
-        fetcher: AdaptiveStreamFetcher, playlist: Playlist, file: File, type: StreamTrackType,
+        fetcher: AdaptiveStreamFetcher,
+        playlist: Playlist,
+        assembly: AdaptiveStreamAssembly,
+        trackIndex: Int,
+        type: StreamTrackType,
     ): StreamMuxInput {
         if (type == StreamTrackType.SUBTITLE && playlist.init == null) {
             require(playlist.segments.size == 1 && playlist.segments[0].key == null) {
@@ -301,9 +328,13 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             }
         }
         val keys = mutableMapOf<String, ByteArray>()
-        file.outputStream().buffered().use { out ->
-            playlist.init?.let { fetcher.read(it, out, 16L * 1024 * 1024, playlist.initByteSpan) }
-            for (segment in playlist.segments) {
+        val initParts = if (playlist.init == null) 0 else 1
+        val file = assembly.stageTrack(trackIndex, playlist.segments.size + initParts) { partIndex, out ->
+            if (initParts == 1 && partIndex == 0) {
+                fetcher.read(requireNotNull(playlist.init), out, 16L * 1024 * 1024, playlist.initByteSpan)
+            } else {
+                val segmentIndex = partIndex - initParts
+                val segment = playlist.segments[segmentIndex]
                 val cipher = segment.key?.let { keyUrl ->
                     val key = keys[keyUrl] ?: java.io.ByteArrayOutputStream(16).let { buffer ->
                         fetcher.read(keyUrl, buffer, 16)
