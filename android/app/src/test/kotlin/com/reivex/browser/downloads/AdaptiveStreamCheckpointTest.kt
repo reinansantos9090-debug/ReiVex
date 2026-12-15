@@ -80,6 +80,30 @@ class AdaptiveStreamCheckpointTest {
         assertFalse(requireNotNull(store.get(item.id)).json.has("adaptiveStage"))
     }
 
+    @Test fun removesCancelledAdaptiveStagingAfterProcessDeath() = runBlocking {
+        val (store, item) = activeStore("abandoned-cancel")
+        val stageDirectory = java.io.File(store.directory, ".adaptive-${item.id}")
+        assertTrue(stageDirectory.mkdirs())
+        java.io.File(stageDirectory, "track-0.part").writeBytes(byteArrayOf(1, 2, 3, 4))
+        store.mutate(item.id) { row ->
+            row.put("state", "CANCELLED")
+                .put("transferCleanupPending", true)
+                .put("adaptiveStage", JSONObject()
+                    .put("fingerprint", "d".repeat(64))
+                    .put("generation", item.generation))
+        }
+
+        // This is the same reconciliation called during app startup, after the
+        // process that owned the transfer has already disappeared.
+        store.cleanupCancelledTransfer(item.id)
+
+        val after = requireNotNull(store.get(item.id))
+        assertEquals("CANCELLED", after.state)
+        assertFalse(stageDirectory.exists())
+        assertFalse(after.json.has("adaptiveStage"))
+        assertFalse(after.json.optBoolean("transferCleanupPending"))
+    }
+
     @Test fun changedManifestFingerprintStartsEveryTrackFromZero() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val (store, item) = activeStore("fingerprint")
