@@ -2938,7 +2938,8 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     }
                     val measured = sizeResult?.takeIf { sizeProbeUrl == url.trim() && (it.bytes ?: 0L) > 0L }
                     if (measured != null) {
-                        val space = storageBytes?.let { " • Livre: " + Formatter.formatFileSize(context, it) }.orEmpty()
+                        val availableBytes = downloadReviewAvailableBytes(storageBytes, effectiveDestination)
+                        val space = availableBytes?.let { " • Livre: " + Formatter.formatFileSize(context, it) }.orEmpty()
                         Text(
                             "Arquivo: " + (if (measured.exact) "" else "≈ ") + Formatter.formatFileSize(context, measured.bytes!!) + space,
                             color = muted, style = MaterialTheme.typography.bodyMedium,
