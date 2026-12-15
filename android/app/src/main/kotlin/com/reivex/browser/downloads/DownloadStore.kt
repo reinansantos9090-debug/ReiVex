@@ -1136,7 +1136,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     checkServerRetryDeadline(it)
                     it.put("generation",it.optLong("generation")+1).put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
                         .put("attempts",0).put("nextAttempt",0).remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                        .remove("adaptiveStage")
                 }
+                File(directory, ".adaptive-$id").deleteRecursively()
             }
         }
     }
@@ -1221,6 +1223,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     it.remove(SPARSE_HTTP_CHECKPOINT)
                 } else it.put("restart",true).put("bytes",0).put("total",-1).put("parallelDisabled",false)
                 it.remove("hls");it.remove("adaptiveDash");it.remove("playerCapture");it.remove("captureApproved");it.remove("captureProbeStage")
+                it.remove("adaptiveStage")
                 // The editor probe described the old URL; never show it as
                 // the byte count of an entirely different source.
                 it.remove("detectedSize");it.remove("detectedSizeExact")
@@ -1245,6 +1248,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             context.contentResolver.delete(Uri.parse(previousTransfer),null,null)
         }
         if(destinationChanged) partial(id).delete()
+        if(sourceChanged) File(directory, ".adaptive-$id").deleteRecursively()
     }
     internal fun cleanupCancelledTransfer(id: String) =
         withTransferMaintenanceLock(id) { cleanupCancelledTransferLocked(id) }
