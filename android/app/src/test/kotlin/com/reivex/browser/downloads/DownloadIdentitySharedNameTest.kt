@@ -36,6 +36,7 @@ class DownloadIdentitySharedNameTest {
                 "https://cdn.example/$token",token))
     }
     @Test fun genericPlayerPageTitleDoesNotReplaceTheResourceIdentity() {
+        assertTrue(DownloadIdentity.isGenericMediaName("Player"))
         assertEquals("v.mp4",DownloadIdentity.capturedFileName(
             "Player - Animes Online", "https://cdn.example/v", "video/mp4"))
     }
