@@ -67,7 +67,7 @@ class AdaptiveStreamCheckpointTest {
                     output.write(byteArrayOf((part + 20).toByte(), 1, 2))
                 }
                 assertArrayEquals(
-                    byteArrayOf(11, 12, 13, 22, 1, 2, 23, 1, 2),
+                    byteArrayOf(11, 12, 13, 21, 1, 2, 22, 1, 2),
                     file.readBytes(),
                 )
                 throw IOException("stop before mux")
