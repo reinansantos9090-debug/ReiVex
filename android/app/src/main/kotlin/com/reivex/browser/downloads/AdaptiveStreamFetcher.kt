@@ -22,11 +22,14 @@ internal class AdaptiveStreamFetcher(
     suspend fun read(
         url: String, output: OutputStream, limit: Long, span: DownloadHls.ByteSpan? = null,
         decrypt: javax.crypto.Cipher? = null,
+        sensitiveResource: Boolean = false,
     ): String {
         assembly.checkActive()
+        if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(origin, url)
         beforeMediaBody?.invoke(true)
         val connection = DownloadHttp.connect(url, headers, span?.start ?: 0L, null,
-            end = span?.end, credentialOrigin = origin, allowMediaHttpDowngrade = allowMediaHttpDowngrade,
+            end = span?.end, credentialOrigin = origin,
+            allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
             useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy)
         try {
