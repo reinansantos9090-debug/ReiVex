@@ -45,6 +45,21 @@ class ReiVexApplication : Application() {
             try {
                 val downloads = DownloadStore(this@ReiVexApplication)
                 downloads.ready()
+                // A process can die after the user cancels a split HLS/DASH
+                // transfer but before its worker's finally block deletes staging.
+                // Reconcile those durable cleanup markers before publishing the
+                // queue snapshot or scheduling any remaining work.
+                downloads.all().filter {
+                    it.state == "CANCELLED" && it.json.optBoolean("transferCleanupPending")
+                }.forEach { cancelled ->
+                    try {
+                        downloads.cleanupCancelledTransfer(cancelled.id)
+                    } catch (cancelledException: CancellationException) {
+                        throw cancelledException
+                    } catch (error: Exception) {
+                        Log.w("ReiVex", "Cancelled download cleanup was deferred", error)
+                    }
+                }
                 val initialSnapshot = downloads.all()
                 DownloadSnapshots.items.value = initialSnapshot
                 DownloadProgressWidgets.onQueueRead(this@ReiVexApplication, success = true)
