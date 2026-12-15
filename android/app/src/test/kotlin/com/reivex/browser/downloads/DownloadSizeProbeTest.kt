@@ -37,6 +37,19 @@ class DownloadSizeProbeTest {
         ))
     }
 
+    @Test fun advancedSingleRangeProbeRequiresMatchingBodyLength() {
+        assertEquals(8192L,DownloadAdvancedHttp.partialResponseTotal(
+            1L,"bytes 0-0/8192"))
+        assertEquals(8192L,DownloadAdvancedHttp.partialResponseTotal(
+            1L,"bytes 8191-8191/8192"))
+        assertEquals(8192L,DownloadAdvancedHttp.partialResponseTotal(
+            -1L,"bytes 0-0/8192"))
+        assertNull(DownloadAdvancedHttp.partialResponseTotal(
+            2L,"bytes 0-0/8192"))
+        assertNull(DownloadAdvancedHttp.partialResponseTotal(
+            0L,"bytes 0-0/8192"))
+    }
+
     @Test fun neverTreatsPlaylistOrHtmlOrCompressedBytesAsVideoSize() {
         assertNull(DownloadSizeProbe.directLength(
             200,9220L,null,null,"application/vnd.apple.mpegurl",
