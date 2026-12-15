@@ -107,10 +107,16 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         transferProxy: DownloadTransferProxy? = null,
     ): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
-        suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
-            withContext(Dispatchers.IO) {
+        suspend fun fetch(
+            link: String,
+            max: Int,
+            span: ByteSpan? = null,
+            onEffectiveUrl: ((String) -> Unit)? = null,
+            sensitiveResource: Boolean = false,
+        ): ByteArray = withContext(Dispatchers.IO) {
+            if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(url, link)
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
-                end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
+                end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy)
             try {
@@ -191,7 +197,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     var received=0L
                     try {
                         val cipher=if(segment.key!=null) {
-                            val key=keys[segment.key] ?: fetch(segment.key,16).also {require(it.size==16);keys[segment.key]=it}
+                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true).also {require(it.size==16);keys[segment.key]=it}
                             segmentCipher(segment, key)
                         } else null
                         val span=segment.byteSpan
@@ -347,7 +353,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 val segment = playlist.segments[segmentIndex]
                 val cipher = segment.key?.let { keyUrl ->
                     val key = keys[keyUrl] ?: java.io.ByteArrayOutputStream(16).let { buffer ->
-                        fetcher.read(keyUrl, buffer, 16)
+                        fetcher.read(keyUrl, buffer, 16, sensitiveResource = true)
                         buffer.toByteArray().also { require(it.size == 16); keys[keyUrl] = it }
                     }
                     segmentCipher(segment, key)
