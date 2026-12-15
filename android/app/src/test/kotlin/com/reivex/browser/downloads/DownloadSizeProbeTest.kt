@@ -25,6 +25,18 @@ class DownloadSizeProbeTest {
         ))
     }
 
+    @Test fun partialRangeSizeIsRejectedWhenResponseLengthContradictsTheRange() {
+        assertNull(DownloadSizeProbe.directLength(
+            206,2L,"bytes 0-0/8192",null,"video/mp4",
+        ))
+        assertNull(DownloadSizeProbe.directLength(
+            206,0L,"bytes 0-0/8192",null,"video/mp4",
+        ))
+        assertEquals(8192L,DownloadSizeProbe.directLength(
+            206,-1L,"bytes 0-0/8192",null,"video/mp4",
+        ))
+    }
+
     @Test fun neverTreatsPlaylistOrHtmlOrCompressedBytesAsVideoSize() {
         assertNull(DownloadSizeProbe.directLength(
             200,9220L,null,null,"application/vnd.apple.mpegurl",
