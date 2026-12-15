@@ -228,6 +228,30 @@ object DownloadHttp {
             (from.protocol!="https" || to.protocol=="https" ||
                 allowMediaHttpDowngrade)
 
+    /**
+     * HTTPS-to-HTTP downgrade is only considered for known media transfers.
+     * Generic downloads must not inherit the media CDN compatibility exception
+     * merely because they are not WebDAV or Metalink jobs.
+     */
+    internal fun isLikelyMediaResource(
+        url: String, filename: String, mime: String, managedMedia: Boolean,
+    ): Boolean {
+        if (managedMedia) return true
+        val mediaMime = mime.substringBefore(';').trim().lowercase()
+        if (mediaMime.startsWith("video/") || mediaMime.startsWith("audio/") ||
+            mediaMime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")
+        ) return true
+        val mediaExtensions = setOf(
+            "mp4", "m4v", "mkv", "webm", "ts", "m2ts", "avi", "mov", "flv", "3gp",
+            "m3u8", "mpd", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac",
+        )
+        val urlExtension = runCatching {
+            URI(url).path.orEmpty().substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+        }.getOrDefault("")
+        val nameExtension = filename.substringAfterLast('.', "").lowercase()
+        return urlExtension in mediaExtensions || nameExtension in mediaExtensions
+    }
+
     /** Never retry authentication denials with a different request shape. */
     fun shouldRetryWithoutInitialRange(code:Int,contentRange:String?):Boolean =
         code in setOf(400,405,416,501) ||
