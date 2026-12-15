@@ -1135,8 +1135,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     }
                     checkServerRetryDeadline(it)
                     it.put("generation",it.optLong("generation")+1).put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
-                        .put("attempts",0).put("nextAttempt",0).remove(DOWNLOAD_SERVER_RETRY_UNTIL)
-                        .remove("adaptiveStage")
+                        .put("attempts",0).put("nextAttempt",0)
+                    it.remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                    it.remove("adaptiveStage")
                 }
                 File(directory, ".adaptive-$id").deleteRecursively()
             }
