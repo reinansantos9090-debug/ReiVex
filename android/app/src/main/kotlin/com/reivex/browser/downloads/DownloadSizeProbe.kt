@@ -383,7 +383,7 @@ internal object DownloadSizeProbe {
                     connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
                     retryHtmlWithSelfReferer=(phase=="GET_OPEN_RANGE"),
                     allowMediaHttpDowngrade=DownloadHttp.isLikelyMediaResource(
-                        url, bestName, bestMime.orEmpty(), managedMedia = false,
+                        url, bestName.orEmpty(), bestMime.orEmpty(), managedMedia = false,
                     ),
                     redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                     browserProfileBound=browserProfileBound)
