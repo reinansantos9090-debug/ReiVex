@@ -144,10 +144,11 @@ object DownloadIdentity {
         if(DownloadFileKind.isOrdinaryFileName(actual) ||
             DownloadFileKind.isOrdinaryMime(mime))
             return actual ?: guessed
-        if(title.length<3)return guessed
+        val meaningfulTitle=episodeTitleFromPage(title,url).takeIf(::usefulPageTitle)
+        if(meaningfulTitle.isNullOrBlank())return actual ?: guessed
         val extension=guessed.substringAfterLast('.', "mp4").lowercase()
             .takeIf {it in setOf("mp4","mkv","webm","mov","m4v","ts")} ?: "mp4"
-        return "$title.$extension"
+        return "$meaningfulTitle.$extension"
     }
     /** Only an actual media capture or manifest can use the hosting page as the file identity. */
     internal fun browserOfferName(
