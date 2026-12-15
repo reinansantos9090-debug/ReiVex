@@ -52,6 +52,11 @@ class AdaptiveStreamCheckpointTest {
         val savedTrack = saved.json.getJSONObject("adaptiveStage").getJSONArray("tracks").getJSONObject(0)
         assertEquals(1, savedTrack.getInt("nextPart"))
         assertEquals(3L, savedTrack.getLong("bytes"))
+        assertFalse(saved.json.getJSONObject("adaptiveStage").toString().contains("cdn.example"))
+        // Simulate a process death after a segment reached disk but before the DB
+        // checkpoint committed. The next attempt must trim these unconfirmed bytes.
+        java.io.File(store.directory, ".adaptive-${item.id}/track-0.part")
+            .appendBytes(byteArrayOf(99, 98))
 
         val calls = mutableListOf<Int>()
         val resumed = AdaptiveStreamAssembly(app, store, item.id, target, StreamOutputFormat.MP4, hls = false)
@@ -70,6 +75,9 @@ class AdaptiveStreamCheckpointTest {
         }.exceptionOrNull()
         assertTrue(interruptedAgain is IOException)
         assertEquals(listOf(1, 2), calls)
+        store.control(item.id, "cancel")
+        assertFalse(java.io.File(store.directory, ".adaptive-${item.id}").exists())
+        assertFalse(requireNotNull(store.get(item.id)).json.has("adaptiveStage"))
     }
 
     @Test fun changedManifestFingerprintStartsEveryTrackFromZero() = runBlocking {
@@ -105,5 +113,7 @@ class AdaptiveStreamCheckpointTest {
         assertEquals(listOf(0, 1), calls)
         val saved = requireNotNull(store.get(item.id))
         assertEquals(changedFingerprint, saved.json.getJSONObject("adaptiveStage").getString("fingerprint"))
+        store.control(item.id, "cancel")
+        assertFalse(java.io.File(store.directory, ".adaptive-${item.id}").exists())
     }
 }
