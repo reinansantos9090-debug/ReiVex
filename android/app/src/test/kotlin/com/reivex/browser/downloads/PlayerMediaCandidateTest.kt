@@ -38,19 +38,19 @@ class PlayerMediaCandidateTest {
             remove("page")
         }
         val restored = PlayerMediaCandidate.parseStoredEvidence(saved)
-        assertNotNull(restored)
-        assertEquals(1440.0, restored!!.duration, 0.0)
-        assertEquals(1920, restored.width)
-        assertEquals(1080, restored.height)
+        val evidence = requireNotNull(restored)
+        assertEquals(1440.0, evidence.duration, 0.0)
+        assertEquals(1920, evidence.width)
+        assertEquals(1080, evidence.height)
         assertFalse(saved.has("url"))
         assertFalse(saved.has("page"))
-        assertTrue(PlayerMediaCandidate.dimensionsMatch(restored, 1920, 1080, 0))
+        assertTrue(PlayerMediaCandidate.dimensionsMatch(evidence, 1920, 1080, 0))
     }
 
     @Test fun persistedEvidenceRejectsInvalidMeasurementsAndUnsupportedSources() {
         val good = episode().evidence().apply { remove("url"); remove("page") }
         assertNull(PlayerMediaCandidate.parseStoredEvidence(
-            org.json.JSONObject(good.toString()).put("duration", Double.NaN)
+            org.json.JSONObject(good.toString()).put("duration", -1.0)
         ))
         assertNull(PlayerMediaCandidate.parseStoredEvidence(
             org.json.JSONObject(good.toString()).put("source", "network")
