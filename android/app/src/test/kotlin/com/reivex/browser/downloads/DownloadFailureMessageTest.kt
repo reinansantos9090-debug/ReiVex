@@ -40,6 +40,17 @@ class DownloadFailureMessageTest {
         assertTrue(text.contains("HTTP 500"))
         assertFalse(text.contains("solicitou"))
     }
+    @Test fun truncatedHttpBodyHasAnExplicitRetryDiagnostic() {
+        val error = DownloadRanges.IncompleteBody(IOException("unexpected eof"))
+        val text = DownloadFailureMessage.pending(
+            error, DownloadFailureMessage.Phase.TRANSFER, 2, 16_850_000L,
+        )
+        assertEquals("IncompleteBody", downloadFailureKind(error))
+        assertTrue(text.contains("encerrou a resposta"))
+        assertTrue(text.contains("trechos já confirmados"))
+        assertFalse(text.contains("Ainda não recebi dados"))
+    }
+
     @Test fun timeoutAfterPartialDownloadStillAllowsRetry() {
         val text=DownloadFailureMessage.pending(SocketTimeoutException("timeout"),
             DownloadFailureMessage.Phase.TRANSFER,2,9_000_000)
