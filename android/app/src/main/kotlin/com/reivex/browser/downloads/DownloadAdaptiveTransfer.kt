@@ -84,9 +84,15 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
             }) }
             mobileGuard?.check(size, immediately = true)
             if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
-            assembly.assemble(durationUs / 1_000_000.0) { directory ->
+            // The MPD and its effective URL are hashed, never stored as plaintext.
+            // Any changed manifest, signed base URL or representation resets staged parts.
+            val fingerprint = DownloadStore.digest(effectiveUrl.toByteArray(Charsets.UTF_8) + bytes)
+            val partCounts = tracks.map { (_, representation) ->
+                val index = checkNotNull(representation.index)
+                (index.getSegmentCount(durationUs) + if (representation.initializationUri != null) 1L else 0L).toInt()
+            }
+            assembly.assemble(durationUs / 1_000_000.0, fingerprint, partCounts) { _, checkpoint ->
                 tracks.mapIndexed { number, (type, representation) ->
-                    val file = File(directory, "track-$number")
                     val base = representation.baseUrls.firstOrNull()?.url
                         ?: throw Unsupported("DASH sem endereço da faixa.")
                     val index = checkNotNull(representation.index)
@@ -95,11 +101,14 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
                     val initialization = representation.initializationUri
                     if (type == StreamTrackType.SUBTITLE && initialization == null && count != 1L)
                         throw Unsupported("As legendas DASH segmentadas sem inicialização não podem ser sincronizadas.")
-                    file.outputStream().buffered().use { output ->
-                        initialization?.let { fetcher.read(it.resolveUriString(base), output,
-                            16L * 1024 * 1024, dashSpan(it)) }
-                        for (offset in 0 until count) {
-                            val part = index.getSegmentUrl(Math.addExact(first, offset))
+                    val initParts = if (initialization == null) 0 else 1
+                    val file = checkpoint.stageTrack(number, count.toInt() + initParts) { partIndex, output ->
+                        if (initParts == 1 && partIndex == 0) {
+                            val init = requireNotNull(initialization)
+                            fetcher.read(init.resolveUriString(base), output, 16L * 1024 * 1024, dashSpan(init))
+                        } else {
+                            val offset = partIndex - initParts
+                            val part = index.getSegmentUrl(Math.addExact(first, offset.toLong()))
                             val limit = if (type == StreamTrackType.SUBTITLE) 2L * 1024 * 1024 else 1024L * 1024 * 1024
                             fetcher.read(part.resolveUriString(base), output, limit, dashSpan(part))
                         }
