@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URL
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -275,27 +276,36 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
             // Fingerprint all selected rendition resources without storing their
             // signed URLs in the queue record. A refreshed link cannot reuse old bytes.
-            val identity = buildString {
-                append(variant.url).append('|').append(hasInBandAudio)
-                fun appendPlaylist(value: Playlist) {
-                    append('|').append(value.duration).append('|').append(value.init.orEmpty())
-                        .append('|').append(value.initByteSpan?.start ?: -1)
-                        .append('|').append(value.initByteSpan?.length ?: -1)
-                    value.segments.forEach { segment ->
-                        append('|').append(segment.url).append('|').append(segment.key.orEmpty())
-                            .append('|').append(segment.iv.orEmpty()).append('|').append(segment.sequence)
-                            .append('|').append(segment.byteSpan?.start ?: -1)
-                            .append('|').append(segment.byteSpan?.length ?: -1)
-                    }
-                }
-                appendPlaylist(media)
-                renditions.forEach { (track, value) ->
-                    append('|').append(track.type.name).append('|').append(track.language.orEmpty())
-                        .append('|').append(track.title.orEmpty()).append('|').append(track.defaultTrack)
-                    appendPlaylist(value)
+            val identity = MessageDigest.getInstance("SHA-256")
+            fun addIdentity(value: Any?) {
+                identity.update(value.toString().toByteArray(Charsets.UTF_8))
+                identity.update(0.toByte())
+            }
+            fun appendPlaylistIdentity(value: Playlist) {
+                addIdentity(value.duration)
+                addIdentity(value.init.orEmpty())
+                addIdentity(value.initByteSpan?.start ?: -1)
+                addIdentity(value.initByteSpan?.length ?: -1)
+                value.segments.forEach { segment ->
+                    addIdentity(segment.url)
+                    addIdentity(segment.key.orEmpty())
+                    addIdentity(segment.iv.orEmpty())
+                    addIdentity(segment.sequence)
+                    addIdentity(segment.byteSpan?.start ?: -1)
+                    addIdentity(segment.byteSpan?.length ?: -1)
                 }
             }
-            val fingerprint = DownloadStore.digest(identity.toByteArray(Charsets.UTF_8))
+            addIdentity(variant.url)
+            addIdentity(hasInBandAudio)
+            appendPlaylistIdentity(media)
+            renditions.forEach { (track, value) ->
+                addIdentity(track.type.name)
+                addIdentity(track.language.orEmpty())
+                addIdentity(track.title.orEmpty())
+                addIdentity(track.defaultTrack)
+                appendPlaylistIdentity(value)
+            }
+            val fingerprint = identity.digest().joinToString("") { "%02x".format(it) }
             val partCounts = playlists.map { it.segments.size + if (it.init != null) 1 else 0 }
             assembly.assemble(media.duration, fingerprint, partCounts) { _, checkpoint ->
                 val main = stageRendition(fetcher, media, checkpoint, 0, StreamTrackType.VIDEO)
