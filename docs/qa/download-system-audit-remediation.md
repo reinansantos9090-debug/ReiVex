@@ -8,7 +8,7 @@ Esta PR corrige problemas reproduzíveis no código e acrescenta regressões aut
 
 - O fallback de inspeção HLS recebe obrigatoriamente o mesmo `DownloadCookieProvider` e o mesmo indicador de perfil autenticado da inspeção principal. Isso evita que a consulta alternativa perca a sessão ao tentar identificar uma playlist VOD.
 - A validação de tamanho HTTP para respostas `206 Partial Content` confere se `Content-Length`, quando presente, corresponde ao intervalo descrito em `Content-Range`. Uma resposta contraditória deixa de ser anunciada como tamanho exato.
-- O nome curto `v` (e variantes numéricas como `v1`) é reconhecido como identificador genérico de mídia. Um nome mais confiável pode substituí-lo quando a revisão automática está autorizada; a escolha explícita do usuário continua protegida.
+- Nomes curtos como `v` (e variantes numéricas como `v1`) e rótulos de navegação como `Player`, `Watch` e `Embed` são reconhecidos como genéricos. Metadados confiáveis podem fornecer uma extensão para o nome curto ou um título de página realmente útil pode identificar o episódio; a escolha explícita do usuário continua protegida.
 - A janela Novo download só apresenta o espaço livre consultado no armazenamento padrão quando o destino efetivo também é o padrão. Não apresenta esse valor como se fosse a capacidade de uma pasta SAF, cartão SD ou outro volume.
 - As suítes JavaScript de captura do navegador e JVM passam a executar também nos builds da `main` e em execuções manuais do workflow, em vez de ficarem restritas a eventos de Pull Request.
 
