@@ -224,7 +224,9 @@ internal class AdaptiveStreamAssembly(
                 entry != null && entry.optInt("partCount", -1) == partCounts[index] &&
                     entry.optInt("nextPart") in 0..partCounts[index] &&
                     entry.optLong("bytes") >= 0L &&
-                    (entry.optLong("bytes") == 0L || file.isFile && file.length() >= entry.optLong("bytes"))
+                    ((entry.optInt("nextPart") == 0 && entry.optLong("bytes") == 0L) ||
+                        (entry.optInt("nextPart") > 0 && entry.optLong("bytes") > 0L &&
+                            file.isFile && file.length() >= entry.optLong("bytes")))
             }
 
         if (!canReuse) {
