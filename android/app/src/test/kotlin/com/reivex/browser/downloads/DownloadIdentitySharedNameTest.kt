@@ -35,6 +35,13 @@ class DownloadIdentitySharedNameTest {
             DownloadIdentity.suggestedName("Hanaori-san Still Wants to Fight in the Next Life",
                 "https://cdn.example/$token",token))
     }
+    @Test fun genericVFilenameCanUseAnExplicitEpisodeInItsReferrer() {
+        assertEquals("Solo Leveling Episódio 01.mp4",DownloadIdentity.suggestedName(
+            "", "https://cdn.example/v", "v",
+            "https://site.example/series/solo-leveling/episode/1",
+        ))
+    }
+
     @Test fun genericPlayerPageTitleDoesNotReplaceTheResourceIdentity() {
         assertTrue(DownloadIdentity.isGenericMediaName("Player"))
         assertEquals("v.mp4",DownloadIdentity.capturedFileName(
