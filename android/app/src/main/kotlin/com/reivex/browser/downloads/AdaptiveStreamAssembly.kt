@@ -58,6 +58,8 @@ internal class AdaptiveStreamAssembly(
             val inputs = stage(stageDirectory, this)
             checkActive()
             val output = File(stageDirectory, "output.${format.extension}")
+            if (output.exists() && !output.delete())
+                throw IOException("Não foi possível limpar a montagem adaptativa anterior.")
             val stagedBytes = inputs.sumOf { File(it.path).length() }
             val available = runCatching { StatFs(stageDirectory.absolutePath).availableBytes }.getOrNull()
             if (available != null && (available < stagedBytes || available - stagedBytes < 16L*1024*1024))
