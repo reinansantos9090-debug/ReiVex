@@ -22,8 +22,11 @@ internal fun downloadDnsStageLabel(value: String): String = when (value) {
     else -> "Não informado"
 }
 
-internal fun downloadFailureKind(error: Exception): String =
-    if (error is UnknownHostException) "UnknownHostException" else error.javaClass.simpleName.take(64)
+internal fun downloadFailureKind(error: Exception): String = when {
+    error is DownloadRanges.IncompleteBody -> "IncompleteBody"
+    error is UnknownHostException -> "UnknownHostException"
+    else -> error.javaClass.simpleName.take(64)
+}
 
 /** Honest, non-sensitive connection diagnostics for a queued transfer. */
 internal object DownloadFailureMessage {
@@ -38,6 +41,8 @@ internal object DownloadFailureMessage {
                 "O armazenamento escolhido está indisponível ou sem espaço. Libere espaço ou reconecte a pasta."
             error is DownloadRetryableHttpFailure ->
                 "O servidor respondeu HTTP ${error.status}."
+            error is DownloadRanges.IncompleteBody ->
+                "O servidor encerrou a resposta antes de entregar todos os bytes solicitados. O ReiVex vai conferir os trechos já confirmados antes da nova tentativa."
             phase==Phase.DESTINATION ->
                 "O destino não respondeu à gravação. Verifique o espaço e a permissão da pasta."
             error is DownloadDnsLookupFailure && error.afterRedirect ->

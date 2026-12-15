@@ -23,6 +23,19 @@ object DownloadHttp {
         require(value.none { it=='\r' || it=='\n' })
         return uri
     }
+    /**
+     * Encryption keys are credentials for the media payload, not ordinary CDN
+     * chunks. A secure playlist must never fetch its AES-128 key over cleartext,
+     * including after a redirect.
+     */
+    internal fun validateSensitiveResourceUrl(origin: String, resource: String) {
+        val source = validateUrl(origin)
+        val target = validateUrl(resource)
+        require(!source.scheme.equals("https", true) || target.scheme.equals("https", true)) {
+            "A chave de mídia de uma playlist HTTPS precisa ser obtida por HTTPS."
+        }
+    }
+
     fun sameOrigin(a: URL,b: URL): Boolean = a.protocol.equals(b.protocol,true) && a.host.equals(b.host,true) &&
         (if(a.port<0) a.defaultPort else a.port)==(if(b.port<0)b.defaultPort else b.port)
     internal fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
@@ -227,6 +240,30 @@ object DownloadHttp {
         to.protocol in setOf("http","https") &&
             (from.protocol!="https" || to.protocol=="https" ||
                 allowMediaHttpDowngrade)
+
+    /**
+     * HTTPS-to-HTTP downgrade is only considered for known media transfers.
+     * Generic downloads must not inherit the media CDN compatibility exception
+     * merely because they are not WebDAV or Metalink jobs.
+     */
+    internal fun isLikelyMediaResource(
+        url: String, filename: String, mime: String, managedMedia: Boolean,
+    ): Boolean {
+        if (managedMedia) return true
+        val mediaMime = mime.substringBefore(';').trim().lowercase()
+        if (mediaMime.startsWith("video/") || mediaMime.startsWith("audio/") ||
+            mediaMime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")
+        ) return true
+        val mediaExtensions = setOf(
+            "mp4", "m4v", "mkv", "webm", "ts", "m2ts", "avi", "mov", "flv", "3gp",
+            "m3u8", "mpd", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac",
+        )
+        val urlExtension = runCatching {
+            URI(url).path.orEmpty().substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+        }.getOrDefault("")
+        val nameExtension = filename.substringAfterLast('.', "").lowercase()
+        return urlExtension in mediaExtensions || nameExtension in mediaExtensions
+    }
 
     /** Never retry authentication denials with a different request shape. */
     fun shouldRetryWithoutInitialRange(code:Int,contentRange:String?):Boolean =

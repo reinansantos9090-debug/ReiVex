@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URL
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -106,10 +107,16 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         transferProxy: DownloadTransferProxy? = null,
     ): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
-        suspend fun fetch(link: String,max: Int,span:ByteSpan?=null, onEffectiveUrl: ((String)->Unit)?=null): ByteArray =
-            withContext(Dispatchers.IO) {
+        suspend fun fetch(
+            link: String,
+            max: Int,
+            span: ByteSpan? = null,
+            onEffectiveUrl: ((String) -> Unit)? = null,
+            sensitiveResource: Boolean = false,
+        ): ByteArray = withContext(Dispatchers.IO) {
+            if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(url, link)
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
-                end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=true,
+                end=span?.end,credentialOrigin=url,allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy)
             try {
@@ -190,7 +197,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     var received=0L
                     try {
                         val cipher=if(segment.key!=null) {
-                            val key=keys[segment.key] ?: fetch(segment.key,16).also {require(it.size==16);keys[segment.key]=it}
+                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true).also {require(it.size==16);keys[segment.key]=it}
                             segmentCipher(segment, key)
                         } else null
                         val span=segment.byteSpan
@@ -267,18 +274,50 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             }
             val media = playlist(variant.url)
             val renditions = tracks.map { it to playlist(it.url) }
+            val playlists = listOf(media) + renditions.map { it.second }
             val size = mobileGuard?.let { knownAdaptivePayloadBytes(sequence {
-                yieldAll(media.declaredPayloadParts())
-                renditions.forEach { (_, parts) -> yieldAll(parts.declaredPayloadParts()) }
+                playlists.forEach { yieldAll(it.declaredPayloadParts()) }
             }) }
             mobileGuard?.check(size, immediately = true)
             if (mobileGuard != null) fetcher.beforeMediaBody = { immediate -> mobileGuard.check(size, immediate) }
-            assembly.assemble(media.duration) { directory ->
-                val video = File(directory, "video")
-                val main = stageRendition(fetcher, media, video, StreamTrackType.VIDEO)
+            // Fingerprint all selected rendition resources without storing their
+            // signed URLs in the queue record. A refreshed link cannot reuse old bytes.
+            val identity = MessageDigest.getInstance("SHA-256")
+            fun addIdentity(value: Any?) {
+                identity.update(value.toString().toByteArray(Charsets.UTF_8))
+                identity.update(0.toByte())
+            }
+            fun appendPlaylistIdentity(value: Playlist) {
+                addIdentity(value.duration)
+                addIdentity(value.init.orEmpty())
+                addIdentity(value.initByteSpan?.start ?: -1)
+                addIdentity(value.initByteSpan?.length ?: -1)
+                value.segments.forEach { segment ->
+                    addIdentity(segment.url)
+                    addIdentity(segment.key.orEmpty())
+                    addIdentity(segment.iv.orEmpty())
+                    addIdentity(segment.sequence)
+                    addIdentity(segment.byteSpan?.start ?: -1)
+                    addIdentity(segment.byteSpan?.length ?: -1)
+                }
+            }
+            addIdentity(variant.url)
+            addIdentity(hasInBandAudio)
+            appendPlaylistIdentity(media)
+            renditions.forEach { (track, value) ->
+                addIdentity(track.type.name)
+                addIdentity(track.language.orEmpty())
+                addIdentity(track.title.orEmpty())
+                addIdentity(track.defaultTrack)
+                appendPlaylistIdentity(value)
+            }
+            val fingerprint = identity.digest().joinToString("") { "%02x".format(it) }
+            val partCounts = playlists.map { it.segments.size + if (it.init != null) 1 else 0 }
+            assembly.assemble(media.duration, fingerprint, partCounts) { _, checkpoint ->
+                val main = stageRendition(fetcher, media, checkpoint, 0, StreamTrackType.VIDEO)
                 listOf(main.copy(requireEmbeddedAudio = hasInBandAudio)) +
                     renditions.mapIndexed { index, (track, parts) ->
-                        stageRendition(fetcher, parts, File(directory, "track-$index"), track.type)
+                        stageRendition(fetcher, parts, checkpoint, index + 1, track.type)
                             .copy(language = track.language, title = track.title, defaultTrack = track.defaultTrack)
                     }
             }
@@ -293,7 +332,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
     }
 
     private suspend fun stageRendition(
-        fetcher: AdaptiveStreamFetcher, playlist: Playlist, file: File, type: StreamTrackType,
+        fetcher: AdaptiveStreamFetcher,
+        playlist: Playlist,
+        assembly: AdaptiveStreamAssembly,
+        trackIndex: Int,
+        type: StreamTrackType,
     ): StreamMuxInput {
         if (type == StreamTrackType.SUBTITLE && playlist.init == null) {
             require(playlist.segments.size == 1 && playlist.segments[0].key == null) {
@@ -301,12 +344,16 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             }
         }
         val keys = mutableMapOf<String, ByteArray>()
-        file.outputStream().buffered().use { out ->
-            playlist.init?.let { fetcher.read(it, out, 16L * 1024 * 1024, playlist.initByteSpan) }
-            for (segment in playlist.segments) {
+        val initParts = if (playlist.init == null) 0 else 1
+        val file = assembly.stageTrack(trackIndex, playlist.segments.size + initParts) { partIndex, out ->
+            if (initParts == 1 && partIndex == 0) {
+                fetcher.read(requireNotNull(playlist.init), out, 16L * 1024 * 1024, playlist.initByteSpan)
+            } else {
+                val segmentIndex = partIndex - initParts
+                val segment = playlist.segments[segmentIndex]
                 val cipher = segment.key?.let { keyUrl ->
                     val key = keys[keyUrl] ?: java.io.ByteArrayOutputStream(16).let { buffer ->
-                        fetcher.read(keyUrl, buffer, 16)
+                        fetcher.read(keyUrl, buffer, 16, sensitiveResource = true)
                         buffer.toByteArray().also { require(it.size == 16); keys[keyUrl] = it }
                     }
                     segmentCipher(segment, key)

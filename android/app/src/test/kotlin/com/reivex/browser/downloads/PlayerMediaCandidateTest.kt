@@ -2,6 +2,12 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], manifest = Config.NONE)
 
 class PlayerMediaCandidateTest {
     private fun episode(url: String="https://cdn.example/asset?id=1")=PlayerMediaCandidate(url,"https://player.example/watch","frame",1440.0,1920,1080,640.0,360.0,"video",0)
@@ -30,6 +36,34 @@ class PlayerMediaCandidateTest {
         assertFalse(PlayerMediaCandidate.eligible(played.copy(userEngaged=false)))
         assertFalse(PlayerMediaCandidate.eligible(played.copy(renderedWidth=40.0)))
         assertFalse(PlayerMediaCandidate.eligible(played.copy(url="https://cdn.example/preroll/ad.mp4")))
+    }
+
+    @Test fun persistedEvidenceRemainsValidAfterSensitiveUrlsAreRemoved() {
+        val saved = episode().evidence().apply {
+            remove("url")
+            remove("page")
+        }
+        val restored = PlayerMediaCandidate.parseStoredEvidence(saved)
+        val evidence = requireNotNull(restored)
+        assertEquals(1440.0, evidence.duration, 0.0)
+        assertEquals(1920, evidence.width)
+        assertEquals(1080, evidence.height)
+        assertFalse(saved.has("url"))
+        assertFalse(saved.has("page"))
+        assertTrue(PlayerMediaCandidate.dimensionsMatch(evidence, 1920, 1080, 0))
+    }
+
+    @Test fun persistedEvidenceRejectsInvalidMeasurementsAndUnsupportedSources() {
+        val good = episode().evidence().apply { remove("url"); remove("page") }
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("duration", -1.0)
+        ))
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("source", "network")
+        ))
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("renderedWidth", 0.0)
+        ))
     }
 
     @Test fun shortMediaCannotMatchAnUnrelatedShortAdOrWrongOrientation() {

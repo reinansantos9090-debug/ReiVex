@@ -34,6 +34,17 @@ class DownloadDiagnosticReportTest {
         assertFalse(report.contains("restricted.test"))
     }
 
+    @Test fun labelsTruncatedHttpResponsesSeparatelyFromGenericIoFailures() {
+        val report = DownloadDiagnosticReport.render(JSONObject()
+            .put("state", "WAITING")
+            .put("lastFailurePhase", "TRANSFER")
+            .put("lastFailureKind", "IncompleteBody")
+            .put("bytes", 16_850_000L)
+            .put("attempts", 2))
+        assertTrue(report.contains("Resposta HTTP incompleta"))
+        assertTrue(report.contains("Bytes confirmados: 16850000"))
+    }
+
     @Test fun unknownOrMalformedInputsAreNotRepublished() {
         val hostile = "GET https://privado.example/?token=123"
         val row = JSONObject().put(DOWNLOAD_LAST_DNS_STAGE, hostile).put("state", hostile).put("lastFailurePhase", hostile)

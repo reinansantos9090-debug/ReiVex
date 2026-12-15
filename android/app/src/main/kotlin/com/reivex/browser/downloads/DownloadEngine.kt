@@ -354,6 +354,10 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val sourcePath=android.net.Uri.parse(sourceUrl).path.orEmpty()
             val hls=!ordinaryOnly && (item.json.optBoolean("hls") || sourcePath.endsWith(".m3u8",true))
             val dash=!ordinaryOnly && (item.json.optBoolean("adaptiveDash") || sourcePath.endsWith(".mpd",true))
+            val mediaDowngradeAllowed = !ordinaryOnly && DownloadHttp.isLikelyMediaResource(
+                sourceUrl, item.name, item.mime,
+                managedMedia = item.json.has("playerCapture") || hls || dash,
+            )
             transferProxy = DownloadProxySettingsStore(context)
                 .openAttempt(workspaceId.takeIf { browserProfileBound }, siteRule?.proxy)
             val directFile = !ordinaryOnly && !item.json.optBoolean("hls") && !item.json.optBoolean("adaptiveDash") &&
@@ -497,7 +501,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     // External opaque links may be one-use. Never automatically replay
                     // the first whole GET as a different request on HTML.
                     retryHtmlWithSelfReferer=(!ordinaryOnly && start==0L && !externalFirstGet),
-                    allowMediaHttpDowngrade=!ordinaryOnly,
+                    allowMediaHttpDowngrade=mediaDowngradeAllowed,
                     followRedirects=!webDavTransfer,
                     redirectCookieProvider=cookieProvider, useOkHttp = useOkHttp,
                     transferProxy = transferProxy,
@@ -794,7 +798,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         transferProxy = transferProxy,
                         redirectCookieProvider=cookieProvider,browserProfileBound=browserProfileBound,
                         progressiveSession=progressiveSession.takeIf { useProgressiveRanges },
-                        allowMediaHttpDowngrade=!ordinaryOnly,
+                        allowMediaHttpDowngrade=mediaDowngradeAllowed,
                         followRedirects=!webDavTransfer,
                         savedSparse=reusableSparse,
                         space=space,

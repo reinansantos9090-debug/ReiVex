@@ -34,6 +34,7 @@ internal object DownloadDiagnosticReport {
             "UnknownHostException" -> "Servidor não localizado"
             "ConnectException", "SocketException", "IOException" -> "Falha de entrada/saída"
             "SSLHandshakeException", "SSLException", "SSLPeerUnverifiedException" -> "Conexão segura recusada"
+            "IncompleteBody" -> "Resposta HTTP incompleta"
             "DownloadRetryableHttpFailure" -> "Resposta HTTP"
             "PermanentFailure" -> "Falha confirmada"
             "RestrictedDownloadRedirect" -> "Redirecionamento recusado"

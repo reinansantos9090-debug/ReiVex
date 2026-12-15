@@ -5,15 +5,24 @@ import android.net.Uri
 import android.os.StatFs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 
 internal const val ADAPTIVE_OUTPUT_FORMAT = "adaptiveOutputFormat"
+private const val ADAPTIVE_STAGE = "adaptiveStage"
 internal class AdaptiveTransferPaused : IOException()
 
-/** Staging for split VOD only. The regular HLS segment checkpoint stays in DownloadHls. */
+/**
+ * Staging for split VOD. Each initialization/segment is appended and fsynced
+ * independently; the DB checkpoint is advanced only after the bytes are durable.
+ * The directory is private to the app and keyed by the queue UUID.
+ */
 internal class AdaptiveStreamAssembly(
     private val context: Context,
     private val store: DownloadStore,
@@ -26,22 +35,33 @@ internal class AdaptiveStreamAssembly(
         checkState = { store.get(id)?.state == "DOWNLOADING" },
         elapsedMillis = android.os.SystemClock::elapsedRealtime,
     )
+    private val stageDirectory = File(store.directory, ".adaptive-$id")
+    private var preparedFingerprint: String? = null
+    private var preparedGeneration: Long = -1L
 
     suspend fun checkActive() {
         currentCoroutineContext().ensureActive()
         if (store.get(id)?.state != "DOWNLOADING") throw AdaptiveTransferPaused()
     }
 
-    suspend fun assemble(duration: Double, stage: suspend (File) -> List<StreamMuxInput>): Boolean {
-        val directory = File.createTempFile("adaptive-", ".part", context.cacheDir)
-        if (!directory.delete() || !directory.mkdir()) throw IOException("Não foi possível preparar as faixas locais")
+    suspend fun assemble(
+        duration: Double,
+        fingerprint: String,
+        trackPartCounts: List<Int>,
+        stage: suspend (File, AdaptiveStreamAssembly) -> List<StreamMuxInput>,
+    ): Boolean {
+        require(fingerprint.matches(Regex("[a-f0-9]{64}")))
+        require(trackPartCounts.isNotEmpty() && trackPartCounts.all { it > 0 })
+        prepareStage(fingerprint, trackPartCounts)
         try {
             checkActive()
-            val inputs = stage(directory)
+            val inputs = stage(stageDirectory, this)
             checkActive()
-            val output = File(directory, "output.${format.extension}")
+            val output = File(stageDirectory, "output.${format.extension}")
+            if (output.exists() && !output.delete())
+                throw IOException("Não foi possível limpar a montagem adaptativa anterior.")
             val stagedBytes = inputs.sumOf { File(it.path).length() }
-            val available = runCatching { StatFs(directory.absolutePath).availableBytes }.getOrNull()
+            val available = runCatching { StatFs(stageDirectory.absolutePath).availableBytes }.getOrNull()
             if (available != null && (available < stagedBytes || available - stagedBytes < 16L*1024*1024))
                 throw DownloadStorageFailure(IOException("Espaço insuficiente para montar as faixas da transmissão."))
             require(DownloadFfmpegRemux.tryAssemble(context, inputs, Uri.fromFile(output), format)) {
@@ -77,10 +97,12 @@ internal class AdaptiveStreamAssembly(
                 }
             }
             store.mutate(id) { json ->
-                if (json.optString("state") != "DOWNLOADING") throw AdaptiveTransferPaused()
+                if (json.optString("state") != "DOWNLOADING" ||
+                    json.optLong("generation") != preparedGeneration) throw AdaptiveTransferPaused()
                 val name = DownloadContainerDetector.outputName(json.optString("name"), format.extension)
                 json.put("name", name).put("mime", format.mime).put("bytes", length).put("total", length)
                     .put("speed", 0).put("serverNameResolved", true).put(ADAPTIVE_OUTPUT_FORMAT, format.name)
+                    .remove(ADAPTIVE_STAGE)
                 if (hls) {
                     json.put("hls", true).put("hlsCount", 1).put("hlsIndex", 1).remove("hlsFingerprint")
                     json.put("hlsDurationUs", (duration * 1_000_000.0).toLong())
@@ -88,17 +110,155 @@ internal class AdaptiveStreamAssembly(
                 if (json.optLong("episodeId") == 0L)
                     json.put("virtualUri", "content://${context.packageName}.downloads/$id/${Uri.encode(name)}")
             }
-            runCatching { target.syncName() }
+            stageDirectory.deleteRecursively()
             return true
         } catch (_: AdaptiveTransferPaused) {
             return false
-        } finally {
-            // Renditions and output are private temporary files, never a published download.
-            if (DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.CLEAN_LATER)) {
-                directory.listFiles().orEmpty().forEach { DownloadAdvancedCleanup.defer(context, it) }
-                directory.delete()
-            } else directory.deleteRecursively()
         }
+    }
+
+    /**
+     * Downloads one rendition serially. If the process dies, a file can contain
+     * bytes beyond the last DB checkpoint; those bytes are truncated before
+     * resuming. A checkpoint never points beyond fsynced content.
+     */
+    suspend fun stageTrack(
+        trackIndex: Int,
+        partCount: Int,
+        fetchPart: suspend (partIndex: Int, output: OutputStream) -> Unit,
+    ): File {
+        check(trackIndex in 0 until trackCount())
+        val initial = store.get(id) ?: throw IOException("Download não encontrado")
+        val root = initial.json.optJSONObject(ADAPTIVE_STAGE)
+            ?: throw IOException("Checkpoint adaptativo indisponível")
+        check(root.optString("fingerprint") == preparedFingerprint &&
+            root.optLong("generation") == preparedGeneration &&
+            root.optInt("trackCount") == trackCount()) {
+            "A origem da transmissão mudou; o checkpoint não pode ser reutilizado."
+        }
+        val entries = root.optJSONArray("tracks") ?: throw IOException("Checkpoint de faixas inválido")
+        val entry = entries.optJSONObject(trackIndex) ?: throw IOException("Checkpoint da faixa inválido")
+        if (entry.optInt("partCount", -1) != partCount)
+            throw IOException("A quantidade de partes da faixa mudou.")
+        val file = File(stageDirectory, "track-$trackIndex.part")
+        var nextPart = entry.optInt("nextPart").coerceAtLeast(0)
+        var committedBytes = entry.optLong("bytes").coerceAtLeast(0L)
+        if (nextPart > partCount || (file.exists() && file.length() < committedBytes) ||
+            (!file.exists() && committedBytes > 0L)
+        ) {
+            val previousNextPart = entry.optInt("nextPart")
+            nextPart = 0
+            committedBytes = 0L
+            RandomAccessFile(file, "rw").use { it.setLength(0L); it.fd.sync() }
+            updateTrackCheckpoint(trackIndex, previousNextPart, 0, 0L)
+        } else {
+            RandomAccessFile(file, "rw").use {
+                it.setLength(committedBytes)
+                it.fd.sync()
+            }
+        }
+
+        while (nextPart < partCount) {
+            checkActive()
+            val before = committedBytes
+            try {
+                FileOutputStream(file, true).use { output ->
+                    fetchPart(nextPart, output)
+                    output.flush()
+                    output.fd.sync()
+                }
+            } catch (error: Throwable) {
+                runCatching {
+                    RandomAccessFile(file, "rw").use { partial ->
+                        partial.setLength(before)
+                        partial.fd.sync()
+                    }
+                }
+                throw error
+            }
+            val after = file.length()
+            if (after <= before) throw IOException("Parte adaptativa vazia")
+            updateTrackCheckpoint(trackIndex, nextPart, nextPart + 1, after)
+            committedBytes = after
+            nextPart++
+        }
+        return file
+    }
+
+    private fun trackCount(): Int = store.get(id)?.json?.optJSONObject(ADAPTIVE_STAGE)
+        ?.optInt("trackCount", 0) ?: 0
+
+    private fun updateTrackCheckpoint(
+        trackIndex: Int, expectedNextPart: Int, nextPart: Int, bytes: Long,
+    ) {
+        store.mutate(id) { row ->
+            if (row.optString("state") != "DOWNLOADING" ||
+                row.optLong("generation") != preparedGeneration) throw AdaptiveTransferPaused()
+            val root = row.optJSONObject(ADAPTIVE_STAGE)
+                ?: throw IOException("Checkpoint adaptativo removido")
+            check(root.optString("fingerprint") == preparedFingerprint &&
+                root.optLong("generation") == preparedGeneration) {
+                "A origem da transmissão mudou durante a gravação."
+            }
+            val tracks = root.optJSONArray("tracks") ?: throw IOException("Checkpoint de faixas inválido")
+            val track = tracks.optJSONObject(trackIndex) ?: throw IOException("Checkpoint da faixa inválido")
+            check(track.optInt("nextPart") == expectedNextPart) {
+                "O checkpoint da faixa foi atualizado por outra transferência."
+            }
+            track.put("nextPart", nextPart).put("bytes", bytes)
+        }
+    }
+
+    private fun prepareStage(fingerprint: String, partCounts: List<Int>) {
+        val current = store.get(id) ?: throw IOException("Download não encontrado")
+        if (current.state != "DOWNLOADING") throw AdaptiveTransferPaused()
+        val generation = current.generation
+        val old = current.json.optJSONObject(ADAPTIVE_STAGE)
+        val oldTracks = old?.optJSONArray("tracks")
+        val canReuse = old != null &&
+            old.optString("fingerprint") == fingerprint &&
+            old.optLong("generation") == generation &&
+            old.optInt("trackCount") == partCounts.size &&
+            oldTracks != null && oldTracks.length() == partCounts.size &&
+            partCounts.indices.all { index ->
+                val entry = oldTracks.optJSONObject(index)
+                val file = File(stageDirectory, "track-$index.part")
+                entry != null && entry.optInt("partCount", -1) == partCounts[index] &&
+                    entry.optInt("nextPart") in 0..partCounts[index] &&
+                    entry.optLong("bytes") >= 0L &&
+                    ((entry.optInt("nextPart") == 0 && entry.optLong("bytes") == 0L) ||
+                        (entry.optInt("nextPart") > 0 && entry.optLong("bytes") > 0L &&
+                            file.isFile && file.length() >= entry.optLong("bytes")))
+            }
+
+        if (!canReuse) {
+            stageDirectory.deleteRecursively()
+            if (!stageDirectory.mkdirs() && !stageDirectory.isDirectory)
+                throw IOException("Não foi possível preparar as faixas locais")
+            val tracks = JSONArray()
+            partCounts.forEach { count ->
+                tracks.put(JSONObject().put("partCount", count).put("nextPart", 0).put("bytes", 0L))
+            }
+            val checkpoint = JSONObject().put("fingerprint", fingerprint).put("generation", generation)
+                .put("trackCount", partCounts.size).put("tracks", tracks)
+            store.mutate(id) { row ->
+                if (row.optString("state") != "DOWNLOADING" || row.optLong("generation") != generation)
+                    throw AdaptiveTransferPaused()
+                row.put(ADAPTIVE_STAGE, checkpoint)
+            }
+        } else {
+            if (!stageDirectory.isDirectory && !stageDirectory.mkdirs())
+                throw IOException("Não foi possível reabrir as faixas locais")
+            for (index in partCounts.indices) {
+                val bytes = oldTracks!!.getJSONObject(index).optLong("bytes")
+                RandomAccessFile(File(stageDirectory, "track-$index.part"), "rw").use {
+                    it.setLength(bytes)
+                    it.fd.sync()
+                }
+            }
+        }
+        preparedFingerprint = fingerprint
+        preparedGeneration = generation
     }
 
     suspend fun copyPart(
