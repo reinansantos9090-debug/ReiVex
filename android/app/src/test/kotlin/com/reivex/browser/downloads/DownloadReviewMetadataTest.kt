@@ -249,6 +249,8 @@ class DownloadReviewMetadataTest {
     @Test fun oneLetterCdnFilenameCanBeReplacedByTrustedMediaMetadata() {
         assertTrue(DownloadIdentity.isGenericMediaName("v"))
         assertTrue(DownloadIdentity.isGenericMediaName("v.mp4"))
+        assertEquals("v.mp4", suggestedDownloadReviewName("v", "v.mp4", null, true))
+        assertEquals("v", suggestedDownloadReviewName("v", "v.bin", null, true))
         assertEquals("Anime Title Episódio 01.mp4", suggestedDownloadReviewName(
             "v", "Anime Title Episódio 01.mp4", null, canSuggestName = true,
         ))
