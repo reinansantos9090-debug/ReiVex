@@ -32,6 +32,34 @@ class PlayerMediaCandidateTest {
         assertFalse(PlayerMediaCandidate.eligible(played.copy(url="https://cdn.example/preroll/ad.mp4")))
     }
 
+    @Test fun persistedEvidenceRemainsValidAfterSensitiveUrlsAreRemoved() {
+        val saved = episode().evidence().apply {
+            remove("url")
+            remove("page")
+        }
+        val restored = PlayerMediaCandidate.parseStoredEvidence(saved)
+        assertNotNull(restored)
+        assertEquals(1440.0, restored!!.duration, 0.0)
+        assertEquals(1920, restored.width)
+        assertEquals(1080, restored.height)
+        assertFalse(saved.has("url"))
+        assertFalse(saved.has("page"))
+        assertTrue(PlayerMediaCandidate.dimensionsMatch(restored, 1920, 1080, 0))
+    }
+
+    @Test fun persistedEvidenceRejectsInvalidMeasurementsAndUnsupportedSources() {
+        val good = episode().evidence().apply { remove("url"); remove("page") }
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("duration", Double.NaN)
+        ))
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("source", "network")
+        ))
+        assertNull(PlayerMediaCandidate.parseStoredEvidence(
+            org.json.JSONObject(good.toString()).put("renderedWidth", 0.0)
+        ))
+    }
+
     @Test fun shortMediaCannotMatchAnUnrelatedShortAdOrWrongOrientation() {
         val played = episode().copy(duration=8.0, width=1080, height=1920, userEngaged=true)
         assertTrue(PlayerMediaCandidate.durationMatches(8.0, 7.7))
