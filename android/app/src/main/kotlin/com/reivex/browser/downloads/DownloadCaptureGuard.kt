@@ -30,7 +30,7 @@ internal object DownloadCaptureGuard {
         if(!complete && (stage>=thresholds.size || bytes<thresholds[stage]))return
         store.mutate(id){it.put("captureProbeStage",stage+1)}
         val actual=if(source.scheme=="file") facts(context,File(source.path.orEmpty()),null) else facts(context,null,source)
-        val expected=PlayerMediaCandidate.parse(item.json.getJSONObject("playerCapture"))
+        val expected=PlayerMediaCandidate.parseStoredEvidence(item.json.getJSONObject("playerCapture"))
             ?: throw Rejected("A evidência de captura do player não é válida.")
         val dimensionsMatch=actual!=null && PlayerMediaCandidate.dimensionsMatch(expected,actual.width,actual.height,actual.rotation)
         val matches=actual!=null && dimensionsMatch && PlayerMediaCandidate.durationMatches(expected.duration,actual.duration)
@@ -39,12 +39,22 @@ internal object DownloadCaptureGuard {
         if(actual==null && complete)throw Rejected("Não foi possível confirmar o vídeo capturado. Use o link do download do próprio site.")
         if(matches)approve(context,store,id)
     }
+    /**
+     * A matching HLS playlist is only preliminary evidence. Do not mark the
+     * capture approved until the completed local media has also passed
+     * MediaMetadataRetriever duration and dimensions checks in probe().
+     */
     fun approveHls(context: Context,store: DownloadStore,id: String,duration: Double) {
         val item=store.get(id) ?: return
         val capture=item.json.optJSONObject("playerCapture") ?: return
-        val expected=capture.optDouble("duration")
-        if(!PlayerMediaCandidate.durationMatches(expected,duration))throw Rejected("A playlist não corresponde à duração do vídeo no player.")
-        approve(context,store,id)
+        val expected=PlayerMediaCandidate.parseStoredEvidence(capture)
+            ?: throw Rejected("A evidência de captura do player não é válida.")
+        if(!PlayerMediaCandidate.durationMatches(expected.duration,duration))
+            throw Rejected("A playlist não corresponde à duração do vídeo no player.")
+        store.mutate(id) {
+            it.put("capturePlaylistDuration", duration)
+            it.put("captureApproved", false)
+        }
     }
     private fun approve(context: Context,store: DownloadStore,id: String) {
         val item=store.get(id) ?: return
