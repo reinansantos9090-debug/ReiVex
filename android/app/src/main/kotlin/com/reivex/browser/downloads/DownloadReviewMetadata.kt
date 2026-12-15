@@ -101,6 +101,10 @@ internal fun directReviewDispositionName(
         ?.takeUnless { DownloadFileKind.extension(it) in setOf("m3u8", "mpd") }
 }
 
+/** The displayed free-space value is valid only for the app's default public destination. */
+internal fun downloadReviewAvailableBytes(storageBytes: Long?, effectiveDestination: String): Long? =
+    storageBytes?.takeIf { it >= 0L && effectiveDestination.isBlank() }
+
 internal data class DownloadReviewFolderLabel(val uri: String, val label: String?)
 
 internal data class DirectDownloadReviewName(val before: String, val accepted: String) {
