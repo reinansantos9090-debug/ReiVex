@@ -20,27 +20,28 @@ class DownloadHlsFallbackAuthenticationTest {
                     repeat(2) { index ->
                         server.accept().use { socket ->
                             socket.soTimeout = 8_000
+                            val reader = socket.getInputStream().bufferedReader()
                             val request = buildString {
                                 while (true) {
-                                    val line = socket.getInputStream().bufferedReader().readLine() ?: break
+                                    val line = reader.readLine() ?: break
                                     if (line.isEmpty()) break
                                     append(line).append('\n')
                                 }
                             }
                             requests += request
-                            val body = if (index == 0) "#EXTM3U\\n#EXT-X-ENDLIST\\n" else "x"
+                            val body = if (index == 0) "#EXTM3U\n#EXT-X-ENDLIST\n" else "x"
                             val bodyBytes = body.toByteArray(Charsets.UTF_8)
                             val response = if (index == 0) {
-                                "HTTP/1.1 200 OK\\r\\n" +
-                                    "Content-Type: application/vnd.apple.mpegurl\\r\\n" +
-                                    "Content-Length: ${bodyBytes.size}\\r\\n" +
-                                    "Connection: close\\r\\n\\r\\n"
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/vnd.apple.mpegurl\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
                             } else {
-                                "HTTP/1.1 206 Partial Content\\r\\n" +
-                                    "Content-Type: video/mp4\\r\\n" +
-                                    "Content-Range: bytes 0-0/8192\\r\\n" +
-                                    "Content-Length: 1\\r\\n" +
-                                    "Connection: close\\r\\n\\r\\n"
+                                "HTTP/1.1 206 Partial Content\r\n" +
+                                    "Content-Type: video/mp4\r\n" +
+                                    "Content-Range: bytes 0-0/8192\r\n" +
+                                    "Content-Length: 1\r\n" +
+                                    "Connection: close\r\n\r\n"
                             }
                             socket.getOutputStream().apply {
                                 write(response.toByteArray(Charsets.ISO_8859_1))
