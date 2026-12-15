@@ -1252,6 +1252,10 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     private fun cleanupCancelledTransferLocked(id: String) {
         val item = get(id) ?: return
         if (item.state != "CANCELLED" || !item.json.optBoolean("transferCleanupPending")) return
+        // Split HLS/DASH renditions are private staging files and must not
+        // survive an explicit cancellation after the worker releases the task.
+        File(directory, ".adaptive-$id").deleteRecursively()
+        mutate(id) { if (it.optString("state") == "CANCELLED") it.remove("adaptiveStage") }
         val transfer = item.json.optString("transferUri").takeIf(String::isNotBlank)
         if (transfer == null) {
             mutate(id) { if (it.optString("state") == "CANCELLED") it.remove("transferCleanupPending") }
@@ -1452,6 +1456,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             connection.delete("native_downloads","id=?",arrayOf(id))
         }
         partial(id).delete()
+        File(directory, ".adaptive-$id").deleteRecursively()
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
