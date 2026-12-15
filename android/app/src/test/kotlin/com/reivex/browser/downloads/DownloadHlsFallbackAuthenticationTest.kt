@@ -59,7 +59,7 @@ class DownloadHlsFallbackAuthenticationTest {
             val result = runBlocking {
                 DownloadSizeProbe.inspect(
                     url, emptyMap(), hlsHint = true,
-                    cookieProvider = { "session=valid" },
+                    cookieProvider = { "session=valid" }, browserProfileBound = true,
                 )
             }
             worker.join(8_000)
