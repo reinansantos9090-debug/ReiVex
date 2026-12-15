@@ -2,6 +2,12 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], manifest = Config.NONE)
 
 class PlayerMediaCandidateTest {
     private fun episode(url: String="https://cdn.example/asset?id=1")=PlayerMediaCandidate(url,"https://player.example/watch","frame",1440.0,1920,1080,640.0,360.0,"video",0)
