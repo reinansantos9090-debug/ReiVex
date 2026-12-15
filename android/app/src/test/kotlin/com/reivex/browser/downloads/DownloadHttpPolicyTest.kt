@@ -37,6 +37,28 @@ class DownloadHttpPolicyTest {
         ))
     }
 
+    @Test fun encryptionKeysFromHttpsPlaylistsMustStayOnHttps() {
+        DownloadHttp.validateSensitiveResourceUrl(
+            "https://cdn.example/master.m3u8?token=opaque",
+            "https://keys.example/episode.key?signature=opaque",
+        )
+        assertTrue(runCatching {
+            DownloadHttp.validateSensitiveResourceUrl(
+                "https://cdn.example/master.m3u8",
+                "http://keys.example/episode.key",
+            )
+        }.isFailure)
+        DownloadHttp.validateSensitiveResourceUrl(
+            "http://cdn.example/master.m3u8",
+            "http://cdn.example/episode.key",
+        )
+        assertFalse(DownloadHttp.canFollowRedirect(
+            URL("https://keys.example/episode.key"),
+            URL("http://keys.example/episode.key"),
+            allowMediaHttpDowngrade = false,
+        ))
+    }
+
     @Test fun rejectsNonHttpCredentialsAndHeaderInjectionInUrl() {
         listOf("file:///private/video.mp4","javascript:alert(1)","https://user:password@example.com/a","https://example.com/a\r\nX-Test: x").forEach {
             assertTrue(runCatching { DownloadHttp.validateUrl(it) }.isFailure)
