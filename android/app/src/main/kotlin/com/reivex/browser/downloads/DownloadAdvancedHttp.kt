@@ -27,6 +27,12 @@ internal object DownloadAdvancedHttp {
             ?.groupValues?.get(1)?.toLongOrNull()?.takeIf {it>0}
     }
 
+    /** A single-range 206 is exact only when its body length matches the returned interval. */
+    internal fun partialResponseTotal(contentLength:Long,contentRange:String?):Long? =
+        DownloadHttp.range(contentRange)?.takeIf { range ->
+            contentLength < 0L || contentLength == range.end - range.start + 1L
+        }?.total
+
     fun vendorLength(headers:Map<String,String>):Long? {
         val lower=headers.mapKeys {it.key.lowercase(Locale.ROOT)}
         return listOf("x-goog-stored-content-length","x-ms-blob-content-length",
@@ -117,7 +123,10 @@ internal object DownloadAdvancedHttp {
                     }
                     val vendor=if (fileResponse) vendorLength(snapshot(c)) else null
                     if(code==206 && length==null)
-                        length=DownloadHttp.range(c.getHeaderField("Content-Range"))?.total
+                        length=partialResponseTotal(
+                            c.getHeaderFieldLong("Content-Length",-1),
+                            c.getHeaderField("Content-Range"),
+                        )
                     if(code==200 && !c.getHeaderField("Content-Encoding").orEmpty()
                             .let {it.isNotBlank() && !it.equals("identity",true)}) {
                         length=c.getHeaderFieldLong("Content-Length",-1).takeIf{it>0}
