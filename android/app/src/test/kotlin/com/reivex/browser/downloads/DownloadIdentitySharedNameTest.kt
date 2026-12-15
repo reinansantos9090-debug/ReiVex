@@ -35,6 +35,11 @@ class DownloadIdentitySharedNameTest {
             DownloadIdentity.suggestedName("Hanaori-san Still Wants to Fight in the Next Life",
                 "https://cdn.example/$token",token))
     }
+    @Test fun genericPlayerPageTitleDoesNotReplaceTheResourceIdentity() {
+        assertEquals("v.mp4",DownloadIdentity.capturedFileName(
+            "Player - Animes Online", "https://cdn.example/v", "video/mp4"))
+    }
+
     @Test fun numberedDubbedPageKeepsEpisodeInSavedFilename() {
         val title=DownloadIdentity.episodeTitleFromPage("One Piece Dublado 005 - Animes Online", "https://site.example/1234/")
         assertEquals("One Piece Dublado Episódio 5",title)
