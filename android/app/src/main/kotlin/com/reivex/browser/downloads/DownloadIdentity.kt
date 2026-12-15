@@ -5,7 +5,7 @@ import com.reivex.browser.data.media.MediaFilenameParser
 /** A season or episode marker alone is not a media title. Do not infer a title from the marker alone. */
 object DownloadIdentity {
     private val episodeMarker = Regex("""(?i)(?:^|[\s._-])(?:epis[oó]dio|episode|ep)[\s._-]*\d{1,4}(?:$|[\s._-])""")
-    private val genericFile = Regex("""(?i)^(?:videoplayback|downloadfile|download|stream|playlist|master|index|video|file|media)(?:[-_ ]*\d+)?$""")
+    private val genericFile = Regex("""(?i)^(?:v|videoplayback|downloadfile|download|stream|playlist|master|index|video|file|media)(?:[-_ ]*\d+)?$""")
 
     /** Provider filenames such as videoplayback.bin.mp4 contain no anime identity. */
     fun isGenericMediaName(value: String): Boolean {
