@@ -23,6 +23,19 @@ object DownloadHttp {
         require(value.none { it=='\r' || it=='\n' })
         return uri
     }
+    /**
+     * Encryption keys are credentials for the media payload, not ordinary CDN
+     * chunks. A secure playlist must never fetch its AES-128 key over cleartext,
+     * including after a redirect.
+     */
+    internal fun validateSensitiveResourceUrl(origin: String, resource: String) {
+        val source = validateUrl(origin)
+        val target = validateUrl(resource)
+        require(!source.scheme.equals("https", true) || target.scheme.equals("https", true)) {
+            "A chave de mídia de uma playlist HTTPS precisa ser obtida por HTTPS."
+        }
+    }
+
     fun sameOrigin(a: URL,b: URL): Boolean = a.protocol.equals(b.protocol,true) && a.host.equals(b.host,true) &&
         (if(a.port<0) a.defaultPort else a.port)==(if(b.port<0)b.defaultPort else b.port)
     internal fun connect(url: String, headers: Map<String,String>, offset: Long, validator: String?, end: Long? = null, credentialOrigin: String = url,
