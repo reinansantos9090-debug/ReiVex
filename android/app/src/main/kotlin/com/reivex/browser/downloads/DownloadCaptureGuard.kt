@@ -10,7 +10,10 @@ import java.io.IOException
 internal object DownloadCaptureGuard {
     data class Facts(val duration: Double,val width: Int,val height: Int,val rotation: Int)
     class Rejected(message: String): IOException(message)
-    private fun facts(context: Context,file: File?,uri: Uri?): Facts? {
+    private fun facts(context: Context,file: File?,uri: Uri?): Facts? =
+        metadataRetrieverFacts(context,file,uri) ?: extractorFacts(context,file,uri)
+
+    private fun metadataRetrieverFacts(context: Context,file: File?,uri: Uri?): Facts? {
         val retriever=runCatching {MediaMetadataRetriever()}.getOrNull() ?: return null
         return try {
             if(file!=null)retriever.setDataSource(file.path)
@@ -21,6 +24,38 @@ internal object DownloadCaptureGuard {
             val rotation=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             if(duration>0 && width>0 && height>0)Facts(duration,width,height,rotation) else null
         } catch(_: Exception) {null} finally {runCatching {retriever.release()}}
+    }
+
+    /**
+     * Some Android media stacks expose MPEG-TS or fragmented MP4 track
+     * metadata through MediaExtractor even when MediaMetadataRetriever cannot
+     * read the same completed file. Use it as a compatibility fallback.
+     */
+    private fun extractorFacts(context: Context,file: File?,uri: Uri?): Facts? {
+        val extractor=runCatching {android.media.MediaExtractor()}.getOrNull() ?: return null
+        return try {
+            if(file!=null) extractor.setDataSource(file.path)
+            else {
+                require(uri?.scheme in setOf("file","content"))
+                extractor.setDataSource(context,uri!!,null)
+            }
+            for(index in 0 until extractor.trackCount) {
+                val format=extractor.getTrackFormat(index)
+                if(!format.getString(android.media.MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) continue
+                val durationUs=runCatching {format.getLong(android.media.MediaFormat.KEY_DURATION)}.getOrNull()
+                    ?: continue
+                val width=runCatching {format.getInteger(android.media.MediaFormat.KEY_WIDTH)}.getOrNull() ?: continue
+                val height=runCatching {format.getInteger(android.media.MediaFormat.KEY_HEIGHT)}.getOrNull() ?: continue
+                val rotation=runCatching {format.getInteger(android.media.MediaFormat.KEY_ROTATION)}.getOrDefault(0)
+                if(durationUs>0L && width>0 && height>0)
+                    return Facts(durationUs/1_000_000.0,width,height,rotation)
+            }
+            null
+        } catch(_: Exception) {
+            null
+        } finally {
+            runCatching {extractor.release()}
+        }
     }
     fun probe(context: Context,store: DownloadStore,id: String,source: Uri,bytes: Long,complete: Boolean = false) {
         val item=store.get(id) ?: return
