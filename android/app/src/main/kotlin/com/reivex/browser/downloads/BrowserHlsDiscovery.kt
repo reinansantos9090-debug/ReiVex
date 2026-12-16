@@ -75,17 +75,24 @@ internal object BrowserHlsDiscovery {
             .none(path::endsWith)
     }
 
+    private fun validHeight(value: String?): Int? =
+        value?.toIntOrNull()?.takeIf { it in 90..4320 }
+
     private fun qualityNumber(value:String?):Int? {
         if(value.isNullOrBlank())return null
-        val pattern=Regex("""(?:^|[^0-9])(2160|1440|1080|720|480|360|240)\s*p?(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
-        pattern.find(value)?.groupValues?.get(1)?.toIntOrNull()?.let{return it}
+        // Parse a width x height pair before looking for a standalone number,
+        // otherwise a 1920x1080 label could be mistaken for 1920p.
+        val dimensions=Regex("""(?:^|[^0-9])\d{2,4}\s*[x×]\s*(\d{2,4})(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
+        dimensions.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
+        val pattern=Regex("""(?:^|[^0-9])(\d{2,4})\s*p?(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
+        pattern.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
         val url=runCatching {URL(value)}.getOrNull() ?: return null
-        val pathPattern=Regex("""(?:^|[/_.-])(2160|1440|1080|720|480|360|240)(?:p|[/_.?&#-]|$)""",RegexOption.IGNORE_CASE)
-        pathPattern.find(url.path)?.groupValues?.get(1)?.toIntOrNull()?.let{return it}
+        val pathPattern=Regex("""(?:^|[/_.-])(\d{2,4})(?:p|[/_.?&#-]|$)""",RegexOption.IGNORE_CASE)
+        pathPattern.find(url.path)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
         return url.query.orEmpty().split('&').asSequence().mapNotNull { parameter ->
             val parts=parameter.split('=',limit=2)
             if(parts.size!=2 || parts[0].lowercase() !in setOf("quality","resolution","res","height","q","label"))null
-            else pattern.find(parts[1])?.groupValues?.get(1)?.toIntOrNull()
+            else pattern.find(parts[1])?.groupValues?.get(1)?.let(::validHeight)
         }.firstOrNull()
     }
 }
