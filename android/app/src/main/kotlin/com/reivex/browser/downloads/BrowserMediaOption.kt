@@ -87,6 +87,11 @@ internal data class BrowserMediaOption(
             val videoExtensions = setOf("mp4","mkv","webm","m4v","mov","ts","m2ts","avi","wmv","flv","3gp","mpeg","mpg")
             val extension = path.substringAfterLast('.', "").lowercase()
             val type = value.mimeHint.substringBefore(';').trim()
+            val transportSegmentMime = type in setOf("video/iso.segment", "video/mp2t")
+            val playableVideoMime = type in setOf(
+                "video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
+                "video/x-m4v", "video/3gpp",
+            )
             val categoryMatchesResource = when (value.format) {
                 "image" -> extension in imageExtensions || type.startsWith("image/")
                 "app" -> extension in appExtensions || type == "application/vnd.android.package-archive"
@@ -102,7 +107,8 @@ internal data class BrowserMediaOption(
                     "application/zip","application/gzip","application/x-gzip","application/x-7z-compressed",
                     "application/vnd.rar","application/x-rar-compressed","application/x-tar","application/x-bzip2",
                     "application/x-xz","application/zstd","application/x-iso9660-image")
-                "video" -> extension in videoExtensions || type.startsWith("video/")
+                "video" -> !transportSegmentMime &&
+                    (extension in videoExtensions || playableVideoMime)
                 "hls" -> extension == "m3u8" || type.contains("mpegurl") || value.origin == "master"
                 "dash" -> extension == "mpd" || type.contains("dash+xml")
                 "audio" -> type.startsWith("audio/") || extension in setOf("mp3","m4a","aac","ogg","oga","opus","wav","flac","aiff","aif","wma")
