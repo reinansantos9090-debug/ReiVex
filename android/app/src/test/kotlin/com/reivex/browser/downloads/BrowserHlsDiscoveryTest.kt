@@ -35,4 +35,16 @@ class BrowserHlsDiscoveryTest {
         """.trimIndent()
         assertTrue(BrowserHlsDiscovery.variants(text,source.url,source).isEmpty())
     }
+
+    @Test fun acceptsValidHlsHeightsOutsideCommonPresetList() {
+        val text="""
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=9000000,NAME="8K",RESOLUTION=7680x4320
+            ultra.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,NAME="2880p"
+            high-2880p.m3u8
+        """.trimIndent()
+        assertEquals(listOf("4320p","2880p"),
+            BrowserHlsDiscovery.variants(text,source.url,source).map { it.quality })
+    }
 }
