@@ -67,10 +67,10 @@ test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
 
 test('discovers valid HLS heights beyond the common preset list',async()=>{
   const url='https://cdn.example/master.m3u8';
-  const manifest='#EXTM3U\\n'+
-    '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=5120x2880\\n2880.m3u8\\n'+
-    '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=7680x4320\\n4320.m3u8\\n';
-  const p=page(url,{'content-type':'application/vnd.apple.mpegurl'},null,{noVideo:true,body:manifest});
+  const manifest='#EXTM3U\n'+
+    '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=5120x2880\n2880.m3u8\n'+
+    '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=7680x4320\n4320.m3u8\n';
+  const p=page(url,{'content-type':'application/vnd.apple.mpegurl'},null,{body:manifest});
   await p.win.fetch(url);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['2880p','4320p']);
 });
