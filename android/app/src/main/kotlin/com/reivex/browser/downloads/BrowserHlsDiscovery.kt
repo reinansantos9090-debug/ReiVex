@@ -80,19 +80,25 @@ internal object BrowserHlsDiscovery {
 
     private fun qualityNumber(value:String?):Int? {
         if(value.isNullOrBlank())return null
-        // Parse a width x height pair before looking for a standalone number,
-        // otherwise a 1920x1080 label could be mistaken for 1920p.
-        val dimensions=Regex("""(?:^|[^0-9])\d{2,4}\s*[x×]\s*(\d{2,4})(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
+        // Prefer explicit pixel dimensions or a p-suffixed height. Never
+        // interpret a date, ID, or arbitrary number in a directory as quality.
+        val dimensions=Regex("""(?:^|[^0-9])\\d{2,4}\\s*[x×]\\s*(\\d{2,4})(?:[^0-9]|${'$'})""",RegexOption.IGNORE_CASE)
         dimensions.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
-        val pattern=Regex("""(?:^|[^0-9])(\d{2,4})\s*p?(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
-        pattern.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
-        val url=runCatching {URL(value)}.getOrNull() ?: return null
-        val pathPattern=Regex("""(?:^|[/_.-])(\d{2,4})(?:p|[/_.?&#-]|$)""",RegexOption.IGNORE_CASE)
-        pathPattern.find(url.path)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
+        val explicitHeight=Regex("""(?:^|[^0-9])(\\d{2,4})\\s*p(?:[^a-z]|${'$'})""",RegexOption.IGNORE_CASE)
+        explicitHeight.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
+
+        val url=runCatching {URL(value)}.getOrNull() ?:
+            return value.trim().toIntOrNull()?.let { validHeight(it.toString()) }
+        val leaf=url.path.substringAfterLast('/')
+        val stem=leaf.substringBeforeLast('.',leaf)
+        val pathPattern=Regex("""(?:^|[-_.])(\\d{2,4})p${'$'}""",RegexOption.IGNORE_CASE)
+        pathPattern.find(stem)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
         return url.query.orEmpty().split('&').asSequence().mapNotNull { parameter ->
             val parts=parameter.split('=',limit=2)
             if(parts.size!=2 || parts[0].lowercase() !in setOf("quality","resolution","res","height","q","label"))null
-            else pattern.find(parts[1])?.groupValues?.get(1)?.let(::validHeight)
+            else parts[1].trim().toIntOrNull()?.let { validHeight(it.toString()) }
+                ?: explicitHeight.find(parts[1])?.groupValues?.get(1)?.let(::validHeight)
+                ?: dimensions.find(parts[1])?.groupValues?.get(1)?.let(::validHeight)
         }.firstOrNull()
     }
 }
