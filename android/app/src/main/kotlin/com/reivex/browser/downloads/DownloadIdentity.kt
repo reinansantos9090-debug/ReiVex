@@ -141,7 +141,7 @@ object DownloadIdentity {
     /** Page titles describe the episode; opaque CDN paths describe storage. */
     fun capturedFileName(pageTitle: String, url: String, mime: String?): String {
         val title=cleanedPageTitle(pageTitle)
-            .map { if(it.isISOControl() || it in "\\/:*?\"<>|") ' ' else it }
+            .map { if(it.isISOControl() || it in "\\/*?\"<>|") ' ' else it }
             .joinToString("").trim().take(180).trim()
         val guessed=android.webkit.URLUtil.guessFileName(url,null,mime)
         // Never turn a direct APK/PDF/ZIP into video just because its
@@ -194,7 +194,7 @@ object DownloadIdentity {
             ) { match -> "Episódio " + match.groupValues[1].padStart(2,'0') }
                 .replace(Regex("""\s+""")," ").trim()
             val safe=normalized.map {
-                if(it.isISOControl() || it in "\\/:*?\"<>|") ' ' else it
+                if(it.isISOControl() || it in "\\/*?\"<>|") ' ' else it
             }.joinToString("").take(180).trim()
             if(safe.isNotBlank()) {
                 val ext=providedName.substringAfterLast('.', "").lowercase()
@@ -209,7 +209,7 @@ object DownloadIdentity {
                 (DownloadContainerDetector.knownExtensions+setOf("m3u8","mpd"))
         if(plainTitle!=null && mediaHint) {
             val clean=plainTitle.map {
-                if(it.isISOControl() || it in "\\/:*?\"<>|") ' ' else it
+                if(it.isISOControl() || it in "\\/*?\"<>|") ' ' else it
             }.joinToString("").trim().take(180)
             if(clean.isNotBlank())return clean+".mp4"
         }
