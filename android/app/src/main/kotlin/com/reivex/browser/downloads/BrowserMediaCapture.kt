@@ -143,13 +143,14 @@ internal object BrowserMediaCapture {
     if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts','.avi','.wmv','.flv','.3gp','.mpeg','.mpg'].some(x=>path.endsWith(x)))return 'video';
     return '';
   }catch(e){return ''}};
-// Explicit file types and media MIME identify the candidate. Pixel dimensions
+  // Explicit file types and media MIME identify the candidate. Pixel dimensions
   // and generic page labels alone are not proof that a candidate is a video.
   const downloadFormat=(raw,mimeHint='')=>{try{
     const mime=cleanMime(mimeHint),path=new URL(raw,location.href).pathname.toLowerCase();
     const ext=/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()||'';
     if(mime.includes('mpegurl'))return 'hls';
     if(mime.includes('dash+xml'))return 'dash';
+    if(mime==='video/iso.segment'||mime==='video/mp2t')return '';
     if(['png','jpg','jpeg','webp','gif','avif','heic','heif','bmp','svg','tif','tiff','ico'].includes(ext))return 'image';
     if(['apk','apks','apkm','xapk','aab','exe','msi','dmg','deb','rpm','jar'].includes(ext))return 'app';
     if(Object.prototype.hasOwnProperty.call(audioTypes,ext))return 'audio';
@@ -195,7 +196,7 @@ internal object BrowserMediaCapture {
         m=/(?:^|[^0-9])(\d{2,4})\s*p?(?!\d)/i.exec(value);
         height=m?validVideoHeight(m[1]):null;if(height!==null)return height+'p';
       }
-      m=/(?:^|[-_/])(\d{2,4})p?(?=[-_/]|\.(?:m3u8|mp4|webm)|[?#])/i.exec(parsed.pathname+parsed.search);
+      m=/(?:^|[-_/])(\d{2,4})p(?=[-_/]|\.(?:m3u8|mp4|webm)|[?#]|${'$'})/i.exec(parsed.pathname);
       height=m?validVideoHeight(m[1]):null;
     }catch(e){}
     return height!==null?height+'p':'Qualidade não informada';
