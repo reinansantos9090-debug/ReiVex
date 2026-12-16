@@ -114,6 +114,19 @@ test('synthetic page clicks cannot trigger a download offer',()=>{
   assert.equal(p.messages.some(m=>m.kind==='download'),false);
 });
 
+test('trusted player download controls accept validated non-preset heights',()=>{
+  for(const quality of ['2880p','4320p']){
+    const p=page();p.control.textContent=quality;
+    for(const listener of p.listeners.click??[])listener({isTrusted:true,target:p.control,preventDefault(){},stopImmediatePropagation(){}});
+    assert.equal(p.messages.find(m=>m.kind==='download')?.quality,quality);
+  }
+  for(const quality of ['80p','5000p','not-a-quality']){
+    const p=page();p.control.textContent=quality;
+    for(const listener of p.listeners.click??[])listener({isTrusted:true,target:p.control,preventDefault(){},stopImmediatePropagation(){}});
+    assert.equal(p.messages.some(m=>m.kind==='download'),false,quality);
+  }
+});
+
 test('does not inspect an unrelated image response as a playlist',async()=>{
   const p=page('https://cdn.example/poster.jpg');await p.win.fetch('https://cdn.example/poster.jpg');await new Promise(setImmediate);p.flush();
   assert.equal(p.messages.some(m=>m.origin==='master'),false);
