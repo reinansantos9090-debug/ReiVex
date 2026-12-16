@@ -63,7 +63,10 @@ internal object DownloadSizeProbe {
             mime.contains("json") || mime.contains("xml")) return null
         return when (status) {
             HttpURLConnection.HTTP_PARTIAL ->
-                DownloadHttp.range(contentRange)?.takeIf { it.start==0L }?.total
+                DownloadHttp.range(contentRange)?.takeIf { range ->
+                    range.start == 0L &&
+                        (contentLength < 0L || contentLength == range.end - range.start + 1L)
+                }?.total
             HttpURLConnection.HTTP_OK -> contentLength.takeIf { it > 0 }
             else -> null
         }
@@ -477,7 +480,7 @@ internal object DownloadSizeProbe {
         if(bitrate!=null && (plan==null || plan.segments.size>MAX_EXACT_SEGMENTS))return Result(bitrate,false,
             if(choice?.averageBandwidth!=null) "hls-average-bandwidth" else "hls-bitrate")
         if(plan==null)return bitrate?.let{Result(it,false,"hls-average-bandwidth")}
-            ?: inspectHlsFallback(url,headers,redirectDepth)
+            ?: inspectHlsFallback(url,headers,redirectDepth,cookieProvider,browserProfileBound)
         val segments=plan.segments
         // Most HLS variants are media playlists with no declared bitrate. The
         // old path queried every segment (up to 40) before trying an estimate;
@@ -546,7 +549,7 @@ internal object DownloadSizeProbe {
     /** A browser may label a redirecting media endpoint HLS even when the
      * endpoint ultimately serves a direct file or a provider HTML wrapper. */
     private suspend fun inspectHlsFallback(url:String,headers:Map<String,String>,redirectDepth:Int,
-        cookieProvider:DownloadCookieProvider?=null,browserProfileBound:Boolean=false):Result {
+        cookieProvider:DownloadCookieProvider?,browserProfileBound:Boolean):Result {
         val response=probe(url,headers,cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
         if(response.length!=null)return Result(response.length,true,response.source,
             response.name,response.mime,response.resolvedUrl)

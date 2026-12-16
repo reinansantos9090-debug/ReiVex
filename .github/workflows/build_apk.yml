@@ -47,7 +47,7 @@ jobs:
 
       # Robolectric fetches these public SDKs into Maven's local repository, not Gradle's.
       - name: Cache Robolectric Android SDKs
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         uses: actions/cache@v4
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
@@ -134,11 +134,9 @@ jobs:
         run: echo "REIVEX_ALLOW_DEBUG_RELEASE_FOR_PR=true" >> "$GITHUB_ENV"
 
       - name: Test browser capture with the controlled DOM fixture
-        if: github.event_name == 'pull_request'
         run: node --test android/app/src/test/js/*.test.cjs
 
       - name: Test complete Android JVM suite
-        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -162,7 +160,6 @@ jobs:
           gradle -p android --no-daemon :app:testDebugUnitTest
 
       - name: Summarize verified JVM test results
-        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           python3 - <<'PYTHON'

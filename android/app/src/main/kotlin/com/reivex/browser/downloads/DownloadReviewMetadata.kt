@@ -101,6 +101,10 @@ internal fun directReviewDispositionName(
         ?.takeUnless { DownloadFileKind.extension(it) in setOf("m3u8", "mpd") }
 }
 
+/** The displayed free-space value is valid only for the app's default public destination. */
+internal fun downloadReviewAvailableBytes(storageBytes: Long?, effectiveDestination: String): Long? =
+    storageBytes?.takeIf { it >= 0L && effectiveDestination.isBlank() }
+
 internal data class DownloadReviewFolderLabel(val uri: String, val label: String?)
 
 internal data class DirectDownloadReviewName(val before: String, val accepted: String) {
@@ -137,9 +141,19 @@ internal fun suggestedDownloadReviewName(
         return current
     val declared = directDispositionName?.takeUnless(DownloadIdentity::isGenericMediaName)
     if (declared != null) return declared
-    if (metadataName.isNullOrBlank() || DownloadIdentity.isGenericMediaName(metadataName)) return current
+    if (metadataName.isNullOrBlank()) return current
     val currentStem = current.substringBeforeLast('.', current)
     val suggestedStem = metadataName.substringBeforeLast('.', metadataName)
+    val currentExtension = DownloadFileKind.extension(current)
+    val suggestedExtension = DownloadFileKind.extension(metadataName)
+    // A specific extension is useful evidence even when both filenames carry a
+    // generic CDN stem such as "v". Never replace a user's explicit name.
+    if (DownloadIdentity.isGenericMediaName(current) &&
+        DownloadIdentity.isGenericMediaName(metadataName) &&
+        currentExtension.isBlank() &&
+        suggestedExtension in DownloadContainerDetector.knownExtensions &&
+        currentStem.equals(suggestedStem, true)) return metadataName
+    if (DownloadIdentity.isGenericMediaName(metadataName)) return current
     return if (DownloadIdentity.isGenericMediaName(current) || currentStem.equals(suggestedStem, true))
         metadataName else current
 }

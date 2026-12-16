@@ -246,4 +246,24 @@ class DownloadReviewMetadataTest {
         assertFalse(default.usesUnlabeledDestination)
         assertEquals(DisplayedDownloadReview.Confirmation.READY, default.confirm(default.name, "", false))
     }
+    @Test fun oneLetterCdnFilenameCanBeReplacedByTrustedMediaMetadata() {
+        assertTrue(DownloadIdentity.isGenericMediaName("v"))
+        assertTrue(DownloadIdentity.isGenericMediaName("v.mp4"))
+        assertEquals("v.mp4", suggestedDownloadReviewName("v", "v.mp4", null, true))
+        assertEquals("v", suggestedDownloadReviewName("v", "v.bin", null, true))
+        assertEquals("Anime Title Episódio 01.mp4", suggestedDownloadReviewName(
+            "v", "Anime Title Episódio 01.mp4", null, canSuggestName = true,
+        ))
+        assertEquals("v", suggestedDownloadReviewName(
+            "v", "Anime Title Episódio 01.mp4", null, canSuggestName = false,
+        ))
+    }
+
+    @Test fun freeSpaceIsHiddenWhenTheSelectedDestinationIsNotTheDefaultVolume() {
+        assertEquals(8_000_000_000L, downloadReviewAvailableBytes(8_000_000_000L, ""))
+        assertNull(downloadReviewAvailableBytes(8_000_000_000L, "content://provider/tree/sd-card"))
+        assertNull(downloadReviewAvailableBytes(null, ""))
+        assertNull(downloadReviewAvailableBytes(-1L, ""))
+    }
+
 }
