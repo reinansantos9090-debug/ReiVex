@@ -163,9 +163,8 @@ internal object BrowserMediaCapture {
     const media=mediaFormat(raw);if(media)return media;
     if(mime.startsWith('image/'))return 'image';
     // Do not expose HLS transport fragments such as video/iso.segment or
-    // video/mp2t as standalone files. Only complete, directly playable MIME
-    // types are accepted here; extension-based direct video detection remains.
-    if(['video/mp4','video/webm','video/quicktime','video/x-matroska','video/x-m4v','video/3gpp'].includes(mime))return 'video';
+    // video/mp2t as standalone files. Preserve other complete video MIME types.
+    if(mime.startsWith('video/'))return 'video';
     if(mime==='application/vnd.android.package-archive')return 'app';
     if(['application/pdf','application/epub+zip','application/msword','application/vnd.ms-excel',
         'application/vnd.ms-powerpoint','application/rtf','text/plain','text/csv','text/markdown',
