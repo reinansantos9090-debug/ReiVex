@@ -33,5 +33,21 @@ class BrowserWebViewDiagnosticsTest {
         assertEquals(34, snapshot.androidApi)
         assertEquals("HTTPS preferido; HTTP com aviso e confirmação quando aplicável", snapshot.privateNavigationPolicy)
         assertTrue(snapshot.nativeFullscreen)
+        assertFalse(snapshot.smartMediaCapture)
+    }
+
+    @Test fun smartMediaCaptureRequiresBothWebViewFeatures() {
+        val available = BrowserWebViewDiagnosticsSnapshot.fromCapabilities(
+            "release", 35, true, true, mediaMessageListener = true, documentStartScript = true,
+        )
+        val missingBridge = BrowserWebViewDiagnosticsSnapshot.fromCapabilities(
+            "release", 35, true, true, mediaMessageListener = false, documentStartScript = true,
+        )
+        val missingScript = BrowserWebViewDiagnosticsSnapshot.fromCapabilities(
+            "release", 35, true, true, mediaMessageListener = true, documentStartScript = false,
+        )
+        assertTrue(available.smartMediaCapture)
+        assertFalse(missingBridge.smartMediaCapture)
+        assertFalse(missingScript.smartMediaCapture)
     }
 }
