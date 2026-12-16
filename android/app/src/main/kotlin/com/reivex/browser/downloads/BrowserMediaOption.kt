@@ -84,30 +84,44 @@ internal data class BrowserMediaOption(
             val documentExtensions = setOf("pdf","epub","txt","doc","docx","xls","xlsx","ppt","pptx","odt","ods",
                 "odp","rtf","csv","md","srt","vtt","ass","ssa","ttml")
             val archiveExtensions = setOf("zip","rar","7z","tar","gz","bz2","xz","zst","tgz","iso")
+            val audioExtensions = setOf("mp3","m4a","aac","ogg","oga","opus","wav","flac","aiff","aif","wma")
             val videoExtensions = setOf("mp4","mkv","webm","m4v","mov","ts","m2ts","avi","wmv","flv","3gp","mpeg","mpg")
             val extension = path.substringAfterLast('.', "").lowercase()
             val type = value.mimeHint.substringBefore(';').trim()
             val transportSegmentMime = type in setOf("video/iso.segment", "video/mp2t")
+            val notImage = appExtensions + documentExtensions + archiveExtensions + audioExtensions + videoExtensions
+            val notApp = imageExtensions + documentExtensions + archiveExtensions + audioExtensions + videoExtensions
+            val notDocument = imageExtensions + appExtensions + archiveExtensions + audioExtensions + videoExtensions
+            val notArchive = imageExtensions + appExtensions + documentExtensions + audioExtensions + videoExtensions
+            val notAudio = imageExtensions + appExtensions + documentExtensions + archiveExtensions
+            val notVideo = imageExtensions + appExtensions + documentExtensions + archiveExtensions + audioExtensions
+            val documentMimes = setOf(
+                "application/pdf","application/epub+zip","application/msword","application/vnd.ms-excel",
+                "application/vnd.ms-powerpoint","application/rtf","text/plain","text/csv","text/markdown",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
+                "application/vnd.oasis.opendocument.presentation",
+            )
+            val archiveMimes = setOf(
+                "application/zip","application/gzip","application/x-gzip","application/x-7z-compressed",
+                "application/vnd.rar","application/x-rar-compressed","application/x-tar","application/x-bzip2",
+                "application/x-xz","application/zstd","application/x-iso9660-image",
+            )
             val categoryMatchesResource = when (value.format) {
-                "image" -> extension in imageExtensions || type.startsWith("image/")
-                "app" -> extension in appExtensions || type == "application/vnd.android.package-archive"
-                "document" -> extension in documentExtensions || type in setOf(
-                    "application/pdf","application/epub+zip","application/msword","application/vnd.ms-excel",
-                    "application/vnd.ms-powerpoint","application/rtf","text/plain","text/csv","text/markdown",
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                    "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
-                    "application/vnd.oasis.opendocument.presentation")
-                "archive" -> extension in archiveExtensions || type in setOf(
-                    "application/zip","application/gzip","application/x-gzip","application/x-7z-compressed",
-                    "application/vnd.rar","application/x-rar-compressed","application/x-tar","application/x-bzip2",
-                    "application/x-xz","application/zstd","application/x-iso9660-image")
-                "video" -> !transportSegmentMime &&
-                    (extension in videoExtensions || type.startsWith("video/"))
+                "image" -> extension in imageExtensions || (extension !in notImage && type.startsWith("image/"))
+                "app" -> extension in appExtensions ||
+                    (extension !in notApp && type == "application/vnd.android.package-archive")
+                "document" -> extension in documentExtensions || (extension !in notDocument && type in documentMimes)
+                "archive" -> extension in archiveExtensions || (extension !in notArchive && type in archiveMimes)
+                "video" -> !transportSegmentMime && !type.startsWith("audio/") &&
+                    (extension in videoExtensions || (extension !in notVideo && type.startsWith("video/")))
+                // Audio-only MP4 tracks are valid: an audio MIME may override a video container extension,
+                // but it must not override an unambiguous image, app, document, or archive extension.
+                "audio" -> extension in audioExtensions || (extension !in notAudio && type.startsWith("audio/"))
                 "hls" -> extension == "m3u8" || type.contains("mpegurl") || value.origin == "master"
                 "dash" -> extension == "mpd" || type.contains("dash+xml")
-                "audio" -> type.startsWith("audio/") || extension in setOf("mp3","m4a","aac","ogg","oga","opus","wav","flac","aiff","aif","wma")
                 else -> true
             }
             value.url.length in 8..16384 && value.page.length in 8..16384 &&
