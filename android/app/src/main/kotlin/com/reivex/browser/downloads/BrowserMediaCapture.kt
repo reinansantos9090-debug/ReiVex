@@ -143,8 +143,8 @@ internal object BrowserMediaCapture {
     if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts','.avi','.wmv','.flv','.3gp','.mpeg','.mpg'].some(x=>path.endsWith(x)))return 'video';
     return '';
   }catch(e){return ''}};
-  // MIME first, then file extension. Pixel dimensions and generic page labels
-  // are not proof that a candidate is a video.
+// Explicit file types and media MIME identify the candidate. Pixel dimensions
+  // and generic page labels alone are not proof that a candidate is a video.
   const downloadFormat=(raw,mimeHint='')=>{try{
     const mime=cleanMime(mimeHint),path=new URL(raw,location.href).pathname.toLowerCase();
     const ext=/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()||'';
@@ -164,7 +164,7 @@ internal object BrowserMediaCapture {
     // Do not expose HLS transport fragments such as video/iso.segment or
     // video/mp2t as standalone files. Only complete, directly playable MIME
     // types are accepted here; extension-based direct video detection remains.
-    if(/^video\\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)$/.test(mime))return 'video';
+    if(['video/mp4','video/webm','video/quicktime','video/x-matroska','video/x-m4v','video/3gpp'].includes(mime))return 'video';
     if(mime==='application/vnd.android.package-archive')return 'app';
     if(['application/pdf','application/epub+zip','application/msword','application/vnd.ms-excel',
         'application/vnd.ms-powerpoint','application/rtf','text/plain','text/csv','text/markdown',
