@@ -17,6 +17,15 @@ class BrowserDownloadTargetPolicyTest {
         assertFalse(BrowserDownloadTargetPolicy.allows("https://site.example/file.mp4", "text/html", responseObserved = true))
     }
 
+    @Test fun transportSegmentsAreNotStandaloneDownloads() {
+        assertFalse(BrowserDownloadTargetPolicy.allows(
+            "https://cdn.example/part.bin", "video/iso.segment", responseObserved = true,
+        ))
+        assertFalse(BrowserDownloadTargetPolicy.allows(
+            "https://cdn.example/segment.ts", "video/mp2t", responseObserved = true,
+        ))
+    }
+
     @Test fun evidenceOfAnActualFilePreservesPhpAndOpaqueEndpoints() {
         assertTrue(BrowserDownloadTargetPolicy.allows("https://site.example/index.php?sig=a%2Bb", "video/mp4", responseObserved = true))
         assertTrue(BrowserDownloadTargetPolicy.allows("https://site.example/watch/episode.mp4"))
