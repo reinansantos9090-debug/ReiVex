@@ -473,8 +473,9 @@ test('recognizes inline PDF and ZIP already fetched through signed extensionless
 
 test('never treats POST, generic binary or failed document requests as inline files', async()=>{
   const url='https://cdn.example/export?id=42';
-  for (const [mime,method,status] of [['application/pdf','POST',200],['application/zip','GET',403],
-    ['application/octet-stream','GET',200],['application/json','GET',200],['text/html','GET',200]]) {
+  for (const [mime,method,status] of [['application/pdf','POST',200],['application/json','POST',200],
+    ['text/html','POST',200],['application/zip','GET',403],['application/octet-stream','GET',200],
+    ['application/json','GET',200],['text/html','GET',200]]) {
     const p=page(url,{'content-type':mime},null,{noVideo:true,status});
     await p.win.fetch(url,{method});p.flush();
     assert.equal(p.messages.some(m=>m.url===url),false,mime+' '+method+' HTTP '+status);
