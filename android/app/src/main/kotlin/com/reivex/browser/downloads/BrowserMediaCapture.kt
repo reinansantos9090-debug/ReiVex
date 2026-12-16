@@ -143,6 +143,32 @@ internal object BrowserMediaCapture {
     if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts','.avi','.wmv','.flv','.3gp','.mpeg','.mpg'].some(x=>path.endsWith(x)))return 'video';
     return '';
   }catch(e){return ''}};
+  // MIME first, then file extension. Pixel dimensions and generic page labels
+  // are not proof that a candidate is a video.
+  const downloadFormat=(raw,mimeHint='')=>{try{
+    const mime=cleanMime(mimeHint),path=new URL(raw,location.href).pathname.toLowerCase();
+    const ext=/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()||'';
+    if(mime.includes('mpegurl'))return 'hls';
+    if(mime.includes('dash+xml'))return 'dash';
+    if(mime.startsWith('video/'))return 'video';
+    if(mime.startsWith('audio/'))return 'audio';
+    if(mime.startsWith('image/'))return 'image';
+    const media=mediaFormat(raw);if(media)return media;
+    if(['png','jpg','jpeg','webp','gif','avif','heic','heif','bmp','svg','tif','tiff','ico'].includes(ext))return 'image';
+    if(Object.prototype.hasOwnProperty.call(audioTypes,ext))return 'audio';
+    if(['apk','apks','apkm','xapk','aab','exe','msi','dmg','deb','rpm','jar'].includes(ext) ||
+      mime==='application/vnd.android.package-archive')return 'app';
+    if(['pdf','epub','txt','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','csv','md','srt','vtt','ass','ssa','ttml'].includes(ext) ||
+      mime==='application/pdf'||mime==='application/epub+zip'||mime.startsWith('text/')||
+      mime.startsWith('application/vnd.openxmlformats-officedocument.')||
+      mime.startsWith('application/vnd.oasis.opendocument.'))return 'document';
+    if(['zip','rar','7z','tar','gz','bz2','xz','zst','tgz','iso'].includes(ext) ||
+      ['application/zip','application/gzip','application/x-gzip','application/x-7z-compressed',
+       'application/vnd.rar','application/x-rar-compressed','application/x-tar','application/x-bzip2','application/x-xz'].includes(mime))return 'archive';
+    return '';
+  }catch(e){return ''}};
+  const explicitVideoQuality=(label,url)=>/(?:^|[^0-9])\d{2,4}\s*p(?:$|[^a-z])/i.test(String(label||'')) ||
+    /(?:quality|resolution|res|height|label|q)["']?\s*[:=]\s*["']?\d{2,4}(?:p)?(?:$|[^0-9])/i.test(String(label||'')+' '+String(url||''));
   const validVideoHeight=value=>{const height=Number(value);return Number.isInteger(height)&&height>=90&&height<=4320?height:null;};
   const qualityFrom=(label,url)=>{const raw=String(label||'').trim(),plain=validVideoHeight(raw),text=(plain!==null?raw+'p':raw)+' '+String(url||'');
     let m=/(?:^|[^0-9])(\d{2,4})\s*p(?![a-z])/i.exec(text);
@@ -168,11 +194,9 @@ internal object BrowserMediaCapture {
     const target=new URL(raw,location.href),url=target.href;
     if(target.username||target.password||transportFragment(target))return;
     const hint=cleanMime(mimeHint);
-    const format=(origin==='source-audio'&&supportedAudio(hint)?'audio':mediaFormat(url))||
-      (hint.includes('mpegurl')?'hls':hint.includes('dash+xml')?'dash':
-        hint.startsWith('video/')?'video':supportedAudio(hint)?'audio':origin==='visible-video'?'video':'');
+    const format=downloadFormat(url,hint)||(origin==='visible-video'?'video':'');
     if(!format||badUrl(url)||url.length>16384)return;
-    const quality=qualityFrom(label,url);
+    const quality=['video','hls','dash'].includes(format)?qualityFrom(label,url):'';
     const resolvedHint=hint||(format==='video'?'video/mp4':'');
     const key=url+'|'+quality+'|'+masterUrl+'|'+estimatedBytes,now=Date.now();
     if(emittedOptions.get(key)&&now-emittedOptions.get(key)<4000)return;
@@ -195,11 +219,10 @@ internal object BrowserMediaCapture {
   };
   const emitEmbedded=(raw,label='',mimeHint='',estimatedBytes=0)=>{try{
     const url=String(raw||'').replace(/\\u002f/gi,'/').replace(/\\\//g,'/').replace(/\\u0026/gi,'&').replace(/&amp;/gi,'&');
-    const hint=String(mimeHint||'').toLowerCase(),format=mediaFormat(url)||
-      (hint.includes('mpegurl')?'hls':hint.includes('dash+xml')?'dash':hint.startsWith('video/')?'video':
-        qualityFrom(label,url)!=='Qualidade não informada'?'video':'');
+    const hint=String(mimeHint||'').toLowerCase(),format=downloadFormat(url,hint)||
+      (explicitVideoQuality(label,url)?'video':'');
     if(!format)return;
-    const quality=qualityFrom(label,url);
+    const quality=['video','hls','dash'].includes(format)?qualityFrom(label,url):'';
     if(format==='video'&&quality==='Qualidade não informada')return;
     sendOption(url,label||quality,'source',false,hint||
       (format==='hls'?'application/vnd.apple.mpegurl':format==='dash'?'application/dash+xml':'video/mp4'),'',estimatedBytes);
@@ -319,7 +342,7 @@ internal object BrowserMediaCapture {
     if(adElement(anchor)||!((explicit||visibleOnly)?rect(anchor):renderedBox(anchor)))return false;
     const audioMime=ext&&Object.prototype.hasOwnProperty.call(audioTypes,ext)?audioTypes[ext]:'';
     const mimeHint = documentMime || audioMime;
-    const format=mediaFormat(url.href)||(audioMime?'audio':'file');
+    const format=downloadFormat(url.href,mimeHint)||'file';
     const key='anchor|'+url.href,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return false;
     if(emittedOptions.size>=96)emittedOptions.clear();
@@ -371,16 +394,15 @@ internal object BrowserMediaCapture {
     const sources=new Set(),pendingMasters=new Set();
     const offer=(raw,label,origin,mimeHint='')=>{try{
       if(!raw)return;
-      const url=new URL(raw,location.href).href;
+        const url=new URL(raw,location.href).href;
       const hint=String(mimeHint||'').toLowerCase();
-      const format=mediaFormat(url)||
-        (hint.includes('mpegurl')?'hls':hint.includes('dash+xml')?'dash':hint.startsWith('video/')?'video':
-          qualityFrom(label,url)!=='Qualidade não informada'&&['source','quality-link'].includes(origin)?'video':'');
-      if(!format&&origin!=='visible-video')return;
+      const format=downloadFormat(url,hint)||
+        (origin==='visible-video'?'video':(['source','quality-link'].includes(origin)&&explicitVideoQuality(label,url)?'video':''));
+      if(!format)return;
       if(badUrl(url))return;
       sources.add(url);
       if(format==='hls')pendingMasters.add(url);
-      sendOption(url,label,origin,false,hint);
+      sendOption(url,label,origin,false,hint||(format==='video'?'video/mp4':''));
     }catch(e){}};
     // Many pages keep every rendition in an inline player configuration and
     // only attach the selected rendition to <video> after Play. Read bounded,
@@ -737,21 +759,21 @@ internal object BrowserMediaCapture {
     if(!attachment&&transportFragment(url))return;
     const audio=supportedAudio(mime);
     const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
-    const ordinaryFile=mime==='application/pdf'||mime==='application/epub+zip'||mime==='application/zip';
+    const declaredFormat=downloadFormat(url.href,mime);
+    const ordinaryFile=['document','archive','app'].includes(declaredFormat);
     const genericResponse=!mime||mime==='application/octet-stream'||mime==='binary/octet-stream';
     const rangedType=!attachment&&!audio&&!video&&!ordinaryFile&&extensionless(url.pathname)&&genericResponse
       ?rangeMediaType(accept,requestRange,status,range,length):'';
     if(!attachment&&!audio&&!video&&!ordinaryFile&&!rangedType)return;
     const resolvedMime=rangedType||mime;
-    const format=ordinaryFile?'file':mediaFormat(url.href)==='hls'?'hls':mediaFormat(url.href)==='dash'?'dash':
-      audio||rangedType.startsWith('audio/')?'audio':video||rangedType.startsWith('video/')?'video':'file';
+    const format=rangedType?(rangedType.startsWith('audio/')?'audio':'video'):declaredFormat||'file';
     const origin=attachment?'attachment':ordinaryFile?'response-file':rangedType?'range-media':'response-media';
     const key='response|'+url.href+'|'+format,now=Date.now();
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return;
     if(emittedOptions.size>=96)emittedOptions.clear();
     emittedOptions.set(key,now);
     const estimatedBytes=format!=='hls'&&format!=='dash'?responseSize(status,length,range):0;
-    message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin,
+    message({kind:'option',url:url.href,quality:['video','hls','dash'].includes(format)?qualityFrom('',url.href):'',format,origin,
       mimeHint:resolvedMime,reportedMime:mime,disposition:attachment?disposition:'',estimatedBytes});
   }catch(e){}};
   const readManifest=response=>readObservedText(response,1048576,mediaReads,text=>inspect(response.url,text));
