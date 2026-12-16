@@ -31,7 +31,10 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
     val httpsFirstInNormal: String = "Configurável; depende da preferência do perfil",
     val privateNavigationPolicy: String = "HTTPS preferido; HTTP com aviso e confirmação quando aplicável",
     val nativeFullscreen: Boolean = true,
+    val mediaMessageListener: Boolean = false,
+    val documentStartScript: Boolean = false,
 ) {
+    val smartMediaCapture: Boolean get() = mediaMessageListener && documentStartScript
     companion object {
         /** Call on the UI thread, as with the other WebView startup and feature checks. */
         fun collect(context: Context): BrowserWebViewDiagnosticsSnapshot {
@@ -42,7 +45,9 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
             val profiles = supportsPrivateBrowser()
             // PrivateBrowserScreen uses DELETE_BROWSING_DATA before deleting the temporary profile.
             val purge = profiles && featureSupported(WebViewFeature.DELETE_BROWSING_DATA)
-            return fromCapabilities(release, api, profiles, purge)
+            val messageListener = featureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            val documentStart = featureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            return fromCapabilities(release, api, profiles, purge, messageListener, documentStart)
         }
 
         internal fun fromCapabilities(
@@ -50,6 +55,8 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
             androidApi: Int,
             namedProfileIsolation: Boolean,
             completePurge: Boolean,
+            mediaMessageListener: Boolean = false,
+            documentStartScript: Boolean = false,
         ) = BrowserWebViewDiagnosticsSnapshot(
             webViewRelease = webViewRelease,
             androidApi = androidApi,
@@ -58,6 +65,8 @@ internal data class BrowserWebViewDiagnosticsSnapshot(
             // This mirrors PrivateBrowserDataPolicy.allowFirstPartyCookies(...): it only
             // enables cookies in a UUID temporary profile when complete purge is supported.
             privateFirstPartyCookies = androidApi >= 28 && namedProfileIsolation && completePurge,
+            mediaMessageListener = mediaMessageListener,
+            documentStartScript = documentStartScript,
         )
 
         private fun featureSupported(feature: String): Boolean =
@@ -78,6 +87,9 @@ internal fun BrowserWebViewDiagnosticsDialog(onClose: () -> Unit) {
                 Text("Mostra o que o aparelho suporta. Não analisa sites nem garante que um site específico abrirá.")
                 DiagnosticLine("Android", "API ${snapshot.androidApi}")
                 DiagnosticLine("WebView instalado", snapshot.webViewRelease)
+                DiagnosticLine("Captura inteligente de mídia", supported(snapshot.smartMediaCapture))
+                DiagnosticLine("Canal de mensagens do WebView", supported(snapshot.mediaMessageListener))
+                DiagnosticLine("Script no início da página", supported(snapshot.documentStartScript))
                 DiagnosticLine("Isolamento de perfis", supported(snapshot.namedProfileIsolation))
                 DiagnosticLine("Limpeza completa dos dados do perfil", supported(snapshot.completeProfileDeletion))
                 DiagnosticLine("Cookies do próprio site no privado",
