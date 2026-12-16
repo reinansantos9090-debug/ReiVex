@@ -228,7 +228,7 @@ test('recognizes observed EPUB responses only through the existing successful GE
   const p=page(url,{'content-type':'application/epub+zip'});
   await p.win.fetch(url);p.flush();
   const found=p.messages.find(m=>m.url===url);
-  assert.equal(found?.format,'file');assert.equal(found?.origin,'response-file');
+  assert.equal(found?.format,'document');assert.equal(found?.origin,'response-file');
   assert.equal(found?.mimeHint,'application/epub+zip');
   const post=page(url,{'content-type':'application/epub+zip'});
   await post.win.fetch(url,{method:'POST'});post.flush();
