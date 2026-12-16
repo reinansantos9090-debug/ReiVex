@@ -181,11 +181,17 @@ test('does not suggest a request that would require replaying a POST',async()=>{
   assert.equal(p.messages.some(m=>m.url===url),false);
 });
 test('does not treat video segments or arbitrary octet-streams as standalone downloads',async()=>{
-  for(const mime of ['video/iso.segment','video/mp2t','application/octet-stream']){
-    const url='https://cdn.example/part.bin';
+  const cases=[
+    ['video/iso.segment','part.bin'],
+    ['video/mp2t','part.bin'],
+    ['video/mp2t','segment.ts'],
+    ['application/octet-stream','part.bin'],
+  ];
+  for(const [mime,name] of cases){
+    const url='https://cdn.example/'+name;
     const p=page(url,{'content-type':mime});
     await p.win.fetch(url);p.flush();
-    assert.equal(p.messages.some(m=>m.url===url),false,mime);
+    assert.equal(p.messages.some(m=>m.url===url),false,mime+' '+name);
   }
 });
 
