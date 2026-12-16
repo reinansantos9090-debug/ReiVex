@@ -19,10 +19,14 @@ object DownloadIdentity {
         return stem.isBlank() || genericFile.matches(stem.trim()) || DownloadResourceIdentity.opaque(value)
     }
 
-    private fun cleanedPageTitle(title: String): String = title
-        .substringBefore(" | ").substringBefore(" – ")
-        .replace(Regex("""(?i)\s*-\s*Animes Online(?:\s*TV)?\s*$"""), "")
-        .trim()
+    // Remove only a recognized site suffix. A dash or vertical bar can be part
+    // of a real title (for example, "Visions – The Ninth Jedi").
+    private val knownPageSiteSuffix = Regex(
+        """(?i)\s*(?:\||–|—|-)\s*animes?\s*online(?:\.io)?(?:\s*TV)?\s*$"""
+    )
+
+    private fun cleanedPageTitle(title: String): String =
+        title.trim().replace(knownPageSiteSuffix, "").trim()
 
     private fun usefulPageTitle(value: String): Boolean {
         val title = cleanedPageTitle(value)
@@ -135,8 +139,9 @@ object DownloadIdentity {
 
     /** Page titles describe the episode; opaque CDN paths describe storage. */
     fun capturedFileName(pageTitle: String, url: String, mime: String?): String {
-        val title=pageTitle.substringBefore(" | ").substringBefore(" – ")
-            .map { if(it.isISOControl() || it in "\\/:*?\"<>|") ' ' else it }.joinToString("").trim().take(180).trim()
+        val title=cleanedPageTitle(pageTitle)
+            .map { if(it.isISOControl() || it in "\\/:*?\"<>|") ' ' else it }
+            .joinToString("").trim().take(180).trim()
         val guessed=android.webkit.URLUtil.guessFileName(url,null,mime)
         // Never turn a direct APK/PDF/ZIP into video just because its
         // hosting page has a descriptive title.
@@ -156,10 +161,12 @@ object DownloadIdentity {
     ):String {
         val manifest=DownloadFileKind.extension(url) in setOf("m3u8","mpd") ||
             mime.orEmpty().contains("mpegurl",true) || mime.orEmpty().contains("dash+xml",true)
-        if(pageTitle.isNotBlank() && (capturedVideo || manifest) &&
-            DownloadFileKind.isVideoDownload(url,disposition,mime,capturedVideo))
+        val resourceName=DownloadResourceIdentity.bestName(disposition,url,mime)
+        val replaceableName=resourceName.isNullOrBlank() || isGenericMediaName(resourceName)
+        if(pageTitle.isNotBlank() && DownloadFileKind.isVideoDownload(url,disposition,mime,capturedVideo) &&
+            (capturedVideo || manifest || replaceableName))
             return capturedFileName(pageTitle,url,mime)
-        return DownloadResourceIdentity.bestName(disposition,url,mime) ?: "download"
+        return resourceName ?: "download"
     }
 
     /** A sharing app may supply a series/episode title while its CDN URL is only index.m3u8.
@@ -212,7 +219,7 @@ object DownloadIdentity {
     }
 
     fun title(value: String): String {
-        val clean=value.substringBefore(" | ").substringBefore(" – ").trim()
+        val clean=cleanedPageTitle(value)
         if (!usefulPageTitle(clean)) return ""
         val parsed=MediaFilenameParser.parseVideoPath(clean).animeTitle.trim()
         if(parsed.isBlank() || parsed.equals("Arquivo não identificado",true)) return ""
