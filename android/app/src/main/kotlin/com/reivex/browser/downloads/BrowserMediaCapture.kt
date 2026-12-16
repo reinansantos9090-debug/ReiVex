@@ -155,10 +155,16 @@ internal object BrowserMediaCapture {
     if(Object.prototype.hasOwnProperty.call(audioTypes,ext))return 'audio';
     if(['pdf','epub','txt','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','csv','md','srt','vtt','ass','ssa','ttml'].includes(ext))return 'document';
     if(['zip','rar','7z','tar','gz','bz2','xz','zst','tgz','iso'].includes(ext))return 'archive';
+    // Audio-only MP4 tracks are still audio even though their container uses
+    // a video extension. Explicit image/app/document/archive extensions above
+    // remain authoritative to avoid mislabeled covers becoming videos.
+    if(mime.startsWith('audio/'))return 'audio';
     const media=mediaFormat(raw);if(media)return media;
     if(mime.startsWith('image/'))return 'image';
-    if(mime.startsWith('audio/'))return 'audio';
-    if(mime.startsWith('video/'))return 'video';
+    // Do not expose HLS transport fragments such as video/iso.segment or
+    // video/mp2t as standalone files. Only complete, directly playable MIME
+    // types are accepted here; extension-based direct video detection remains.
+    if(/^video\\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)$/.test(mime))return 'video';
     if(mime==='application/vnd.android.package-archive')return 'app';
     if(['application/pdf','application/epub+zip','application/msword','application/vnd.ms-excel',
         'application/vnd.ms-powerpoint','application/rtf','text/plain','text/csv','text/markdown',
