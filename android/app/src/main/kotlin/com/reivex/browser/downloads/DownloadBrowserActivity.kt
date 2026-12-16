@@ -4840,10 +4840,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                 Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
                                                     maxLines=2)
                                                 if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
-                                                    val displayName=DownloadResourceIdentity.bestName(
-                                                        item.disposition.takeIf {it.isNotBlank()}, item.url,
+                                                    val candidatePageTitle=DownloadIdentity.episodeTitleFromPage(title,item.page)
+                                                    val displayName=DownloadIdentity.browserOfferName(
+                                                        candidatePageTitle,item.url,
+                                                        item.disposition.takeIf {it.isNotBlank()},
                                                         item.mimeHint.takeIf {it.isNotBlank()},
-                                                    ) ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
+                                                        item.capture!=null,
+                                                    ).takeUnless { it=="download" }
+                                                        ?: DownloadResourceIdentity.bestName(
+                                                            item.disposition.takeIf {it.isNotBlank()},item.url,
+                                                            item.mimeHint.takeIf {it.isNotBlank()},
+                                                        )
+                                                        ?: runCatching {java.net.URI(item.url).host}.getOrNull().orEmpty()
                                                     if(displayName.isNotBlank()) Text(displayName, maxLines=1,
                                                         overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                                         style=MaterialTheme.typography.bodySmall)
