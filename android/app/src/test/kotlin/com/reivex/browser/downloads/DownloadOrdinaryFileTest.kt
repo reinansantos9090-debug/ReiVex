@@ -179,6 +179,17 @@ class DownloadOrdinaryFileTest {
             DownloadIdentity.suggestedName(page,"https://cdn.example/index.m3u8","index.m3u8"))
     }
 
+    @Test fun directOpaqueVideoUsesEpisodeTitleButNamedFilesKeepTheirServerName() {
+        val page="Star Wars: Visions Presents – The Ninth Jedi Dublado 01"
+        val opaque="https://rr1---sn-example.googlevideo.com/videoplayback?id=opaque"
+        assertEquals("Star Wars: Visions Presents – The Ninth Jedi Dublado Episódio 1.mp4",
+            DownloadIdentity.browserOfferName(page,opaque,null,"video/mp4",false))
+        assertEquals("recording.avi",DownloadIdentity.browserOfferName(page,
+            "https://source.test/recording.avi",null,"video/x-msvideo",false))
+        assertEquals("manual.pdf",DownloadIdentity.browserOfferName(page,
+            "https://cdn.example/object?id=pdf", "attachment; filename=manual.pdf","application/pdf",false))
+    }
+
     @Test fun unknownGenericDownloadMustNotBecomeGithubMp4() {
         assertFalse(DownloadFileKind.isVideoDownload(
             "https://github.com/some/project/releases/download/v1/opaque-token",
