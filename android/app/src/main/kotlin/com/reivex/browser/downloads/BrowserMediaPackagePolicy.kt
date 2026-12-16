@@ -108,7 +108,7 @@ internal object BrowserMediaPackagePolicy {
             }
             val safe = runCatching {
                 DownloadHttp.validateUrl(item.url)
-            }.isSuccess && item.format in setOf("video", "audio", "hls", "dash", "file", "subtitle") &&
+            }.isSuccess && item.format in setOf("video", "audio", "hls", "dash", "image", "app", "document", "archive", "file", "subtitle") &&
                 item.knownBytes?.let { it <= 0 } != true
             // Fragments are not sent over HTTP, but preserve the complete query:
             // signed URLs differing by tokens/parameters are different resources.
@@ -138,11 +138,16 @@ internal object BrowserMediaPackagePolicy {
         appendReviewed(Review(previous.page, emptyList(), skipped = 0, candidatesMayBeTruncated = !finished), candidates)
 
     internal enum class Filter(val label: String) {
-        ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), FILE("Arquivos"), SUBTITLE("Legendas");
+        ALL("Todos"), VIDEO("Vídeos"), AUDIO("Áudios"), IMAGE("Imagens"), APP("Aplicativos"),
+        DOCUMENT("Documentos"), ARCHIVE("Compactados"), FILE("Outros"), SUBTITLE("Legendas");
         fun accepts(format: String) = when (this) {
             ALL -> true
             VIDEO -> format == "video" || format == "hls" || format == "dash"
             AUDIO -> format == "audio"
+            IMAGE -> format == "image"
+            APP -> format == "app"
+            DOCUMENT -> format == "document"
+            ARCHIVE -> format == "archive"
             FILE -> format == "file"
             SUBTITLE -> format == "subtitle"
         }

@@ -20,6 +20,7 @@ internal object BrowserDownloadTargetPolicy {
         if (attachment) return true
 
         val observedFile = responseObserved && (type.startsWith("video/") || type.startsWith("audio/") ||
+            type.startsWith("image/") ||
             type.contains("mpegurl") || type in setOf("application/dash+xml", "application/octet-stream",
                 "application/pdf", "application/epub+zip", "application/zip") ||
             DownloadFileKind.ordinaryExtensionFromMime(type) != null)

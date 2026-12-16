@@ -71,12 +71,48 @@ internal data class BrowserMediaOption(
             val path = media.path.orEmpty().lowercase()
             val knownMedia = listOf(
                 ".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".m4v", ".mov", ".ts", ".m2ts",
+                ".avi", ".wmv", ".flv", ".3gp", ".mpeg", ".mpg",
+                ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif", ".bmp", ".svg", ".tif", ".tiff", ".ico",
+                ".apk", ".apks", ".apkm", ".xapk", ".aab", ".exe", ".msi", ".dmg", ".deb", ".rpm", ".jar",
+                ".pdf", ".epub", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp",
+                ".rtf", ".csv", ".md", ".srt", ".vtt", ".ass", ".ssa", ".ttml",
+                ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".tgz", ".iso",
+                ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac", ".aiff", ".aif", ".wma",
             ).any { path.endsWith(it) }
+            val imageExtensions = setOf("png","jpg","jpeg","webp","gif","avif","heic","heif","bmp","svg","tif","tiff","ico")
+            val appExtensions = setOf("apk","apks","apkm","xapk","aab","exe","msi","dmg","deb","rpm","jar")
+            val documentExtensions = setOf("pdf","epub","txt","doc","docx","xls","xlsx","ppt","pptx","odt","ods",
+                "odp","rtf","csv","md","srt","vtt","ass","ssa","ttml")
+            val archiveExtensions = setOf("zip","rar","7z","tar","gz","bz2","xz","zst","tgz","iso")
+            val videoExtensions = setOf("mp4","mkv","webm","m4v","mov","ts","m2ts","avi","wmv","flv","3gp","mpeg","mpg")
+            val extension = path.substringAfterLast('.', "").lowercase()
+            val type = value.mimeHint.substringBefore(';').trim()
+            val categoryMatchesResource = when (value.format) {
+                "image" -> extension in imageExtensions || type.startsWith("image/")
+                "app" -> extension in appExtensions || type == "application/vnd.android.package-archive"
+                "document" -> extension in documentExtensions || type in setOf(
+                    "application/pdf","application/epub+zip","application/msword","application/vnd.ms-excel",
+                    "application/vnd.ms-powerpoint","application/rtf","text/plain","text/csv","text/markdown",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
+                    "application/vnd.oasis.opendocument.presentation")
+                "archive" -> extension in archiveExtensions || type in setOf(
+                    "application/zip","application/gzip","application/x-gzip","application/x-7z-compressed",
+                    "application/vnd.rar","application/x-rar-compressed","application/x-tar","application/x-bzip2",
+                    "application/x-xz","application/zstd","application/x-iso9660-image")
+                "video" -> extension in videoExtensions || type.startsWith("video/")
+                "hls" -> extension == "m3u8" || type.contains("mpegurl") || value.origin == "master"
+                "dash" -> extension == "mpd" || type.contains("dash+xml")
+                "audio" -> type.startsWith("audio/") || extension in setOf("mp3","m4a","aac","ogg","oga","opus","wav","flac","aiff","aif","wma")
+                else -> true
+            }
             value.url.length in 8..16384 && value.page.length in 8..16384 &&
                 value.masterUrl.length<=16384 &&
                 value.frame.length in 1..100 &&
                 media.rawUserInfo == null &&
-                value.format in setOf("hls", "video", "dash", "audio", "file", "subtitle") &&
+                value.format in setOf("hls", "video", "dash", "audio", "image", "app", "document", "archive", "file", "subtitle") &&
                 value.origin in setOf("visible-video", "source", "quality-link", "master", "attachment", "response-media", "response-file", "range-media", "download-link", "source-audio", "subtitle-track") &&
                 (value.format != "file" || value.origin in setOf("attachment", "download-link", "response-file")) &&
                 (value.origin != "source-audio" || value.format == "audio") &&
@@ -84,9 +120,11 @@ internal data class BrowserMediaOption(
                 (value.format != "subtitle" || isDownloadSubtitle(path)) &&
                 (value.format != "audio" || value.mimeHint.startsWith("audio/")) &&
                 (value.origin != "attachment" || value.disposition.substringBefore(';').trim().equals("attachment", true)) &&
-                (value.origin !in setOf("response-media", "range-media") || value.mimeHint.startsWith("audio/") || value.mimeHint.startsWith("video/")) &&
-                (value.origin != "response-file" || (value.format == "file" &&
-                    value.mimeHint in setOf("application/pdf", "application/epub+zip", "application/zip"))) &&
+                (value.origin !in setOf("response-media", "range-media") || value.mimeHint.startsWith("audio/") ||
+                    value.mimeHint.startsWith("video/") || value.mimeHint.startsWith("image/")) &&
+                (value.origin != "response-file" || (value.format in setOf("image", "app", "document", "archive", "file") &&
+                    (categoryMatchesResource || value.format == "file"))) &&
+                categoryMatchesResource &&
                 (knownMedia || value.origin in setOf("visible-video", "attachment", "response-media", "response-file", "range-media", "download-link", "source-audio", "subtitle-track") ||
                     value.origin == "master" ||
                     (value.origin == "source" &&

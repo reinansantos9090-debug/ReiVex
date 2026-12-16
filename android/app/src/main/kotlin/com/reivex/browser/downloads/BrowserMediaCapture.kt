@@ -150,21 +150,26 @@ internal object BrowserMediaCapture {
     const ext=/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()||'';
     if(mime.includes('mpegurl'))return 'hls';
     if(mime.includes('dash+xml'))return 'dash';
-    if(mime.startsWith('video/'))return 'video';
-    if(mime.startsWith('audio/'))return 'audio';
-    if(mime.startsWith('image/'))return 'image';
-    const media=mediaFormat(raw);if(media)return media;
     if(['png','jpg','jpeg','webp','gif','avif','heic','heif','bmp','svg','tif','tiff','ico'].includes(ext))return 'image';
+    if(['apk','apks','apkm','xapk','aab','exe','msi','dmg','deb','rpm','jar'].includes(ext))return 'app';
     if(Object.prototype.hasOwnProperty.call(audioTypes,ext))return 'audio';
-    if(['apk','apks','apkm','xapk','aab','exe','msi','dmg','deb','rpm','jar'].includes(ext) ||
-      mime==='application/vnd.android.package-archive')return 'app';
-    if(['pdf','epub','txt','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','csv','md','srt','vtt','ass','ssa','ttml'].includes(ext) ||
-      mime==='application/pdf'||mime==='application/epub+zip'||mime.startsWith('text/')||
-      mime.startsWith('application/vnd.openxmlformats-officedocument.')||
-      mime.startsWith('application/vnd.oasis.opendocument.'))return 'document';
-    if(['zip','rar','7z','tar','gz','bz2','xz','zst','tgz','iso'].includes(ext) ||
-      ['application/zip','application/gzip','application/x-gzip','application/x-7z-compressed',
-       'application/vnd.rar','application/x-rar-compressed','application/x-tar','application/x-bzip2','application/x-xz'].includes(mime))return 'archive';
+    if(['pdf','epub','txt','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','csv','md','srt','vtt','ass','ssa','ttml'].includes(ext))return 'document';
+    if(['zip','rar','7z','tar','gz','bz2','xz','zst','tgz','iso'].includes(ext))return 'archive';
+    const media=mediaFormat(raw);if(media)return media;
+    if(mime.startsWith('image/'))return 'image';
+    if(mime.startsWith('audio/'))return 'audio';
+    if(mime.startsWith('video/'))return 'video';
+    if(mime==='application/vnd.android.package-archive')return 'app';
+    if(['application/pdf','application/epub+zip','application/msword','application/vnd.ms-excel',
+        'application/vnd.ms-powerpoint','application/rtf','text/plain','text/csv','text/markdown',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/vnd.oasis.opendocument.text','application/vnd.oasis.opendocument.spreadsheet',
+        'application/vnd.oasis.opendocument.presentation'].includes(mime))return 'document';
+    if(['application/zip','application/gzip','application/x-gzip','application/x-7z-compressed',
+        'application/vnd.rar','application/x-rar-compressed','application/x-tar','application/x-bzip2',
+        'application/x-xz','application/zstd','application/x-iso9660-image'].includes(mime))return 'archive';
     return '';
   }catch(e){return ''}};
   const explicitVideoQuality=(label,url)=>/(?:^|[^0-9])\d{2,4}\s*p(?:$|[^a-z])/i.test(String(label||'')) ||
@@ -347,7 +352,7 @@ internal object BrowserMediaCapture {
     if(emittedOptions.has(key)&&now-emittedOptions.get(key)<4000)return false;
     if(emittedOptions.size>=96)emittedOptions.clear();
     emittedOptions.set(key,now);
-    message({kind:'option',url:url.href,quality:qualityFrom('',url.href),format,origin:'download-link',mimeHint});
+    message({kind:'option',url:url.href,quality:['video','hls','dash'].includes(format)?qualityFrom('',url.href):'',format,origin:'download-link',mimeHint});
     return true;
   }catch(e){return false}};
   // Only the top page receives automatic, bounded discovery of explicitly
@@ -760,11 +765,11 @@ internal object BrowserMediaCapture {
     const audio=supportedAudio(mime);
     const video=/^video\/(?:mp4|webm|quicktime|x-matroska|x-m4v|3gpp)${'$'}/i.test(mime);
     const declaredFormat=downloadFormat(url.href,mime);
-    const ordinaryFile=['document','archive','app'].includes(declaredFormat);
+    const ordinaryFile=['image','app','document','archive'].includes(declaredFormat);
     const genericResponse=!mime||mime==='application/octet-stream'||mime==='binary/octet-stream';
-    const rangedType=!attachment&&!audio&&!video&&!ordinaryFile&&extensionless(url.pathname)&&genericResponse
+    const rangedType=!attachment&&!audio&&!video&&!ordinaryFile&&!declaredFormat&&extensionless(url.pathname)&&genericResponse
       ?rangeMediaType(accept,requestRange,status,range,length):'';
-    if(!attachment&&!audio&&!video&&!ordinaryFile&&!rangedType)return;
+    if(!attachment&&!declaredFormat&&!rangedType)return;
     const resolvedMime=rangedType||mime;
     const format=rangedType?(rangedType.startsWith('audio/')?'audio':'video'):declaredFormat||'file';
     const origin=attachment?'attachment':ordinaryFile?'response-file':rangedType?'range-media':'response-media';
