@@ -18,6 +18,9 @@ internal object BrowserDownloadTargetPolicy {
         if (type in setOf("text/html", "application/xhtml+xml"))
             return attachment && DownloadPublicationPolicy.namedHtmlAttachment(disposition)
         if (attachment) return true
+        // These MIME types describe transport fragments, not independently
+        // downloadable video resources. An explicit attachment remains allowed.
+        if (type in setOf("video/iso.segment", "video/mp2t")) return false
 
         val observedFile = responseObserved && (type.startsWith("video/") || type.startsWith("audio/") ||
             type.startsWith("image/") ||
