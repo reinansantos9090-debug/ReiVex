@@ -4844,7 +4844,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                 val quality = item.quality.takeIf {item.format in setOf("video", "hls", "dash") }
                                                 Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
                                                     maxLines=2)
-                                                if(item.format in setOf("file", "audio", "image", "app", "document", "archive", "subtitle") || quality=="Qualidade não informada") {
+                                                if(item.format in setOf("video", "hls", "dash", "file", "audio", "image", "app", "document", "archive", "subtitle") || quality=="Qualidade não informada") {
                                                     val candidatePageTitle=DownloadIdentity.episodeTitleFromPage(title,item.page)
                                                     val displayName=DownloadIdentity.browserOfferName(
                                                         candidatePageTitle,item.url,
