@@ -18,6 +18,10 @@ internal object BrowserDownloadTargetPolicy {
         if (type in setOf("text/html", "application/xhtml+xml"))
             return attachment && DownloadPublicationPolicy.namedHtmlAttachment(disposition)
         if (attachment) return true
+        // An observed generic binary response does not identify a file type.
+        // Do not promote it to a downloadable resource without an explicit
+        // attachment disposition or a stronger MIME/extension signal.
+        if (responseObserved && type == "application/octet-stream") return false
         // These MIME types describe transport fragments, not independently
         // downloadable video resources. An explicit attachment remains allowed.
         if (type in setOf("video/iso.segment", "video/mp2t")) return false
