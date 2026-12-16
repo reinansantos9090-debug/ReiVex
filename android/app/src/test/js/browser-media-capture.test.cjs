@@ -60,6 +60,23 @@ function page(responseUrl=playlist,responseHeaders={},linkUrl=null,fixture={}){
   vm.runInNewContext(script,context);
   return {messages,listeners,control,win,XHR,ordinary,calls:()=>calls,flush:()=>{for(const f of timers.splice(0))f()}};
 }
+test('classifies cover JPGs and APK links separately and keeps cover dimensions out of video quality',()=>{
+  const image='https://cdn.example/covers/poster-299x299.jpg';
+  const apk='https://cdn.example/apps/reivex.apk';
+  const video='https://cdn.example/video/episode-720p.mp4';
+  const p=page('https://site.example/episode',{},null,{noVideo:true,links:[
+    {url:image,label:'Capa 299x299'},
+    {url:apk,label:'Aplicativo'},
+    {url:video,label:'720p'},
+  ]});
+  p.win.__reiScanPlayers(true);
+  const found=new Map(p.messages.filter(m=>m.kind==='option').map(m=>[m.url,m]));
+  assert.equal(found.get(image)?.format,'image');
+  assert.equal(found.get(image)?.quality,'');
+  assert.equal(found.get(apk)?.format,'app');
+  assert.equal(found.get(video)?.format,'video');
+});
+
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['360p','720p']);
@@ -147,7 +164,7 @@ test('observes an extensionless attachment without a second network request',asy
   const p=page(url,{'content-type':'application/zip','content-disposition':'attachment; filename="pack.zip"'});
   await p.win.fetch(url);p.flush();
   const found=p.messages.find(m=>m.url===url);
-  assert.equal(found?.format,'file');assert.equal(found?.origin,'attachment');
+  assert.equal(found?.format,'archive');assert.equal(found?.origin,'attachment');
   assert.equal(found?.disposition,'attachment; filename="pack.zip"');
 });
 test('keeps confirmed playable audio with no resolution or extension',async()=>{
@@ -190,7 +207,7 @@ test('offers extensionless visible PDF and EPUB anchors from canonical declared 
   const epub=p.messages.find(m=>m.url==='https://docs.example/get?id=epub');
   assert.equal(pdf?.origin,'download-link');assert.equal(pdf?.mimeHint,'application/pdf');
   assert.equal(epub?.origin,'download-link');assert.equal(epub?.mimeHint,'application/epub+zip');
-  assert.equal(pdf?.format,'file');assert.equal(epub?.format,'file');
+  assert.equal(pdf?.format,'document');assert.equal(epub?.format,'document');
 });
 
 test('does not promote hidden MIME links and keeps contradictory type from overriding extension evidence',()=>{
@@ -255,7 +272,7 @@ test('an aborted GET on a reused XHR does not classify the next POST as a downlo
   assert.equal(p.messages.some(m=>m.url===url),false);
   xhr.open('GET',url);
   xhr.complete();
-  assert.equal(p.messages.find(m=>m.url===url)?.format,'file');
+  assert.equal(p.messages.find(m=>m.url===url)?.format,'archive');
 });
 
 test('shows the total from a valid Content-Range, not the size of the partial response',async()=>{
@@ -291,7 +308,7 @@ test('explicit scan finds ordinary direct links including those below the fold w
   assert.equal(p.messages.some(m=>[zip,pdf,audio,video].includes(m.url)),false);
   p.win.__reiScanPlayers(true);
   assert.deepEqual(p.messages.filter(m=>[zip,pdf,audio,video].includes(m.url)).map(m=>[m.url,m.format]),[
-    [zip,'file'],[pdf,'file'],[audio,'audio'],[video,'video'],
+    [zip,'archive'],[pdf,'document'],[audio,'audio'],[video,'video'],
   ]);
   assert.equal(p.calls(),0,'listing direct links must not fetch them');
   assert.equal(p.messages.some(m=>m.kind==='download'),false);
@@ -300,7 +317,8 @@ test('explicit scan finds ordinary direct links including those below the fold w
 test('explicit direct file scan keeps package, image, office and archive links out of video routing',()=>{
   const ordinary=['package.xapk','package.apkm','package.apks','report.docx','sheet.xlsx','poster.WEBP','backup.7z','backup.rar'];
   const media=[['voice.aiff','audio'],['clip.avi','video']];
-  const names=[...ordinary.map(name=>[name,'file']),...media];
+  const ordinaryTypes=['app','app','app','document','document','image','archive','archive'];
+  const names=[...ordinary.map((name,index)=>[name,ordinaryTypes[index]]),...media];
   const urls=names.map(([name])=>'https://cdn.example/files/'+name+'?sig=fixture');
   const p=page(playlist,{},null,{noVideo:true,links:urls.map(url=>({url}))});
   p.win.__reiScanPlayers(true);
@@ -445,7 +463,7 @@ test('recognizes inline PDF and ZIP already fetched through signed extensionless
     const p=page(url,{'content-type':mime,'content-disposition':'inline','content-length':'128000'},null,{noVideo:true});
     await p.win.fetch(url);p.flush();
     const found=p.messages.find(m=>m.url===url);
-    assert.equal(found?.format,'file');
+    assert.equal(found?.format,mime==='application/pdf'?'document':'archive');
     assert.equal(found?.origin,'response-file');
     assert.equal(found?.mimeHint,mime);
     assert.equal(found?.estimatedBytes,128000);
@@ -459,7 +477,7 @@ test('never treats POST, generic binary or failed document requests as inline fi
     ['application/octet-stream','GET',200],['application/json','GET',200],['text/html','GET',200]]) {
     const p=page(url,{'content-type':mime},null,{noVideo:true,status});
     await p.win.fetch(url,{method});p.flush();
-    assert.equal(p.messages.some(m=>m.url===url),false);
+    assert.equal(p.messages.some(m=>m.url===url),false,mime+' '+method+' HTTP '+status);
   }
 });
 

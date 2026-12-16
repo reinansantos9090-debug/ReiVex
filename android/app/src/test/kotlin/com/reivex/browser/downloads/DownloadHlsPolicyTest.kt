@@ -14,6 +14,15 @@ class DownloadHlsPolicyTest {
             try { DownloadHls.parse(it,"https://example.org/list.m3u8");fail("Unsupported playlist accepted") } catch(_: IllegalArgumentException) { }
         }
     }
+    @Test fun acceptsOnlyCompleteUnsolicitedPartialResponsesForHlsParts() {
+        assertTrue(DownloadHttp.isCompleteResourceResponse(200, null))
+        assertTrue(DownloadHttp.isCompleteResourceResponse(206, "bytes 0-999/1000"))
+        assertFalse(DownloadHttp.isCompleteResourceResponse(206, "bytes 0-499/1000"))
+        assertFalse(DownloadHttp.isCompleteResourceResponse(206, "bytes 1-999/1000"))
+        assertFalse(DownloadHttp.isCompleteResourceResponse(206, "bytes 0-999/*"))
+        assertFalse(DownloadHttp.isCompleteResourceResponse(403, null))
+    }
+
     @Test fun preservesCommasInsideQuotedAttributes() {
         assertEquals("a,b",DownloadHls.attributes("#EXT-X-KEY:METHOD=AES-128,URI=\"a,b\"")["URI"])
     }

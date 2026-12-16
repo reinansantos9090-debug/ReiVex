@@ -20,6 +20,22 @@ class BrowserMediaPackageFilterTest {
         ))
     }
 
+    @Test fun packageFiltersKeepImagesAppsDocumentsAndArchivesSeparate() {
+        val images = candidate("cover.jpg", "image")
+        val app = candidate("release.apk", "app")
+        val document = candidate("guide.pdf", "document")
+        val archive = candidate("backup.zip", "archive")
+        val all = listOf(images, app, document, archive)
+        assertEquals(listOf(images), BrowserMediaPackagePolicy.visible(all,
+            BrowserMediaPackagePolicy.Filter.IMAGE, ""))
+        assertEquals(listOf(app), BrowserMediaPackagePolicy.visible(all,
+            BrowserMediaPackagePolicy.Filter.APP, ""))
+        assertEquals(listOf(document), BrowserMediaPackagePolicy.visible(all,
+            BrowserMediaPackagePolicy.Filter.DOCUMENT, ""))
+        assertEquals(listOf(archive), BrowserMediaPackagePolicy.visible(all,
+            BrowserMediaPackagePolicy.Filter.ARCHIVE, ""))
+    }
+
     @Test fun invertPreservesHiddenSelectionsAndDoesNotPullUnloadedLinks() {
         val selected = setOf(media[0].url, media[2].url)
         assertEquals(setOf(media[1].url, media[2].url),

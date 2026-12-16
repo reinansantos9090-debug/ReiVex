@@ -58,6 +58,22 @@ class BrowserMediaOptionTest {
         assertNull(variant.reportedMime)
     }
 
+    @Test fun imagesAppsDocumentsAndArchivesAreSeparateAndCannotBecomeVideoByQualityLabel() {
+        val cases = listOf(
+            source("https://cdn.example/poster-299x299.jpg", "", "image"),
+            source("https://cdn.example/release.apk", "", "app"),
+            source("https://cdn.example/manual.pdf", "", "document"),
+            source("https://cdn.example/archive.zip", "", "archive"),
+        )
+        cases.forEach { assertTrue(BrowserMediaOption.eligible(it)) }
+        assertFalse(BrowserMediaOption.eligible(
+            source("https://cdn.example/poster-299x299.jpg", "299p", "video"),
+        ))
+        assertFalse(BrowserMediaOption.eligible(
+            source("https://cdn.example/poster-299x299.jpg", "", "video").copy(mimeHint="video/mp4"),
+        ))
+    }
+
     @Test fun verifiedInlineDocumentsKeepTheirResponseEvidenceAndExactUrl() {
         val file=source("https://cdn.example/export?id=42&sig=a%2Bb", "", "file")
             .copy(origin="response-file", mimeHint="application/pdf", estimatedBytes=128_000L)
