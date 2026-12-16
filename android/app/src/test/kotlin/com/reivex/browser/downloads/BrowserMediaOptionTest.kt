@@ -74,6 +74,18 @@ class BrowserMediaOptionTest {
         ))
     }
 
+    @Test fun hlsTransportSegmentsCannotBeOfferedAsStandaloneVideoOptions() {
+        val candidates = listOf(
+            source("https://cdn.example/part.bin", "", "video").copy(
+                origin = "response-media", mimeHint = "video/iso.segment",
+            ),
+            source("https://cdn.example/segment.ts", "", "video").copy(
+                origin = "response-media", mimeHint = "video/mp2t",
+            ),
+        )
+        candidates.forEach { assertFalse(BrowserMediaOption.eligible(it)) }
+    }
+
     @Test fun verifiedInlineDocumentsKeepTheirResponseEvidenceAndExactUrl() {
         val file=source("https://cdn.example/export?id=42&sig=a%2Bb", "", "file")
             .copy(origin="response-file", mimeHint="application/pdf", estimatedBytes=128_000L)
