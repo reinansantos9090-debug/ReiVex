@@ -82,16 +82,16 @@ internal object BrowserHlsDiscovery {
         if(value.isNullOrBlank())return null
         // Prefer explicit pixel dimensions or a p-suffixed height. Never
         // interpret a date, ID, or arbitrary number in a directory as quality.
-        val dimensions=Regex("""(?:^|[^0-9])\\d{2,4}\\s*[x×]\\s*(\\d{2,4})(?:[^0-9]|${'$'})""",RegexOption.IGNORE_CASE)
+        val dimensions=Regex("""(?:^|[^0-9])\d{2,4}\s*[x×]\s*(\d{2,4})(?:[^0-9]|$)""",RegexOption.IGNORE_CASE)
         dimensions.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
-        val explicitHeight=Regex("""(?:^|[^0-9])(\\d{2,4})\\s*p(?:[^a-z]|${'$'})""",RegexOption.IGNORE_CASE)
+        val explicitHeight=Regex("""(?:^|[^0-9])(\d{2,4})\s*p(?:[^a-z]|$)""",RegexOption.IGNORE_CASE)
         explicitHeight.find(value)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
 
         val url=runCatching {URL(value)}.getOrNull() ?:
             return value.trim().toIntOrNull()?.let { validHeight(it.toString()) }
         val leaf=url.path.substringAfterLast('/')
         val stem=leaf.substringBeforeLast('.',leaf)
-        val pathPattern=Regex("""(?:^|[-_.])(\\d{2,4})p${'$'}""",RegexOption.IGNORE_CASE)
+        val pathPattern=Regex("""(?:^|[-_.])(\d{2,4})p$""",RegexOption.IGNORE_CASE)
         pathPattern.find(stem)?.groupValues?.get(1)?.let(::validHeight)?.let{return it}
         return url.query.orEmpty().split('&').asSequence().mapNotNull { parameter ->
             val parts=parameter.split('=',limit=2)
