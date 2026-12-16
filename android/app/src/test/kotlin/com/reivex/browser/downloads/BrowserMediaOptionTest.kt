@@ -74,6 +74,13 @@ class BrowserMediaOptionTest {
         ))
     }
 
+    @Test fun acceptsOtherCompleteVideoMimeTypes() {
+        val candidate = source("https://cdn.example/opaque?id=1", "", "video").copy(
+            origin = "response-media", mimeHint = "video/mpeg",
+        )
+        assertTrue(BrowserMediaOption.eligible(candidate))
+    }
+
     @Test fun hlsTransportSegmentsCannotBeOfferedAsStandaloneVideoOptions() {
         val candidates = listOf(
             source("https://cdn.example/part.bin", "", "video").copy(
