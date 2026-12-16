@@ -93,7 +93,7 @@ test('discovers valid HLS heights beyond the common preset list',async()=>{
 });
 test('does not infer HLS resolution from dated numeric URL directories',async()=>{
   const url='https://cdn.example/2026/12/16/master.m3u8';
-  const manifest='#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\\nvariant.m3u8\\n';
+  const manifest='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\nvariant.m3u8\n';
   const p=page(url,{'content-type':'application/vnd.apple.mpegurl'},null,{body:manifest});
   await p.win.fetch(url);await new Promise(setImmediate);p.flush();
   const variant=p.messages.find(m=>m.origin==='master');
