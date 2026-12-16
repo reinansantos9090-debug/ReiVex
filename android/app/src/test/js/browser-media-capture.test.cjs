@@ -77,6 +77,13 @@ test('classifies cover JPGs and APK links separately and keeps cover dimensions 
   assert.equal(found.get(video)?.format,'video');
 });
 
+test('preserves complete video MIME types outside HLS segments',async()=>{
+  const url='https://cdn.example/opaque?id=1';
+  const p=page(url,{'content-type':'video/mpeg'},null,{noVideo:true,body:'complete video'});
+  await p.win.fetch(url);p.flush();
+  assert.equal(p.messages.find(m=>m.url===url)?.format,'video');
+});
+
 test('recognizes an explicitly typed HLS playlist behind a jpg URL',async()=>{
   const p=page();await p.win.fetch(playlist);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['360p','720p']);
