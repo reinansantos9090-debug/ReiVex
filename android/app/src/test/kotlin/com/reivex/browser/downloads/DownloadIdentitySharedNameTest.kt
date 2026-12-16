@@ -57,11 +57,13 @@ class DownloadIdentitySharedNameTest {
     }
 
     @Test fun emDashInsideEpisodeTitleIsPreservedAndSiteSuffixAloneIsRemoved() {
-        val pageTitle="Star Wars: Visions Presents – The Ninth Jedi Dublado 01 - Animes Online"
+        val pageTitle="Star Wars: Visions Presents – The Ninth Jedi Dublado 01 - Animesonline.io"
         val expected="Star Wars: Visions Presents – The Ninth Jedi Dublado Episódio 1"
         assertEquals(expected,DownloadIdentity.episodeTitleFromPage(
             pageTitle,"https://animesonline.io/62453/"))
         assertEquals("$expected.mp4",DownloadIdentity.capturedFileName(
             pageTitle,"https://rr1---sn-example.googlevideo.com/videoplayback?id=opaque","video/mp4"))
+        assertEquals("",DownloadIdentity.episodeTitleFromPage(
+            "Animesonline.io","https://animesonline.io/"))
     }
 }
