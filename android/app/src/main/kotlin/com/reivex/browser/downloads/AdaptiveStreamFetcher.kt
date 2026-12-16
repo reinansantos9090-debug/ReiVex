@@ -35,8 +35,9 @@ internal class AdaptiveStreamFetcher(
         try {
             val status = connection.responseCode
             throwIfRetryableDownloadHttpStatus(status) { connection.getHeaderField("Retry-After") }
-            if (status != if (span == null) 200 else 206)
-                throw IOException("Resposta HTTP inesperada na transmissão")
+            if (if (span == null) !DownloadHttp.isCompleteResourceResponse(status, connection.getHeaderField("Content-Range"))
+                else status != 206)
+                throw IOException("Parte adaptativa não foi entregue integralmente (HTTP $status)")
             if (span != null) {
                 val range = DownloadHttp.range(connection.getHeaderField("Content-Range"))
                 if (range == null || range.start != span.start || range.end != span.end)

@@ -270,6 +270,12 @@ object DownloadHttp {
         code in setOf(400,405,416,501) ||
             (code==206 && range(contentRange)?.start!=0L)
 
+    /** A no-Range 206 is valid only when Content-Range proves the complete resource. */
+    internal fun isCompleteResourceResponse(status: Int, contentRange: String?): Boolean =
+        status == 200 || (status == 206 && range(contentRange)?.let {
+            it.start == 0L && it.end == it.total - 1L
+        } == true)
+
     data class Range(val start: Long,val end: Long,val total: Long)
     fun range(header: String?): Range? {
         val m=Regex("bytes (\\d+)-(\\d+)/(\\d+)",RegexOption.IGNORE_CASE).matchEntire(header?.trim().orEmpty()) ?: return null

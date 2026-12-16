@@ -122,8 +122,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             try {
                 val status = c.responseCode
                 throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
-                require(status==if(span==null)200 else 206) {
-                    "Resposta HTTP não corresponde à faixa HLS solicitada"
+                require(if (span == null) DownloadHttp.isCompleteResourceResponse(status, c.getHeaderField("Content-Range"))
+                    else status == 206) {
+                    "A playlist ou faixa HLS não foi entregue integralmente (HTTP $status)"
                 }
                 if(span!=null) {
                     val returned=DownloadHttp.range(c.getHeaderField("Content-Range"))
@@ -208,8 +209,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         try {
                             val status = c.responseCode
                             throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
-                            require(status==if(span==null)200 else 206) {
-                                "O servidor não forneceu o intervalo do segmento HLS"
+                            require(if (span == null) DownloadHttp.isCompleteResourceResponse(status, c.getHeaderField("Content-Range"))
+                                else status == 206) {
+                                "O segmento HLS não foi entregue integralmente (HTTP $status)"
                             }
                             if(span!=null) {
                                 val actual=DownloadHttp.range(c.getHeaderField("Content-Range"))

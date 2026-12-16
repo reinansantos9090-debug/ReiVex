@@ -4802,6 +4802,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         "hls" -> "HLS"
                                         "dash" -> "DASH"
                                         "audio" -> "Áudio"
+                                        "image" -> "Imagem"
+                                        "app" -> "Aplicativo"
+                                        "document" -> "Documento"
+                                        "archive" -> "Compactado"
+                                        "subtitle" -> "Legenda"
                                         "file" -> "Arquivo"
                                         else -> "Vídeo"
                                     }
@@ -4832,14 +4837,14 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                     item.confirmedResponse -> "Identificado na resposta"
                                                     item.format=="audio" -> "Fonte de áudio"
                                                     item.format=="subtitle" -> "Legenda"
-                                                    item.format=="file" -> "Link de arquivo"
+                                                    item.format in setOf("image", "app", "document", "archive", "file") -> "Arquivo direto"
                                                     mediaKind in setOf(DownloadSourceSelection.Kind.DIRECT_FILE, DownloadSourceSelection.Kind.ORDINARY_FILE) -> "Arquivo direto"
                                                     else -> "Fonte encontrada"
                                                 }
-                                                val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
+                                                val quality = item.quality.takeIf {item.format in setOf("video", "hls", "dash") }
                                                 Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
                                                     maxLines=2)
-                                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                                if(item.format in setOf("file", "audio", "image", "app", "document", "archive", "subtitle") || quality=="Qualidade não informada") {
                                                     val candidatePageTitle=DownloadIdentity.episodeTitleFromPage(title,item.page)
                                                     val displayName=DownloadIdentity.browserOfferName(
                                                         candidatePageTitle,item.url,

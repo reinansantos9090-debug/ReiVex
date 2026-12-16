@@ -138,8 +138,10 @@ internal fun BrowserMediaPackageDialog(
             val icon = when (candidate.format) {
                 "video", "hls", "dash" -> Icons.Outlined.Movie
                 "audio" -> Icons.Outlined.MusicNote
+                "image" -> Icons.Outlined.Image
+                "document" -> Icons.Outlined.Description
                 "subtitle" -> Icons.Outlined.Subtitles
-                "file" -> when (DownloadCategory.from(candidate.mime.orEmpty(),
+                "file", "app", "archive" -> when (DownloadCategory.from(candidate.mime.orEmpty(),
                     displayName(candidate).orEmpty())) {
                     DownloadCategory.VIDEO -> Icons.Outlined.Movie
                     DownloadCategory.AUDIO -> Icons.Outlined.MusicNote
@@ -155,6 +157,19 @@ internal fun BrowserMediaPackageDialog(
                 Text(
                     displayName(candidate) ?: "Arquivo detectado",
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when (candidate.format) {
+                        "video", "hls", "dash" -> "Vídeo"
+                        "audio" -> "Áudio"
+                        "image" -> "Imagem"
+                        "app" -> "Aplicativo"
+                        "document" -> "Documento"
+                        "archive" -> "Arquivo compactado"
+                        "subtitle" -> "Legenda"
+                        else -> "Arquivo"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
                     candidate.knownBytes?.let {
