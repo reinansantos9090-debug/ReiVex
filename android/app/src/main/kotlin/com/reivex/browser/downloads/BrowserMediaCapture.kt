@@ -714,7 +714,12 @@ internal object BrowserMediaCapture {
   }catch(e){}};
   // Observe responses the page already fetched. Do not replay POSTs, probe
   // unknown servers, read attachment bodies or treat transport segments as files.
-  const successfulGet=(status,method)=>String(method).toUpperCase()==='GET'&&(status===200||status===206);
+  const fetchMethod=(input,init)=>{
+    const override=init&&typeof init==='object'&&typeof init.method==='string'?init.method:'';
+    const request=input&&typeof input==='object'&&typeof input.method==='string'?input.method:'';
+    return String(override||request||'GET').trim().toUpperCase();
+  };
+  const successfulGet=(status,method)=>String(method).trim().toUpperCase()==='GET'&&(status===200||status===206);
   const headerValue=(headers,name)=>{try{
     if(!headers)return '';
     if(typeof headers.get==='function')return String(headers.get(name)||'').slice(0,512);
@@ -787,7 +792,7 @@ internal object BrowserMediaCapture {
     try{
       const type=response.headers.get('content-type')||'',
         length=Number(response.headers.get('content-length')||0),
-        downloadable=successfulGet(response.status,args[1]?.method??args[0]?.method??'GET');
+        downloadable=successfulGet(response.status,fetchMethod(args[0],args[1]));
       const hlsResponse=downloadable&&hls(response.url,type),dashResponse=downloadable&&/dash\+xml/i.test(type);
       if(hlsResponse&&length<=1048576)readManifest(response);
       if(downloadable){
