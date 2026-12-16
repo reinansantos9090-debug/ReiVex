@@ -74,6 +74,24 @@ class BrowserMediaOptionTest {
         ))
     }
 
+    @Test fun explicitOrdinaryExtensionsCannotBePromotedToVideoByWrongMime() {
+        listOf("poster.jpg", "release.apk", "manual.pdf", "archive.zip", "music.mp3").forEach { name ->
+            val candidate = source("https://cdn.example/$name", "", "video").copy(
+                origin = "response-media", mimeHint = "video/mp4",
+            )
+            assertFalse(name, BrowserMediaOption.eligible(candidate))
+        }
+    }
+
+    @Test fun audioMimeCanOverrideAnMp4ContainerButNotAnOrdinaryFileExtension() {
+        val audio = source("https://cdn.example/track.mp4", "", "audio").copy(
+            origin = "response-media", mimeHint = "audio/mp4",
+        )
+        assertTrue(BrowserMediaOption.eligible(audio))
+        assertFalse(BrowserMediaOption.eligible(audio.copy(url = "https://cdn.example/cover.jpg")))
+        assertFalse(BrowserMediaOption.eligible(audio.copy(url = "https://cdn.example/manual.pdf")))
+    }
+
     @Test fun acceptsOtherCompleteVideoMimeTypes() {
         val candidate = source("https://cdn.example/opaque?id=1", "", "video").copy(
             origin = "response-media", mimeHint = "video/mpeg",
