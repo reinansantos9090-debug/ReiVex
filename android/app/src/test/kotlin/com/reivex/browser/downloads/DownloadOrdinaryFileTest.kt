@@ -184,6 +184,8 @@ class DownloadOrdinaryFileTest {
         val opaque="https://rr1---sn-example.googlevideo.com/videoplayback?id=opaque"
         assertEquals("Star Wars: Visions Presents – The Ninth Jedi Dublado Episódio 1.mp4",
             DownloadIdentity.browserOfferName(page,opaque,null,"video/mp4",false))
+        assertEquals("one-piece-heroines-dublado.mp4",DownloadIdentity.browserOfferName(
+            "one-piece-heroines-dublado","https://cdn.example/video.mp4",null,"video/mp4",false))
         assertEquals("recording.avi",DownloadIdentity.browserOfferName(page,
             "https://source.test/recording.avi",null,"video/x-msvideo",false))
         assertEquals("manual.pdf",DownloadIdentity.browserOfferName(page,
