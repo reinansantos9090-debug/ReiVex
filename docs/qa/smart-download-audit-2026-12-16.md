@@ -48,3 +48,5 @@ Após a CI, testar no aparelho Android:
 
 Também é necessário confirmar em servidor de teste que HLS avança bytes em segmentos 200 e 206 completos e recusa 206 incompletos.
 CI verde, quando obtida para o SHA da PR, comprova os testes e a compilação automatizados executados pelo workflow; não substitui os testes físicos acima.
+
+A validação de tipos também rejeita conflitos de categoria: uma extensão `.jpg` não é aceita como vídeo por receber `video/mp4` ou por conter dimensões no nome; a qualidade só é exibida para vídeo, HLS e DASH.
