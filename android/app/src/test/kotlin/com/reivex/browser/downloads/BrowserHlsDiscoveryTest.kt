@@ -47,4 +47,13 @@ class BrowserHlsDiscoveryTest {
         assertEquals(listOf("4320p","2880p"),
             BrowserHlsDiscovery.variants(text,source.url,source).map { it.quality })
     }
+
+    @Test fun doesNotTreatCalendarPathNumbersAsResolution() {
+        val text="""
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000
+            2026/12/16/master.m3u8
+        """.trimIndent()
+        assertTrue(BrowserHlsDiscovery.variants(text,source.url,source).isEmpty())
+    }
 }
