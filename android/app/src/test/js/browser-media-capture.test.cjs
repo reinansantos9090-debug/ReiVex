@@ -91,6 +91,15 @@ test('discovers valid HLS heights beyond the common preset list',async()=>{
   await p.win.fetch(url);await new Promise(setImmediate);p.flush();
   assert.deepEqual(p.messages.filter(m=>m.origin==='master').map(m=>m.quality).sort(),['2880p','4320p']);
 });
+test('does not infer HLS resolution from dated numeric URL directories',async()=>{
+  const url='https://cdn.example/2026/12/16/master.m3u8';
+  const manifest='#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\\nvariant.m3u8\\n';
+  const p=page(url,{'content-type':'application/vnd.apple.mpegurl'},null,{body:manifest});
+  await p.win.fetch(url);await new Promise(setImmediate);p.flush();
+  const variant=p.messages.find(m=>m.origin==='master');
+  assert.equal(variant?.quality,'Qualidade não informada');
+});
+
 test('Smart Download bounds concurrent response copies while preserving manifest slots',async()=>{
   const json='https://site.example/api/player';
   const manifest='https://cdn.example/variant.m3u8';
