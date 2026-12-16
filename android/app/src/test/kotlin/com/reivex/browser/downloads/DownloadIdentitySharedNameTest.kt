@@ -55,4 +55,13 @@ class DownloadIdentitySharedNameTest {
             DownloadIdentity.capturedFileName(title,"https://cdn.example/video.mp4","video/mp4"))
         assertFalse(DownloadIdentity.episodeTitleFromPage("86","https://site.example/86").contains("Episódio"))
     }
+
+    @Test fun emDashInsideEpisodeTitleIsPreservedAndSiteSuffixAloneIsRemoved() {
+        val pageTitle="Star Wars: Visions Presents – The Ninth Jedi Dublado 01 - Animes Online"
+        val expected="Star Wars: Visions Presents – The Ninth Jedi Dublado Episódio 1"
+        assertEquals(expected,DownloadIdentity.episodeTitleFromPage(
+            pageTitle,"https://animesonline.io/62453/"))
+        assertEquals("$expected.mp4",DownloadIdentity.capturedFileName(
+            pageTitle,"https://rr1---sn-example.googlevideo.com/videoplayback?id=opaque","video/mp4"))
+    }
 }
