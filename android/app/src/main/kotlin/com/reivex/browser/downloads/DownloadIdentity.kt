@@ -31,8 +31,9 @@ object DownloadIdentity {
     private fun usefulPageTitle(value: String): Boolean {
         val title = cleanedPageTitle(value)
         if (title.length < 3 || title.equals("Animes Online", true) ||
-            title.equals("Assistir Animes Online", true) || title.equals("Home", true) ||
-            isGenericMediaName(title)) return false
+            title.equals("Assistir Animes Online", true) ||
+            Regex("""(?i)^animes?\s*online(?:\.io)?(?:\s*TV)?$""").matches(title) ||
+            title.equals("Home", true) || isGenericMediaName(title)) return false
         // A title consisting only of "Episode 4" cannot identify its series.
         val withoutEpisode = title.replace(Regex("""(?i)\b(?:epis[oó]dio|episode|ep)\s*\d{1,4}\b"""), "")
         return withoutEpisode.count(Char::isLetter) >= 3
