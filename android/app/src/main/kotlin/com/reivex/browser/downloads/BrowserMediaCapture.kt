@@ -143,23 +143,25 @@ internal object BrowserMediaCapture {
     if(['.mp4','.mkv','.webm','.mov','.m4v','.ts','.m2ts','.avi','.wmv','.flv','.3gp','.mpeg','.mpg'].some(x=>path.endsWith(x)))return 'video';
     return '';
   }catch(e){return ''}};
-  const qualityFrom=(label,url)=>{const text=(/^(2160|1440|1080|720|480|360|240)$/.test(String(label||'').trim())?String(label).trim()+'p':String(label||''))+' '+String(url||'');
-    let m=/(?:^|[^0-9])(2160|1440|1080|720|480|360|240)\s*p(?:[^a-z]|$)/i.exec(text);
-    if(m)return m[1]+'p';
-    m=/(\d{3,4})\s*[x×]\s*(2160|1440|1080|720|480|360|240)(?:[^0-9]|$)/i.exec(text);
-    if(m)return m[2]+'p';
-    m=/(?:quality|label|resolution|res|height|q)["']?\s*[=:/_-]\s*["']?(2160|1440|1080|720|480|360|240)(?:[^0-9]|$)/i.exec(text);
-    if(m)return m[1]+'p';
+  const validVideoHeight=value=>{const height=Number(value);return Number.isInteger(height)&&height>=90&&height<=4320?height:null;};
+  const qualityFrom=(label,url)=>{const raw=String(label||'').trim(),text=(/^\d{2,4}$/.test(raw)?raw+'p':String(label||''))+' '+String(url||'');
+    let m=/(?:^|[^0-9])(\d{2,4})\s*p(?:[^a-z]|$)/i.exec(text);
+    let height=m?validVideoHeight(m[1]):null;if(height)return height+'p';
+    m=/(\d{2,4})\s*[x×]\s*(\d{2,4})(?:[^0-9]|$)/i.exec(text);
+    height=m?validVideoHeight(m[2]):null;if(height)return height+'p';
+    m=/(?:quality|label|resolution|res|height|q)["']?\s*[=:/_-]\s*["']?(\d{2,4})(?:p)?(?:[^0-9]|$)/i.exec(text);
+    height=m?validVideoHeight(m[1]):null;if(height)return height+'p';
     try{
       const parsed=new URL(String(url||''),location.href);
       for(const key of ['quality','resolution','res','height','q','label']){
         const value=parsed.searchParams.get(key)||'';
-        m=/(?:^|[^0-9])(2160|1440|1080|720|480|360|240)\s*p?(?:[^0-9]|$)/i.exec(value);
-        if(m)return m[1]+'p';
+        m=/(?:^|[^0-9])(\d{2,4})\s*p?(?:[^0-9]|$)/i.exec(value);
+        height=m?validVideoHeight(m[1]):null;if(height)return height+'p';
       }
-      m=/(?:^|[-_/])(2160|1440|1080|720|480|360|240)\s*p?(?:[-_/]|\.(?:m3u8|mp4|webm)(?:[?#]|$))/i.exec(parsed.pathname);
+      m=/(?:^|[-_/])(\d{2,4})\s*p?(?:[-_/]|\.(?:m3u8|mp4|webm)(?:[?#]|$))/i.exec(parsed.pathname);
+      height=m?validVideoHeight(m[1]):null;
     }catch(e){}
-    return m?m[1]+'p':'Qualidade não informada';
+    return height?height+'p':'Qualidade não informada';
   };
   const sendOption=(raw,label,origin,separateAudio=false,mimeHint='',masterUrl='',estimatedBytes=0)=>{try{
     if(!frame.known||!frame.allowed)return;
@@ -179,7 +181,9 @@ internal object BrowserMediaCapture {
     message({kind:'option',url,quality,format,origin,separateAudio:!!separateAudio,mimeHint:resolvedHint,masterUrl,estimatedBytes});
   }catch(e){}};
   const qualityContext=snippet=>{
-    const values=Array.from((snippet||'').matchAll(/(?:label|quality|resolution|res|height)["']?\s*[:=]\s*["']?\s*(2160|1440|1080|720|480|360|240)\s*p?/gi),m=>m[1]+'p');
+    const values=Array.from((snippet||'').matchAll(/(?:label|quality|resolution|res|height)["']?\s*[:=]\s*["']?\s*(\d{2,4})\s*p?/gi),m=>{
+      const height=validVideoHeight(m[1]);return height?height+'p':'';
+    }).filter(Boolean);
     const unique=Array.from(new Set(values));return unique.length===1?unique[0]:'';
   };
   const qualityInEntry=(text,start,end)=>{
@@ -907,7 +911,7 @@ internal object BrowserMediaCapture {
       (e.target&&e.target.closest?e.target.closest('app-player-download'):null);
     if(!download||!rect(button)||adElement(download))return;
     const quality=(button.textContent||'').trim();
-    if(!/^(2160|1440|1080|720|480|360|240)p$/.test(quality))return;
+    if(!/^\d{2,4}p$/.test(quality)||validVideoHeight(quality.slice(0,-1))==null)return;
     const player=download.closest('media-player'),video=player&&player.querySelector('video');
     if(!video||!rect(video))return;
     const source=Array.from(video.querySelectorAll('source[src]')).find(s=>/mpegurl/i.test(s.getAttribute('type')||''));
