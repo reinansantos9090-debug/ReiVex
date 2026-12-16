@@ -805,7 +805,9 @@ internal object BrowserMediaCapture {
         if(!length||length<=1048576)readSmallText(response,1048576,mediaReads);
       }else if(downloadable&&type.toLowerCase().startsWith('video/')&&qualityFrom('',response.url)!=='Qualidade não informada')
         emitEmbedded(response.url,'',type);
-      if(!hlsResponse&&!dashResponse&&(/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
+      // Metadata inspection is also restricted to successful GET requests.
+      // A POST response body must never be reinterpreted as a reusable media URL.
+      if(downloadable&&!hlsResponse&&!dashResponse&&(/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
           (/^(?:text\/plain|text\/html)/i.test(type)&&/(?:api|ajax|embed|episode|player|source|stream|video)/i.test(response.url)))&&(!length||length<=262144))
         readSmallText(response,262144);
     }catch(e){}return response;
@@ -831,8 +833,8 @@ internal object BrowserMediaCapture {
           scanTextForSources(this.responseText);
       }else if(downloadable&&type.toLowerCase().startsWith('video/')&&qualityFrom('',this.responseURL)!=='Qualidade não informada')
         emitEmbedded(this.responseURL,'',type);
-      if(/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
-        (/^(?:text\/plain|text\/html)/i.test(type)&&/(?:api|ajax|embed|episode|player|source|stream|video)/i.test(this.responseURL))){
+      if(downloadable&&(/(?:application|text)\/(?:[^;]+\+)?json/i.test(type)||
+        (/^(?:text\/plain|text\/html)/i.test(type)&&/(?:api|ajax|embed|episode|player|source|stream|video)/i.test(this.responseURL)))){
         if(this.responseType==='json'&&this.response)scanStructured(this.response);
         else if((this.responseType===''||this.responseType==='text')&&this.responseText.length<=262144)
           scanTextForSources(this.responseText);
