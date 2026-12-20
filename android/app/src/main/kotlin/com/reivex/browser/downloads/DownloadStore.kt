@@ -393,6 +393,10 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         // Variant chosen in the selector when [url] is its HLS master with
         // separate audio. Stored only in the encrypted payload (signed URL).
         hlsPreferredVariantUrl: String? = null,
+        // Master playlist this HLS variant came from, when known. Stored
+        // only in the encrypted payload (signed URL); lets a deterministic
+        // segment failure fall back to a lower variant of the same master.
+        hlsMasterUrl: String? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -412,6 +416,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             require(hlsHint && hlsPreferredVariantUrl.length in 8..16384 &&
                 hlsPreferredVariantUrl != url) { "A qualidade HLS escolhida não é válida." }
             DownloadHttp.validateUrl(hlsPreferredVariantUrl)
+        }
+        if (hlsMasterUrl != null) {
+            require(hlsHint && hlsMasterUrl.length in 8..16384 &&
+                hlsMasterUrl != url) { "A origem HLS escolhida não é válida." }
+            DownloadHttp.validateUrl(hlsMasterUrl)
         }
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
@@ -447,6 +456,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (externalSessionIsolated && !browserProfileBound) payload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
         hlsPreferredVariantUrl?.let { payload.put("hlsPreferredVariantUrl", it) }
+        hlsMasterUrl?.let { payload.put("hlsMasterUrl", it) }
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         metalinkSources?.pieces?.takeIf { confirmedSources.size > 1 && detectedSize == it.size }
             ?.let { payload.put(METALINK_PIECES, it.toJson()) }
