@@ -1,7 +1,12 @@
 package com.reivex.browser.downloads
 
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -23,12 +28,18 @@ else configuredNetworkLimit > 0 && attempts > configuredNetworkLimit
 
 /**
  * A source that never delivered a single byte must not retry forever.
- * DNS failures (dead/rotated host, including a derived CDN resource) and
- * anti-SSRF destination blocks are not congestion: after the same finite
- * budget storage failures already had, the job becomes ERROR so the user
- * gets "Retomar"/"Atualizar link" instead of an eternal WAITING. Any
- * confirmed progress keeps the ordinary (possibly unlimited) retry policy,
- * and a manual resume resets the attempt counter in the store.
+ * DNS failures (dead/rotated host, including a derived CDN resource),
+ * anti-SSRF destination blocks and plain-IOException failures at zero bytes
+ * (empty/invalid HLS segment body, redirect loop, HTTP protocol error) are
+ * not congestion: repeating the identical request keeps failing the same
+ * way, so after the same finite budget storage failures already had, the
+ * job becomes ERROR and the user gets "Retomar"/"Atualizar link" plus the
+ * real cause on the card instead of an eternal WAITING at 0 B. Typed
+ * network failures (timeout, refused, reset, TLS, EOF) and server-asked
+ * waits (429/5xx) keep the ordinary retry policy: those are the network
+ * coming back, not a broken source. Any confirmed progress also keeps the
+ * ordinary (possibly unlimited) policy, and a manual resume resets the
+ * attempt counter in the store.
  */
 internal const val DOWNLOAD_NO_PROGRESS_RETRY_LIMIT = 12
 
@@ -41,10 +52,16 @@ internal fun downloadNoProgressRetryExhausted(
     var current: Throwable? = error
     var remaining = 12
     while (current != null && remaining-- > 0) {
-        if (current is UnknownHostException || current is DownloadDestinationBlockedFailure) return true
+        when (current) {
+            is UnknownHostException, is DownloadDestinationBlockedFailure -> return true
+            // The network itself, or the server asking to wait: not capped.
+            is SocketTimeoutException, is ConnectException, is SocketException,
+            is SSLException, is EOFException, is DownloadRetryableHttpFailure,
+            is DownloadStorageFailure -> return false
+        }
         current = current.cause
     }
-    return false
+    return error is IOException
 }
 
 /**
@@ -113,7 +130,12 @@ internal fun requireAdaptiveHttpStatus(status: Int, expected: Int, resource: Str
 
 /** A truncated transport body can be downloaded again without changing validated range geometry. */
 internal fun checkHlsResponseBody(received: Long, contentLength: Long, rangeLength: Long?) {
-    if (received <= 0 || (contentLength >= 0 && received != contentLength) ||
+    // An empty 200 body is a distinct, common CDN refusal shape (hotlink /
+    // anti-bot gate answering success with nothing); name it instead of
+    // folding it into the generic truncation text.
+    if (received <= 0L)
+        throw IOException("O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)")
+    if ((contentLength >= 0 && received != contentLength) ||
         (rangeLength != null && received != rangeLength)
     ) throw IOException("Segmento HLS incompleto")
 }

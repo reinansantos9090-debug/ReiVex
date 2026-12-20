@@ -52,12 +52,16 @@ object DownloadHttp {
         browserProfileBound: Boolean = false,
         onRedirectHost: ((String) -> Unit)? = null,
         transferProxy: DownloadTransferProxy? = null,
-        cookieJar: DownloadCookieJar? = null): HttpURLConnection =
+        cookieJar: DownloadCookieJar? = null,
+        // False = conservative retry shape (User-Agent + Referer root only,
+        // no Origin/custom/Referer-path), used when a CDN refuses the full
+        // captured header set on the first HLS segment.
+        allowCdnHeaders: Boolean = true): HttpURLConnection =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
             useOkHttp, browserProfileBound, onRedirectHost, true, transferProxy, null,
-            cookieJar, { null }) { connection, _ -> connection }
+            cookieJar, allowCdnHeaders, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -73,7 +77,7 @@ object DownloadHttp {
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
             redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy, originUserAgent,
-            cookieJar,
+            cookieJar, true,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -84,6 +88,7 @@ object DownloadHttp {
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
         noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?, originUserAgent: String?,
         cookieJar: DownloadCookieJar?,
+        allowCdnHeaders: Boolean,
         acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
@@ -170,7 +175,8 @@ object DownloadHttp {
                     // Origin/Referer-path/custom headers only on the
                     // initial derived resource the manifest/page named;
                     // a cross-origin redirect target never receives them.
-                    allowCrossOriginCdnHeaders = cdnHeadersAllowed(redirects, derivedCrossHost))
+                    allowCrossOriginCdnHeaders = allowCdnHeaders &&
+                        cdnHeadersAllowed(redirects, derivedCrossHost))
                 if (sameOrigin(origin, target)) originUserAgent?.takeIf {
                     it.isNotBlank() && it.length <= 1024 && it.none { char -> char.isISOControl() }
                 }?.let { connection.setRequestProperty("User-Agent", it) }
@@ -276,7 +282,12 @@ object DownloadHttp {
                 it=='\r'||it=='\n'
             } && k !in setOf("host","content-length","transfer-encoding",
                 "accept-encoding","range","if-range","connection","upgrade",
-                "proxy-authorization","proxy-connection","te","trailer")) {
+                "proxy-authorization","proxy-connection","te","trailer","priority") &&
+                // Browser fetch metadata (Sec-Fetch-*, Sec-CH-*) describes a
+                // WebView fetch context this client is not in; replaying it
+                // from a download connection is inconsistent and anti-bot
+                // gates on CDNs refuse exactly that mismatch.
+                !k.startsWith("sec-")) {
                 if(k=="cookie") explicitCookie=value else put(key,value)
             }
         }
@@ -352,8 +363,9 @@ object DownloadHttp {
                         "proxy-authorization","proxy-connection","te","trailer",
                         "cookie","authorization","user-agent","referer","origin",
                         "if-match","if-none-match","if-modified-since",
-                        "if-unmodified-since","expect","forwarded") &&
-                    !k.startsWith("proxy-") && !k.startsWith("x-forwarded-") && (!credentialLike || sameSite))
+                        "if-unmodified-since","expect","forwarded","priority") &&
+                    !k.startsWith("proxy-") && !k.startsWith("x-forwarded-") &&
+                    !k.startsWith("sec-") && (!credentialLike || sameSite))
                     put(key,value)
             }
         }

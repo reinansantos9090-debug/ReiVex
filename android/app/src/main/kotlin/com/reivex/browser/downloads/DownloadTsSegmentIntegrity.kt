@@ -49,6 +49,13 @@ internal class DownloadTsSegmentIntegrity {
         lastPayloadCounter.fill(-1)
     }
 
+    /** Forget a failed first segment entirely before its conservative retry. */
+    fun reset() {
+        carried=0
+        segmentPackets=0L
+        lastPayloadCounter.fill(-1)
+    }
+
     fun finishSegment() {
         if(carried!=0 || segmentPackets==0L)
             throw IOException("Segmento HLS MPEG-TS truncado ou sem pacotes completos")

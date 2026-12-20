@@ -14,6 +14,38 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/**
+ * Conservative retry shape for a first HLS segment a CDN refused under the
+ * full captured header set: only User-Agent and Referer survive (the shape
+ * cross-origin segments had before Origin/custom forwarding existed).
+ * Fewer headers can only lose hotlink credit, never leak more.
+ */
+internal fun conservativeHlsHeaders(
+    headers: Map<String, String>,
+    conservative: Boolean,
+): Map<String, String> = if (!conservative) headers else headers.filterKeys {
+    it.equals("User-Agent", true) || it.equals("Referer", true)
+}
+
+/**
+ * Whether a failed first segment is worth one immediate conservative retry:
+ * a plain IOException (empty/invalid body, redirect loop, protocol error)
+ * with zero confirmed bytes. Typed network failures, HTTP refusals and
+ * pauses keep their existing handling; retrying those with fewer headers
+ * would only repeat the same outcome slower.
+ */
+internal fun hlsConservativeRetryWorthTrying(error: Exception): Boolean =
+    error is IOException &&
+        error !is DownloadRetryableHttpFailure &&
+        error !is DownloadPermanentHttpFailure &&
+        error !is DownloadDestinationBlockedFailure &&
+        error !is java.net.UnknownHostException &&
+        error !is java.net.SocketTimeoutException &&
+        error !is java.net.ConnectException &&
+        error !is java.net.SocketException &&
+        error !is javax.net.ssl.SSLException &&
+        error !is java.io.EOFException
+
 /** VOD HLS: one muxed rendition, TS or fMP4, with optional identity AES-128 encryption. */
 class DownloadHls(private val context: Context,private val store: DownloadStore) {
     data class ByteSpan(val start:Long,val length:Long) {
@@ -205,17 +237,19 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             onEffectiveUrl: ((String) -> Unit)? = null,
             sensitiveResource: Boolean = false,
             resourceLabel: String = "a playlist HLS",
+            conservative: Boolean = false,
         ): ByteArray = withContext(Dispatchers.IO) {
             if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(manifest, link)
             else if (link != url) DownloadNetworkPolicy.validateManifestResourceUrl(manifest, link)
-            val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
+            val c=DownloadHttp.connect(link,conservativeHlsHeaders(headers,conservative),span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,
                 // Owner decision (2026-12-20): HTTPS playlist may fetch
                 // HTTP segments/variants/init, redirect downgrade included.
                 // Sensitive resources (AES key) never downgrade.
                 allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy,cookieJar=jobCookieJar)
+                useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy,
+                cookieJar=if(conservative) null else jobCookieJar,allowCdnHeaders=!conservative)
             try {
                 val status = c.responseCode
                 throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -332,6 +366,15 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     val segmentStart=count
                     mobileGuard?.check(payloadSize, immediately = true)
                     var received=0L
+                    // One conservative retry for the very first segment: some
+                    // CDNs answer the full captured header set (Origin,
+                    // custom player headers, jar cookies) with an empty or
+                    // malformed body at 0 bytes, while the plain
+                    // User-Agent + Referer shape downloads normally. Only
+                    // at zero confirmed progress, only once, and only for
+                    // the plain-IOException refusal shape.
+                    var conservative=false
+                    while(true) {
                     try {
                         if(segment.discontinuityBefore) tsIntegrity?.discontinuity()
                         // Changed EXT-X-MAP: write the new init immediately
@@ -341,20 +384,21 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val segmentInit=segment.init to segment.initByteSpan
                         if(segment.init!=null && segmentInit!=writtenInit) {
                             mobileGuard?.check(payloadSize, immediately = true)
-                            val initBytes=fetch(segment.init,16*1024*1024,segment.initByteSpan,resourceLabel="a inicialização HLS")
+                            val initBytes=fetch(segment.init,16*1024*1024,segment.initByteSpan,resourceLabel="a inicialização HLS",conservative=conservative)
                             out.write(initBytes)
                         }
                         val cipher=if(segment.key!=null) {
-                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true,resourceLabel="a chave HLS").also {require(it.size==16) {"Chave HLS inválida"};keys[segment.key]=it}
+                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true,resourceLabel="a chave HLS",conservative=conservative).also {require(it.size==16) {"Chave HLS inválida"};keys[segment.key]=it}
                             segmentCipher(segment, key)
                         } else null
                         val span=segment.byteSpan
                         DownloadNetworkPolicy.validateManifestResourceUrl(manifest, segment.url)
-                        val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
+                        val c=DownloadHttp.connect(segment.url,conservativeHlsHeaders(headers,conservative),span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,
                             allowMediaHttpDowngrade=true, // segment: cleartext allowed, see policy
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
-                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy,cookieJar=jobCookieJar)
+                            browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy,
+                            cookieJar=if(conservative) null else jobCookieJar,allowCdnHeaders=!conservative)
                         try {
                             val status = c.responseCode
                             throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -387,13 +431,22 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                             writtenInit=segment.init to segment.initByteSpan
                             index++
                         } finally {c.disconnect()}
+                        break
                     } catch(error:Exception) {
                         out.setLength(segmentStart);out.seek(segmentStart);out.sync()
+                        if(!conservative && index==0 && count==0L && error !is Paused &&
+                            hlsConservativeRetryWorthTrying(error) &&
+                            store.get(id)?.state=="DOWNLOADING") {
+                            conservative=true
+                            tsIntegrity?.reset()
+                            continue
+                        }
                         // Completed segments before this one must survive a
                         // pause/failure even inside the coalescing window.
                         if(count>persistedCount || index>persistedIndex)
                             runCatching { persistProgress(out,0L,force=true) }
                         throw error
+                    }
                     }
                     val speed=received*1000L/(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1)
                     persistProgress(out,speed,force=false)

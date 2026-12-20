@@ -53,6 +53,8 @@ internal class AdaptiveStreamFetcher(
             val body = if (decrypt == null) counted else javax.crypto.CipherInputStream(counted, decrypt)
             body.use { assembly.copyPart(it, output, limit, pacer, beforeMediaBody) }
             val wireBytes = counted.received
+            if (wireBytes <= 0L)
+                throw IOException("O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)")
             if (connection.contentLengthLong >= 0 && connection.contentLengthLong != wireBytes ||
                 span != null && wireBytes != span.length)
                 throw IOException("Parte adaptativa incompleta")

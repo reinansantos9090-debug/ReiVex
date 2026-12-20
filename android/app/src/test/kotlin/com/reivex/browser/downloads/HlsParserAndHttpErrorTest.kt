@@ -218,4 +218,37 @@ class HlsParserAndHttpErrorTest {
         assertTrue(variants.single().separateAudio)
         assertEquals(source.url, variants.single().masterUrl)
     }
+
+    @Test fun conservativeRetryKeepsOnlyUserAgentAndReferer() {
+        val headers = mapOf(
+            "User-Agent" to "PlayerUA",
+            "Referer" to "https://site.example/watch/ep1",
+            "Origin" to "https://site.example",
+            "X-Playback-Id" to "abc",
+            "Cookie" to "session=secret",
+        )
+        assertEquals(headers, conservativeHlsHeaders(headers, conservative = false))
+        assertEquals(
+            mapOf("User-Agent" to "PlayerUA",
+                "Referer" to "https://site.example/watch/ep1"),
+            conservativeHlsHeaders(headers, conservative = true),
+        )
+    }
+
+    @Test fun conservativeRetryOnlyForPlainIoRefusalShape() {
+        assertTrue(hlsConservativeRetryWorthTrying(
+            java.io.IOException("O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)")))
+        assertTrue(hlsConservativeRetryWorthTrying(
+            java.io.IOException("Pacote MPEG-TS inválido ou erro de transporte")))
+        assertFalse(hlsConservativeRetryWorthTrying(
+            DownloadPermanentHttpFailure(403, "um segmento HLS")))
+        assertFalse(hlsConservativeRetryWorthTrying(
+            DownloadRetryableHttpFailure(503, null)))
+        assertFalse(hlsConservativeRetryWorthTrying(
+            java.net.SocketTimeoutException("timeout")))
+        assertFalse(hlsConservativeRetryWorthTrying(
+            java.net.UnknownHostException("cdn")))
+        assertFalse(hlsConservativeRetryWorthTrying(
+            IllegalArgumentException("Playlist HLS inválida")))
+    }
 }

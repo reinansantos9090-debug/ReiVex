@@ -149,4 +149,29 @@ class DownloadCdnHeadersTest {
         assertNull(result["Proxy-Authorization"])
         assertNull(result["Host"])
     }
+
+    @Test fun browserFetchMetadataNeverReplayedByDownloadClient() {
+        // Sec-Fetch-*/Sec-CH-* describe a WebView fetch context; replaying
+        // them from the download connection is exactly the mismatch CDN
+        // anti-bot gates refuse. Same-origin and cross-origin alike.
+        val withBrowserMeta = captured + mapOf(
+            "Sec-Fetch-Dest" to "empty",
+            "Sec-Fetch-Mode" to "cors",
+            "Sec-Fetch-Site" to "cross-site",
+            "Sec-CH-UA" to "\"Chromium\"",
+            "Priority" to "u=1, i",
+        )
+        val cross = sent("https://site.example/master.m3u8",
+            "https://cdn.other.net/seg1.ts", withBrowserMeta)
+        assertNull(cross["Sec-Fetch-Dest"])
+        assertNull(cross["Sec-Fetch-Mode"])
+        assertNull(cross["Sec-Fetch-Site"])
+        assertNull(cross["Sec-CH-UA"])
+        assertNull(cross["Priority"])
+        val same = sent("https://site.example/master.m3u8",
+            "https://site.example/seg1.ts", withBrowserMeta)
+        assertNull(same["Sec-Fetch-Dest"])
+        assertNull(same["Sec-CH-UA"])
+        assertNull(same["Priority"])
+    }
 }

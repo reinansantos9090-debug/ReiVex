@@ -97,9 +97,32 @@ class DownloadRetryPolicyTest {
         assertFalse(downloadNoProgressRetryExhausted(50, 1L, dns))
         assertFalse(downloadNoProgressRetryExhausted(
             50, 9_000_000L, DownloadDestinationBlockedFailure("bloqueado")))
-        // Other connection failures at zero bytes are not capped by this rule.
+        // Typed network failures at zero bytes are not capped by this rule:
+        // the network coming back fixes them.
         assertFalse(downloadNoProgressRetryExhausted(50, 0L, ConnectException("refused")))
-        assertFalse(downloadNoProgressRetryExhausted(50, 0L, IOException("generic")))
+        assertFalse(downloadNoProgressRetryExhausted(50, 0L,
+            java.net.SocketTimeoutException("timeout")))
+        assertFalse(downloadNoProgressRetryExhausted(50, 0L,
+            DownloadRetryableHttpFailure(503, null)))
+    }
+
+    @Test fun genericFailureWithNoBytesEventuallyExhausts() {
+        // Empty/invalid HLS segment body, redirect loop, protocol error:
+        // repeating the identical request at 0 B never starts, so it must
+        // become ERROR (Retomar/Atualizar link) instead of WAITING forever.
+        val empty = IOException(
+            "O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)")
+        assertFalse(downloadNoProgressRetryExhausted(12, 0L, empty))
+        assertTrue(downloadNoProgressRetryExhausted(13, 0L, empty))
+        assertTrue(downloadNoProgressRetryExhausted(50, 0L, IOException("generic")))
+        assertFalse(downloadNoProgressRetryExhausted(50, 1L, empty))
+    }
+
+    @Test fun emptyHlsBodyIsNamedAsEmptyNotTruncated() {
+        val error = org.junit.Assert.assertThrows(IOException::class.java) {
+            checkHlsResponseBody(0, 0, null)
+        }
+        assertTrue(error.message!!.contains("resposta vazia"))
     }
 
     @Test fun queueWaitUntilExplainsQueuedAndWaitingDeadlinesOnly() {
