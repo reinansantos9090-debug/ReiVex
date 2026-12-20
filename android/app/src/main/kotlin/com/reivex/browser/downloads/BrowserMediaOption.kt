@@ -29,6 +29,15 @@ internal data class BrowserMediaOption(
     val hlsPeakBandwidth: BrowserHlsPeakBandwidth? = null,
     val hlsVariantMetadata: BrowserHlsVariantMetadata? = null,
 ) {
+    /** URL to enqueue: a variant whose audio is a separate rendition must
+     * go through its master, the only playlist naming that rendition. */
+    val downloadUrl: String get() = separateAudioDownloadUrl(url, masterUrl, separateAudio)
+    /** Chosen variant to force inside the master, when [downloadUrl] is it. */
+    val preferredVariantUrl: String? get() = url.takeIf { downloadUrl != url }
+    /** Separate audio is known but no master was captured: enqueueing the
+     * variant alone would publish a silent file as success. */
+    val separateAudioUnresolved: Boolean get() = separateAudio && masterUrl.isBlank()
+
     data class PackageNameObservation(val disposition: String, val mimeHint: String)
 
     fun unmergedPackageNameObservation(): PackageNameObservation =
@@ -117,7 +126,21 @@ internal data class BrowserDownloadChoice(
     val origin: String = "",
     val reportedMime: String? = null,
     val captureEvidence: BrowserCaptureSourceEvidence? = null,
-)
+    // Master playlist this variant came from, when known. Kept so a variant
+    // whose audio is a separate rendition is never enqueued alone (that
+    // published a silent video as success).
+    val masterUrl: String = "",
+) {
+    val downloadUrl: String get() = separateAudioDownloadUrl(url, masterUrl, separateAudio)
+    val preferredVariantUrl: String? get() = url.takeIf { downloadUrl != url }
+    val separateAudioUnresolved: Boolean get() = separateAudio && masterUrl.isBlank()
+}
+
+/** With separate audio the master carries every rendition and the engine
+ * muxes video+audio from it; the chosen variant travels separately so the
+ * quality row the user tapped is the one downloaded. */
+internal fun separateAudioDownloadUrl(url: String, masterUrl: String, separateAudio: Boolean): String =
+    if (separateAudio && masterUrl.isNotBlank() && masterUrl != url) masterUrl else url
 
 internal object BrowserMediaResults {
     fun combine(
@@ -142,6 +165,9 @@ internal object BrowserMediaResults {
                     option.presentationEvidence(),
                     previous?.takeIf { it.page == option.page }?.captureEvidence,
                 )),
+                // Prefer the master paired with the separate-audio evidence.
+                if (option.separateAudio && option.masterUrl.isNotBlank()) option.masterUrl
+                else option.masterUrl.ifBlank { previous?.masterUrl.orEmpty() },
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -162,6 +188,7 @@ internal object BrowserMediaResults {
                 reportedMime = previous?.reportedMime,
                 captureEvidence = previous?.takeIf { it.page == item.page }?.captureEvidence
                     ?: BrowserCaptureSourceEvidence.fromCapture(null, null, playerOnly = true),
+                masterUrl = previous?.masterUrl.orEmpty(),
             )
         }
         // A master selects among these variants; it is not another resolution.

@@ -6,6 +6,13 @@ import java.net.URI
 import java.util.Locale
 
 /**
+ * Anti-SSRF refusal of a destination named by a remote document (private,
+ * CGNAT, local literal, mixed answer set). Typed so the queue can name the
+ * block and bound its retries instead of treating it as generic I/O.
+ */
+internal class DownloadDestinationBlockedFailure(message: String) : IOException(message)
+
+/**
  * Destination policy for URLs the user did not type themselves.
  *
  * Compatibility decision (documented on purpose): a URL the user explicitly
@@ -137,37 +144,124 @@ internal object DownloadNetworkPolicy {
     }
 
     /**
-     * Resolves [host] and requires every answer to be public. Returns the
-     * validated addresses so the caller can pin the connection to them
-     * (OkHttp `Dns`), which is what actually closes the rebinding race
-     * between check and connect. Throws [IOException] on any non-public
-     * answer, so a mixed public+private answer set is rejected whole.
+     * Multi-label public suffixes (a curated subset of the Public Suffix
+     * List: common ccTLD second levels plus private suffixes whose
+     * subdomains are separate tenants, e.g. one CloudFront distribution
+     * must not set cookies for, or receive credential-like headers meant
+     * for, another). Unknown suffixes fall back to the last two labels,
+     * which is the conservative direction for the callers here: it can
+     * only split one site into two registrable domains, never merge two
+     * tenants, except under a multi-label suffix missing from this table.
+     */
+    private val multiLabelPublicSuffixes = setOf(
+        "com.br", "net.br", "org.br", "gov.br", "edu.br", "mil.br", "art.br",
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp",
+        "com.cn", "net.cn", "org.cn", "gov.cn", "com.tw", "org.tw", "net.tw",
+        "co.kr", "or.kr", "ne.kr", "com.mx", "org.mx", "com.ar", "net.ar",
+        "com.co", "net.co", "co.in", "com.in", "net.in", "org.in",
+        "com.sg", "net.sg", "com.hk", "org.hk", "co.nz", "org.nz", "net.nz",
+        "co.za", "org.za", "com.tr", "org.tr", "com.pl", "net.pl", "org.pl",
+        "com.ru", "net.ru", "org.ru", "com.ua", "com.vn", "com.ph",
+        "co.id", "or.id", "co.th", "ac.th", "com.my", "net.my",
+        "com.pe", "com.ve", "com.cl", "com.ec", "com.py", "com.uy",
+        "co.il", "org.il", "com.eg", "com.pk", "com.bd", "com.np",
+        "github.io", "gitlab.io", "appspot.com", "firebaseapp.com",
+        "cloudfront.net", "s3.amazonaws.com", "azurewebsites.net",
+        "herokuapp.com", "netlify.app", "vercel.app", "pages.dev",
+        "workers.dev", "blogspot.com", "wordpress.com",
+    )
+
+    /**
+     * Registrable domain (eTLD+1) of [host], or null when [host] is a
+     * single label or itself a known public suffix. IP literals are their
+     * own registrable domain. Used to scope cookies and credential-like
+     * custom headers to "the same site" without trusting sibling tenants.
+     */
+    fun registrableDomain(host: String): String? {
+        val name = host.lowercase(Locale.ROOT).trim().trimEnd('.')
+            .removeSurrounding("[", "]")
+        if (name.isEmpty()) return null
+        if (parseLooseIpv4(name) != null || name.contains(':')) return name
+        val labels = name.split('.')
+        if (labels.size < 2 || labels.any { it.isEmpty() }) return null
+        val lastTwo = labels.takeLast(2).joinToString(".")
+        if (lastTwo in multiLabelPublicSuffixes) {
+            if (labels.size < 3) return null
+            return labels.takeLast(3).joinToString(".")
+        }
+        return lastTwo
+    }
+
+    /** True when both hosts are the same host or share a registrable domain. */
+    fun sameRegistrableDomain(a: String, b: String): Boolean {
+        val left = a.lowercase(Locale.ROOT).trim().trimEnd('.')
+        val right = b.lowercase(Locale.ROOT).trim().trimEnd('.')
+        if (left == right) return left.isNotEmpty()
+        val registrable = registrableDomain(left) ?: return false
+        return registrable == registrableDomain(right)
+    }
+
+    /**
+     * The public subset of a DNS answer, deduplicated, IPv4 first (a dead
+     * IPv6 route otherwise burns the whole connect timeout before the
+     * pinned connection tries the next address), capped so a hostile
+     * answer cannot turn one connect into dozens of attempts.
+     *
+     * Mixed answers are filtered, not rejected whole: carrier/CGNAT,
+     * fake-IP VPNs (198.18.0.0/15) and split-horizon DNS routinely add a
+     * non-public address next to the real public one, and rejecting the
+     * host broke legitimate CDNs. Filtering does not weaken anti-SSRF:
+     * the connection is pinned to exactly this returned list, so a
+     * non-public address from the answer is never connected to, and an
+     * answer with no public address at all is still refused.
+     */
+    fun filterPublicAddresses(addresses: List<InetAddress>): List<InetAddress> =
+        addresses.filter(::isPublicAddress)
+            .distinctBy { it.address.toList() }
+            .sortedBy { if (it.address.size == 4) 0 else 1 }
+            .take(MAX_PINNED_ADDRESSES)
+
+    private const val MAX_PINNED_ADDRESSES = 8
+
+    /**
+     * Resolves [host] and returns its validated public addresses so the
+     * caller can pin the connection to them (OkHttp `Dns`), which is what
+     * actually closes the rebinding race between check and connect.
+     * Non-public answers in a mixed response are dropped (see
+     * [filterPublicAddresses]); throws [IOException] when the host is a
+     * non-public literal or no public address remains.
      */
     fun resolvePublicAddresses(host: String): List<InetAddress> {
         if (isNonPublicLiteral(host)) {
-            throw IOException("Destino de rede local bloqueado para recurso indicado por documento remoto.")
+            throw DownloadDestinationBlockedFailure("Destino de rede local bloqueado para recurso indicado por documento remoto.")
         }
         parseLooseIpv4(host)?.let { return listOf(InetAddress.getByAddress(host, it)) }
-        val addresses = InetAddress.getAllByName(host).toList()
-        if (addresses.isEmpty() || !addresses.all(::isPublicAddress)) {
-            throw IOException("O destino resolve para um endereço de rede privada e foi bloqueado.")
+        val addresses = filterPublicAddresses(InetAddress.getAllByName(host).toList())
+        if (addresses.isEmpty()) {
+            throw DownloadDestinationBlockedFailure(
+                "O destino só resolve para endereços de rede privada/CGNAT e foi bloqueado. " +
+                    "Se usa VPN ou DNS com fake-IP, verifique essa configuração."
+            )
         }
         return addresses
     }
 
     /**
-     * A resource named by an HTTPS manifest (HLS playlist after redirects,
-     * DASH MPD) must itself be HTTPS: no cleartext segments, init sections,
-     * variant playlists or keys, whether the downgrade is direct in the
-     * manifest or would happen through a redirect. An HTTP manifest keeps
-     * working exactly as before (the user chose a cleartext source).
+     * Owner decision (2026-12-20): media resources named by an HTTPS
+     * manifest (HLS segments/variants/init, DASH segments/init) MAY use
+     * cleartext HTTP, because many CDNs serve an HTTPS playlist pointing at
+     * HTTP segments and refusing them broke legitimate downloads. This only
+     * validates that both URLs are well-formed HTTP/HTTPS. Encryption keys
+     * are NOT covered here: they go through
+     * [DownloadHttp.validateSensitiveResourceUrl] and an HTTPS playlist's
+     * AES key is still never fetched over cleartext, redirect included.
+     * Anti-SSRF/public-address checks for derived resources are unchanged.
      */
     fun validateManifestResourceUrl(effectiveManifestUrl: String, resourceUrl: String) {
-        val manifest = DownloadHttp.validateUrl(effectiveManifestUrl)
-        val resource = DownloadHttp.validateUrl(resourceUrl)
-        require(!manifest.scheme.equals("https", true) || resource.scheme.equals("https", true)) {
-            "Recurso HTTP recusado: a playlist/manifest efetivo é HTTPS e não pode degradar para texto claro."
-        }
+        DownloadHttp.validateUrl(effectiveManifestUrl)
+        DownloadHttp.validateUrl(resourceUrl)
     }
 
     fun isHttps(url: String): Boolean =

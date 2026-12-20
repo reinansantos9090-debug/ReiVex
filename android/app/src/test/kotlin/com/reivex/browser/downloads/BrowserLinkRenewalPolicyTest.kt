@@ -5,10 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserLinkRenewalPolicyTest {
-    @Test fun onlyPausedAndFailedRowsCanBeReused() {
+    @Test fun onlyRowsBetweenAttemptsCanBeReused() {
         assertTrue(BrowserLinkRenewalPolicy.canReplace("PAUSED"))
         assertTrue(BrowserLinkRenewalPolicy.canReplace("ERROR"))
-        listOf("QUEUED", "DOWNLOADING", "WAITING", "VERIFYING", "SAVING", "COMPLETE", "CORRUPT", "CANCELLED", "")
+        // WAITING is between attempts: a dead link can be replaced without
+        // pausing first; the store revalidates before swapping the source.
+        assertTrue(BrowserLinkRenewalPolicy.canReplace("WAITING"))
+        listOf("QUEUED", "DOWNLOADING", "VERIFYING", "SAVING", "COMPLETE", "CORRUPT", "CANCELLED", "")
             .forEach { assertFalse(it, BrowserLinkRenewalPolicy.canReplace(it)) }
     }
 

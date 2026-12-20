@@ -113,4 +113,17 @@ class DownloadDiagnosticReportTest {
         assertFalse(row.toString().contains("private"))
         assertFalse(row.toString().contains("signed"))
     }
+
+    @Test fun derivedDnsStageAndBlockedDestinationAreClassified() {
+        val derived = DownloadDiagnosticReport.render(JSONObject()
+            .put("state", "ERROR").put("lastFailureKind", "UnknownHostException")
+            .put(DOWNLOAD_LAST_DNS_STAGE, "DERIVED_RESOURCE").put("bytes", 0L))
+        assertTrue(derived.contains("Recurso indicado pelo documento"))
+        val blocked = DownloadDiagnosticReport.render(JSONObject()
+            .put("state", "ERROR")
+            .put("lastFailureKind", "DownloadDestinationBlockedFailure")
+            .put("bytes", 0L))
+        assertTrue(blocked.contains("Destino bloqueado por segurança"))
+        assertFalse(blocked.contains("Não classificada"))
+    }
 }

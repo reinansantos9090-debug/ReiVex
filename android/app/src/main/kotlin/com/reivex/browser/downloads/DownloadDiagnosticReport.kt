@@ -32,6 +32,7 @@ internal object DownloadDiagnosticReport {
             "DownloadProxyFailure" -> "Falha na rota do proxy"
             "SocketTimeoutException" -> "Tempo limite da conexão"
             "UnknownHostException" -> "Servidor não localizado"
+            "DownloadDestinationBlockedFailure" -> "Destino bloqueado por segurança"
             "ConnectException", "SocketException", "IOException" -> "Falha de entrada/saída"
             "SSLHandshakeException", "SSLException", "SSLPeerUnverifiedException" -> "Conexão segura recusada"
             "IncompleteBody" -> "Resposta HTTP incompleta"

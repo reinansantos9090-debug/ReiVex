@@ -1356,7 +1356,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                                 }
                                         },
                                     )
-                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED")) DropdownMenuItem(text={Text("Atualizar link")}, leadingIcon = { Icon(Icons.Rounded.Autorenew, contentDescription = null) },onClick={menu=false;edit=item;add=true})
+                                    if(!webDavSource && item.state in setOf("ERROR","PAUSED","WAITING")) DropdownMenuItem(text={Text("Atualizar link")}, leadingIcon = { Icon(Icons.Rounded.Autorenew, contentDescription = null) },onClick={menu=false;edit=item;add=true})
                                 }
                             }
                         }),
@@ -1405,9 +1405,16 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         }.orEmpty()
                         val metrics = downloadCardMetricLabel(progressDisplay, metadata, speedLabel)
                         if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.bodyMedium, color = rowPalette.info)
-                        if (!retryAllowed && state in setOf("WAITING","ERROR","PAUSED")) {
-                            val date = java.util.Date(retryDeadline)
-                            val waitingLabel = if (item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL) > 0)
+                        val queueWaitUntil = downloadQueueWaitUntil(state,
+                            item.json.optLong("nextAttempt"),
+                            item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL),
+                            System.currentTimeMillis())
+                        val waitDeadline = queueWaitUntil
+                            ?: retryDeadline.takeIf { !retryAllowed && state in setOf("ERROR","PAUSED") }
+                        if (waitDeadline != null) {
+                            val date = java.util.Date(waitDeadline)
+                            val waitingLabel = if (item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL) >= waitDeadline &&
+                                item.json.optLong(DOWNLOAD_SERVER_RETRY_UNTIL) > 0)
                                 "O servidor pediu aguardar até " else "Nova tentativa disponível em "
                             Text(waitingLabel + android.text.format.DateFormat.getMediumDateFormat(context).format(date) + " às " +
                                 android.text.format.DateFormat.getTimeFormat(context).format(date),
@@ -1434,7 +1441,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                     color = rowPalette.info)
                         }
                         val reason = item.json.optString("message")
-                            .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "CANCELLED" }
+                            .takeIf { state == "ERROR" || state == "CORRUPT" || state == "PAUSED" || state == "WAITING" || state == "QUEUED" || state == "CANCELLED" }
                             .orEmpty()
                         if (reason.isNotBlank() && reason != stateLabel) {
                             Text(reason, style = MaterialTheme.typography.bodyMedium,

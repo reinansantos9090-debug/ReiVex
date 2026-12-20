@@ -37,6 +37,18 @@ internal class DownloadOkHttpConnection(
             .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS)
         if (pinnedAddresses != null && transferProxy == null) {
             val pinned = pinnedAddresses
+            // Every pinned address already passed the public-address
+            // policy, so letting OkHttp fall through to the next one on a
+            // connect failure (dead anycast node, broken IPv6 route) is
+            // safe and matches what HttpURLConnection would do. Without
+            // this the shared client's retryOnConnectionFailure(false)
+            // made the first pinned IP a single point of failure: the
+            // whole attempt died and the queue retry re-resolved to the
+            // same order. This only retries connection establishment /
+            // stale pooled connections for idempotent GET/HEAD; it does
+            // not replay a received response (the 503 Retry-After guard
+            // in the shared client still applies).
+            builder.retryOnConnectionFailure(true)
             builder.dns(object : okhttp3.Dns {
                 override fun lookup(hostname: String) =
                     if (hostname.equals(url.host, true)) pinned

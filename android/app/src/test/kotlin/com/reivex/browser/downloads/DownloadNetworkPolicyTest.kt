@@ -2,6 +2,7 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
 import java.net.InetAddress
 
 /** SSRF / cleartext destination policy; pure, no network access. */
@@ -46,13 +47,19 @@ class DownloadNetworkPolicyTest {
         assertTrue(DownloadNetworkPolicy.isPublicAddress(InetAddress.getByName("::ffff:8.8.8.8")))
     }
 
-    @Test fun httpsManifestNeverNamesCleartextResources() {
+    @Test fun httpsManifestMayNameCleartextMediaSegments() {
+        // Owner decision (2026-12-20): HTTP segments/variants of an HTTPS
+        // playlist are allowed; the AES key path stays HTTPS-only via
+        // DownloadHttp.validateSensitiveResourceUrl.
         DownloadNetworkPolicy.validateManifestResourceUrl(
             "https://cdn.example/master.m3u8", "https://media.example/seg1.ts",
         )
+        DownloadNetworkPolicy.validateManifestResourceUrl(
+            "https://cdn.example/master.m3u8", "http://media.example/seg1.ts",
+        )
         assertTrue(runCatching {
-            DownloadNetworkPolicy.validateManifestResourceUrl(
-                "https://cdn.example/master.m3u8", "http://media.example/seg1.ts",
+            DownloadHttp.validateSensitiveResourceUrl(
+                "https://cdn.example/master.m3u8", "http://media.example/key.bin",
             )
         }.isFailure)
         // An HTTP manifest the user chose keeps working, segments included.
@@ -70,4 +77,55 @@ class DownloadNetworkPolicyTest {
             DownloadNetworkPolicy.resolvePublicAddresses("8.8.8.8").single().hostAddress,
         )
     }
+
+    @Test fun localLiteralRefusalIsTypedAsDestinationBlock() {
+        val failure = assertThrows(DownloadDestinationBlockedFailure::class.java) {
+            DownloadNetworkPolicy.resolvePublicAddresses("192.168.1.1")
+        }
+        // Still an IOException, so existing retryable handling is unchanged
+        // until the no-progress cap applies.
+        assertTrue(failure is IOException)
+        assertTrue(failure.message.orEmpty().contains("bloqueado"))
+    }
+
+    @Test fun mixedDnsAnswerKeepsOnlyPublicAddresses() {
+        // CGNAT / fake-IP VPN / ULA answers next to a public one must not
+        // reject the host, and must never be connected to: the pin list
+        // contains only the validated public addresses, IPv4 first.
+        val mixed = listOf(
+            "100.64.0.1", "198.18.0.7", "fd00::1", "192.168.1.1",
+            "2606:4700:4700::1111", "93.184.216.34", "93.184.216.34",
+        ).map { InetAddress.getByName(it) }
+        val filtered = DownloadNetworkPolicy.filterPublicAddresses(mixed)
+        // Compare address bytes: hostAddress formatting (compressed vs
+        // expanded IPv6) varies by runtime and is not the contract.
+        assertEquals(
+            listOf("93.184.216.34", "2606:4700:4700::1111")
+                .map { InetAddress.getByName(it).address.toList() },
+            filtered.map { it.address.toList() },
+        )
+        // No public address at all: still refused whole.
+        assertTrue(DownloadNetworkPolicy.filterPublicAddresses(
+            listOf("100.64.0.1", "10.0.0.1", "::1").map { InetAddress.getByName(it) },
+        ).isEmpty())
+    }
+
+    @Test fun registrableDomainScopesSitesAndTenants() {
+        assertEquals("example.com",
+            DownloadNetworkPolicy.registrableDomain("seg.cdn.example.com"))
+        assertEquals("example.com.br",
+            DownloadNetworkPolicy.registrableDomain("cdn.example.com.br"))
+        assertEquals("d111.cloudfront.net",
+            DownloadNetworkPolicy.registrableDomain("d111.cloudfront.net"))
+        assertNull(DownloadNetworkPolicy.registrableDomain("com.br"))
+        assertNull(DownloadNetworkPolicy.registrableDomain("localhost"))
+        assertEquals("8.8.8.8", DownloadNetworkPolicy.registrableDomain("8.8.8.8"))
+        assertTrue(DownloadNetworkPolicy.sameRegistrableDomain(
+            "playlist.example.com", "seg.example.com"))
+        assertFalse(DownloadNetworkPolicy.sameRegistrableDomain(
+            "d111.cloudfront.net", "d222.cloudfront.net"))
+        assertFalse(DownloadNetworkPolicy.sameRegistrableDomain(
+            "a.example.com.br", "b.other.com.br"))
+    }
+
 }

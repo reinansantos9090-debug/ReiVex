@@ -43,6 +43,12 @@ internal class DownloadTsSegmentIntegrity {
         }
     }
 
+    /** EXT-X-DISCONTINUITY: continuity counters may restart at the next
+     * segment. Packet shape/truncation checks stay in force. */
+    fun discontinuity() {
+        lastPayloadCounter.fill(-1)
+    }
+
     fun finishSegment() {
         if(carried!=0 || segmentPackets==0L)
             throw IOException("Segmento HLS MPEG-TS truncado ou sem pacotes completos")

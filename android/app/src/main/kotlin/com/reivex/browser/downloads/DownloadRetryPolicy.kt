@@ -1,6 +1,7 @@
 package com.reivex.browser.downloads
 
 import java.io.IOException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -19,6 +20,47 @@ internal fun downloadRetryLimitReached(
 ): Boolean = retryable && if (storageFailure)
     attempts > DOWNLOAD_STORAGE_RETRY_LIMIT
 else configuredNetworkLimit > 0 && attempts > configuredNetworkLimit
+
+/**
+ * A source that never delivered a single byte must not retry forever.
+ * DNS failures (dead/rotated host, including a derived CDN resource) and
+ * anti-SSRF destination blocks are not congestion: after the same finite
+ * budget storage failures already had, the job becomes ERROR so the user
+ * gets "Retomar"/"Atualizar link" instead of an eternal WAITING. Any
+ * confirmed progress keeps the ordinary (possibly unlimited) retry policy,
+ * and a manual resume resets the attempt counter in the store.
+ */
+internal const val DOWNLOAD_NO_PROGRESS_RETRY_LIMIT = 12
+
+internal fun downloadNoProgressRetryExhausted(
+    attempts: Int,
+    receivedBytes: Long,
+    error: Exception,
+): Boolean {
+    if (receivedBytes > 0L || attempts <= DOWNLOAD_NO_PROGRESS_RETRY_LIMIT) return false
+    var current: Throwable? = error
+    var remaining = 12
+    while (current != null && remaining-- > 0) {
+        if (current is UnknownHostException || current is DownloadDestinationBlockedFailure) return true
+        current = current.cause
+    }
+    return false
+}
+
+/**
+ * Future deadline that explains why a QUEUED/WAITING job has not started
+ * yet (retry backoff or a server-requested wait), or null when the job is
+ * already eligible. Display only; admission keeps using the same fields.
+ */
+internal fun downloadQueueWaitUntil(
+    state: String,
+    nextAttempt: Long,
+    serverRetryUntil: Long,
+    nowMillis: Long,
+): Long? {
+    if (state != "QUEUED" && state != "WAITING") return null
+    return maxOf(nextAttempt, serverRetryUntil).takeIf { it > nowMillis }
+}
 
 internal fun downloadQueueDeadlineAt(earliestStart: Long,nextAttempt: Long,serverRetryUntil: Long): Long =
     maxOf(earliestStart.coerceAtLeast(0L),nextAttempt.coerceAtLeast(0L),serverRetryUntil.coerceAtLeast(0L))
@@ -43,6 +85,30 @@ internal class DownloadRetryableHttpFailure(
 internal fun throwIfRetryableDownloadHttpStatus(status: Int, retryAfter: () -> String?) {
     if (status == 408 || status == 425 || status == 429 || status in 500..599)
         throw DownloadRetryableHttpFailure(status, retryAfter())
+}
+
+/**
+ * A definitive HTTP refusal from an adaptive (HLS/DASH) resource. Carries the
+ * status so the engine records it exactly like a direct download: 401/403/
+ * 404/410 end in ERROR with the renew-link action instead of losing the code
+ * (HLS) or retrying forever (DASH/split). Retryable statuses never reach
+ * here; [throwIfRetryableDownloadHttpStatus] runs first.
+ */
+internal class DownloadPermanentHttpFailure(
+    val status: Int,
+    resource: String,
+) : IOException(
+    if (status in setOf(401, 403, 404, 410))
+        "Servidor respondeu HTTP $status para $resource. O link pode ter expirado; capture o vídeo novamente ou atualize o link."
+    else
+        "Servidor respondeu HTTP $status para $resource."
+)
+
+/** Require the exact success status of an adaptive resource, preserving any refusal code. */
+internal fun requireAdaptiveHttpStatus(status: Int, expected: Int, resource: String) {
+    if (status == expected) return
+    if (status !in 100..599) throw IOException("Resposta HTTP inválida para $resource")
+    throw DownloadPermanentHttpFailure(status, resource)
 }
 
 /** A truncated transport body can be downloaded again without changing validated range geometry. */

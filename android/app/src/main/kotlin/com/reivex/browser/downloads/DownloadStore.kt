@@ -390,6 +390,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         externalInitialGet: Boolean = false,
         externalSessionIsolated: Boolean = externalInitialGet,
         externalHeaderReview: Boolean = false,
+        // Variant chosen in the selector when [url] is its HLS master with
+        // separate audio. Stored only in the encrypted payload (signed URL).
+        hlsPreferredVariantUrl: String? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -405,6 +408,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 }) { "O arquivo não foi validado para a sessão WebDAV." }
         }
         require(url.length<=16384) { "O link é longo demais" }
+        if (hlsPreferredVariantUrl != null) {
+            require(hlsHint && hlsPreferredVariantUrl.length in 8..16384 &&
+                hlsPreferredVariantUrl != url) { "A qualidade HLS escolhida não é válida." }
+            DownloadHttp.validateUrl(hlsPreferredVariantUrl)
+        }
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
         require(name.isNotBlank() && name.length <= 200 && name !in setOf(".", "..") && name.none { it == '/' || it == '\\' || it.code < 32 }) { "Nome de arquivo inválido" }
@@ -438,6 +446,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val payload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (externalSessionIsolated && !browserProfileBound) payload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
+        hlsPreferredVariantUrl?.let { payload.put("hlsPreferredVariantUrl", it) }
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         metalinkSources?.pieces?.takeIf { confirmedSources.size > 1 && detectedSize == it.size }
             ?.let { payload.put(METALINK_PIECES, it.toJson()) }
@@ -1204,6 +1213,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         id: String, url: String, headers: Map<String,String>, hash: String, hashType: String, destination: String,
         newHlsHint: Boolean = false, selectedTask: DownloadItem? = null,
         sessionWorkspaceId: String? = null,
+        hlsPreferredVariantUrl: String? = null,
     ) {
         val sourceHost = DownloadHttp.validateUrl(url).host.orEmpty().take(255)
         val item=get(id) ?: error("Download não encontrado")
@@ -1212,6 +1222,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val normalized=hash.trim().lowercase()
         require(normalized.isBlank() || normalizeExpectedDownloadDigest(normalized, hashType) != null) { "Hash inválido" }
         require(url.length<=16384 && headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Link ou cabeçalho inválido" }
+        if (hlsPreferredVariantUrl != null) {
+            require(newHlsHint && hlsPreferredVariantUrl.length in 8..16384 &&
+                hlsPreferredVariantUrl != url) { "A qualidade HLS escolhida não é válida." }
+            DownloadHttp.validateUrl(hlsPreferredVariantUrl)
+        }
         val previousPayload = secret(item)
         require(!previousPayload.has(DOWNLOAD_WEBDAV_SCOPE)) {
             "Para trocar a origem ou as credenciais deste download, revise o arquivo novamente no WebDAV."
@@ -1232,6 +1247,9 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         val storedHeaders=downloadHeadersForStorage(headers,browserProfileBound)
         val newPayload = JSONObject().put("url", url).put("headers", JSONObject(storedHeaders))
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
+        // A replaced source never inherits the old forced variant: only the
+        // variant paired with this new master (when given) is stored.
+        hlsPreferredVariantUrl?.let { newPayload.put("hlsPreferredVariantUrl", it) }
         if (previousBinding.externalSessionIsolated && !browserProfileBound)
             newPayload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
         val encrypted = secretCodec.encrypt(newPayload.toString())

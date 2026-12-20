@@ -9,7 +9,7 @@ internal object BrowserHlsDiscovery {
     private const val MAX_BYTES=1024*1024
 
     fun variants(text:String,baseUrl:String,source:BrowserMediaOption):List<BrowserMediaOption> {
-        if(!text.trimStart().startsWith("#EXTM3U") || text.length>MAX_BYTES)return emptyList()
+        if(!text.trimStart('\uFEFF',' ','\t','\r','\n').startsWith("#EXTM3U") || text.length>MAX_BYTES)return emptyList()
         val lines=text.lineSequence().map(String::trim).toList()
         return lines.indices.asSequence().filter {lines[it].startsWith("#EXT-X-STREAM-INF:")}
             .take(32).mapNotNull { index ->
