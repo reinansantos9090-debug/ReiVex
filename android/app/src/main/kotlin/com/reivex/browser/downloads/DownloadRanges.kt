@@ -301,12 +301,21 @@ internal object DownloadRanges {
             if (!limiter.rateLimited && nextWorkerCap?.invoke() == null) turbo?.record(bytes, millis, remaining)
         }
         } finally {
-            // Flush the coalesced checkpoint on completion, failure and
-            // cancellation. On pause the row is no longer DOWNLOADING and
-            // resume deliberately trims back to the last persisted prefix.
+            // Flush the coalesced checkpoint on completion, failure,
+            // cancellation and pause, so resume keeps every committed byte
+            // exactly as the pre-coalescing per-commit checkpoint did. The
+            // flush syncs before writing the row, so the persisted prefix
+            // is always backed by durable file data.
+            val finalState = store.get(id)?.state
             if (pendingPosition > persistedPosition &&
-                store.get(id)?.state == "DOWNLOADING") {
-                runCatching { persistProgress(pendingPosition, pendingSpeed, force = true) }
+                (finalState == "DOWNLOADING" || finalState == "PAUSED")) {
+                runCatching {
+                    persistProgress(
+                        pendingPosition,
+                        if (finalState == "DOWNLOADING") pendingSpeed else 0L,
+                        force = true,
+                    )
+                }
             }
         }
     }

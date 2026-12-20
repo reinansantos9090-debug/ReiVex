@@ -275,6 +275,10 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         } finally {c.disconnect()}
                     } catch(error:Exception) {
                         out.setLength(segmentStart);out.seek(segmentStart);out.sync()
+                        // Completed segments before this one must survive a
+                        // pause/failure even inside the coalescing window.
+                        if(count>persistedCount || index>persistedIndex)
+                            runCatching { persistProgress(out,0L,force=true) }
                         throw error
                     }
                     val speed=received*1000L/(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1)

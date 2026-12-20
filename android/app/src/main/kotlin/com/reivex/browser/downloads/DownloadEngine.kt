@@ -969,12 +969,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val read = try {
                         input.read(buffer, 0, readSize)
                     } catch (error: IOException) {
+                        // Persist the received prefix on any read failure:
+                        // progress checkpoints are coalesced now, so this
+                        // flush is what keeps resume exact after an error.
+                        output.sync()
+                        store.mutate(id) {
+                            if (it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING")
+                                it.put("bytes", count)
+                        }
                         if (verifiedMirrors && error !is javax.net.ssl.SSLException) {
-                            output.sync()
-                            store.mutate(id) {
-                                if (it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING")
-                                    it.put("bytes", count)
-                            }
                             onInterrupted()
                         }
                         throw error
