@@ -361,6 +361,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         // Variant picked in the selector when [url] is its master and the
         // audio is a separate rendition; null keeps bandwidth selection.
         preferredVariantUrl: String? = null,
+        // Master this variant came from (package items): enables the
+        // lower-variant fallback even though the job URL is the variant.
+        hlsMasterUrl: String? = null,
     ): Boolean {
         val useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP)
         // Effective playlist URL after redirects. The AES-key policy follows
@@ -446,7 +449,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 val chosen = HlsAssemblyPlan.chooseVariant(text, manifest, forcedVariant)
                 if (renewalsSoFar == 0) alternativeVariants =
                     HlsAssemblyPlan.variants(text, manifest)
-                        .filter { it.audioGroup == null && it.url != chosen.url }
+                        .filter { it.audioGroup == null && it.url != chosen.url &&
+                            (chosen.bandwidth <= 0 || it.bandwidth in 1 until chosen.bandwidth) }
                         .sortedByDescending { it.bandwidth }.map { it.url }
                 forcedVariant = null
                 val tracks = HlsAssemblyPlan.externalTracks(text, manifest, chosen)
@@ -742,6 +746,26 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 resolveMediaPlaylist(preferredVariantUrl)?.first
                             }.getOrNull()
                             var renewed = fresh
+                            if (alternativeVariants.isEmpty() && !hlsMasterUrl.isNullOrBlank()) {
+                                // Package item: job URL is the variant, so
+                                // alternatives were never populated. Fetch
+                                // the persisted master now and take only
+                                // strictly lower muxed variants.
+                                alternativeVariants = runCatching {
+                                    val masterText = decodePlaylistText(
+                                        fetch(hlsMasterUrl, 2 * 1024 * 1024))
+                                    val all = HlsAssemblyPlan.variants(masterText, hlsMasterUrl)
+                                    val current = all.firstOrNull {
+                                        it.url == url || it.url.substringBefore('?') ==
+                                            url.substringBefore('?')
+                                    }
+                                    all.filter { it.audioGroup == null && it.url != url &&
+                                        (current == null || current.bandwidth <= 0 ||
+                                            it.bandwidth in 1 until current.bandwidth) }
+                                        .sortedByDescending { it.bandwidth }
+                                        .map { it.url }
+                                }.getOrDefault(emptyList())
+                            }
                             if ((renewed == null || !hlsRenewalCompatible(playlist, renewed) ||
                                     (renewed.segments[index].url == segment.url &&
                                         renewed.segments[index].key == segment.key)) &&
