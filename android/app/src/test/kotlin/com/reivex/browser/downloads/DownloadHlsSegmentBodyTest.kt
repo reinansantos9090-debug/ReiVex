@@ -87,8 +87,24 @@ class DownloadHlsSegmentBodyTest {
         )
     }
 
+    // Realistic TS: PES starts, adaptation stuffing, varied payload.
     private fun bigTs(packets: Int = 100): ByteArray =
-        (0 until packets).fold(ByteArray(0)) { acc, i -> acc + tsPacket(i) }
+        (0 until packets).fold(ByteArray(0)) { acc, i ->
+            val packet = ByteArray(188) { j -> ((i * 31 + j * 17) % 251).toByte() }
+            packet[0] = 0x47
+            packet[1] = if (i % 10 == 0) 0x41 else 0x01
+            packet[2] = 0x00
+            if (i % 10 == 0) {
+                packet[3] = (0x10 or (i and 15)).toByte()
+                packet[4] = 0; packet[5] = 0; packet[6] = 1; packet[7] = 0xe0.toByte()
+            } else {
+                packet[3] = (0x30 or (i and 15)).toByte()
+                packet[4] = 20
+                packet[5] = 0x50
+                for (j in 6..24) packet[j] = 0xff.toByte()
+            }
+            acc + packet
+        }
 
     @Test fun recoversXor16MaskBehindFakePngHeader() {
         // Documented anime-CDN shape: preview clear, then fake PNG header

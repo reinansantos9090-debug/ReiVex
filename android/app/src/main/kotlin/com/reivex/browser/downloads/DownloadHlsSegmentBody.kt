@@ -241,6 +241,7 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
     val pids = HashSet<Int>()
     var transitions = 0
     var goodTransitions = 0
+    var signatures = 0
     for (packet in 0 until packets) {
         val at = offset + packet * 188
         fun u(i: Int) = bytes[at + i].toInt() and 0xff
@@ -254,6 +255,15 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
         }
         pids += pid
         if (pids.size > 32) return false
+        val payloadAt = when (control) {
+            1 -> 4
+            3 -> 5 + u(4)
+            else -> -1
+        }
+        if (payloadAt in 4..180 && (u(1) and 0x40) != 0 &&
+            u(payloadAt) == 0 && u(payloadAt + 1) == 0 && u(payloadAt + 2) == 1)
+            signatures++
+        if (pid == 0 && payloadAt in 4..180 && u(payloadAt) == 0) signatures++
         if (control == 1 || control == 3) {
             val cc = u(3) and 0x0f
             val previous = lastCc.put(pid, cc)
@@ -263,6 +273,9 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
             }
         }
     }
+    // Header-only overfit must not pass: real TS carries PES/PSI
+    // signatures inside the window, a wrong mask destroys them.
+    if (signatures == 0) return false
     return transitions == 0 || goodTransitions * 10 >= transitions * 9
 }
 
@@ -286,10 +299,15 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
             if (adaptation <= if (control == 3) 182 else 183) score += 2
             // Adaptation stuffing is 0xFF: a strong known-plaintext crib.
             if (adaptation > 1 && at + 6 < head.size && u(6) == 0xff) score += 2
+            var stuffing = 0
+            for (i in 6..minOf(4 + adaptation, 40)) {
+                if (at + i < head.size && u(i) == 0xff) stuffing++
+            }
+            score += stuffing
         }
         // PES start code on payload-unit-start packets.
         if ((u(1) and 0x40) != 0 && control == 1 && at + 6 < head.size &&
-            u(4) == 0 && u(5) == 0 && u(6) == 1) score += 4
+            u(4) == 0 && u(5) == 0 && u(6) == 1) score += 12
         // PID set stays small and continuity counters advance: the
         // discriminators that pin the residues sync cribs cannot.
         val pid = ((u(1) and 0x1f) shl 8) or u(2)
