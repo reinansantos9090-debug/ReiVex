@@ -19,9 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.reivex.browser.ui.components.VexScreenHeader
@@ -61,10 +58,8 @@ fun FeedsScreen(
             messageIsError = false
             try { block() } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Exception messages can be technical or in another language;
-                // the user gets a plain next step instead.
-                message = "Não foi possível concluir agora. Confira a conexão e tente novamente."
+            } catch (error: Exception) {
+                message = error.message ?: "Não foi possível atualizar os feeds."
                 messageIsError = true
             }
             finally { busy = false }
@@ -88,12 +83,7 @@ fun FeedsScreen(
             item(key = "intro") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Adicione apenas fontes escolhidas por você. Itens novos aparecem para revisão; nenhum arquivo é baixado automaticamente.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (message != null) Text(
-                        message!!,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    if (message != null) Text(message!!, color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     VexSectionLabel("Automação")
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -176,30 +166,12 @@ fun FeedsScreen(
 private fun AddFeedDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
-    var urlError by remember { mutableStateOf(false) }
     VexAlertDialog(onDismissRequest = onDismiss, title = { Text("Adicionar fonte RSS / Atom") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(title, { title = it.take(100) }, label = { Text("Nome (opcional)") }, singleLine = true)
-            OutlinedTextField(
-                url,
-                { url = it.take(2_048); urlError = false },
-                label = { Text("Endereço HTTP(S) do feed") },
-                isError = urlError,
-                supportingText = {
-                    Text(
-                        if (urlError) "Informe um endereço válido começando com http:// ou https://."
-                        else "Exemplo: https://exemplo.com/feed.xml"
-                    )
-                },
-                singleLine = true,
-            )
+            OutlinedTextField(url, { url = it.take(2_048) }, label = { Text("Endereço HTTP(S) do feed") }, singleLine = true)
         } },
-        confirmButton = { TextButton(enabled = url.isNotBlank(), onClick = {
-            val candidate = url.trim()
-            val valid = (candidate.startsWith("http://", ignoreCase = true) || candidate.startsWith("https://", ignoreCase = true)) &&
-                candidate.substringAfter("://").isNotBlank() && candidate.none { it.isWhitespace() }
-            if (valid) onAdd(title, candidate) else urlError = true
-        }) { Text("Adicionar e consultar") } },
+        confirmButton = { TextButton(enabled = url.isNotBlank(), onClick = { onAdd(title, url) }) { Text("Adicionar e consultar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
 }
 

@@ -402,19 +402,6 @@ private fun ReiVexShell(
                                 }
                                 Destination.REMOTE_ZIP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     RemoteZipPreviewScreen(isActive = page == destination, onBack = ::goBack)
-                                } else Column(
-                                    Modifier.fillMaxSize().padding(24.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    Text("Prévia de ZIP remoto indisponível", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Este recurso precisa do Android 8 ou mais novo. " +
-                                            "Neste aparelho, baixe o arquivo ZIP para abrir o conteúdo.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
-                                    )
-                                    TextButton(onClick = ::goBack) { Text("Voltar") }
                                 }
                                 Destination.FTPS_TOOL -> if (page == destination) {
                                     com.reivex.browser.filehub.ftps.FtpsBrowserScreen(onBack = ::goBack)
@@ -468,7 +455,7 @@ private fun ReiVexShell(
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
-                                icon = { Icon(entry.icon, contentDescription = null) },
+                                icon = { Icon(entry.icon, contentDescription = entry.label) },
                                 label = { PrimaryRouteLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = navigationColors.secondaryContainer,
@@ -525,16 +512,16 @@ internal val toolSections = listOf(
     )),
     ToolSection("Arquivos e mídia", listOf(
         ToolEntry(Destination.INTEGRITY, "Verificar integridade"),
-        ToolEntry(Destination.MEDIA_CONVERSION, "Converter mídia (só remux)"),
+        ToolEntry(Destination.MEDIA_CONVERSION),
         ToolEntry(Destination.REMOTE_ZIP),
         ToolEntry(Destination.MEDIA_INSPECTION),
         ToolEntry(Destination.TEXT_EDITOR),
     )),
     ToolSection("Rede e dispositivos", listOf(
         ToolEntry(Destination.DEVICES),
-        ToolEntry(Destination.WEBDAV_TOOL, "WebDAV (somente leitura)"),
-        ToolEntry(Destination.SFTP_TOOL, "SFTP (somente leitura)"),
-        ToolEntry(Destination.FTPS_TOOL, "FTPS (somente leitura)"),
+        ToolEntry(Destination.WEBDAV_TOOL),
+        ToolEntry(Destination.SFTP_TOOL),
+        ToolEntry(Destination.FTPS_TOOL),
     )),
     ToolSection("Registros", listOf(ToolEntry(Destination.ACTIVITY))),
 )
@@ -554,13 +541,6 @@ private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
                     }
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
-                        if (section.title == "Rede e dispositivos") Text(
-                            "Downloads por link aceitam HTTP e HTTPS. FTP simples não é aceito; " +
-                                "WebDAV, SFTP e FTPS servem para navegar e baixar, sem enviar, apagar ou renomear arquivos remotos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
                         visible.forEach { entry ->
                             VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
                         }

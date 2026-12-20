@@ -19,9 +19,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -72,9 +69,7 @@ internal fun BrowserAddressBar(
             BasicTextField(
                 value = address,
                 onValueChange = onAddressChange,
-                modifier = Modifier.weight(1f)
-                    .semantics { contentDescription = "Endereço ou pesquisa" }
-                    .onFocusChanged { onAddressFocus(it.isFocused) },
+                modifier = Modifier.weight(1f).onFocusChanged { onAddressFocus(it.isFocused) },
                 enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = foreground),
@@ -85,9 +80,6 @@ internal fun BrowserAddressBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (address.isBlank()) Text(
                             "Endereço ou pesquisa",
-                            // The field itself carries this label for screen readers;
-                            // the visual placeholder must not announce it twice.
-                            modifier = Modifier.clearAndSetSemantics {},
                             color = hint,
                             style = if (centeredHome) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
@@ -157,10 +149,7 @@ internal fun BrowserNavigationBar(
                 BrowserToolbarCustomization.Action.TABS ->
                     Surface(
                         onClick = onTabs,
-                        modifier = Modifier.size(48.dp).semantics(mergeDescendants = true) {
-                            contentDescription = if (tabCount == 1) "Guias, 1 guia aberta"
-                                else "Guias, $tabCount guias abertas"
-                        },
+                        modifier = Modifier.size(48.dp),
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.background,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -174,12 +163,7 @@ internal fun BrowserNavigationBar(
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant),
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        if (tabCount > 99) "99+" else "$tabCount",
-                                        // The button label already says how many tabs are open.
-                                        modifier = Modifier.clearAndSetSemantics {},
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
+                                    Text(if (tabCount > 99) "99+" else "$tabCount", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }

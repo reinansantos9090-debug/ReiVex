@@ -204,10 +204,6 @@ private fun TorrentHandoffPanel(
     var actionError by remember { mutableStateOf<String?>(null) }
     var lookupReport by remember { mutableStateOf<TorrentMetadataDiagnosis?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    // Metadata lookup announces this device's IP to trackers/DHT/peers, so
-    // a deep link alone must not start it: the user taps "Buscar dados"
-    // first. Keyed by request so a new link asks again.
-    var lookupConsented by remember(request?.magnet, index) { mutableStateOf(false) }
     // A cancelled lookup may still be unwinding when a new focus/retry starts.
     var lookingUp by remember(lookupGeneration, retry, request) { mutableStateOf(false) }
     val allowed = options?.mayDownload == true
@@ -221,9 +217,9 @@ private fun TorrentHandoffPanel(
 
     // The Activity owns the lookup lease and releases it synchronously on pause/close.
     // A focus gain during a live lease does not change this key or restart networking.
-    LaunchedEffect(lookupGeneration, retry, request, lookupConsented) {
+    LaunchedEffect(lookupGeneration, retry, request) {
         if (request == null || index == null || problem != null || queue == null ||
-            !lookupConsented || manifest != null || lookupError != null) return@LaunchedEffect
+            manifest != null || lookupError != null) return@LaunchedEffect
         val lookupJob = checkNotNull(currentCoroutineContext()[Job])
         if (!claimLookup(lookupJob)) return@LaunchedEffect
         lookingUp = true
@@ -311,13 +307,6 @@ private fun TorrentHandoffPanel(
                             TextButton(enabled = visible && !work, onClick = {
                                 if (canInteract()) chooseFiles()
                             }) { Text("Escolher arquivos") }
-                        } else if (file == null && lookupError == null && !lookupConsented) {
-                            Text("Para mostrar o arquivo escolhido, o ReiVex precisa buscar os dados " +
-                                "do torrent na rede. Nessa busca, rastreadores e pares podem ver seu IP.",
-                                style = MaterialTheme.typography.bodySmall)
-                            TextButton(enabled = visible && !work, onClick = {
-                                if (canInteract()) lookupConsented = true
-                            }) { Text("Buscar dados") }
                         } else if (file == null && lookupError == null) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
