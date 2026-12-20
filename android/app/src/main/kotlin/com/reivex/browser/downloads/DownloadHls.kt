@@ -28,6 +28,19 @@ internal fun conservativeHlsHeaders(
 }
 
 /**
+ * Header shapes tried, in order, for a refused first segment: the full
+ * captured set, then User-Agent + Referer, then User-Agent alone (some
+ * CDNs block a foreign Referer outright). Each step sends strictly less,
+ * so fallback can only lose hotlink credit, never leak more.
+ */
+internal fun hlsAttemptHeaders(headers: Map<String, String>, attempt: Int): Map<String, String> =
+    when (attempt) {
+        0 -> headers
+        1 -> conservativeHlsHeaders(headers, conservative = true)
+        else -> headers.filterKeys { it.equals("User-Agent", true) }
+    }
+
+/**
  * Whether a failed first segment is worth one immediate conservative retry:
  * a plain IOException (empty/invalid body, redirect loop, protocol error)
  * with zero confirmed bytes. Typed network failures, HTTP refusals and
@@ -169,7 +182,10 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     }
                     line.startsWith("#EXT-X-MAP:") -> {
                         val a=attributes(line)
-                        require(key==null) {"Inicialização HLS protegida não suportada"}
+                        // EXT-X-MAP may legally follow EXT-X-KEY (common in
+                        // fMP4+AES-128): the init segment itself is not
+                        // encrypted by the segment key, so accept the order
+                        // and fetch the init in the clear as before.
                         // A changed init (new period/resolution) is written
                         // again before the next segment instead of refusing
                         // the whole playlist.
@@ -238,10 +254,11 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             sensitiveResource: Boolean = false,
             resourceLabel: String = "a playlist HLS",
             conservative: Boolean = false,
+            attempt: Int = if (conservative) 1 else 0,
         ): ByteArray = withContext(Dispatchers.IO) {
             if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(manifest, link)
             else if (link != url) DownloadNetworkPolicy.validateManifestResourceUrl(manifest, link)
-            val c=DownloadHttp.connect(link,conservativeHlsHeaders(headers,conservative),span?.start ?: 0L,null,
+            val c=DownloadHttp.connect(link,hlsAttemptHeaders(headers,attempt),span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,
                 // Owner decision (2026-12-20): HTTPS playlist may fetch
                 // HTTP segments/variants/init, redirect downgrade included.
@@ -249,7 +266,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy,
-                cookieJar=if(conservative) null else jobCookieJar,allowCdnHeaders=!conservative)
+                cookieJar=if(attempt<2) jobCookieJar else null,allowCdnHeaders=attempt<2)
             try {
                 val status = c.responseCode
                 throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -308,8 +325,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 target.open().use {it.setLength(0);it.sync()}
                 item=store.mutate(id) { it.put("bytes",0).put("hlsIndex",0).put("generation",it.optLong("generation")+1).put("hlsFingerprint",fingerprint).put("hlsEstimatedTotal",0) }
             }
-            val extension=if(playlist.init==null) "ts" else "mp4"
-            val tsIntegrity=if(extension=="ts") DownloadTsSegmentIntegrity() else null
+            var extension=if(playlist.init==null) "ts" else "mp4"
+            var tsIntegrity=if(extension=="ts") DownloadTsSegmentIntegrity() else null
             val base=item.name.substringBeforeLast('.',item.name)
             store.mutate(id) {
                 it.remove(ADAPTIVE_OUTPUT_FORMAT)
@@ -373,8 +390,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     // User-Agent + Referer shape downloads normally. Only
                     // at zero confirmed progress, only once, and only for
                     // the plain-IOException refusal shape.
-                    var conservative=false
+                    var attempt=0
                     while(true) {
+                    val conservative=attempt>0
                     try {
                         if(segment.discontinuityBefore) tsIntegrity?.discontinuity()
                         // Changed EXT-X-MAP: write the new init immediately
@@ -384,21 +402,21 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val segmentInit=segment.init to segment.initByteSpan
                         if(segment.init!=null && segmentInit!=writtenInit) {
                             mobileGuard?.check(payloadSize, immediately = true)
-                            val initBytes=fetch(segment.init,16*1024*1024,segment.initByteSpan,resourceLabel="a inicialização HLS",conservative=conservative)
+                            val initBytes=fetch(segment.init,16*1024*1024,segment.initByteSpan,resourceLabel="a inicialização HLS",conservative=conservative,attempt=attempt)
                             out.write(initBytes)
                         }
                         val cipher=if(segment.key!=null) {
-                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true,resourceLabel="a chave HLS",conservative=conservative).also {require(it.size==16) {"Chave HLS inválida"};keys[segment.key]=it}
+                            val key=keys[segment.key] ?: fetch(segment.key,16,sensitiveResource=true,resourceLabel="a chave HLS",conservative=conservative,attempt=attempt).also {require(it.size==16) {"Chave HLS inválida"};keys[segment.key]=it}
                             segmentCipher(segment, key)
                         } else null
                         val span=segment.byteSpan
                         DownloadNetworkPolicy.validateManifestResourceUrl(manifest, segment.url)
-                        val c=DownloadHttp.connect(segment.url,conservativeHlsHeaders(headers,conservative),span?.start ?: 0L,null,
+                        val c=DownloadHttp.connect(segment.url,hlsAttemptHeaders(headers,attempt),span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,
                             allowMediaHttpDowngrade=true, // segment: cleartext allowed, see policy
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                             browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy,
-                            cookieJar=if(conservative) null else jobCookieJar,allowCdnHeaders=!conservative)
+                            cookieJar=if(attempt<2) jobCookieJar else null,allowCdnHeaders=attempt<2)
                         try {
                             val status = c.responseCode
                             throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -410,8 +428,36 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 }
                             }
                             val counting = BoundedAdaptiveWireBody(c.inputStream, span?.length)
-                            (if(cipher==null) counting else javax.crypto.CipherInputStream(counting,cipher)).use { input ->
+                            val rawInput = if(cipher==null) counting
+                                else javax.crypto.CipherInputStream(counting,cipher)
+                            // Judge the body by its first bytes, not only by
+                            // the playlist: fMP4 without EXT-X-MAP, a gzip
+                            // body despite identity encoding, junk before
+                            // the first TS sync byte and HTML/JSON block
+                            // pages served with HTTP 200 all used to die as
+                            // one indistinguishable "MPEG-TS inválido".
+                            var segmentFmp4=false
+                            val sniffed = sniffHlsSegmentStream(rawInput, expectTs = tsIntegrity!=null) {
+                                segmentFmp4=true
+                            }
+                            if(segmentFmp4) {
+                                if(index>0 || count>0L) throw IOException(
+                                    "Segmento HLS mudou para MP4 no meio da playlist; " +
+                                        "capture o vídeo novamente")
+                                // Valid media in the other container: switch
+                                // the output instead of refusing the download.
+                                tsIntegrity=null
+                                extension="mp4"
+                                store.mutate(id) {
+                                    it.put("mime","video/mp4").put("name","$base.mp4")
+                                    if(it.optLong("episodeId")==0L)
+                                        it.put("virtualUri","content://${context.packageName}.downloads/$id/${Uri.encode("$base.mp4")}")
+                                }
+                                runCatching { target.syncName() }
+                            }
+                            sniffed.use { input ->
                                 val buffer=ByteArray(512*1024)
+                                var segmentBytes=0L
                                 while(true) {
                                     currentCoroutineContext().ensureActive()
                                     if(!statePoller.isDownloading()) throw Paused()
@@ -419,14 +465,18 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                     val n=input.read(buffer,0,limiter.readSize(buffer.size))
                                     if(n<0)break
                                     limiter.consume(n)
-                                    require(counting.received<=1024L*1024*1024) {"Segmento excede o limite seguro"}
+                                    segmentBytes+=n
+                                    // Cap decompressed bytes too: a gzip body
+                                    // must not expand past the segment ceiling.
+                                    require(counting.received<=1024L*1024*1024 &&
+                                        segmentBytes<=1024L*1024*1024) {"Segmento excede o limite seguro"}
                                     tsIntegrity?.accept(buffer,0,n)
                                     out.write(buffer,0,n)
                                 }
                             }
                             received = counting.received
                             checkHlsResponseBody(received, c.contentLengthLong, span?.length)
-                            tsIntegrity?.finishSegment()
+                            tsIntegrity?.finishSegment(allowPartialPacket = span!=null)
                             count=out.filePointer
                             writtenInit=segment.init to segment.initByteSpan
                             index++
@@ -434,12 +484,30 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         break
                     } catch(error:Exception) {
                         out.setLength(segmentStart);out.seek(segmentStart);out.sync()
-                        if(!conservative && index==0 && count==0L && error !is Paused &&
+                        if(attempt<2 && index==0 && count==0L && error !is Paused &&
                             hlsConservativeRetryWorthTrying(error) &&
                             store.get(id)?.state=="DOWNLOADING") {
-                            conservative=true
+                            attempt++
                             tsIntegrity?.reset()
+                            // A wrong 16-byte key fetched under the previous
+                            // header shape must not poison the retry.
+                            segment.key?.let { keys.remove(it) }
                             continue
+                        }
+                        // A job created before package headers existed has
+                        // no page Referer saved and cannot invent one: name
+                        // the actionable fix instead of repeating the same
+                        // block page until the retry cap.
+                        if(error is HlsSegmentBodyFailure &&
+                            error.kind in setOf(HlsSegmentBodyKind.HTML,
+                                HlsSegmentBodyKind.JSON,HlsSegmentBodyKind.TEXT) &&
+                            headers.keys.none { it.equals("Referer",true) }) {
+                            if(count>persistedCount || index>persistedIndex)
+                                runCatching { persistProgress(out,0L,force=true) }
+                            throw IOException(error.message +
+                                ". Este item foi criado sem a página de origem; " +
+                                "remova e adicione de novo pelo Download Inteligente " +
+                                "ou use Atualizar link")
                         }
                         // Completed segments before this one must survive a
                         // pause/failure even inside the coalescing window.
@@ -585,7 +653,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             val initSegment = initForPart[partIndex]
             if (initSegment != null) {
                 fetcher.read(requireNotNull(initSegment.init), out, 16L * 1024 * 1024,
-                    initSegment.initByteSpan, manifestUrl = manifestUrl, resourceLabel = "a inicialização HLS")
+                    initSegment.initByteSpan, manifestUrl = manifestUrl, resourceLabel = "a inicialização HLS",
+                    mediaBody = type != StreamTrackType.SUBTITLE)
             } else {
                 val segment = requireNotNull(parts[partIndex])
                 val cipher = segment.key?.let { keyUrl ->
@@ -596,7 +665,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     segmentCipher(segment, key)
                 }
                 val limit = if (type == StreamTrackType.SUBTITLE) 2L * 1024 * 1024 else 1024L * 1024 * 1024
-                fetcher.read(segment.url, out, limit, segment.byteSpan, cipher, manifestUrl = manifestUrl, resourceLabel = "um segmento HLS")
+                fetcher.read(segment.url, out, limit, segment.byteSpan, cipher, manifestUrl = manifestUrl, resourceLabel = "um segmento HLS",
+                    mediaBody = type != StreamTrackType.SUBTITLE)
             }
         }
         if (type == StreamTrackType.SUBTITLE && playlist.init == null) {

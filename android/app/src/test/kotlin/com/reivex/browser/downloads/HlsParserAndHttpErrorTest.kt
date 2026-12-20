@@ -250,5 +250,25 @@ class HlsParserAndHttpErrorTest {
             java.net.UnknownHostException("cdn")))
         assertFalse(hlsConservativeRetryWorthTrying(
             IllegalArgumentException("Playlist HLS inválida")))
+        // A named block-page body is exactly the refusal shape the
+        // header-shape fallback exists for.
+        assertTrue(hlsConservativeRetryWorthTrying(
+            HlsSegmentBodyFailure(HlsSegmentBodyKind.HTML)))
+    }
+
+    @Test fun attemptHeaderShapesOnlyShrink() {
+        val headers = mapOf(
+            "User-Agent" to "PlayerUA",
+            "Referer" to "https://site.example/watch/ep1",
+            "Origin" to "https://site.example",
+            "X-Playback-Id" to "abc",
+        )
+        assertEquals(headers, hlsAttemptHeaders(headers, 0))
+        assertEquals(
+            mapOf("User-Agent" to "PlayerUA",
+                "Referer" to "https://site.example/watch/ep1"),
+            hlsAttemptHeaders(headers, 1),
+        )
+        assertEquals(mapOf("User-Agent" to "PlayerUA"), hlsAttemptHeaders(headers, 2))
     }
 }

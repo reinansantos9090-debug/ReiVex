@@ -56,16 +56,25 @@ internal class DownloadTsSegmentIntegrity {
         lastPayloadCounter.fill(-1)
     }
 
-    fun finishSegment() {
-        if(carried!=0 || segmentPackets==0L)
+    fun finishSegment(allowPartialPacket:Boolean=false) {
+        // EXT-X-BYTERANGE slices one TS file by time, so a range may end
+        // mid-packet and the next range continues exactly there: the
+        // partial packet carries over instead of failing the segment.
+        if((carried!=0 && !allowPartialPacket) ||
+            (segmentPackets==0L && carried==0))
             throw IOException("Segmento HLS MPEG-TS truncado ou sem pacotes completos")
         segmentPackets=0L
     }
 
     private fun packet(bytes:ByteArray,at:Int) {
         fun byte(i:Int)=bytes[at+i].toInt() and 0xff
-        if(byte(0)!=0x47 || (byte(1) and 0x80)!=0)
-            throw IOException("Pacote MPEG-TS inválido ou erro de transporte")
+        // The TEI bit (byte1 & 0x80) only marks a packet the sender knew
+        // was damaged; players conceal it. Refusing the whole segment for
+        // it killed downloads whose first packet carried the flag.
+        if(byte(0)!=0x47)
+            throw IOException(if(segmentPackets>0)
+                "Pacote MPEG-TS inválido no meio do segmento (sincronização perdida)"
+                else "Pacote MPEG-TS inválido ou erro de transporte")
         val pid=((byte(1) and 0x1f) shl 8) or byte(2)
         val control=(byte(3) ushr 4) and 3
         if(control==0 || (byte(3) and 0xc0)!=0)
@@ -82,9 +91,13 @@ internal class DownloadTsSegmentIntegrity {
             if(discontinuity) lastPayloadCounter[pid]=-1
             if((control and 1)!=0) {
                 val current=byte(3) and 15
-                val previous=lastPayloadCounter[pid]
-                if(previous>=0 && current!=((previous+1) and 15))
-                    throw IOException("Perda ou descontinuidade não sinalizada nos pacotes MPEG-TS")
+                // Continuity jumps and duplicate packets are common in
+                // real HLS (ad insertion, encoder restarts, segmenters
+                // that reset counters without EXT-X-DISCONTINUITY) and
+                // players tolerate them. Resync the counter instead of
+                // refusing a segment whose bytes are otherwise valid TS;
+                // completeness is still enforced by response length,
+                // byte-range geometry and packet shape.
                 lastPayloadCounter[pid]=current
             }
         }
