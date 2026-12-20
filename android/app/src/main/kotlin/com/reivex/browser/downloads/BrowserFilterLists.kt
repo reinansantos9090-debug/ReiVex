@@ -54,6 +54,18 @@ internal object BrowserFilterLists {
         }}
     }
     private fun cache(context:Context,s:ListSource)=File(context.filesDir,"browser-filters/${s.id}.txt.gz")
+
+    // Integrity record per list: SHA-256 of the last accepted download plus
+    // its HTTP validators. The sha256 in sources.json pins the bundled
+    // snapshot's provenance; it cannot pin updates, which legitimately
+    // change, so updates are pinned by host + HTTPS + public DNS (below),
+    // sanity-checked against rule-count collapse, and hash-chained here so
+    // a tampered cache file is detected and replaced by the bundled copy.
+    private fun integrityPrefs(context:Context) =
+        context.getSharedPreferences("browser-filter-integrity", Context.MODE_PRIVATE)
+    private fun sha256Hex(bytes:ByteArray):String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
     private fun bundled(context:Context,s:ListSource):ByteArray =
         GZIPInputStream(context.assets.open("browser-filter/"+s.id+".filterdata")).use {it.readBytes()}
 
@@ -63,7 +75,16 @@ internal object BrowserFilterLists {
             try {
                 // A complete gzip can still contain an invalid or stale filter list.
                 // Validate it with the engine before trusting it over the APK copy.
-                return client(s,GZIPInputStream(local.inputStream()).use {readListBytes(it)})
+                val bytes=GZIPInputStream(local.inputStream()).use {readListBytes(it)}
+                val recorded=integrityPrefs(context).getString(s.id+"-sha256",null)
+                if(recorded!=null) {
+                    check(recorded==sha256Hex(bytes)) { "Cache de filtros adulterado" }
+                } else {
+                    // Cache from before integrity records existed: adopt its
+                    // hash once (trust on first use), verify from then on.
+                    integrityPrefs(context).edit().putString(s.id+"-sha256",sha256Hex(bytes)).apply()
+                }
+                return client(s,bytes)
                     .copy(fetchedAt = local.lastModified())
             } catch(e:Exception) {
                 android.util.Log.w("ReiVexFilters","Cache inválido para "+s.id+"; restaurando lista embarcada",e)
@@ -182,9 +203,30 @@ internal object BrowserFilterLists {
                 task.ensureActive()
                 val file = cache(context, s)
                 try {
-                    val bytes = fetchList(s.url, task::ensureActive)
+                    val prefs=integrityPrefs(context)
+                    val fetched = fetchList(s, task::ensureActive,
+                        prefs.getString(s.id+"-etag",null),
+                        prefs.getString(s.id+"-last-modified",null))
+                    if (fetched==null) {
+                        // 304 Not Modified: last-good copy is current.
+                        synchronized(lock) {
+                            loaded=loaded.map {
+                                if(it.source.id==s.id) it.copy(fetchedAt=now) else it
+                            }
+                        }
+                        continue
+                    }
+                    val bytes=fetched.bytes
                     task.ensureActive()
                     val replacement=client(s,bytes)
+                    // A compromised/truncated list that suddenly loses most
+                    // rules (e.g. exception rules injected, body swapped)
+                    // must not replace the last-good copy.
+                    val priorCount=prior[s.id]?.client?.getFiltersCount() ?: 0
+                    if(priorCount>1000 && replacement.client.getFiltersCount()<priorCount/2) {
+                        replacement.client.close()
+                        throw IllegalStateException("Lista de filtros encolheu demais; mantendo a anterior")
+                    }
                     try {
                         file.parentFile?.mkdirs()
                         val atomic=android.util.AtomicFile(file)
@@ -196,6 +238,11 @@ internal object BrowserFilterLists {
                             }).use {it.write(bytes)}
                             atomic.finishWrite(stream)
                         }catch(t:Throwable){atomic.failWrite(stream);throw t}
+                        prefs.edit()
+                            .putString(s.id+"-sha256",sha256Hex(bytes))
+                            .putString(s.id+"-etag",fetched.etag)
+                            .putString(s.id+"-last-modified",fetched.lastModified)
+                            .apply()
                         synchronized(lock) {
                             val old=loaded.firstOrNull {it.source.id==s.id}
                             loaded=loaded.filterNot {it.source.id==s.id}+replacement.copy(fetchedAt = file.lastModified())
@@ -219,21 +266,41 @@ internal object BrowserFilterLists {
             .cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .authenticator(okhttp3.Authenticator.NONE)
             .followSslRedirects(false)
+            // Filter hosts are fixed public endpoints; a DNS answer pointing
+            // at the LAN is rebinding, never a legitimate list server.
+            .dns { hostname -> DownloadNetworkPolicy.resolvePublicAddresses(hostname) }
             .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
 
-    private fun fetchList(url: String, ensureActive: () -> Unit): ByteArray {
+    private data class FetchedList(val bytes:ByteArray,val etag:String?,val lastModified:String?)
+
+    /** Returns null on 304 (validators still current). */
+    private fun fetchList(source: ListSource, ensureActive: () -> Unit,
+        etag: String?, lastModified: String?): FetchedList? {
         // Bundled public HTTPS subscriptions only. Never include browser cookies,
         // page headers or account credentials in a subscription request.
-        val request = okhttp3.Request.Builder().url(url).get().build()
+        val builder = okhttp3.Request.Builder().url(source.url).get()
+        if(!etag.isNullOrBlank()) builder.header("If-None-Match",etag)
+        if(!lastModified.isNullOrBlank()) builder.header("If-Modified-Since",lastModified)
+        val request = builder.build()
         check(request.url.isHttps)
         return listTransport.newCall(request).execute().use { response ->
+            if(response.code==304) return@use null
             val body = checkNotNull(response.body)
-            check(response.code == 200 && response.request.url.isHttps && body.contentLength() <= MAX_BYTES)
-            body.byteStream().use { readListBytes(it, ensureActive) }
+            // Redirects may not leave the pinned subscription host: a list
+            // that suddenly comes from elsewhere is not the list we trust,
+            // however valid its TLS certificate is.
+            check(response.code == 200 && response.request.url.isHttps &&
+                response.request.url.host.equals(request.url.host,true) &&
+                body.contentLength() <= MAX_BYTES)
+            FetchedList(
+                body.byteStream().use { readListBytes(it, ensureActive) },
+                response.header("ETag"),
+                response.header("Last-Modified"),
+            )
         }
     }
     fun blocked(url:String,page:String,type:ResourceType,advanced:Boolean):Boolean=synchronized(lock) {

@@ -646,7 +646,7 @@ internal object DownloadSizeProbe {
         withContext(Dispatchers.IO) {
             val conn=DownloadHttp.connect(url,headers,0,null,credentialOrigin=credentialOrigin,
                 connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
-                allowMediaHttpDowngrade=true,
+                allowMediaHttpDowngrade=!DownloadNetworkPolicy.isHttps(url),
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 browserProfileBound=browserProfileBound)
             try {
