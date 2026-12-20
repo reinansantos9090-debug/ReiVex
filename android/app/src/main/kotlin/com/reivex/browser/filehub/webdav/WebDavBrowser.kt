@@ -166,8 +166,11 @@ class WebDavBrowserSession internal constructor(
     fun downloadTo(
         handoff: WebDavDownloadHandoff,
         openOutput: () -> OutputStream?,
-        checkCancellation: () -> Unit = {}
+        checkCancellation: () -> Unit = {},
+        maxBytesWhenUnknown: Long = MAX_UNKNOWN_SIZE_BYTES,
+        freeSpaceBytes: (() -> Long?)? = null
     ): WebDavTransferResult {
+        require(maxBytesWhenUnknown > 0)
         if (closed) return WebDavTransferResult.Failure(WebDavTransferFailure.CONNECTION_FAILED)
         if (!handoff.claim(sessionToken)) {
             return WebDavTransferResult.Failure(WebDavTransferFailure.INVALID_OR_USED_REVIEW)
@@ -212,7 +215,14 @@ class WebDavBrowserSession internal constructor(
                 } ?: return@execute WebDavTransferResult.Failure(
                     WebDavTransferFailure.DESTINATION_UNAVAILABLE, destinationMayHaveChanged = true
                 )
+                // Total ceiling even when the listing size is unknown: the
+                // declared Content-Length when present, otherwise an
+                // absolute cap, so a broken/hostile server cannot stream
+                // until the destination fills. When the caller can report
+                // free space, also stop before exhausting it.
+                val ceiling = expected ?: declared.takeIf { it >= 0L } ?: maxBytesWhenUnknown
                 var written = 0L
+                var nextSpaceCheck = 0L
                 output.use { destination ->
                     checkCancellation()
                     val buffer = ByteArray(32 * 1024)
@@ -226,14 +236,25 @@ class WebDavBrowserSession internal constructor(
                         }
                         if (count < 0) break
                         written += count
-                        if (expected != null && written > expected) {
+                        if (written > ceiling) {
                             return@execute WebDavTransferResult.Failure(
                                 WebDavTransferFailure.SIZE_CHANGED, destinationMayHaveChanged = true
                             )
                         }
+                        if (freeSpaceBytes != null && written >= nextSpaceCheck) {
+                            nextSpaceCheck = written + SPACE_CHECK_INTERVAL_BYTES
+                            val free = runCatching { freeSpaceBytes() }.getOrNull()
+                            if (free != null && free < MIN_FREE_SPACE_BYTES) {
+                                return@execute WebDavTransferResult.Failure(
+                                    WebDavTransferFailure.DESTINATION_UNAVAILABLE,
+                                    destinationMayHaveChanged = true
+                                )
+                            }
+                        }
                         destination.write(buffer, 0, count)
                     }
-                    if (expected != null && written != expected) {
+                    if ((expected != null && written != expected) ||
+                        (expected == null && declared >= 0L && written != declared)) {
                         return@execute WebDavTransferResult.Failure(
                             WebDavTransferFailure.SIZE_CHANGED, destinationMayHaveChanged = true
                         )
@@ -292,6 +313,10 @@ class WebDavBrowserSession internal constructor(
 
     companion object {
         private const val MAX_XML_BYTES = 256 * 1024
+        /** Absolute ceiling for a download whose size is unknown (16 GiB). */
+        const val MAX_UNKNOWN_SIZE_BYTES = 16L * 1024 * 1024 * 1024
+        private const val SPACE_CHECK_INTERVAL_BYTES = 8L * 1024 * 1024
+        private const val MIN_FREE_SPACE_BYTES = 64L * 1024 * 1024
     }
 }
 

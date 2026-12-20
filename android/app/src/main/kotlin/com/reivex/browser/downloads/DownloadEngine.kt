@@ -155,7 +155,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         active.values.forEach {it.cancel()};active.values.joinAll();active.clear()
                         guards.update(false)
                         val current=if(hadActive)store.all() else jobs
-                        DownloadSnapshots.items.value=current
+                        DownloadSnapshots.publish(current)
                         val now = System.currentTimeMillis()
                         val groupById = groups.associateBy { it.id }
                         val eligibleUnderTarget = current.filteredForHttpTarget(downloadTrafficBudgetStatus(context, now))
@@ -188,7 +188,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     ) { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) readDownloadThermalStatus(context) else null }
                     if (thermalAdmission == ThermalDownloadAdmission.DEFER_IDLE) {
                         guards.update(false)
-                        DownloadSnapshots.items.value=jobs
+                        DownloadSnapshots.publish(jobs)
                         onProgress("Aguardando o aparelho esfriar para iniciar downloads")
                         // Keep eligibility and server deadlines intact. Use the existing
                         // OS backoff instead of creating a thermal polling worker.
@@ -236,7 +236,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             val stopNow = DownloadManualService.stopAsSoonAsDrained(context) &&
                                 jobs.none { it.state in DownloadState.pending || it.state == "PAUSED" }
                             if (!stopNow && elapsed - idleAt < DownloadManualService.idleDelay(context).milliseconds) {
-                                DownloadSnapshots.items.value = jobs
+                                DownloadSnapshots.publish(jobs)
                                 onProgress("Fila ociosa • serviço será encerrado")
                                 delay(1_000L)
                                 continue
@@ -245,8 +245,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                     }
                     guards.update(active.isNotEmpty())
-                    DownloadSnapshots.items.value=jobs
-                    onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { it.bytes })} recebidos")
+                    DownloadSnapshots.publish(jobs)
+                    onProgress("${active.size} download(s) • ${android.text.format.Formatter.formatFileSize(context,jobs.filter { it.state in DownloadState.pending }.sumOf { DownloadLiveProgress.bytesFor(it) })} recebidos")
                     delay(1000)
                 }
                 active.values.forEach { it.cancel() }
@@ -898,6 +898,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         } finally {
             liveItemPacers.remove(id)
             liveConnections.remove(id)
+            DownloadLiveProgress.clear(id)
             rateAttempt?.let(downloadAttemptMeasurements::finish)
             try {
                 httpResponse?.close()
@@ -924,6 +925,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
     ): Boolean {
         var progressiveSession = initialProgressiveSession
         var count=resume; var committedAt=android.os.SystemClock.elapsedRealtime(); var previous=resume; var checkedAt=0L
+        var persistedAt=committedAt
         directBodyGuard?.check(verifiedMobileSize, immediately = true)
         target.open().use { output ->
             output.seek(resume)
@@ -967,12 +969,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     val read = try {
                         input.read(buffer, 0, readSize)
                     } catch (error: IOException) {
+                        // Persist the received prefix on any read failure:
+                        // progress checkpoints are coalesced now, so this
+                        // flush is what keeps resume exact after an error.
+                        output.sync()
+                        store.mutate(id) {
+                            if (it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING")
+                                it.put("bytes", count)
+                        }
                         if (verifiedMirrors && error !is javax.net.ssl.SSLException) {
-                            output.sync()
-                            store.mutate(id) {
-                                if (it.optLong("generation") == item.generation && it.optString("state") == "DOWNLOADING")
-                                    it.put("bytes", count)
-                            }
                             onInterrupted()
                         }
                         throw error
@@ -1027,14 +1032,22 @@ class DownloadEngine internal constructor(private val context: Context, private 
                     if (read > 0) externalTrace?.bodyWritten()
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(now-committedAt>=1000) {
-                        output.sync()
-                        externalTrace?.bodySynced()
                         publishProgressivePrefix(progressiveSession,count,total)
                         val speed=(count-previous)*1000/(now-committedAt).coerceAtLeast(1)
-                        store.mutate(id) {
-                            it.put("bytes",count).put("speed",speed)
-                            externalTrace?.save(it)
-                            progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                        // Live progress stays in memory at 1 Hz; the durable
+                        // checkpoint (sync + row write, which invalidates the
+                        // queue snapshot) is coalesced. Pause/finish/failure
+                        // paths below still persist immediately.
+                        DownloadLiveProgress.publish(id,count,speed)
+                        if(now-persistedAt>=DOWNLOAD_PROGRESS_PERSIST_MILLIS) {
+                            output.sync(metadata=false)
+                            externalTrace?.bodySynced()
+                            store.mutate(id) {
+                                it.put("bytes",count).put("speed",speed)
+                                externalTrace?.save(it)
+                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                            }
+                            persistedAt=now
                         }
                         DownloadCaptureGuard.probe(context,store,id,target.readUri(),count)
                         previous=count; committedAt=now

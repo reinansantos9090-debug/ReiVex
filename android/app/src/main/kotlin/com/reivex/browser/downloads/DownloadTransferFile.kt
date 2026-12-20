@@ -305,7 +305,14 @@ internal class DownloadRandomFile private constructor(
             require(position >= 0L && offset >= 0 && length >= 0 && offset <= bytes.size - length)
             channel.read(ByteBuffer.wrap(bytes, offset, length), position)
         }
-    fun sync() = withDownloadStorageAccess { channel.force(true) }
+    /**
+     * Flushes file data to storage. [metadata] also forces file metadata
+     * (timestamps and other attributes); periodic progress checkpoints only
+     * need the data and the size required to read it back, which
+     * force(false) already guarantees, so they skip the metadata flush.
+     * Truncation, pause and finalization keep the full sync.
+     */
+    fun sync(metadata: Boolean = true) = withDownloadStorageAccess { channel.force(metadata) }
     override fun close() {
         // The stream/channel and ParcelFileDescriptor share the native FD.
         // Closing one may implicitly close the others; clean up every owner.
