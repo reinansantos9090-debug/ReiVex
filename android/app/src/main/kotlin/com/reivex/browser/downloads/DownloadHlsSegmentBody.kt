@@ -269,6 +269,8 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
 private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
     val packets = (head.size - offset) / 188
     var score = 0
+    val lastCc = HashMap<Int, Int>()
+    val pids = HashSet<Int>()
     for (packet in 0 until packets) {
         val at = offset + packet * 188
         fun u(i: Int): Int {
@@ -288,8 +290,23 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
         // PES start code on payload-unit-start packets.
         if ((u(1) and 0x40) != 0 && control == 1 && at + 6 < head.size &&
             u(4) == 0 && u(5) == 0 && u(6) == 1) score += 4
+        // PID set stays small and continuity counters advance: the
+        // discriminators that pin the residues sync cribs cannot.
+        val pid = ((u(1) and 0x1f) shl 8) or u(2)
+        if (pid in pids) score += 4 else if (pids.size < 8) score += 1
+        pids += pid
+        if (control == 1 || control == 3) {
+            val cc = u(3) and 0x0f
+            val previous = lastCc.put(pid, cc)
+            if (previous != null) {
+                if (cc == (previous + 1) % 16) score += 8
+                else if (cc == previous) score += 2
+                else score -= 4
+            }
+        }
     }
     return score
+}
 }
 
 /**
