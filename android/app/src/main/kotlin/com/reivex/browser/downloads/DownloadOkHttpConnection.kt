@@ -15,6 +15,10 @@ import java.util.concurrent.TimeUnit
 internal class DownloadOkHttpConnection(
     url: URL,
     private val transferProxy: DownloadTransferProxy? = null,
+    // Addresses already validated as public by DownloadNetworkPolicy. When
+    // present the connection is pinned to them, closing the DNS-rebinding
+    // race between the policy check and the socket connect.
+    private val pinnedAddresses: List<java.net.InetAddress>? = null,
 ) : HttpURLConnection(url) {
     private val outgoing = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
     private var response: Response? = null
@@ -31,6 +35,14 @@ internal class DownloadOkHttpConnection(
         outgoing.forEach { (key, value) -> request.header(key, value) }
         val builder = shared.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS)
+        if (pinnedAddresses != null && transferProxy == null) {
+            val pinned = pinnedAddresses
+            builder.dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) =
+                    if (hostname.equals(url.host, true)) pinned
+                    else DownloadNetworkPolicy.resolvePublicAddresses(hostname)
+            })
+        }
         val client = (transferProxy?.configure(builder, url) ?: builder).build()
         val active = client.newCall(request.build())
         call = active
