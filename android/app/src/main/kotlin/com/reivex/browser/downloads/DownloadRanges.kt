@@ -97,59 +97,6 @@ internal object DownloadRanges {
         hostConnections: DownloadHostAdmission? = null, originUserAgent: String? = null,
         onBodyBytesRead: ((Int) -> Unit)? = null,
         beforeBodyRead: ((immediately: Boolean) -> Unit)? = null,
-    ): Boolean {
-        val budgetLease = DownloadTransferMemoryBudget.enter()
-        try {
-            return receiveWithinBudget(context, store, id, url, headers, target, start, total,
-                validator, connections, limiter, expectedResource, partPreference,
-                minimumPartBytes, turboMetered, nextWorkerCap, preallocate, rolling,
-                intelligent, balanceTail, useOkHttp, transferProxy, redirectCookieProvider,
-                browserProfileBound, progressiveSession, progressiveBlockBytes,
-                allowMediaHttpDowngrade, followRedirects, savedSparse, space,
-                inspectionGeneration, pacerForHosts, hostConnections, originUserAgent,
-                onBodyBytesRead, beforeBodyRead)
-        } finally {
-            budgetLease.close()
-        }
-    }
-
-    private suspend fun receiveWithinBudget(
-        context: android.content.Context,
-        store: DownloadStore,
-        id: String,
-        url: String,
-        headers: Map<String, String>,
-        target: DownloadTransferFile,
-        start: Long,
-        total: Long,
-        validator: String,
-        connections: Int,
-        limiter: DownloadChunkPacer,
-        expectedResource: String?,
-        partPreference: String,
-        minimumPartBytes: Long,
-        turboMetered: Boolean?,
-        nextWorkerCap: (() -> Int?)?,
-        preallocate: Boolean,
-        rolling: Boolean,
-        intelligent: Boolean,
-        balanceTail: Boolean,
-        useOkHttp: Boolean,
-        transferProxy: DownloadTransferProxy?,
-        redirectCookieProvider: DownloadCookieProvider?,
-        browserProfileBound: Boolean,
-        progressiveSession: ProgressiveDownloadSession?,
-        progressiveBlockBytes: Long,
-        allowMediaHttpDowngrade: Boolean,
-        followRedirects: Boolean,
-        savedSparse: org.json.JSONObject?,
-        space: DownloadSpaceGuard?,
-        inspectionGeneration: Long?,
-        pacerForHosts: ((Iterable<String>) -> DownloadChunkPacer)?,
-        hostConnections: DownloadHostAdmission?,
-        originUserAgent: String?,
-        onBodyBytesRead: ((Int) -> Unit)?,
-        beforeBodyRead: ((immediately: Boolean) -> Unit)?,
     ): Boolean = target.open().use { out ->
         beforeBodyRead?.invoke(true)
         val fingerprint = expectedResource?.takeIf { progressiveSession != null &&
@@ -187,32 +134,6 @@ internal object DownloadRanges {
                 it.optString("rangeFallbackResource") == ledger.resourceFingerprint
             ) ledger.store(it)
         }
-        // Durable progress (row write + fsync) is coalesced to
-        // DOWNLOAD_PROGRESS_PERSIST_MILLIS; live progress is published in
-        // memory on every commit. A checkpoint is only persisted after a
-        // sync covering it, so a crash can lose at most one interval of
-        // progress and resume trims the file back to the persisted prefix.
-        var lastPersistedAt = 0L
-        var lastSyncAt = 0L
-        var persistedPosition = start
-        var pendingPosition = start
-        var pendingSpeed = 0L
-        fun persistProgress(position: Long, speed: Long, force: Boolean) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (!force && position < total &&
-                now - lastPersistedAt < DOWNLOAD_PROGRESS_PERSIST_MILLIS) return
-            out.sync(metadata = false)
-            lastSyncAt = now
-            store.mutate(id) {
-                it.put("bytes", position).put("speed", speed)
-                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
-                if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
-                    it.optString("rangeFallbackResource") == ledger.resourceFingerprint
-                ) ledger.store(it)
-            }
-            persistedPosition = position
-            lastPersistedAt = now
-        }
         val statePoller = DownloadStatePoller(
             checkState = { store.get(id)?.state == "DOWNLOADING" },
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
@@ -238,19 +159,16 @@ internal object DownloadRanges {
                 space?.beforeWrite(it.size)
                 out.write(it)
             },
-            sync = {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastSyncAt >= DOWNLOAD_PROGRESS_PERSIST_MILLIS) {
-                    out.sync(metadata = false)
-                    lastSyncAt = now
-                }
-            },
+            sync = out::sync,
             publish = { position, bytes, time ->
                 val speed = bytes * 1000 / (android.os.SystemClock.elapsedRealtime() - time).coerceAtLeast(1)
-                pendingPosition = position
-                pendingSpeed = speed
-                DownloadLiveProgress.publish(id, position, speed)
-                persistProgress(position, speed, force = false)
+                store.mutate(id) {
+                    it.put("bytes", position).put("speed", speed)
+                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                    if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
+                        it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+                    ) ledger.store(it)
+                }
                 if (progressiveSession == null)
                     DownloadCaptureGuard.probe(context, store, id, target.readUri(), position)
             },
@@ -266,57 +184,29 @@ internal object DownloadRanges {
                 if (prefix > 0L) DownloadCaptureGuard.probe(context, store, id, target.readUri(), prefix)
             },
         )
-        try {
         if (progressiveSession != null) {
-            // Each active request holds one whole block; cap the block so
-            // connections x block stays inside this transfer's budget share.
-            val blockCap = (DownloadTransferMemoryBudget.perTransferBytes() /
-                connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)).coerceAtLeast(256L * 1024)
             return@use receivePrioritized(transfer, progressiveSession,
-                android.os.SystemClock::elapsedRealtime, connections,
-                minOf(progressiveBlockBytes, blockCap))
+                android.os.SystemClock::elapsedRealtime, connections, progressiveBlockBytes)
         }
-        val workers = downloadHttpPartWorkerCeiling(connections, minimumPartBytes, limiter.rateLimited,
-            DownloadTransferMemoryBudget.perTransferBytes())
+        val workers = downloadHttpPartWorkerCeiling(connections, minimumPartBytes, limiter.rateLimited)
         val turbo = turboMetered?.takeUnless { limiter.rateLimited }?.let { DownloadTurboTuning(workers, partPreference, it) }
         fun currentWorkers() = if (!rolling)
-            downloadHttpPartWorkerCeiling(nextWorkerCap?.invoke() ?: workers, minimumPartBytes,
-                limiter.rateLimited, DownloadTransferMemoryBudget.perTransferBytes())
+            downloadHttpPartWorkerCeiling(nextWorkerCap?.invoke() ?: workers, minimumPartBytes, limiter.rateLimited)
             else workers
         val wave: (Long) -> List<LongRange> = { position ->
             val manual = if (!rolling) nextWorkerCap?.invoke() else null
             val selected = turbo?.current?.takeIf { manual == null && !limiter.rateLimited }
                 ?: HttpRangeTuning(currentWorkers(), partPreference)
             downloadSegmentWave(position, total, minOf(selected.workers, currentWorkers()), selected.preferredPart, limiter.rateLimited,
-                balanceTail = balanceTail, minimumPartBytes = minimumPartBytes,
-                maxWaveBytes = DownloadTransferMemoryBudget.perTransferBytes())
+                balanceTail = balanceTail, minimumPartBytes = minimumPartBytes)
         }
         if (intelligent) {
-            val maximum = DownloadTransferMemoryBudget.perTransferBytes()
+            val maximum = 16L * 1024 * 1024
             val minimum = minimumPartBytes.coerceIn(512L * 1024, if (limiter.rateLimited) 1024L * 1024 else maximum)
-            receiveSmart(transfer, android.os.SystemClock::elapsedRealtime, workers, minimum,
-                DownloadTransferMemoryBudget::perTransferBytes, ::currentWorkers, wave)
+            receiveSmart(transfer, android.os.SystemClock::elapsedRealtime, workers, minimum, maximum, ::currentWorkers, wave)
         } else if (rolling) receiveRolling(transfer, android.os.SystemClock::elapsedRealtime, workers, wave)
         else receive(transfer, android.os.SystemClock::elapsedRealtime, wave) { bytes, millis, remaining ->
             if (!limiter.rateLimited && nextWorkerCap?.invoke() == null) turbo?.record(bytes, millis, remaining)
-        }
-        } finally {
-            // Flush the coalesced checkpoint on completion, failure,
-            // cancellation and pause, so resume keeps every committed byte
-            // exactly as the pre-coalescing per-commit checkpoint did. The
-            // flush syncs before writing the row, so the persisted prefix
-            // is always backed by durable file data.
-            val finalState = store.get(id)?.state
-            if (pendingPosition > persistedPosition &&
-                (finalState == "DOWNLOADING" || finalState == "PAUSED")) {
-                runCatching {
-                    persistProgress(
-                        pendingPosition,
-                        if (finalState == "DOWNLOADING") pendingSpeed else 0L,
-                        force = true,
-                    )
-                }
-            }
         }
     }
 
@@ -356,12 +246,6 @@ internal object DownloadRanges {
     internal suspend fun receiveSmart(
         transfer: Transfer, elapsedMillis: () -> Long, workers: Int, minimum: Long, memoryBudget: Long,
         currentCap: () -> Int = { workers }, wave: (Long) -> List<LongRange>,
-    ): Boolean = receiveSmart(transfer, elapsedMillis, workers, minimum, { memoryBudget }, currentCap, wave)
-
-    internal suspend fun receiveSmart(
-        transfer: Transfer, elapsedMillis: () -> Long, workers: Int, minimum: Long,
-        memoryBudget: () -> Long,
-        currentCap: () -> Int = { workers }, wave: (Long) -> List<LongRange>,
     ): Boolean = supervisorScope {
         val active = linkedMapOf<Long, Pair<Long, Deferred<Result<Part>>>>()
         val ready = sortedMapOf<Long, Result<Part>>()
@@ -393,7 +277,7 @@ internal object DownloadRanges {
                 }
                 prefixFailure?.let { throw it }
                 while (!failed && active.size < currentCap().coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS) && next < transfer.total) {
-                    val budget = memoryBudget() - (next - transfer.position)
+                    val budget = memoryBudget - (next - transfer.position)
                     if (budget <= 0 || (budget < minimum && transfer.total - next > budget)) break
                     val first = wave(next).first()
                     val baseline = first.last - first.first + 1

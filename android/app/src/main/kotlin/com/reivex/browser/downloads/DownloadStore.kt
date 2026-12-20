@@ -165,50 +165,6 @@ internal class DownloadPackageDuplicateException : IllegalStateException()
 
 internal data class DownloadQueueRead(val items: List<DownloadItem>, val unreadableRows: Int)
 
-/** Durable progress checkpoints are coalesced to this cadence; see [DownloadLiveProgress]. */
-internal const val DOWNLOAD_PROGRESS_PERSIST_MILLIS = 5_000L
-
-/**
- * Ephemeral transfer progress (bytes/speed) kept in memory instead of the queue
- * database. Persisting it every second invalidated the whole queue snapshot
- * (every transaction bumps the commit counter the UI and scheduler watch), so
- * writers now publish here at their natural cadence and persist a durable
- * checkpoint only every [DOWNLOAD_PROGRESS_PERSIST_MILLIS] and on
- * pause/finish/failure paths, which already write the row. A crash therefore
- * resumes from a checkpoint at most that old; the partial file is trimmed back
- * to the persisted byte count on the next attempt, exactly as before.
- */
-internal object DownloadLiveProgress {
-    private data class Entry(val bytes: Long, val speed: Long)
-    private val entries = java.util.concurrent.ConcurrentHashMap<String, Entry>()
-
-    fun publish(id: String, bytes: Long, speed: Long) {
-        if (bytes >= 0) entries[id] = Entry(bytes, speed.coerceAtLeast(0L))
-    }
-
-    fun clear(id: String) { entries.remove(id) }
-
-    /** Live byte count for [item], never behind its persisted checkpoint. */
-    fun bytesFor(item: DownloadItem): Long =
-        entries[item.id]?.takeIf { item.state == "DOWNLOADING" }
-            ?.let { maxOf(it.bytes, item.bytes) } ?: item.bytes
-
-    /**
-     * Returns [items] with live progress applied to downloading rows. Only
-     * those rows are copied; the shared cached queue rows are never mutated.
-     */
-    fun overlay(items: List<DownloadItem>): List<DownloadItem> {
-        if (entries.isEmpty()) return items
-        return items.map { item ->
-            val entry = entries[item.id]?.takeIf { item.state == "DOWNLOADING" }
-                ?: return@map item
-            if (entry.bytes <= item.bytes && entry.speed == item.json.optLong("speed")) item
-            else DownloadItem(JSONObject(item.json.toString())
-                .put("bytes", maxOf(entry.bytes, item.bytes)).put("speed", entry.speed))
-        }
-    }
-}
-
 private val downloadFileIdPattern = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
 class DownloadStore internal constructor(context: Context, private val secretCodec: DownloadSecretCodec) {
@@ -250,13 +206,8 @@ class DownloadStore internal constructor(context: Context, private val secretCod
 
     internal fun queueRead(): DownloadQueueRead {
         val now = System.currentTimeMillis()
-        val commitsBefore = db.changes.value
-        cachedQueue?.takeIf {
-            it.db === db && it.commits == commitsBefore && now < it.validUntilMillis
-        }?.let { return it.read }
         val expiredIds = mutableListOf<String>()
         var unreadableRows = 0
-        var nextHiddenExpiry = Long.MAX_VALUE
         val visible = db.read { connection ->
             connection.rawQuery("SELECT id,data FROM native_downloads ORDER BY rowid DESC", null).use { cursor ->
                 buildList {
@@ -268,9 +219,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                             continue
                         }
                         if (data.optBoolean(CompletedDownloadRecordUndoPolicy.HIDDEN_KEY)) {
-                            val expires = data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY)
-                            if (expires <= now) expiredIds += id
-                            else if (expires < nextHiddenExpiry) nextHiddenExpiry = expires
+                            if (data.optLong(CompletedDownloadRecordUndoPolicy.EXPIRES_KEY) <= now) expiredIds += id
                         } else add(DownloadItem(data))
                     }
                 }
@@ -289,13 +238,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                 if (stillExpired) connection.delete("native_downloads", "id=?", arrayOf(id))
             }
         }
-        val read = DownloadQueueRead(visible, unreadableRows)
-        // Cache only a scan that no write raced with (our own expiry deletion
-        // also bumps the counter); the next read then caches a clean scan.
-        if (db.changes.value == commitsBefore) {
-            cachedQueue = CachedQueue(db, commitsBefore, nextHiddenExpiry, read)
-        }
-        return read
+        return DownloadQueueRead(visible, unreadableRows)
     }
     fun get(id: String): DownloadItem? = db.read { connection ->
         connection.rawQuery("SELECT data FROM native_downloads WHERE id=?", arrayOf(id)).use {
@@ -1522,19 +1465,6 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         LocalActivityLog.record(context, ActivityKind.DOWNLOAD, "Registro de download removido")
     }
     companion object {
-        // Process-wide queue snapshot cache. The database commit counter is
-        // bumped by every transaction, so an unchanged counter (and no hidden
-        // undo record reaching its expiry) proves the parsed rows are still
-        // current; the scheduler/UI then reuse them instead of re-reading and
-        // re-parsing the whole history every second. Cached rows are shared
-        // and must be treated as read-only (all writes go through mutate()).
-        private class CachedQueue(
-            val db: ReiVexDownloadsDatabase,
-            val commits: Long,
-            val validUntilMillis: Long,
-            val read: DownloadQueueRead,
-        )
-        @Volatile private var cachedQueue: CachedQueue? = null
         private val interruptedTransferStates = setOf("DOWNLOADING", "VERIFYING", "SAVING")
         private val transferMaintenanceLocks = Array(64) { Any() }
         private fun <T> withTransferMaintenanceLock(id: String, action: () -> T): T {

@@ -7,46 +7,10 @@ internal val downloadHttpMinPartChoices = listOf("0", "512", "1024", "2048", "40
 internal fun downloadHttpMinPartBytes(raw: String?): Long =
     raw?.takeIf { it in downloadHttpMinPartChoices }?.toLongOrNull()?.times(1024L) ?: 0L
 
-internal fun downloadHttpPartWorkerCeiling(
-    connections: Int, minimumPartBytes: Long, rateLimited: Boolean,
-    maxWaveBytes: Long = MAX_WAVE_BYTES,
-): Int {
+internal fun downloadHttpPartWorkerCeiling(connections: Int, minimumPartBytes: Long, rateLimited: Boolean): Int {
     val maximum = connections.coerceIn(1, DOWNLOAD_MAX_HTTP_CONNECTIONS)
-    val budget = maxWaveBytes.coerceIn(1L, MAX_WAVE_BYTES)
-    val minimum = minimumPartBytes.coerceIn(0L, if (rateLimited) MIB else budget)
-    // At least one worker always runs, even if the memory budget is smaller
-    // than the preferred minimum part; the budget then caps the part size.
-    return if (minimum == 0L) maximum
-        else minOf(maximum.toLong(), budget / minimum).toInt().coerceAtLeast(1)
-}
-
-/**
- * Process-wide budget for in-memory transfer payload (whole range parts held
- * until the ordered commit). Each file used to allow a 16 MiB wave, so five
- * parallel files could hold ~80 MiB of payload alone. The global cap is
- * min(32 MiB, heap/8) (floored at 8 MiB), split between the transfers active
- * right now; waves are replanned per wave, so a file that starts later
- * shrinks the next waves of the others instead of only its own. The
- * per-transfer floor of 4 MiB keeps progress possible on small heaps, at the
- * cost of exceeding the global cap when many files run on a tiny heap.
- */
-internal object DownloadTransferMemoryBudget {
-    private val activeTransfers = java.util.concurrent.atomic.AtomicInteger(0)
-
-    /** Registers one multi-connection transfer until the returned handle closes. */
-    fun enter(): AutoCloseable {
-        activeTransfers.incrementAndGet()
-        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
-        return AutoCloseable {
-            if (closed.compareAndSet(false, true)) activeTransfers.decrementAndGet()
-        }
-    }
-
-    fun perTransferBytes(): Long {
-        val global = minOf(32L * MIB, maxOf(8L * MIB, Runtime.getRuntime().maxMemory() / 8))
-        val active = activeTransfers.get().coerceAtLeast(1)
-        return (global / active).coerceIn(4L * MIB, MAX_WAVE_BYTES)
-    }
+    val minimum = minimumPartBytes.coerceIn(0L, if (rateLimited) MIB else MAX_WAVE_BYTES)
+    return if (minimum == 0L) maximum else minOf(maximum.toLong(), MAX_WAVE_BYTES / minimum).toInt()
 }
 
 internal val downloadHttpPartChoices = listOf("1", "2", "4")
@@ -61,15 +25,13 @@ internal fun downloadSegmentWave(
     rateLimited: Boolean = false,
     balanceTail: Boolean = false,
     minimumPartBytes: Long = 0,
-    maxWaveBytes: Long = MAX_WAVE_BYTES,
 ): List<LongRange> {
     if (start < 0 || start >= total) return emptyList()
-    val budget = maxWaveBytes.coerceIn(1L, MAX_WAVE_BYTES)
-    val count = downloadHttpPartWorkerCeiling(connections, minimumPartBytes, rateLimited, budget)
+    val count = downloadHttpPartWorkerCeiling(connections, minimumPartBytes, rateLimited)
     val requested = if (rateLimited || partPreference !in downloadHttpPartChoices) 1 else partPreference.toInt()
-    val minimum = minimumPartBytes.coerceIn(0L, if (rateLimited) MIB else budget)
+    val minimum = minimumPartBytes.coerceIn(0L, if (rateLimited) MIB else MAX_WAVE_BYTES)
     val requestedBytes = maxOf(requested * MIB, minimum)
-    val bytes = minOf(requestedBytes, budget / count).coerceAtLeast(1L)
+    val bytes = minOf(requestedBytes, MAX_WAVE_BYTES / count).coerceAtLeast(1L)
     val remaining = total - start
     val baselineWindow = count * bytes
     if (balanceTail && !rateLimited && remaining < baselineWindow) {
