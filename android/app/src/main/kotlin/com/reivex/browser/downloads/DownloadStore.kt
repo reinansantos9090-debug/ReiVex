@@ -575,7 +575,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.put("secret", secretCodec.encrypt(updatedPayload.toString()))
                         if (existingState != "QUEUED" && deadline <= System.currentTimeMillis()) {
                             it.put("state","QUEUED").put("nextAttempt",0)
-                                .put("attempts",0).put("deterministicStreak",0).remove("deterministicStreakMark").put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                                .put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                         }
                     }
                 }
@@ -1157,7 +1157,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         check(!DownloadEngine.isTransferActive(id)) {
                             "Aguarde a transferência anterior encerrar antes de retomar."
                         }
-                        it.put("state", "QUEUED").put("attempts", 0).put("deterministicStreak",0).remove("deterministicStreakMark").put("nextAttempt", 0)
+                        it.put("state", "QUEUED").put("attempts", 0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt", 0)
                             .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     }
                 }
@@ -1201,7 +1201,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     }
                     checkServerRetryDeadline(it)
                     it.put("generation",it.optLong("generation")+1).put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
-                        .put("attempts",0).put("deterministicStreak",0).remove("deterministicStreakMark").put("nextAttempt",0)
+                        .put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt",0)
                     it.remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     it.remove("adaptiveStage")
                 }
@@ -1312,7 +1312,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // Keep the domain-only diagnostic aligned with the current sealed source.
             it.put("sourceHost",sourceHost)
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)
-                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("deterministicStreak",0).remove("deterministicStreakMark").put("nextAttempt",deadline)
+                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt",deadline)
                 .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
             if (deadline == 0L) it.put("lastHttpStatus",-1)
         }
