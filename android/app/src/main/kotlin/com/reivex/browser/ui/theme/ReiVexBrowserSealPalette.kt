@@ -51,10 +51,8 @@ private val DarkTones = darkColorScheme(
     inversePrimary = Color(0xFF38682C),
 )
 
-internal fun reivexBrowserSealColors(context: Context, dark: Boolean, dynamicColors: Boolean): ColorScheme {
-    // The "Cores dinâmicas" preference controls the browser as well: when it is
-    // off, the fixed Seal palette below is used instead of wallpaper colors.
-    if (dynamicColors && Build.VERSION.SDK_INT >= 31) {
+internal fun reivexBrowserSealColors(context: Context, dark: Boolean): ColorScheme {
+    if (Build.VERSION.SDK_INT >= 31) {
         val system = runCatching {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }.getOrNull()

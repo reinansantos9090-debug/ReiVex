@@ -15,7 +15,6 @@ import com.reivex.browser.R
 import com.reivex.browser.downloads.CompletedDownloadRecordUndoPolicy
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.DownloadsActivity
-import com.reivex.browser.downloads.InternalIntentGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,9 +152,9 @@ internal object DownloadProgressWidgets {
             setTextViewText(R.id.widget_download_details, details.orEmpty())
             setViewVisibility(R.id.widget_download_progress, if (percent == null) View.GONE else View.VISIBLE)
             setProgressBar(R.id.widget_download_progress, 100, percent ?: 0, false)
-            val intent = InternalIntentGuard.authorize(app, Intent(app, DownloadsActivity::class.java)
+            val intent = Intent(app, DownloadsActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(DownloadsActivity.EXTRA_OPEN_QUEUE, true))
+                .putExtra(DownloadsActivity.EXTRA_OPEN_QUEUE, true)
             setViewVisibility(R.id.widget_open_downloads, View.VISIBLE)
             setOnClickPendingIntent(R.id.widget_open_downloads, PendingIntent.getActivity(
                 app, OPEN_DOWNLOADS_FROM_WIDGET, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

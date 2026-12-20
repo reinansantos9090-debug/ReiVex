@@ -166,7 +166,7 @@ private fun ReiVexTonalHost(
     val configuration = LocalConfiguration.current
     val schemes = remember(context, configuration, darkTheme, dynamicColors, sealBrowser) {
         if (sealBrowser) {
-            val browser = reivexBrowserSealColors(context, darkTheme, dynamicColors)
+            val browser = reivexBrowserSealColors(context, darkTheme)
             ReiVexTonalSchemes(browser, browser)
         } else {
             reivexTonalSchemes(context, darkTheme, dynamicColors)

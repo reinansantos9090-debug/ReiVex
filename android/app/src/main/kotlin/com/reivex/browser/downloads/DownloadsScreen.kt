@@ -149,13 +149,11 @@ private val BIT_RATE_UNITS = arrayOf("bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbi
 
 object DownloadSnapshots {
     val items=MutableStateFlow<List<DownloadItem>>(emptyList())
-    /** Publishes queue rows with in-memory live progress applied to active items. */
-    fun publish(rows: List<DownloadItem>) { items.value = DownloadLiveProgress.overlay(rows) }
     internal val unreadableRows = MutableStateFlow(0)
     fun refresh(context: Context) { tryRefresh(context) }
     internal fun tryRefresh(context: Context): Boolean = runCatching {
         val snapshot = DownloadStore(context).queueRead()
-        publish(snapshot.items)
+        items.value = snapshot.items
         unreadableRows.value = snapshot.unreadableRows
     }.isSuccess
 }
@@ -254,15 +252,10 @@ class DownloadsActivity: ComponentActivity() {
     }.getOrDefault(false)
 
     private fun showIntent(intent: Intent) {
-        // This activity is exported for SEND/VIEW download links, so the
-        // internal navigation extras additionally require the per-install
-        // token only in-app senders can attach (InternalIntentGuard). An
-        // explicit intent from another app gets the normal flow instead.
-        val internal = InternalIntentGuard.consume(this, intent)
         // Only the plain explicit navigation intent opts into Arquivos. An
         // ACTION_VIEW/SEND or URI delivered to the exported activity still
         // enters the normal, user-confirmed download flow.
-        filesOnly = internal && intent.action == null && intent.data == null &&
+        filesOnly = intent.action == null && intent.data == null &&
             intent.getBooleanExtra(EXTRA_FILES_ONLY, false)
         if (filesOnly) {
             incoming = ""
@@ -277,7 +270,7 @@ class DownloadsActivity: ComponentActivity() {
             incomingChoices = emptyList()
             return
         }
-        val explicitWorkspace = internal && intent.action == null && intent.data == null && intent.hasExtra(EXTRA_OPEN_QUEUE)
+        val explicitWorkspace = intent.action == null && intent.data == null && intent.hasExtra(EXTRA_OPEN_QUEUE)
         val openQueue = explicitWorkspace && intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false)
         intent.removeExtra(EXTRA_OPEN_QUEUE)
         accept(intent)
