@@ -326,6 +326,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
             val hlsPreferredVariantUrl = secret.optString("hlsPreferredVariantUrl")
                 .takeIf { it.isNotBlank() && sources == null }
+            val hlsMasterUrl = secret.optString("hlsMasterUrl")
+                .takeIf { it.isNotBlank() && sources == null }
             val binding=downloadSessionBinding(secret, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             externalTrace = if (binding.externalSessionIsolated && !ordinaryOnly) DownloadExternalTransferTrace() else null
             val workspaceId=binding.workspaceId
@@ -468,7 +470,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy,
-                        hlsPreferredVariantUrl)) {
+                        hlsPreferredVariantUrl, hlsMasterUrl)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -616,7 +618,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
                         cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy,
-                        hlsPreferredVariantUrl)) verifyAndSave(id,target)
+                        hlsPreferredVariantUrl, hlsMasterUrl)) verifyAndSave(id,target)
                 return
             }
             if(!ordinaryOnly && contentType.contains("dash+xml",true)) {
@@ -1275,10 +1277,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
         outputFormat:StreamOutputFormat, mobileGuard: MobileFileSizeGuard?, transferProxy: DownloadTransferProxy?,
         preferredVariantUrl: String? = null,
+        hlsMasterUrl: String? = null,
     ): Boolean = try {
         DownloadHls(context,store).receive(
             id,url,headers,target,pacer,cookieProvider,browserProfileBound,outputFormat,mobileGuard,transferProxy,
-            preferredVariantUrl,
+            preferredVariantUrl, hlsMasterUrl,
         )
     } catch(error: DownloadPermanentHttpFailure) { throw PermanentFailure(error.message ?: "Servidor recusou a playlist HLS", error.status) }
     catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
