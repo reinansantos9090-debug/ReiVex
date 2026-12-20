@@ -7,6 +7,7 @@ import com.frostwire.jlibtorrent.swig.address
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.ip_filter
 import com.frostwire.jlibtorrent.swig.settings_pack
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -96,7 +97,20 @@ internal fun configureMagnetPreviewTrackerRace(
     settings.setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
 }
 
-/** One native network budget (connections and ports) across the download and all seed workers. */
+/**
+ * One native network budget (connections and ports) across the download and all seed workers.
+ *
+ * Native start/stop run OUTSIDE [lock]: they can block for a while closing
+ * peers/DHT/disk, and holding the mutex through them serialized every other
+ * acquire/release and staging read behind the slowest stop. Instead the lock
+ * only publishes a starting/stopping state with a [CompletableDeferred];
+ * concurrent acquirers suspend on that deferred (without holding the lock)
+ * and then re-evaluate. The invariants are unchanged: at most one session,
+ * a new session only starts after the previous one stopped safely, the
+ * network permit is held from before start until after a safe stop, and
+ * detached staging is readable only when no session exists and the last
+ * stop was safe.
+ */
 internal class TorrentSessionPool(private val acquireNetworkPermit: () -> AutoCloseable? = { null }) {
     private val lock = Mutex()
     private var session: SessionManager? = null
@@ -104,63 +118,133 @@ internal class TorrentSessionPool(private val acquireNetworkPermit: () -> AutoCl
     private var applied: TorrentOptions? = null
     private var stoppedSafely = true
     private var networkPermit: AutoCloseable? = null
+    private var starting: CompletableDeferred<SessionManager>? = null
+    private var stopping: CompletableDeferred<Boolean>? = null
 
     /** Residual disk I/O may survive handle removal while any lease keeps the session alive. */
     fun canReadDetachedStaging(): Boolean {
         if (!lock.tryLock()) return false
-        return try { users == 0 && session == null && stoppedSafely } finally { lock.unlock() }
+        return try {
+            users == 0 && session == null && starting == null && stopping == null && stoppedSafely
+        } finally { lock.unlock() }
     }
 
-    suspend fun acquire(options: TorrentOptions, start: (SessionManager, SessionParams) -> Unit): SessionManager =
-        lock.withLock {
-            val previous = session
-            val active = if (previous == null) {
-                if (!stoppedSafely) throw IOException("A sessão anterior de torrent não foi encerrada com segurança.")
-                val permit = acquireNetworkPermit()
-                val fresh = try { SessionManager() } catch (error: Throwable) {
-                    permit?.close()
-                    throw error
-                }
-                stoppedSafely = false
-                networkPermit = permit
-                try {
-                    // The app's start callback snapshots the private IP list here. Reusing a session
-                    // deliberately keeps its existing filter; saving a list never drops live peers.
-                    start(fresh, SessionParams(options.networkSettings()))
-                    fresh.resume()
-                } catch (error: Throwable) {
-                    stoppedSafely = runCatching { fresh.stop() }.isSuccess
-                    if (stoppedSafely) {
-                        networkPermit?.close()
-                        networkPermit = null
+    suspend fun acquire(options: TorrentOptions, start: (SessionManager, SessionParams) -> Unit): SessionManager {
+        while (true) {
+            var waitForStop: CompletableDeferred<Boolean>? = null
+            var waitForStart: CompletableDeferred<SessionManager>? = null
+            var create: CompletableDeferred<SessionManager>? = null
+            lock.withLock {
+                val previous = session
+                when {
+                    previous != null -> {
+                        if (applied != options) {
+                            previous.applySettings(options.networkSettings())
+                            applied = options
+                        }
+                        users++
+                        return previous
                     }
-                    throw error
+                    stopping != null -> waitForStop = stopping
+                    starting != null -> waitForStart = starting
+                    else -> {
+                        if (!stoppedSafely) throw IOException(
+                            "A sessão anterior de torrent não foi encerrada com segurança.")
+                        create = CompletableDeferred<SessionManager>().also { starting = it }
+                    }
                 }
+            }
+            when {
+                waitForStop != null -> waitForStop?.await()
+                waitForStart != null -> runCatching { waitForStart?.await() }
+                create != null -> return createSession(options, start, checkNotNull(create))
+            }
+            // A stop/start finished (or a start failed and another waiter may
+            // retry creation); loop and re-evaluate under the lock.
+        }
+    }
+
+    private suspend fun createSession(
+        options: TorrentOptions,
+        start: (SessionManager, SessionParams) -> Unit,
+        created: CompletableDeferred<SessionManager>,
+    ): SessionManager = withContext(NonCancellable + Dispatchers.IO) {
+        // Once creation is reserved it must publish or clean up even if the
+        // caller is cancelled, or a running native session would leak.
+        var permit: AutoCloseable? = null
+        try {
+            permit = acquireNetworkPermit()
+            val fresh = SessionManager()
+            try {
+                // The app's start callback snapshots the private IP list here. Reusing a session
+                // deliberately keeps its existing filter; saving a list never drops live peers.
+                start(fresh, SessionParams(options.networkSettings()))
+                fresh.resume()
+            } catch (error: Throwable) {
+                val stopped = runCatching { fresh.stop() }.isSuccess
+                lock.withLock {
+                    stoppedSafely = stopped
+                    if (stopped) {
+                        permit?.close()
+                    } else {
+                        networkPermit = permit
+                    }
+                    if (starting === created) starting = null
+                }
+                throw error
+            }
+            lock.withLock {
                 session = fresh
                 applied = options
-                fresh
-            } else {
-                if (applied != options) {
-                    previous.applySettings(options.networkSettings())
-                    applied = options
-                }
-                previous
+                stoppedSafely = false
+                networkPermit = permit
+                users = 1
+                if (starting === created) starting = null
             }
-            users++
-            active
+            created.complete(fresh)
+            return@withContext fresh
+        } catch (error: Throwable) {
+            // SessionManager construction itself failed before any native
+            // session existed; the previous safe-stop state still holds.
+            lock.withLock {
+                if (starting === created) {
+                    starting = null
+                    permit?.close()
+                }
+            }
+            created.completeExceptionally(error)
+            throw error
         }
+    }
 
     suspend fun release(active: SessionManager) = withContext(NonCancellable + Dispatchers.IO) {
+        var stopSignal: CompletableDeferred<Boolean>? = null
+        var permitToClose: AutoCloseable? = null
         lock.withLock {
             check(session === active && users > 0)
             if (--users == 0) {
                 session = null
                 applied = null
-                active.stop()
-                stoppedSafely = true
-                networkPermit?.close()
+                permitToClose = networkPermit
                 networkPermit = null
+                stopSignal = CompletableDeferred<Boolean>().also { stopping = it }
             }
         }
+        val signal = stopSignal ?: return@withContext
+        val stopResult = runCatching { active.stop() }
+        val stopped = stopResult.isSuccess
+        lock.withLock {
+            stoppedSafely = stopped
+            if (stopping === signal) stopping = null
+            if (stopped) {
+                permitToClose?.close()
+            } else {
+                // Keep holding the network budget, as before: the native
+                // session may not have released its ports/peers.
+                networkPermit = permitToClose
+            }
+        }
+        signal.complete(stopped)
+        stopResult.exceptionOrNull()?.let { throw it }
     }
 }
