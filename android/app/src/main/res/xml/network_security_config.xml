@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ReiVex is a browser + download manager: the user explicitly opens and
+  downloads arbitrary HTTP content (including NAS / home-server addresses on
+  the LAN), so the base config cannot forbid cleartext outright without
+  breaking legitimate downloads. What it CAN do declaratively is pin the
+  app's own endpoints to HTTPS, so no code path, redirect or future client
+  can ever downgrade them to cleartext:
+
+  - GitHub (API, login, release assets)
+  - adblock filter-list hosts (see assets/browser-filter/sources.json)
+  - Google Cloud Storage metadata endpoint
+  - the built-in search engines
+
+  Everything else stays governed by the in-code policy
+  (DownloadNetworkPolicy): HTTPS manifests never fetch cleartext resources,
+  credentials/cookies never cross origins, and resources named by remote
+  documents must resolve to public addresses.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="false">easylist.to</domain>
+        <domain includeSubdomains="false">filters.adtidy.org</domain>
+        <domain includeSubdomains="false">easylist-downloads.adblockplus.org</domain>
+        <domain includeSubdomains="false">storage.googleapis.com</domain>
+        <domain includeSubdomains="true">duckduckgo.com</domain>
+        <domain includeSubdomains="false">www.google.com</domain>
+        <domain includeSubdomains="false">www.bing.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
