@@ -156,18 +156,19 @@ internal object DownloadNetworkPolicy {
     }
 
     /**
-     * A resource named by an HTTPS manifest (HLS playlist after redirects,
-     * DASH MPD) must itself be HTTPS: no cleartext segments, init sections,
-     * variant playlists or keys, whether the downgrade is direct in the
-     * manifest or would happen through a redirect. An HTTP manifest keeps
-     * working exactly as before (the user chose a cleartext source).
+     * Owner decision (2026-12-20): media resources named by an HTTPS
+     * manifest (HLS segments/variants/init, DASH segments/init) MAY use
+     * cleartext HTTP, because many CDNs serve an HTTPS playlist pointing at
+     * HTTP segments and refusing them broke legitimate downloads. This only
+     * validates that both URLs are well-formed HTTP/HTTPS. Encryption keys
+     * are NOT covered here: they go through
+     * [DownloadHttp.validateSensitiveResourceUrl] and an HTTPS playlist's
+     * AES key is still never fetched over cleartext, redirect included.
+     * Anti-SSRF/public-address checks for derived resources are unchanged.
      */
     fun validateManifestResourceUrl(effectiveManifestUrl: String, resourceUrl: String) {
-        val manifest = DownloadHttp.validateUrl(effectiveManifestUrl)
-        val resource = DownloadHttp.validateUrl(resourceUrl)
-        require(!manifest.scheme.equals("https", true) || resource.scheme.equals("https", true)) {
-            "Recurso HTTP recusado: a playlist/manifest efetivo é HTTPS e não pode degradar para texto claro."
-        }
+        DownloadHttp.validateUrl(effectiveManifestUrl)
+        DownloadHttp.validateUrl(resourceUrl)
     }
 
     fun isHttps(url: String): Boolean =

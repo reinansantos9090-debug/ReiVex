@@ -24,7 +24,8 @@ internal class AdaptiveStreamFetcher(
         decrypt: javax.crypto.Cipher? = null,
         sensitiveResource: Boolean = false,
         // Effective manifest URL (after redirects) that named this resource.
-        // When it is HTTPS the resource must stay HTTPS, key or segment.
+        // Cleartext media segments are allowed by owner decision
+        // (2026-12-20); sensitive resources (AES keys) never downgrade.
         manifestUrl: String? = null,
     ): String {
         assembly.checkActive()
@@ -33,8 +34,7 @@ internal class AdaptiveStreamFetcher(
         beforeMediaBody?.invoke(true)
         val connection = DownloadHttp.connect(url, headers, span?.start ?: 0L, null,
             end = span?.end, credentialOrigin = origin,
-            allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource &&
-                !(manifestUrl?.let { DownloadNetworkPolicy.isHttps(it) } ?: false),
+            allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
             useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy)
         try {

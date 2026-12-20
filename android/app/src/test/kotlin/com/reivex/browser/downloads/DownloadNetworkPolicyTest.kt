@@ -46,13 +46,19 @@ class DownloadNetworkPolicyTest {
         assertTrue(DownloadNetworkPolicy.isPublicAddress(InetAddress.getByName("::ffff:8.8.8.8")))
     }
 
-    @Test fun httpsManifestNeverNamesCleartextResources() {
+    @Test fun httpsManifestMayNameCleartextMediaSegments() {
+        // Owner decision (2026-12-20): HTTP segments/variants of an HTTPS
+        // playlist are allowed; the AES key path stays HTTPS-only via
+        // DownloadHttp.validateSensitiveResourceUrl.
         DownloadNetworkPolicy.validateManifestResourceUrl(
             "https://cdn.example/master.m3u8", "https://media.example/seg1.ts",
         )
+        DownloadNetworkPolicy.validateManifestResourceUrl(
+            "https://cdn.example/master.m3u8", "http://media.example/seg1.ts",
+        )
         assertTrue(runCatching {
-            DownloadNetworkPolicy.validateManifestResourceUrl(
-                "https://cdn.example/master.m3u8", "http://media.example/seg1.ts",
+            DownloadHttp.validateSensitiveResourceUrl(
+                "https://cdn.example/master.m3u8", "http://media.example/key.bin",
             )
         }.isFailure)
         // An HTTP manifest the user chose keeps working, segments included.

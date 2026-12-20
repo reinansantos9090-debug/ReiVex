@@ -130,10 +130,10 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             else if (link != url) DownloadNetworkPolicy.validateManifestResourceUrl(manifest, link)
             val c=DownloadHttp.connect(link,headers,span?.start ?: 0L,null,
                 end=span?.end,credentialOrigin=url,
-                // No HTTPS->HTTP redirect downgrade once the effective
-                // playlist is HTTPS (segments/init/variants included). An
-                // HTTP playlist keeps the old media-CDN compatibility.
-                allowMediaHttpDowngrade=!sensitiveResource && !DownloadNetworkPolicy.isHttps(manifest),
+                // Owner decision (2026-12-20): HTTPS playlist may fetch
+                // HTTP segments/variants/init, redirect downgrade included.
+                // Sensitive resources (AES key) never downgrade.
+                allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy)
             try {
@@ -237,7 +237,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         DownloadNetworkPolicy.validateManifestResourceUrl(manifest, segment.url)
                         val c=DownloadHttp.connect(segment.url,headers,span?.start ?: 0L,null,
                             end=span?.end,credentialOrigin=url,
-                            allowMediaHttpDowngrade=!DownloadNetworkPolicy.isHttps(manifest),
+                            allowMediaHttpDowngrade=true, // segment: cleartext allowed, see policy
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                             browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy)
                         try {
@@ -302,7 +302,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = true)
         try {
             val fetcher = AdaptiveStreamFetcher(assembly, origin, headers, cookies, profileBound,
-                allowMediaHttpDowngrade = !DownloadNetworkPolicy.isHttps(masterManifest),
+                allowMediaHttpDowngrade = true, // split tracks: cleartext segments allowed, key stays sensitive
                 useOkHttp = useOkHttp, pacer = pacer, transferProxy = transferProxy)
             suspend fun playlist(url: String): Pair<Playlist, String> {
                 val buffer = java.io.ByteArrayOutputStream()

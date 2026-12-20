@@ -35,7 +35,7 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
         val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = false)
         try {
             val fetcher = AdaptiveStreamFetcher(assembly, url, requestHeaders, cookieProvider, browserProfileBound,
-                allowMediaHttpDowngrade = false,
+                allowMediaHttpDowngrade = true, // DASH media segments: same owner decision as HLS
                 useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP),
                 pacer = pacer, transferProxy = transferProxy)
             val body = ByteArrayOutputStream()
