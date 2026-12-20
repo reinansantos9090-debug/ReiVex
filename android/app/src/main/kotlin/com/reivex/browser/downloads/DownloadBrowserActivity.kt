@@ -5196,6 +5196,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             recordQueueActivity = false,
                                             sessionWorkspaceId = request.profile,
                                             hlsPreferredVariantUrl = choice.preferredVariantUrl,
+                                            hlsMasterUrl = choice.hlsMasterUrlForJob,
                                             beforePackageInsert = {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
