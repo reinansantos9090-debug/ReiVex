@@ -21,6 +21,7 @@ import java.util.concurrent.Executor
 /** Policy and Android pin request for a user-confirmed shortcut to the current normal page. */
 internal object BrowserHomeScreenShortcut {
     const val ROUTE_CATEGORY = "com.reivex.browser.category.HOME_PAGE_SHORTCUT"
+    internal const val EXPORTED_BROWSER_ALIAS = "com.reivex.browser.BrowserShortcutHandler"
     private const val MAX_URL_LENGTH = 2048
 
     internal data class Prepared(
@@ -135,7 +136,7 @@ internal object BrowserHomeScreenShortcut {
         // via routeAddress() before opening anything.
         Intent(Intent.ACTION_VIEW, Uri.parse(prepared.url)).apply {
             component = android.content.ComponentName(
-                activity.packageName, "com.reivex.browser.BrowserShortcutHandler",
+                activity.packageName, EXPORTED_BROWSER_ALIAS,
             )
             addCategory(ROUTE_CATEGORY)
         }
