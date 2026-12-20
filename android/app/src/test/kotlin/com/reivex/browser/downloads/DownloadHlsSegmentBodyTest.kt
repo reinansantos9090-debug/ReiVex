@@ -119,6 +119,81 @@ class DownloadHlsSegmentBodyTest {
         assertArrayEquals(plain, out)
     }
 
+
+    private fun pngChunk(type: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun u32(value: Int) { for (shift in 24 downTo 0 step 8) out.write(value ushr shift) }
+        u32(data.size)
+        val typeBytes = type.toByteArray(Charsets.US_ASCII)
+        out.write(typeBytes); out.write(data)
+        val crc = java.util.zip.CRC32(); crc.update(typeBytes); crc.update(data)
+        u32(crc.value.toInt())
+        return out.toByteArray()
+    }
+
+    private fun pngSignature() =
+        byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+
+    private fun ihdr(width: Int = 1, height: Int = 1): ByteArray {
+        val data = ByteArray(13)
+        data[3] = width.toByte(); data[7] = height.toByte()
+        data[8] = 8; data[9] = 6
+        return pngChunk("IHDR", data)
+    }
+
+    @Test fun recoversXor16AfterValidPngAndPadding() {
+        // Real wrapper shape the old solver missed: valid 1x1 PNG, 0xFF
+        // padding after IEND, then XOR-16 payload at an unlisted offset.
+        val mask = ByteArray(16) { (it * 37 + 11).toByte() }
+        val plain = bigTs()
+        val idat = ByteArrayOutputStream().also { sink ->
+            java.util.zip.DeflaterOutputStream(sink).use { it.write(ByteArray(5)) }
+        }.toByteArray()
+        val wrapped = pngSignature() + ihdr() + pngChunk("IDAT", idat) +
+            pngChunk("IEND", ByteArray(0)) + ByteArray(29) { 0xff.toByte() } +
+            ByteArray(plain.size) { i -> (plain[i].toInt() xor mask[i % 16].toInt()).toByte() }
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun recoversXor32AtArbitraryOffset() {
+        val mask = ByteArray(32) { (it * 53 + 7).toByte() }
+        val plain = bigTs()
+        val wrapped = pngSignature() + ByteArray(92) { (it * 13 % 241).toByte() } +
+            ByteArray(plain.size) { i -> (plain[i].toInt() xor mask[i % 32].toInt()).toByte() }
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun recoversAdditiveMaskBehindPng() {
+        val mask = ByteArray(16) { (it * 29 + 3).toByte() }
+        val plain = bigTs()
+        val wrapped = pngSignature() + ihdr() + pngChunk("IEND", ByteArray(0)) +
+            ByteArray(plain.size) { i ->
+                ((plain[i].toInt() and 0xff) + (mask[i % 16].toInt() and 0xff)).toByte()
+            }
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun recoversTsInsidePngAncillaryChunk() {
+        val plain = bigTs()
+        val wrapped = pngSignature() + ihdr() +
+            pngChunk("prVt", plain) + pngChunk("IEND", ByteArray(0))
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun failureDiagnosisNamesSizeAndPngLayout() {
+        val random = ByteArray(200_000) { (it * 1103515245 ushr 13 % 251).toByte() }
+        val wrapped = pngSignature() + ihdr() + pngChunk("IEND", ByteArray(0)) + random
+        val failure = assertThrows(HlsSegmentBodyFailure::class.java) {
+            sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true)
+        }
+        assertTrue(failure.detail!!.contains("IEND em"))
+        assertTrue(failure.detail!!.contains("entropia"))
+    }
+
     @Test fun recoversSingleByteXorWithoutHeader() {
         val plain = bigTs()
         val wrapped = ByteArray(plain.size) { i -> (plain[i].toInt() xor 0x5a).toByte() }
